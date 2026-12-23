@@ -52,6 +52,12 @@ fn matches(hay: &str, q: &str) -> bool {
     q.chars().flat_map(char::to_lowercase).filter(|c| !c.is_whitespace()).all(|c| it.any(|h| h == c))
 }
 
+/// Height of the command list: the dialog (search field, list, hint)
+/// fits windows down to 480 points.
+pub fn list_max_height(screen_h: f32) -> f32 {
+    (screen_h - 200.0).clamp(120.0, 560.0)
+}
+
 #[derive(Default)]
 pub struct CommandPalette {
     pub open: bool,
@@ -68,6 +74,7 @@ impl CommandPalette {
         let list: Vec<&(&str, &str, Command)> = ITEMS.iter().filter(|(_, t, _)| matches(t, &self.query)).collect();
         let (up, down, enter, esc) = ctx
             .input(|i| (i.key_pressed(Key::ArrowUp), i.key_pressed(Key::ArrowDown), i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
+        let moved = up || down;
         if down {
             self.cursor = (self.cursor + 1).min(list.len().saturating_sub(1));
         }
@@ -81,7 +88,8 @@ impl CommandPalette {
         let c = nerl_theme::colors(nerl_theme::ThemeMode::of(ctx));
         let r =
             egui::Modal::new(egui::Id::unique("command-palette")).backdrop_color(egui::Color32::from_black_alpha(160)).show(ctx, |ui| {
-                ui.set_width(520.0);
+                let screen = ctx.content_rect();
+                ui.set_width(520.0_f32.min(screen.width() - 80.0));
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(icons::COMMAND).size(18.0).color(c.glow));
                     let te = ui.add(
@@ -96,25 +104,31 @@ impl CommandPalette {
                     }
                 });
                 ui.add_space(6.0);
-                for (i, (icon, title, cmd)) in list.iter().enumerate() {
-                    let sel = i == self.cursor;
-                    let resp = egui::Frame::new()
-                        .fill(if sel { c.accent_soft } else { egui::Color32::TRANSPARENT })
-                        .corner_radius(10)
-                        .inner_margin(egui::Margin::symmetric(10, 6))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(*icon).color(if sel { c.glow } else { c.text_weak }));
-                                ui.label(RichText::new(*title).color(c.text));
-                            });
-                        })
-                        .response
-                        .interact(egui::Sense::click());
-                    if resp.clicked() {
-                        chosen = Some(*cmd);
+                // the list scrolls: the search field stays visible in short windows
+                egui::ScrollArea::vertical().max_height(list_max_height(screen.height())).auto_shrink([false, true]).show(ui, |ui| {
+                    for (i, (icon, title, cmd)) in list.iter().enumerate() {
+                        let sel = i == self.cursor;
+                        let resp = egui::Frame::new()
+                            .fill(if sel { c.accent_soft } else { egui::Color32::TRANSPARENT })
+                            .corner_radius(10)
+                            .inner_margin(egui::Margin::symmetric(10, 6))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(*icon).color(if sel { c.text } else { c.text_weak }));
+                                    ui.label(RichText::new(*title).color(c.text));
+                                });
+                            })
+                            .response
+                            .interact(egui::Sense::click());
+                        if sel && moved {
+                            resp.scroll_to_me(None);
+                        }
+                        if resp.clicked() {
+                            chosen = Some(*cmd);
+                        }
                     }
-                }
+                });
                 if list.is_empty() {
                     ui.label(RichText::new("No matching command").weak());
                 }
