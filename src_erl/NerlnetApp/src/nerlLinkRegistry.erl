@@ -76,11 +76,17 @@ init([]) ->
   process_flag(trap_exit, true),
   ets:new(?TRANSPORT_ETS, [named_table, public, set, {read_concurrency, true}, {write_concurrency, true}]),
   ets:new(?LOCAL_REGISTRY_ETS, [named_table, public, set, {read_concurrency, true}]),
-  {ok, #{monitors => #{}}}.
+  %% reset_at: time of the last stop_links (nerlTransport:reset/0)
+  {ok, #{monitors => #{}, reset_at => undefined}}.
 
 handle_call({ensure_link, Key, Opts}, _From, State = #{monitors := Mons}) ->
   case lookup_link(Key) of
     {ok, Ref} -> {reply, {ok, Ref}, State};
+    error when is_integer(map_get(reset_at, State)), is_integer(map_get(configured_at, Opts)),
+               map_get(configured_at, Opts) < map_get(reset_at, State) ->
+      %% asked with the configuration of a deployment reset since: the link
+      %% would outlive the reset and serve the next deployment
+      {reply, {error, stale_configuration}, State};
     error ->
       Counters = counters:new(2 * ?NUM_CLASSES, []),
       Peer = maps:get(peer, Opts),
@@ -116,7 +122,7 @@ handle_call(stop_links, _From, State = #{monitors := Mons}) ->
   lists:foreach(fun({Key, Pid}) -> ets:delete(?TRANSPORT_ETS, Key), Pid ! stop end,
                 ets:match_object(?TRANSPORT_ETS, {{deliverer, '_'}, '_'})),
   [erlang:demonitor(M, [flush]) || M <- maps:keys(Mons)],
-  {reply, ok, State#{monitors => #{}}};
+  {reply, ok, State#{monitors => #{}, reset_at => erlang:monotonic_time(millisecond)}};
 handle_call(_Req, _From, State) ->
   {reply, {error, unknown_call}, State}.
 

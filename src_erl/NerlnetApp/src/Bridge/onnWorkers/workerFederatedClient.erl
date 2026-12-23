@@ -73,7 +73,9 @@ pre_idle({GenWorkerEts, train}) ->
     true -> put(?FL_CLIENT_KEY, nerlFedClient:leave(C, env(GenWorkerEts), phase_end));
     false -> ok
   end,
-  put(?FL_CLIENT_KEY, (client())#fl_client{joined = false, awaiting = none}),
+  %% a final update still pending (the stream ended while an update was
+  %% unanswered) is dropped too: a late global model must not send it after the leave
+  put(?FL_CLIENT_KEY, (client())#fl_client{joined = false, awaiting = none, final_pending = false}),
   ok;
 pre_idle({_GenWorkerEts, _Data}) -> ok.
 
@@ -86,7 +88,9 @@ post_train({_GenWorkerEts, _Legacy}) -> train.
 
 start_stream({GenWorkerEts, [_SourceName, train]}) ->
   C = client(),
-  case C#fl_client.joined orelse C#fl_client.awaiting =:= join of
+  %% after its final update the server retires the client: a stream that
+  %% starts later in the phase (another source) joins again
+  case (C#fl_client.joined andalso not C#fl_client.final_sent) orelse C#fl_client.awaiting =:= join of
     true -> ok;
     false ->
       C1 = nerlFedClient:join(C, env(GenWorkerEts)),

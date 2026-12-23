@@ -88,7 +88,8 @@
   acc_base_w = 0.0,        % total weight of the delta updates in acc (W * global added at the end)
   acc_total_w = 0.0,       % total weight of the updates in acc
   round_base,              % global model the open round started from (base of the streamed deltas)
-  parent_residual          % aggregator: error feedback residual of the uplink to the parent
+  parent_residual,         % aggregator: error feedback residual of the uplink to the parent
+  postponed_joins = []     % clients whose fl_join is postponed (joining_parent / awaiting_parent)
 }).
 
 %%%===================================================================
@@ -172,20 +173,29 @@ handle_event(state_timeout, retry_join, joining_parent, D) ->
   send_parent_join(D),
   {keep_state_and_data, [{state_timeout, ?FL_JOIN_RETRY_MS, retry_join}]};
 handle_event(cast, {fl, {?FL_JOIN_ACK, _Token, _Parent, PSid, PVersion, Payload, PCfg}}, joining_parent, D) ->
-  Global = nerlFedPayload:unpack(Payload, D#srv.global, element(2, D#srv.global)),
-  commit_model(D, Global),
   ?LOG_INFO("[nerlFedServer] aggregator ~p joined parent ~p (version ~p)", [D#srv.name, D#srv.parent, PVersion]),
-  {next_state, registering, D#srv{global = Global, version = D#srv.version + 1, parent_sid = PSid, parent_joined = true,
-                                  parent_round = maps:get(round, PCfg, 0), parent_version = PVersion, parent_cfg = PCfg}};
+  D1 = D#srv{parent_sid = PSid, parent_joined = true,
+             parent_round = maps:get(round, PCfg, 0), parent_version = PVersion, parent_cfg = PCfg},
+  case parent_model(Payload, D) of
+    {ok, Global} ->
+      commit_model(D, Global),
+      {next_state, registering, D1#srv{global = Global, version = D#srv.version + 1}};
+    error ->
+      %% the session is kept: the children are served with the current model
+      {next_state, registering, D1}
+  end;
 handle_event(cast, {fl, {?FL_GLOBAL, PSid, PRound, PVersion, Payload}}, awaiting_parent, D) ->
-  Global = nerlFedPayload:unpack(Payload, D#srv.global, element(2, D#srv.global)),
-  %% after a final update the parent retired this aggregator: join again when children come back
-  D1 = D#srv{parent_sid = PSid, parent_round = PRound + 1, parent_version = PVersion,
-             parent_joined = not D#srv.parent_final},
-  D2 = commit(D1, Global, #{strategy => parent}),
-  case D2#srv.closing of
-    true -> {next_state, registering, reset_phase(maybe_leave_parent(D2#srv{round = D2#srv.round + 1}))};
-    false -> next_round(D2)
+  case parent_model(Payload, D) of
+    error -> keep_state_and_data;   % keep waiting (at most the parent timeout)
+    {ok, Global} ->
+      %% after a final update the parent retired this aggregator: join again when children come back
+      D1 = D#srv{parent_sid = PSid, parent_round = PRound + 1, parent_version = PVersion,
+                 parent_joined = not D#srv.parent_final},
+      D2 = commit(D1, Global, #{strategy => parent}),
+      case D2#srv.closing of
+        true -> {next_state, registering, reset_phase(maybe_leave_parent(D2#srv{round = D2#srv.round + 1}))};
+        false -> next_round(D2)
+      end
   end;
 handle_event(state_timeout, parent_timeout, awaiting_parent, D) ->
   %% the parent global model never came (lost message, parent gone): skip the
@@ -201,12 +211,23 @@ handle_event(state_timeout, parent_timeout, awaiting_parent, D) ->
 handle_event(cast, {fl, {?FL_GLOBAL, PSid, PRound, PVersion, Payload}}, _State, D = #srv{parent = P})
   when P =/= undefined, PVersion > D#srv.parent_version ->
   %% the parent moved on without this aggregator (deadline): adopt its model
-  Global = nerlFedPayload:unpack(Payload, D#srv.global, element(2, D#srv.global)),
-  commit_model(D, Global),
-  {keep_state, D#srv{global = Global, version = D#srv.version + 1, parent_sid = PSid,
-                     parent_round = PRound + 1, parent_version = PVersion}};
+  case parent_model(Payload, D) of
+    error -> keep_state_and_data;
+    {ok, Global} ->
+      commit_model(D, Global),
+      {keep_state, D#srv{global = Global, version = D#srv.version + 1, parent_sid = PSid,
+                         parent_round = PRound + 1, parent_version = PVersion}}
+  end;
 handle_event(cast, {fl, {?FL_ROUND_START, _PSid, PRound, _PVersion, _Cfg}}, _State, D = #srv{parent = P}) when P =/= undefined ->
   {keep_state, D#srv{parent_round = PRound}};
+%% a child retries an unanswered fl_join every ?FL_JOIN_RETRY_MS: one postponed
+%% copy per child is answered later, the retries are dropped (each answer
+%% would carry the full model)
+handle_event(cast, {fl, {?FL_JOIN, _Token, Client, _Meta}}, State, D) when State =:= joining_parent; State =:= awaiting_parent ->
+  case lists:member(Client, D#srv.postponed_joins) of
+    true -> keep_state_and_data;
+    false -> {keep_state, D#srv{postponed_joins = [Client | D#srv.postponed_joins]}, [postpone]}
+  end;
 handle_event(cast, {fl, _Msg}, State, _D) when State =:= joining_parent; State =:= awaiting_parent ->
   {keep_state_and_data, [postpone]};
 
@@ -217,7 +238,8 @@ handle_event(cast, {fl, {?FL_JOIN, Token, Client, _Meta}}, registering, D = #srv
   case join_allowed(Token, Client, D) of
     false -> keep_state_and_data;
     true -> send_parent_join(D),
-            {next_state, joining_parent, D, [postpone, {state_timeout, ?FL_JOIN_RETRY_MS, retry_join}]}
+            %% (the postponed join is retried in joining_parent, which records it)
+            {next_state, joining_parent, D#srv{postponed_joins = []}, [postpone, {state_timeout, ?FL_JOIN_RETRY_MS, retry_join}]}
   end;
 handle_event(cast, {fl, {?FL_JOIN, Token, Client, Meta}}, State, D) ->
   case join_allowed(Token, Client, D) of
@@ -302,7 +324,7 @@ handle_update(State, Sid, Round, _BaseVersion, Client, _Payload, Meta, D) ->
           %% aggregator outside the parent collaboration: join the parent first,
           %% the update is handled again (stale + new round) once it joined
           send_parent_join(D1),
-          {next_state, joining_parent, D1, [postpone, {state_timeout, ?FL_JOIN_RETRY_MS, retry_join}]};
+          {next_state, joining_parent, D1#srv{postponed_joins = []}, [postpone, {state_timeout, ?FL_JOIN_RETRY_MS, retry_join}]};
         false ->
           {keep_state, D2} = stale(Client, D1),
           %% a removed straggler (every client was removed, no round is open)
@@ -349,7 +371,13 @@ decode_update(Round, BaseVersion, Client, Payload, Meta, D0 = #srv{global = Glob
     false ->
       Weights = nerlFedPayload:unpack(Payload, Global, Type),
       case nerlFedTensor:dims(Weights) =:= nerlFedTensor:dims(Global) of
-        true -> {U0#fl_update{weights = Weights}, D0};
+        true ->
+          %% the update norm here, inside the caller's try: non-finite weights
+          %% (NaN / Inf) raise (native library) and the update is rejected,
+          %% instead of raising in the aggregation of the round
+          Norm = nerlFedTensor:l2_norm(nerlFedTensor:sub(Weights, Global)),
+          is_float(Norm) orelse erlang:error({bad_norm, Norm}),
+          {U0#fl_update{weights = Weights, norm = Norm}, D0};
         false -> erlang:error({dims_mismatch, nerlFedTensor:dims(Weights), nerlFedTensor:dims(Global)})
       end
   end.
@@ -486,10 +514,28 @@ close_round(D, Why) ->
 after_close({awaiting_parent, D}) -> await_parent(D);
 after_close(D) -> next_round(D).
 
+%% aggregator: a model of the parent (remote input) decoded in the type of the
+%% current global model; one that does not decode or has other dims is
+%% ignored ({ok, Global} | error): committing it would fail in the backend
+%% and end the coordinator, its worker and the worker's client (linked)
+parent_model(Payload, D = #srv{global = Current = {_, Type}}) ->
+  try nerlFedPayload:unpack(Payload, Current, Type) of
+    Global ->
+      case nerlFedTensor:dims(Global) =:= nerlFedTensor:dims(Current) of
+        true -> {ok, Global};
+        false -> parent_model_ignored(D, {dims_mismatch, nerlFedTensor:dims(Global), nerlFedTensor:dims(Current)})
+      end
+  catch Class:Reason -> parent_model_ignored(D, {Class, Reason})
+  end.
+
+parent_model_ignored(D, Reason) ->
+  ?LOG_WARNING("[nerlFedServer] aggregator ~p ignored a model of parent ~p: ~P", [D#srv.name, D#srv.parent, Reason, 12]),
+  error.
+
 %% aggregator: wait for the parent global model, at most the client sync
 %% timeout of the parent collaboration (like any client of the parent)
 await_parent(D) ->
-  {next_state, awaiting_parent, D, [{state_timeout, parent_timeout_ms(D), parent_timeout}]}.
+  {next_state, awaiting_parent, D#srv{postponed_joins = []}, [{state_timeout, parent_timeout_ms(D), parent_timeout}]}.
 
 parent_timeout_ms(#srv{parent_cfg = Cfg}) ->
   maps:get(sync_timeout_ms, Cfg, ?FL_CLIENT_SYNC_TIMEOUT_MIN_MS).

@@ -70,7 +70,7 @@
 %%% route) is still sent here. A REROUTED frame reaching the shim is dropped
 %%% (router.detour_dropped): one detour per message. Revert "never" (default)
 %%% keeps the shim until the next deployment; "auto" probes the peer (empty
-%%% POST /nerlFrame) every holdDownMs and leaves the shim after a 200 once
+%%% POST /nerlFrame) every holdDownMs (at least 100 ms) and leaves the shim after a 200 once
 %%% the queues of the links to the alternates stayed empty for revertQuietMs
 %%% (messages queued there may then arrive after later ones sent here).
 %%% Outage emulation (linksProperties outages, ms from the transport
@@ -164,8 +164,10 @@
 %% (measured: a larger #st{} costs ~7 reductions per forwarded message)
 -record(ext, {qos = #qos{} :: #qos{},
               hl = #hl{} :: #hl{},
-              %% forwarded chunked messages with a dropped chunk: {Src, MsgId} => true
+              %% forwarded chunked messages with a dropped chunk: {Src, MsgId} => time
+              %% of the drop (forgotten after the reassembly timeout, see prune_dropped/1)
               dropped_msgs = #{} :: map(),
+              dropped_prune_at = undefined :: undefined | integer(), % monotonic time may be negative
               %% arrival order of the items (failover hand-back), undefined without failover
               item_seq = undefined :: undefined | non_neg_integer(),
               shim = off :: off | draining | on,
@@ -196,6 +198,7 @@
 -define(HARD_FAILURES, [connect_failed, connection_lost, send_failed, connection_down]).
 -define(QUIET_CHECK_MS, 50).
 -define(PROBE_TIMEOUT_MS, 2000).
+-define(PROBE_MIN_INTERVAL_MS, 100). % holdDownMs 0 must not probe a dead peer in a tight loop
 -define(DEFAULT_FAILOVER, #{enabled => false, fail_threshold => 3, hold_down_ms => 5000,
                             revert => never, revert_quiet_ms => 1000}).
 
@@ -636,7 +639,7 @@ admitted(From, room, St) -> gen_server:reply(From, ok), St;
 admitted(From, {item, Item = #link_item{class = C, bytes = B}}, St = #st{counters = Ref}) ->
   force_reserve_ref(Ref, C, B),
   gen_server:reply(From, ok),
-  insert_item(Item, St).
+  accept_item(Item, St). % the path of an item that found room (failover shim, dropped messages)
 
 %% deadline passed: data/bulk dropped, fl accepted over the limit, room waits end
 expired(From, room, St) -> gen_server:reply(From, {error, timeout}), St;
@@ -649,7 +652,7 @@ expired(From, {item, Item = #link_item{class = C, bytes = B}}, St = #st{counters
     false ->
       force_reserve_ref(Ref, C, B),
       gen_server:reply(From, ok),
-      maybe_send(insert_item(Item, St))
+      maybe_send(accept_item(Item, St))
   end.
 
 expire_waiters(St = #st{waiters = W}) ->
@@ -948,7 +951,9 @@ accept_item(Item, St = #st{ext = #ext{dropped_msgs = Dropped}, emu = undefined})
   insert_item(Item, St); % the usual case
 accept_item(Item, St) -> accept_item_queue(Item, St).
 
-accept_item_queue(Item, St = #st{ext = #ext{dropped_msgs = Dropped}}) when map_size(Dropped) > 0 ->
+accept_item_queue(Item, St0 = #st{ext = #ext{dropped_msgs = Dropped0}}) when map_size(Dropped0) > 0 ->
+  St = prune_dropped(St0),
+  Dropped = (St#st.ext)#ext.dropped_msgs,
   case fwd_chunk_key(Item) of
     undefined -> accept_item2(Item, St);
     MsgKey ->
@@ -968,11 +973,12 @@ accept_item2(Item = #link_item{class = C}, St = #st{emu = #{queue_pkts := QP}, l
   end;
 accept_item2(Item, St) -> insert_item(Item, St).
 
-%% releases the reservation of an item that is not queued
+%% releases the reservation of an item that is not queued; the room goes to
+%% the senders parked on its class, as when an item leaves the queue (pop/2)
 release(#link_item{class = C, bytes = B}, St = #st{counters = Ref}) ->
   counters:sub(Ref, C + 1, 1),
   counters:sub(Ref, C + 5, B),
-  St.
+  admit_waiters(C, St).
 
 %% A forwarded chunk was dropped: later chunks of its message are dropped
 %% too, until its last chunk.
@@ -982,8 +988,21 @@ mark_dropped(Item, St = #st{ext = Ext = #ext{dropped_msgs = Dropped}}) ->
     MsgKey ->
       case nerlFrame:is_last(Item#link_item.frame) of
         true -> St#st{ext = Ext#ext{dropped_msgs = maps:remove(MsgKey, Dropped)}};
-        false -> St#st{ext = Ext#ext{dropped_msgs = Dropped#{MsgKey => true}}}
+        false -> St#st{ext = Ext#ext{dropped_msgs = Dropped#{MsgKey => now_ms()}}}
       end
+  end.
+
+%% A message whose last chunk never reaches the link (dropped upstream,
+%% detoured, its sender gone) is forgotten once the receiver gave it up
+%% (reassembly timeout); checked at most once per reassembly sweep period.
+prune_dropped(St = #st{ext = Ext = #ext{dropped_msgs = Dropped, dropped_prune_at = At}}) ->
+  Now = now_ms(),
+  case At =:= undefined orelse Now >= At of
+    false -> St;
+    true ->
+      Oldest = Now - ?REASSEMBLY_TIMEOUT_MS,
+      St#st{ext = Ext#ext{dropped_msgs = maps:filter(fun(_, T) -> T >= Oldest end, Dropped),
+                          dropped_prune_at = Now + ?REASSEMBLY_SWEEP_MS}}
   end.
 
 %% dropPolicy head: a full queue takes the new item and drops the oldest item
@@ -1109,7 +1128,9 @@ emu_depart(Post = #{entries := [{Item, F, Last} | _]}, St = #st{emu = Emu0}) ->
       true -> {false, Rng0}
     end,
   Lost2 = case {IsLost, Last} of
-            {true, false} -> Lost#{MsgKey => true};
+            {true, false} -> % messages whose last chunk never came are forgotten after the reassembly timeout
+              Oldest = now_ms() - ?REASSEMBLY_TIMEOUT_MS,
+              (maps:filter(fun(_, T) -> T >= Oldest end, Lost))#{MsgKey => now_ms()};
             {_, true} -> maps:remove(MsgKey, Lost);
             _ -> Lost
           end,
@@ -1462,7 +1483,11 @@ conn_read(C = #{sock := Sock, sent := Sent, buf := Buf}, First) ->
       %% the peer had closed the idle connection: neither this request nor
       %% any pipelined after it reached it
       conn_fail(conn_reply(C1, Ref, {error, not_processed}), not_processed);
-    {error, {no_response, Reason}} -> conn_fail(conn_reply(C1, Ref, {error, Reason}), Reason);
+    {error, {no_response, Reason}} ->
+      %% closed, reset or timed out before a byte of the response: the peer is
+      %% unreachable (e.g. a port forwarder whose backend is gone), a hard
+      %% failure for the link health like the requests pipelined after it
+      conn_fail(conn_reply(C1, Ref, {error, {connection_lost, Reason}}), Reason);
     {error, Reason} -> conn_fail(conn_reply(C1, Ref, {error, Reason}), Reason)
   end.
 
@@ -1765,7 +1790,7 @@ origin(#st{key = {Origin, _, _}}) -> Origin;
 origin(#st{key = Key}) -> Key.
 
 arm_probe(St = #st{ext = #ext{hl = #hl{fo = #{revert := auto, hold_down_ms := Ms}}}}) ->
-  erlang:send_after(Ms, self(), probe),
+  erlang:send_after(max(Ms, ?PROBE_MIN_INTERVAL_MS), self(), probe),
   St;
 arm_probe(St) -> St.
 

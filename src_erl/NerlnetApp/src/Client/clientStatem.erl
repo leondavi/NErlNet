@@ -548,17 +548,25 @@ start_monitor_workers_done(EtsRef, ClientPid) ->
       spawn(fun() -> monitor_workers_done(EtsRef, ClientPid) end)
   end.
 
-%% Sends idle to all workers when all are done
+%% Sends idle to all workers when all are done. Ends with its client (the
+%% session ended, the client stopped): it never outlives it.
 monitor_workers_done(EtsRef, ClientPid) ->
-  WorkersDone = workers_done(EtsRef),
+  MonRef = erlang:monitor(process, ClientPid),
+  monitor_workers_done(EtsRef, ClientPid, MonRef).
+
+monitor_workers_done(EtsRef, ClientPid, MonRef) ->
+  WorkersDone = try workers_done(EtsRef) catch error:badarg -> client_gone end,
   case WorkersDone of
-    true -> 
+    true ->
+      erlang:demonitor(MonRef, [flush]),
       gen_statem:cast(ClientPid, {idle}),
       % Update ETS that monitor is not running
       ets:insert(EtsRef, {monitoring_workers_done_running, false});
-    false -> 
-      timer:sleep(10), 
-      monitor_workers_done(EtsRef, ClientPid)
+    client_gone -> ok;
+    false ->
+      receive {'DOWN', MonRef, process, ClientPid, _} -> ok
+      after 10 -> monitor_workers_done(EtsRef, ClientPid, MonRef)
+      end
   end.
 
 cast_message_to_workers(EtsRef, Msg) ->
@@ -681,28 +689,34 @@ handle_info_event(flush_loss, _StateName, State) ->
   put(loss_flush_timer, undefined),
   flush_loss(),
   {keep_state, State};
-%% memory usage is sampled on a timer during a phase (not per batch)
-handle_info_event({sample_memory, Phase}, StateName, State) when StateName =:= training; StateName =:= predict; StateName =:= waitforWorkers ->
-  case get(memory_sampling_phase) of
-    Phase ->
+%% memory usage is sampled on a timer during a phase (not per batch); every
+%% phase has its own sampling id, so the pending timer of a phase that ended
+%% (and started again within one interval) never starts a second loop
+handle_info_event({sample_memory, Phase, Id}, StateName, State) when StateName =:= training; StateName =:= predict; StateName =:= waitforWorkers ->
+  case get(memory_sampling) of
+    {Phase, Id} ->
       case Phase of
         train -> perf_stats_memory_usage_update_train();
         predict -> perf_stats_memory_usage_update_predict()
       end,
-      erlang:send_after(?MEMORY_SAMPLE_INTERVAL_MS, self(), {sample_memory, Phase});
+      erlang:send_after(?MEMORY_SAMPLE_INTERVAL_MS, self(), {sample_memory, Phase, Id});
     _ -> ok % sampling of an older phase
   end,
   {keep_state, State};
-handle_info_event({sample_memory, _Phase}, _StateName, State) ->
-  put(memory_sampling_phase, undefined), % phase ended: stop sampling
+handle_info_event({sample_memory, Phase, Id}, _StateName, State) ->
+  case get(memory_sampling) of
+    {Phase, Id} -> put(memory_sampling, undefined); % phase ended: stop sampling
+    _ -> ok
+  end,
   {keep_state, State};
 handle_info_event(Info, _StateName, State) ->
   ?LOG_WARNING("client ignored info message ~p", [Info]),
   {keep_state, State}.
 
 start_memory_sampling(Phase) ->
-  put(memory_sampling_phase, Phase),
-  self() ! {sample_memory, Phase}.
+  Id = make_ref(),
+  put(memory_sampling, {Phase, Id}),
+  self() ! {sample_memory, Phase, Id}.
 
 %% a batch for a worker of this client
 deliver_sample(EtsRef, SourceName, ClientName, WorkerNameStr, BatchID, BatchOfSamples) ->

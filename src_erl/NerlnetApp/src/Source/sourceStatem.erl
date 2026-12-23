@@ -228,7 +228,10 @@ idle(cast, EventContent, State) ->
   stats:count_received(StatsEtsRef, EventContent),
   MyName = ets:lookup_element(EtsRef, my_name, ?DATA_IDX),
   ?LOG_WARNING("Source ~p receives an unexpected cast event in idle state!",[MyName]),
-  {next_state, idle, State#source_statem_state{}}.
+  {next_state, idle, State#source_statem_state{}};
+
+idle(EventType, EventContent, State) ->
+  unexpected_event(idle, EventType, EventContent, State).
 
 %%waiting for ether data list of sample been sent to finish OR stop message from main server.
 castingData(cast, Msg = {stopCasting}, State = #source_statem_state{transmitter_pid = TransmitterPID}) ->
@@ -285,7 +288,20 @@ castingData(cast, _EventContent, State = #source_statem_state{ets_ref = EtsRef})
   stats:increment_bad_messages(StatsEtsRef),
   MyName = ets:lookup_element(EtsRef, my_name, ?DATA_IDX),
   ?LOG_WARNING("Source ~p Received cast event during castingData state",[MyName]),
-  {next_state, castingData, State#source_statem_state{}}.
+  {next_state, castingData, State#source_statem_state{}};
+
+castingData(EventType, EventContent, State) ->
+  unexpected_event(castingData, EventType, EventContent, State).
+
+%% a call or a process message no state expects: answered / logged and
+%% counted, never a crash (the source is a temporary child of the experiment)
+unexpected_event(StateName, EventType, EventContent, State) ->
+  catch stats:increment_bad_messages(get(source_stats_ets)),
+  ?LOG_WARNING("Source ~p ignored ~p event in state ~p: ~P", [get(myName), EventType, StateName, EventContent, 10]),
+  case EventType of
+    {call, From} -> {keep_state, State, [{reply, From, {error, unknown_request}}]};
+    _ -> {keep_state, State}
+  end.
 
 %% @private
 %% @doc If callback_mode is handle_event_function, then whenever a

@@ -790,36 +790,39 @@ data_5xx_keeps_control_order() ->
 %% together, not those to the same destination; a control request waits until
 %% nothing is in flight, and while it is in flight nothing else is issued
 control_waits_for_retryable() ->
+  %% scripted answer delays and the sleeps that sample the link in between
+  %% scale together on loaded machines (NERLNET_TIMING_TOLERANCE)
+  T = fun(Ms) -> round(Ms * slack()) end,
   {G, _Stats, Port} = script_setup(kwait, 2),
   Via = fun(Dest, Action, Tag) -> ok = nerlTransport:send_via(?HOST, Port, [Dest], Action, Tag) end,
   Info = fun() -> [Link] = nerlTransport:link_pids(src), nerlLinkSender:info(Link) end,
-  script(kwait, d1, [{delay, 150, ok}]),
+  script(kwait, d1, [{delay, T(150), ok}]),
   Via(x1, "batch", d1),
   Via(x2, "batch", d2), % another destination: pipelined
-  timer:sleep(50),
+  timer:sleep(T(50)),
   ?assertMatch(#{inflight := 2}, Info()),
   ?assertEqual([d1, d2], lists:sort(rx_ok(kwait, 2))),
   wait_idle(Info),
-  script(kwait, d3, [{delay, 150, ok}]),
+  script(kwait, d3, [{delay, T(150), ok}]),
   Via(x1, "batch", d3),
   Via(x1, "batch", d3b), % same destination as d3: waits
   Via(x2, "batch", d3c), % and so does everything after it
-  timer:sleep(50),
+  timer:sleep(T(50)),
   ?assertMatch(#{inflight := 1, held := true, queue_lens := [0, 0, 1, 0]}, Info()),
   [d3 | Rest3] = rx_ok(kwait, 3), % d3b and d3c (other destinations) may be pipelined
   ?assertEqual([d3b, d3c], lists:sort(Rest3)),
   wait_idle(Info),
-  script(kwait, d4, [{delay, 150, ok}]),
-  script(kwait, c1, [{delay, 150, ok}]),
+  script(kwait, d4, [{delay, T(150), ok}]),
+  script(kwait, c1, [{delay, T(150), ok}]),
   Via(x1, "batch", d4),
   Via(x3, "clientTraining", c1), % waits for an empty pipeline
-  timer:sleep(50),
+  timer:sleep(T(50)),
   ?assertMatch(#{inflight := 1, held := true}, Info()),
   ?assertEqual([d4], rx_ok(kwait, 1)),
-  timer:sleep(50), % c1 in flight now
+  timer:sleep(T(50)), % c1 in flight now
   Via(x3, "clientIdle", c2),
   Via(x4, "batch", d5),
-  timer:sleep(30),
+  timer:sleep(T(30)),
   ?assertMatch(#{inflight := 1, held := false, queue_lens := [1, 0, 1, 0]}, Info()),
   ?assertEqual([c1, c2, d5], rx_ok(kwait, 3)),
   script_teardown(kwait, G).
@@ -1069,3 +1072,14 @@ encoded_body_test_() ->
    %% not the plain layout: decoded as before
    ?_assertEqual({ok, {c1, {batch, 1}}}, nerlTransport:decode_router_body(term_to_binary({c1, {batch, 1}}))),
    ?_assertMatch({error, _}, nerlTransport:decode_router_body(<<131, 1, 2>>))].
+
+%% Timing margin multiplier for loaded or shared machines (CI sets
+%% NERLNET_TIMING_TOLERANCE=2).
+slack() ->
+  case catch list_to_float(os:getenv("NERLNET_TIMING_TOLERANCE", "1.0")) of
+    F when is_float(F), F >= 1.0 -> F;
+    _ -> case catch list_to_integer(os:getenv("NERLNET_TIMING_TOLERANCE", "1")) of
+           I when is_integer(I), I >= 1 -> float(I);
+           _ -> 1.0
+         end
+  end.

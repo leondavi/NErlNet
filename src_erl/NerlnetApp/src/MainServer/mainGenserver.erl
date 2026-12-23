@@ -45,8 +45,10 @@ start_link(Args) ->
   {ok,Gen_Server_Pid} = gen_server:start_link({local, ?SERVER}, ?MODULE, Args, []),
   Gen_Server_Pid.
 
-handle_call(_Call, _From, State) ->
-    {noreply, State}.
+%% nothing calls the main server: an unexpected call is answered, the caller never hangs
+handle_call(Call, _From, State) ->
+    ?LOG_WARNING("main server ignored call ~P", [Call, 10]),
+    {reply, {error, unknown_request}, State}.
 
 
 %%%===================================================================
@@ -84,7 +86,8 @@ init({MyName,ClientsNames,BatchSize,WorkersMap,NerlnetGraph , DeviceName}) ->
   ets:insert(MainServerEts , {workers_map , WorkersMap}),
   ets:insert(MainServerEts , {clients_names_list , ClientsNames}),
   ets:insert(MainServerEts , {stats_pending_entities, []}), % entities that did not answer the current getStatistics yet
-  ets:insert(MainServerEts , {json_received_counter, 0}),
+  ets:insert(MainServerEts , {json_received_devices, []}), % devices that reported their JSONs (once each)
+  ets:insert(MainServerEts , {json_received_acked, false}),
   % Getting the router that main server is connected with
   {MyRouterHost,MyRouterPort} = nerl_tools:getShortPath(MyName,hd(ClientsNames),get(nerlnet_graph)),
   ets:insert(MainServerEts, {my_router,{MyRouterHost,MyRouterPort}}),
@@ -140,20 +143,30 @@ handle_request({jsonReceived,Body}, State = #main_genserver_state{}) ->
 handle_request({clientsPhaseUpdate , Phase}, State = #main_genserver_state{}) ->
   handle_request({clientsPhaseUpdate , Phase, #{results_format => json}}, State);
 
+%% An unknown phase changes nothing: no client is asked to move, so none is
+%% awaited (a waiting list would block every later startCasting).
 handle_request({clientsPhaseUpdate , Phase, PhaseOpts}, State = #main_genserver_state{myName = MyName}) ->
-  put(curr_phase_ack , update_phase_done),
-  new_results_phase(maps:get(results_format, PhaseOpts, json), maps:get(results_tag, PhaseOpts, 0)),
   ?LOG_INFO("Received clientsPhaseUpdate message with phase ~p",[Phase]),
   StatsEts = get_entity_stats_ets(?MAIN_SERVER_ATOM),
-  case catch iolist_to_binary(Phase) of
-    <<"training">> ->   stats:increment_messages_received(StatsEts),put(active_phase, training), 
-                  update_clients_phase(clientTraining, MyName);
-    <<"prediction">> -> stats:increment_messages_received(StatsEts),put(active_phase, prediction),
-                  update_clients_phase(clientPredict, MyName);
-    _Else -> ?LOG_ERROR("Wrong phase was received: ~p",[Phase]), stats:increment_bad_messages(StatsEts)
-  end,
-  ListOfClients = ets:lookup_element(get(main_server_ets), clients_names_list, ?DATA_IDX),
-  {noreply, State#main_genserver_state{clientsWaitingList = ListOfClients}};
+  PhaseClient = case catch iolist_to_binary(Phase) of
+                  <<"training">> -> {training, clientTraining};
+                  <<"prediction">> -> {prediction, clientPredict};
+                  _Else -> undefined
+                end,
+  case PhaseClient of
+    undefined ->
+      ?LOG_ERROR("Wrong phase was received: ~p",[Phase]),
+      stats:increment_bad_messages(StatsEts),
+      {noreply, State};
+    {ActivePhase, ClientAction} ->
+      put(curr_phase_ack , update_phase_done),
+      new_results_phase(maps:get(results_format, PhaseOpts, json), maps:get(results_tag, PhaseOpts, 0)),
+      stats:increment_messages_received(StatsEts),
+      put(active_phase, ActivePhase),
+      update_clients_phase(ClientAction, MyName),
+      ListOfClients = ets:lookup_element(get(main_server_ets), clients_names_list, ?DATA_IDX),
+      {noreply, State#main_genserver_state{clientsWaitingList = ListOfClients}}
+  end;
 
 handle_request({clientsTraining, Body}, State = #main_genserver_state{state = casting}) ->
   ?LOG_WARNING("Received training request during casting phase",[]),
@@ -492,8 +505,7 @@ new_results_phase(Format, Tag) ->
 %% the main server itself) is ignored: it must neither complete the request
 %% early nor replace the main server's own statistics table.
 entity_statistics_received(From, StatsEtsEncStr) ->
-  StatsEts = get_entity_stats_ets(?MAIN_SERVER_ATOM),
-  stats:increment_messages_received(StatsEts),
+  %% the message was counted by handle_request({statistics, _})
   MainServerEts = get(main_server_ets),
   Pending = ets:lookup_element(MainServerEts, stats_pending_entities, ?DATA_IDX),
   case lists:member(From, Pending) of
@@ -604,25 +616,27 @@ init_csv(TotalSourcesInt, SourceAtom, WorkersList, Phase, NumOfBatches, NerlTens
   State#main_genserver_state{sourcesWaitingList = UpdatedSourceWaitingList, total_sources = NewTotalSources,
                              sources_data_ready_ctr = SourcesDataReadyCtr}.
 
-%% a device reports it got the JSONs: {DeviceName, NumberOfOtherDevices}
+%% a device reports it got the JSONs: {DeviceName, NumberOfOtherDevices}.
+%% Devices are counted, not messages: the deployment retries /jsonReceived,
+%% so one device may report twice; received_jsons_done is acked once, when
+%% every other device (or, on a single device, this one) reported.
 json_received(DeviceName, TotalNumberOfDevices, StatsEts) ->
-  case TotalNumberOfDevices of
-    0 -> ack(atom_to_list(received_jsons_done)); %% if the exeperiment runs on a single device
-    _ -> ok
-  end,
-  MainServerDeviceName = get(device_name),
-  case DeviceName of
-    MainServerDeviceName -> ?LOG_NOTICE("Device ~p received the json files and is ready to start", [DeviceName]);
-    _OtherDevice ->
-      ?LOG_NOTICE("Device ~p received the json files and is ready to start", [DeviceName]),
-      ets:update_counter(get(main_server_ets), json_received_counter, 1),
-      NumOfDevicesReady = ets:lookup_element(get(main_server_ets), json_received_counter, ?DATA_IDX),
-      if NumOfDevicesReady == TotalNumberOfDevices ->
-        ack(atom_to_list(received_jsons_done));
-        true -> ok
-      end
-  end,
-  stats:increment_messages_sent(StatsEts).
+  MainServerEts = get(main_server_ets),
+  ?LOG_NOTICE("Device ~p received the json files and is ready to start", [DeviceName]),
+  Devices = ets:lookup_element(MainServerEts, json_received_devices, ?DATA_IDX),
+  NewDevices = case DeviceName =:= get(device_name) orelse lists:member(DeviceName, Devices) of
+                 true -> Devices;
+                 false -> [DeviceName | Devices]
+               end,
+  ets:insert(MainServerEts, {json_received_devices, NewDevices}),
+  Ready = TotalNumberOfDevices =:= 0 orelse length(NewDevices) >= TotalNumberOfDevices,
+  case Ready andalso not ets:lookup_element(MainServerEts, json_received_acked, ?DATA_IDX) of
+    true ->
+      ets:insert(MainServerEts, {json_received_acked, true}),
+      ack(atom_to_list(received_jsons_done)),
+      stats:increment_messages_sent(StatsEts);
+    false -> ok
+  end.
 
 %% Remote input never creates atoms: names of existing entities only (undefined otherwise)
 known_atom(Name) when is_atom(Name) -> Name;

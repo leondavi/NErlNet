@@ -94,8 +94,7 @@ compile_dispatch(Entity, Routes) ->
 %%% ------------------------------------------------------------------
 client_routes(ClientStatemPid) ->
   with_frame_route(
-  [{"/custom_worker_message", clientStateHandler, [custom_worker_message, ClientStatemPid]},
-   {"/statistics", clientStateHandler, [statistics, ClientStatemPid]},
+  [{"/statistics", clientStateHandler, [statistics, ClientStatemPid]},
    {"/clientTraining", clientStateHandler, [training, ClientStatemPid]},
    {"/clientIdle", clientStateHandler, [idle, ClientStatemPid]},
    {"/clientPredict", clientStateHandler, [predict, ClientStatemPid]},
