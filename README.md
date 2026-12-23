@@ -18,7 +18,7 @@ By streamlining the setup of distributed clusters composed of multiple edge mode
 
 Nerlnet library combines the following languages to achieve a stable and efficient distributed ML system framework:  
 • The communication layer of Nerlnet is based on an Cowboy - an HTTP web server open-source library.  
-• ML on the edge of the distributed cluster is based on OpenNN library, an open-source project of Cpp Neural Network library.  
+• ML on the edge of the distributed cluster runs on libtorch (the C++ core of PyTorch) or ONNX Runtime workers.  
 • Management of Nerlnet cluster - An HTTP server of Flask communicates with Nerlnet's main server to control the cluster's entities.  
 
 ![image](https://user-images.githubusercontent.com/18975070/144730156-5bd03ad7-fc5f-45e9-8b4e-62d582af2200.png) 
@@ -35,7 +35,7 @@ Nerlnet library combines the following languages to achieve a stable and efficie
   - Router controls the data flow through Nerlnet cluster.
 
 ### References and libraries:
-- [OpenNN](https://www.opennn.net/), an open-source neural networks library for machine learning.   
+- [ONNX Runtime](https://onnxruntime.ai/), a cross-platform inference and training accelerator for ONNX models.   
 - [Cowboy](https://github.com/ninenines/cowboy) an HTTP server for Erlang/OTP.  
 - [NIFPP](https://github.com/goertzenator/nifpp) C++11 Wrapper for Erlang NIF API.   
 - [Rebar3](https://github.com/erlang/rebar3), an Erlang tool that makes it easy to create, develop, and release Erlang libraries, applications, and systems in a repeatable manner.
@@ -46,31 +46,67 @@ Nerlnet is developed by David Leon, Dr. Yehuda Ben-Shimol, and the community of 
 Academic researchers can use Nerlnet for free, provided they cite this repository.  
 
 ### Nerlnet Architecture Example:
-![Nerlnet Architecture](https://user-images.githubusercontent.com/18975070/141692829-f0cdca7d-96d1-43b0-920a-5821a14242f7.jpg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/nerlnet-architecture-dark.svg">
+  <img alt="Nerlnet architecture: NerlDesigner writes the dc, conn and exp JSON files; NerlWorld drives the Python apiServer, which sends the JSONs and phase, data and casting requests to the mainServer. In the cluster, devices host entities: sources stream NerlTensor batches through routers to clients, whose workers (libtorch or ONNX Runtime, optionally federated clients and server) train and predict. Loss values, predictions and statistics flow back through the routers to the mainServer and the apiServer." src="docs/assets/nerlnet-architecture-light.svg" width="100%">
+</picture>
+
+<sub><b>Legend:</b> dashed crimson = control (mainServer orchestrates every entity) · solid teal = data batches (sources → routers → clients → workers) · dark = results (loss, predictions, statistics) · dotted teal = federated weight exchange · gray = router links from <code>conn_*.json</code>. Every entity is an HTTP server and messages between entities travel through routers.</sub>
+
+## What's new in 1.7.0
+- **NerlDesigner** (`./NerlDesigner.sh`) – native desktop app (Rust) to design clusters, workers, connection maps, experiments and federated / collaborative setups visually. Replaces the former Python designer.
+- **NerlWorld** (`./NerlWorld.sh`) – native desktop app to prepare and run experiments, monitor the cluster live and analyse results (replaces NerlMonitor).
+- **Federated & collaborative learning** – FedAvg, FedAvgM, FedAdam/Yogi/Adagrad, FedProx, robust aggregation (median, trimmed mean, Krum), differential privacy, compressed updates, hierarchical, gossip and fusion topologies, non-IID data partitioning. See [docs/DistributedLearning.md](docs/DistributedLearning.md).
+- **Backends** – libtorch workers (any layer stack incl. transformers, CPU / CUDA / Apple MPS) and ONNX Runtime workers; OpenNN was removed (legacy worker files are converted automatically).
+- **Live sensors** – cameras, robots and any data producer stream into Nerlnet sources ([src_cpp/source/README.md](src_cpp/source/README.md), Python SDK in `src_py/nerlSensors`).
+- **Quantization** – NerlTensors in `float16`, `bfloat16`, `uint8` and `int8`; sensors may produce FP32 while sources transmit FP16, and torch workers adapt with `model_dtype`.
+- **macOS support** (Apple Silicon), hardened install/build/run scripts with a `daemon` mode, and a new website in [`website/`](website/).
 
 # Build and Run Nerlnet:
-Recommended cmake version 3.26   
-Minimum erlang version otp 25 (Tested 24,25,26,28)   
-Minimum gcc/g++ version 10.3.0   
+Recommended cmake version 3.26 (CMake 4.x supported)   
+Minimum erlang version otp 25 (Tested 25, 26, 28)   
+Linux: gcc/g++ 10.3 or newer · macOS: Apple clang (Xcode Command Line Tools) on Apple Silicon or Intel   
+Rust toolchain (rustup) for NerlDesigner / NerlWorld   
 
 ### On every device that hosts Nerlnet cluster entities, do the following steps:
 
-1. Clone this repository with its subomdules ```git clone --recurse-submodules <link to this repo> NErlNet```  
-2. Run ```sudo ./NerlnetInstall.sh```  
-  2.1 With argument -i script builds and installs Erlang (OTP 28), and CMake from source.
-      (validate that erlang is not installed before executing installation from source)  
-  2.2 On successful installation, NErlNet directory is accessible  
-      via the following path: ```/usr/local/lib/nerlnet-lib```
-3. Run ```./NerlnetBuild.sh```
-4. Test Nerlnet by running: ```./tests/NerlnetFullFlowTest.sh```
-5. [Nerlplanner](https://github.com/leondavi/NErlNet/wiki/NerlPlanner) is a Nerlnet tool to generate required jsons files to setup a distributed system of Nerlnet.  
-To use NerlPlanner execute ```./NerlPlanner.sh```.  
-Create json files of distributed configurations, connection map and experiment flow as follows:  
+1. Clone this repository with its submodules ```git clone --recurse-submodules <link to this repo> NErlNet```  
+2. Run ```./NerlnetInstall.sh --deps --torch``` (sudo is requested only for system locations)  
+  2.1 ```--deps``` installs the toolchain (Homebrew on macOS: cmake, erlang, rebar3, python; apt/dnf on Linux).  
+  2.2 ```--torch``` downloads libtorch for the device (CPU, CUDA or Apple MPS) - no sudo needed.  
+      ```--onnx``` installs ONNX Runtime; ```--infra torch|onnx|all``` selects the worker backends (libtorch is the default).  
+  2.3 ```--erlang``` / ```--cmake``` build Erlang (OTP 28) and CMake from source (Linux).  
+  2.4 On successful installation, NErlNet directory is accessible  
+      via the following path: ```/usr/local/lib/nerlnet-lib/NErlNet``` (a link to this checkout)
+3. Run ```./NerlnetBuild.sh``` (libtorch workers; ```--infra onnx|all``` adds ONNX Runtime workers)
+4. Test Nerlnet by running: ```./tests/NerlnetAllTests.sh``` (```--full-flow``` adds the end-to-end experiments)
+
+> **OpenNN was removed in Nerlnet 1.7.0.** Worker definitions written for it (```infraType``` ```"opennn"``` / ```"0"```,
+> with ```layersSizes``` / ```layerTypesList``` / ```layers_functions```) keep working: they are converted to libtorch
+> models when the cluster starts (```src_erl/NerlnetApp/src/Bridge/torchWorkers/nerlLegacyModel.erl```).
+> ```python3 src_py/autogen/legacy_worker_converter.py convert-dc <dc.json> -o <dc_torch.json>``` rewrites a
+> distributed config with native torch model entries (```convert-worker``` does the same for a single worker file),
+> and ```show <dc.json>``` prints the conversion. The configuration files shipped in the repository already use
+> native torch entries.
+
+5. Design the cluster with **NerlDesigner**: ```./NerlDesigner.sh [project_dir]```  
+It creates and validates the json files of distributed configuration, connection map and experiment flow:  
 - dc_\<any name\>.json  
 - conn_\<any name\>.json  
-- exp_\<any name\>.json       
-6. Run ```./NerlnetRun.sh```.
-7. On API-Server device, Start Jupyter NB with ```./NerlnetJupyterLaunch.sh``` and follow ApiServerInstance.help() and [examples](https://github.com/leondavi/NErlNet/tree/master/examples).
+- exp_\<any name\>.json  
+(The classic [NerlPlanner](https://github.com/leondavi/NErlNet/wiki/NerlPlanner) is still available with ```./NerlnetPlanner.sh```.)
+6. Start Nerlnet on every device: ```./NerlnetRun.sh``` (foreground) or as a service:  
+```./NerlnetRun.sh daemon start|stop|restart|status|logs``` (```daemon enable``` starts it at boot/login via systemd or launchd).
+7. Run experiments:  
+- with **NerlWorld**: ```./NerlWorld.sh [workspace_dir]``` – setup, cluster bring-up, live runs, monitoring, results and comparisons; or  
+- in Jupyter on the API-Server device: ```./NerlnetJupyterLaunch.sh``` and follow ApiServerInstance.help() and the [examples](https://github.com/leondavi/NErlNet/tree/master/examples).
+
+### Attach live sensors
+Declare a source of type ```"2"``` (sensor) with a driver in its ```args``` (e.g. ```"driver=tcp;port=5555;shape=3x64x64"```) and stream into it:
+```bash
+python3 -m nerlSensors camera --url tcp://<source-host>:5555 --width 64 --height 64   # run from src_py
+```
+TCP/UDP/HTTP streams, an in-process C plugin API and a header-only C/C++ client are documented in [src_cpp/source/README.md](src_cpp/source/README.md).
 
 ## Python API and Jupyter-lab (For Api-Server): 
 Minimum Python version: 3.8  
@@ -80,11 +116,11 @@ The API allows the user to collect statistics insights of a distributed machine 
 Number of messages, throughput, loss, predictions, models performance, etc.  
 
 ### Instructions
-1. Open a jupyter lab environment using ```./NerlnetJupyterLaunch.sh -d <experiment_direcotry>```  
-1.1    Use -h to see the help menu of NerlnetJupyterLaunch.sh script.  
-1.2    If --no-venv option is selected then required modules can be read from ```src_py/requirements.txt```.  
-3. Read the instructions of importing Api-Server within the generated readme.md file inside <experiment_directory> folder. 
-4. Follow the [Example Notebook](https://github.com/leondavi/NErlNet/blob/master/examples/example_run.ipynb)
+1. Open a jupyter lab environment using ```./NerlnetJupyterLaunch.sh --dir <experiment_directory>```  
+1.1    Use --help to see all options (port, venv location, torch, notebook vs. lab).  
+1.2    Required Python modules are listed in ```src_py/requirements.txt``` (installed automatically into the venv).  
+2. Read the instructions of importing Api-Server within the generated readme.md file inside <experiment_directory> folder. 
+3. Follow the [Example Notebook](https://github.com/leondavi/NErlNet/blob/master/examples/example_run.ipynb)
 
 ### Distributed ML on The Edge
 Distributed ML on the edge - A new evolution step of AI.  

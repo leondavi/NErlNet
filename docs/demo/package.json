@@ -1,0 +1,16 @@
+{
+  "name": "nerlnet-demo-video",
+  "version": "1.7.0",
+  "private": true,
+  "description": "Frame-by-frame renderer of the 60-second Nerlnet demo video (headless Chrome + ffmpeg)",
+  "type": "module",
+  "author": "David Leon",
+  "license": "GPL-3.0",
+  "scripts": {
+    "stills": "node render.mjs --stills=2.6,9.0,14.2,21.5,30.0,38.5,45.0,49.5,55.5",
+    "video": "node render.mjs --video"
+  },
+  "dependencies": {
+    "puppeteer-core": "^26.3.0"
+  }
+}
