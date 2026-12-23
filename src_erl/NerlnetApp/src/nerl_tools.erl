@@ -11,7 +11,6 @@
 -export([device_ip/0, resolve_device_ip/4, getNerlSubnets/0, subnets_file/0]).
 -export([calculate_size/1]).
 -export([safe_binary_to_term/1, preload_protocol_modules/0]).
--export([make_routing_table/4]).
 -export([http_router_request/5]).
 
 setup_logger(Module) ->
@@ -485,18 +484,3 @@ preload_protocol_modules() ->
 
 %% TODO: create create_body func for standard message passing
 
-%% Entities List must not contain ThisRouter
-%% NextHop is the next router for all entities that are not connected with ThisRouter
-%% Otherwise , NextHop is an entity of ThisRouter
-make_routing_table(Ets,EntitiesList,ThisRouter,NerlnetGraph)->
-  GenerateTablesFunc = fun(Entity) -> 
-    case digraph:get_short_path(NerlnetGraph,ThisRouter,Entity) of
-      false -> ok;
-      ShortPath -> NextHop = lists:nth(2,ShortPath),
-                  {Name , {Host , Port , _DeviceName}} = digraph:vertex(NerlnetGraph,NextHop),
-                  ets:insert(Ets,{Entity,{Name,Host,Port}})
-    end % case end
-  end, % fun end
-  lists:foreach(GenerateTablesFunc, EntitiesList),
-  {ThisRouter , {RouterHost , RouterPort , _DeviceName}} = digraph:vertex(NerlnetGraph , ThisRouter),
-  ets:insert(Ets , {ThisRouter , {ThisRouter , RouterHost , RouterPort}}).

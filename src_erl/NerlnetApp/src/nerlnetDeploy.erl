@@ -32,6 +32,7 @@
 -export([compile_dispatch/2, client_routes/1, source_routes/1, router_routes/1, main_server_routes/1]).
 -export([start_listener/3]).
 -export([local_json_files/0, torch_payloads/1]). % unit tests: test/nerlDeployPaths_tests.erl
+-export([compute_routing/3]).
 
 %%% ------------------------------------------------------------------
 %%% API
@@ -168,7 +169,7 @@ do_deploy(ThisDeviceIP) ->
 
   jsonParser:parseJsons(DCMap, CommunicationMap, ThisDeviceIP), % nerlnet_data ETS from this point
   store_settings(DCMap),
-  start_transport(CommunicationMap), % before the entities: they register with the transport
+  start_transport(DCMap, CommunicationMap), % before the entities: they register with the transport
   nerlnetApp_app:start_log(deploy_parsed, ok),
 
   Routers = ets:lookup_element(?NERLNET_DATA_ETS, routers, ?DATA_IDX), % RouterName => {Port, Policy}
@@ -224,17 +225,43 @@ store_settings(DCMap) ->
   end.
 
 %% Transport of this deployment (resets links of a former one): transport
-%% settings (K6) and linksProperties of the conn JSON (K10, applied by link
-%% emulation; also disables the local fast path on emulated links).
-start_transport(CommunicationMap) ->
+%% settings (K6), linksProperties of the conn JSON (K10, applied by link
+%% emulation; also disables the local fast path on emulated links) and the
+%% routing tables (router policies, conn routing, nerlnetSettings.routing).
+start_transport(DCMap, CommunicationMap) ->
   NerlnetGraph = ets:lookup_element(?NERLNET_DATA_ETS, communicationGraph, ?DATA_IDX),
   LinksProperties = case nerlLinksProperties:parse(CommunicationMap, NerlnetGraph) of
                       {ok, Parsed} -> Parsed;
                       {error, Reason} -> throw({deploy_error, {invalid_links_properties, Reason}})
                     end,
   ets:insert(?NERLNET_DATA_ETS, {links_properties, LinksProperties}),
-  ok = nerlTransport:configure(#{graph => NerlnetGraph, links_properties => LinksProperties}),
+  Routing = case compute_routing(NerlnetGraph, DCMap, CommunicationMap) of
+              {ok, Tables} -> Tables;
+              {error, Errors} -> throw({deploy_error, {invalid_routing, Errors}})
+            end,
+  ok = nerlTransport:configure(#{graph => NerlnetGraph, links_properties => LinksProperties, routing => Routing}),
   nerlnetApp_app:start_log(deploy_transport, nerlSettings:get([transport, wire])).
+
+%% @doc Routing tables of a deployment (nerlRouting:compute/1) from the
+%% communication graph, the DC json (router policies and options,
+%% nerlnetSettings.routing) and the conn json (routing section). Warnings and
+%% infos are logged and written to the start log; errors are logged and
+%% returned (the deployment fails with {invalid_routing, Errors}).
+-spec compute_routing(digraph:graph(), map(), map()) -> {ok, nerlRouting:tables()} | {error, [binary()]}.
+compute_routing(Graph, DCMap, CommunicationMap) ->
+  case nerlRouting:compute(#{graph => nerlRouting:graph(Graph), dc => DCMap, conn => CommunicationMap}) of
+    {ok, Tables, Warnings, Infos} ->
+      [?LOG_WARNING("routing: ~ts", [W]) || W <- Warnings],
+      [?LOG_INFO("routing: ~ts", [I]) || I <- Infos],
+      nerlnetApp_app:start_log(deploy_routing, #{warnings => Warnings, infos => Infos,
+                                                 longest_path => element(1, maps:get(longest_path, Tables))}),
+      ?LOG_INFO("~ts", [nerlRouting:describe(Tables)]),
+      {ok, Tables};
+    {error, Errors} ->
+      [?LOG_ERROR("routing: ~ts", [E]) || E <- Errors],
+      nerlnetApp_app:start_log(deploy_routing_failed, Errors),
+      {error, Errors}
+  end.
 
 create_clients_and_workers() ->
   ClientsAndWorkers = ets:lookup_element(?NERLNET_DATA_ETS, deviceClients, ?DATA_IDX), % [{Name, {Port, ClientWorkers, WorkerShaMap, WorkerToClientMap}}]

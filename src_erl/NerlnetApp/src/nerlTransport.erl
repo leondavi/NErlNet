@@ -33,6 +33,7 @@
 -export([ensure_started/0, configure/1, reset/0, config/0]).
 -export([register_entity/2, unregister_entity/1, set_origin/1, origin/0, bind_local_entities/0]).
 -export([route/2, link_for/2, enqueue/3, forward_frames/3, await_forward_room/3]).
+-export([routing/0, forwarding_path/2, note_forwarded/3, note_no_route/2, entity_route_stats/1, route_stat_key/2, entity_ref/2]).
 -export([frame_item/5, legacy_item/5, final_legacy_item/4, frame_to_legacy/3, legacy_api_body/1]).
 -export([decode_router_body/1, wire_size/1]).
 -export([local_deliver/3, link_pids/1, links_info/0]).
@@ -118,39 +119,51 @@ enqueue_item(Key, Item) -> enqueue(Key, Item, {wait, ?LINK_LOCAL_ADMISSION_MS}).
 %% @doc Queues an item on the link Key = {Origin, Host, Port} (created on demand).
 -spec enqueue(term(), #link_item{}, nowait | force | {wait, non_neg_integer()}) -> ok | {error, term()}.
 enqueue(Key, Item, Mode) ->
-  case link_for(Key, config()) of
+  Found = case nerlLinkRegistry:lookup_link(Key) of
+            {ok, _} = Ok -> Ok;
+            error -> link_for(Key, config())
+          end,
+  case Found of
     {ok, Link} -> nerlLinkSender:enqueue(Link, Item, Mode);
     {error, _} = Err -> Err
   end.
 
 %% @doc Forwards frames received by entity Self to their (non-local)
 %% destinations: TTL check, regroup by next hop, rewritten header, payload
-%% passed through untouched. Returns the number of queued frames and the sum
-%% of their payload bytes (one count per next hop a frame is queued for).
--spec forward_frames(atom(), [#nerl_frame{}], nowait | {wait, non_neg_integer()}) ->
-        {ok, non_neg_integer(), non_neg_integer()} | {error, term()}.
+%% passed through untouched. Returns the number of messages queued (whole
+%% frames and first chunks, one count per next hop a message is queued for,
+%% as the legacy path counts) and the sum of the payload bytes of the queued
+%% frames. A destination without a route or a frame its link refuses (full
+%% queue) is dropped and counted (messages_dropped, router.no_route) without
+%% affecting the frames queued for the other next hops.
+-spec forward_frames(atom(), [#nerl_frame{}], nowait | force | {wait, non_neg_integer()}) ->
+        {ok, non_neg_integer(), non_neg_integer()}.
 forward_frames(Self, Frames, Mode) ->
   Cfg = config(),
-  {PerLink, Errors} = lists:foldl(fun(F, Acc) -> forward_frame(Self, F, Cfg, Acc) end, {#{}, []}, Frames),
-  Results = maps:fold(fun(Key, Items, Acc) ->
-                          case link_for(Key, Cfg) of
-                            {ok, Link} -> [nerlLinkSender:enqueue_many(Link, lists:reverse(Items), Mode) | Acc];
-                            Err -> [Err | Acc]
-                          end
-                      end, Errors, PerLink),
-  case first_error(Results) of
-    ok -> {ok, maps:fold(fun(_, Items, N) -> N + length(Items) end, 0, PerLink),
-           maps:fold(fun(_, Items, B) -> lists:foldl(fun(#link_item{bytes = IB}, Acc) -> Acc + IB end, B, Items) end,
-                     0, PerLink)};
-    Err -> Err
-  end.
+  PerLink = lists:foldl(fun(F, Acc) -> forward_frame(Self, F, Cfg, Acc) end, #{}, Frames),
+  maps:fold(fun(Key = {_, _, _, Hop}, Items, {ok, N, B}) ->
+                LinkKey = erlang:delete_element(4, Key),
+                Ordered = lists:reverse(Items),
+                Queued = case link_for(LinkKey, Cfg) of
+                           {ok, Link} -> nerlLinkSender:enqueue_all(Link, Ordered, Mode);
+                           {error, Reason} ->
+                             ?LOG_WARNING("~p: no link towards ~p: ~p - ~p frame(s) dropped",
+                                          [Self, Hop, Reason, length(Ordered)]),
+                             []
+                         end,
+                Firsts = [I || I = #link_item{frame = #nerl_frame{chunk_idx = 0}} <- Queued],
+                Dropped = length([x || #link_item{frame = #nerl_frame{chunk_idx = 0}} <- Ordered]) - length(Firsts),
+                Dropped > 0 andalso count_entity(Self, messages_dropped, Dropped),
+                note_forwarded(Self, Hop, [I#link_item.dests || I <- Firsts]),
+                {ok, N + length(Firsts), lists:foldl(fun(#link_item{bytes = IB}, Acc) -> Acc + IB end, B, Queued)}
+            end, {ok, 0, 0}, PerLink).
 
-forward_frame(Self, #nerl_frame{ttl = Ttl, src = Src, msg_id = Id}, _Cfg, {PerLink, Errors}) when Ttl =< 1 ->
+forward_frame(Self, #nerl_frame{ttl = Ttl, src = Src, msg_id = Id}, _Cfg, PerLink) when Ttl =< 1 ->
   ?LOG_WARNING("~p: TTL expired for message ~p of ~s - dropped", [Self, Id, Src]),
   count(?STAT_TTL_EXPIRED),
   count_entity(Self, ?STAT_TTL_EXPIRED, 1),
-  {PerLink, Errors};
-forward_frame(Self, F = #nerl_frame{dsts = Dsts, ttl = Ttl, action = Action, class = Class}, Cfg, {PerLink, Errors}) ->
+  PerLink;
+forward_frame(Self, F = #nerl_frame{dsts = Dsts, ttl = Ttl, action = Action, class = Class}, Cfg, PerLink) ->
   Remote = case maps:get(local_fast_path, Cfg) of
              true -> [D || D <- Dsts, not fast_path_frame(Self, D, F, Cfg)];
              false -> Dsts
@@ -159,42 +172,59 @@ forward_frame(Self, F = #nerl_frame{dsts = Dsts, ttl = Ttl, action = Action, cla
                            NH = route(Self, D),
                            maps:update_with(NH, fun(L) -> [D | L] end, [D], Acc)
                        end, #{}, Remote),
-  maps:fold(fun(no_route, Unknown, {PL, Errs}) ->
+  maps:fold(fun(no_route, Unknown, PL) ->
                 ?LOG_ERROR("~p: no route to ~p - frame dropped", [Self, Unknown]),
-                count_entity(Self, messages_dropped, 1),
-                {PL, [{error, {no_route, Unknown}} | Errs]};
-               ({_Name, Host, Port}, GroupRev, {PL, Errs}) ->
+                F#nerl_frame.chunk_idx =:= 0 andalso
+                  begin
+                    count_entity(Self, messages_dropped, 1),
+                    note_no_route(Self, length(Unknown))
+                  end,
+                PL;
+               ({Name, Host, Port}, GroupRev, PL) ->
                 Group = lists:reverse(GroupRev),
                 NewF = F#nerl_frame{dsts = Group, ttl = Ttl - 1},
                 Item = #link_item{kind = frame, class = Class, dests = Group,
                                   bytes = iolist_size(F#nerl_frame.payload), barrier = is_barrier(Action),
                                   frame = NewF, header = nerlFrame:encode_header(NewF)},
-                Key = {Self, Host, Port},
-                {maps:update_with(Key, fun(L) -> [Item | L] end, [Item], PL), Errs}
-            end, {PerLink, Errors}, Groups).
+                Key = {Self, Host, Port, Name},
+                maps:update_with(Key, fun(L) -> [Item | L] end, [Item], PL)
+            end, PerLink, Groups).
 
-%% @doc Back-pressure for the legacy router path: waits (up to Ms) until the
-%% link from router Self towards the destinations of a decoded /unicast or
-%% /broadcast body has room for the message class. Links that do not exist
-%% yet always have room.
+%% @doc Back-pressure for the legacy router path: waits (up to Ms in all)
+%% until the links from router Self towards the destinations of a decoded
+%% /unicast or /broadcast body have room for the message class. Each link is
+%% waited for once, however many destinations it carries; links that do not
+%% exist yet always have room. A destination may be an atom, a binary or a
+%% string.
 -spec await_forward_room(atom(), term(), non_neg_integer()) -> ok.
-await_forward_room(Self, {Dests, {Action, _}}, Ms) when is_list(Dests) ->
+await_forward_room(Self, {Dests, {Action, _}}, Ms) ->
   Class = class_of(Action),
-  lists:foreach(fun(D) -> await_room(Self, D, Class, Ms) end, Dests);
-await_forward_room(Self, {Dest, {Action, _}}, Ms) ->
-  await_room(Self, Dest, class_of(Action), Ms);
+  Keys = lists:usort([{Self, Host, Port} || D <- dest_list(Dests), {_, Host, Port} <- [safe_route(Self, D)]]),
+  Deadline = erlang:monotonic_time(millisecond) + Ms,
+  lists:foreach(fun(Key) ->
+                    case nerlLinkRegistry:lookup_link(Key) of
+                      {ok, Link} ->
+                        Left = max(0, Deadline - erlang:monotonic_time(millisecond)),
+                        _ = nerlLinkSender:await_room(Link, Class, Left), ok;
+                      error -> ok
+                    end
+                end, Keys);
 await_forward_room(_Self, _Term, _Ms) -> ok.
 
-await_room(Self, Dest, Class, Ms) ->
-  try route(Self, Dest) of
-    {_Name, Host, Port} ->
-      case nerlLinkRegistry:lookup_link({Self, Host, Port}) of
-        {ok, Link} -> _ = nerlLinkSender:await_room(Link, Class, Ms), ok;
-        error -> ok
-      end;
-    no_route -> ok
-  catch _:_ -> ok
+%% destinations of a legacy router body: a list of names, or one name (a
+%% string is one name, not a list of characters)
+dest_list([]) -> [];
+dest_list([H | _] = L) when not is_integer(H) -> L;
+dest_list(One) -> [One].
+
+safe_route(Self, Dest) ->
+  try route(Self, dest_name(Dest))
+  catch _:_ -> no_route
   end.
+
+dest_name(D) when is_atom(D); is_binary(D) -> D;
+dest_name(D) when is_list(D) -> unicode:characters_to_binary(D);
+dest_name(_) -> <<>>.
 
 %%% ==================================================================
 %%% Items
@@ -215,11 +245,12 @@ frame_item(Class, Action, Src, Dests, Body) ->
                  [to_bin(Action), Size, Dests, Max]),
       count(?STAT_FRAMES_TOO_LARGE),
       {error, {message_too_large, Size, Max}};
-    _ -> frame_item(Class, Action, Src, Dests, Payload, maps:get(max_chunk, Cfg))
+    _ -> frame_item(Class, Action, Src, Dests, Payload, maps:get(max_chunk, Cfg), maps:get(ttl, Cfg, ?FRAME_DEFAULT_TTL))
   end.
 
-frame_item(Class, Action, Src, Dests, Payload, MaxChunk) ->
-  F = nerlFrame:new(Class, next_msg_id(), Action, Src, Dests, Payload),
+%% Ttl: initial TTL of the frame (nerlnetSettings.routing.ttl)
+frame_item(Class, Action, Src, Dests, Payload, MaxChunk, Ttl) ->
+  F = (nerlFrame:new(Class, next_msg_id(), Action, Src, Dests, Payload))#nerl_frame{ttl = Ttl},
   Header = case byte_size(Payload) =< MaxChunk of
              true -> nerlFrame:encode_header(F);
              false -> undefined % chunked by the link sender
@@ -369,13 +400,23 @@ ensure_started() ->
 
 %% @doc New deployment: resets the transport and applies the transport
 %% settings (nerlSettings, K6). Opts: links_properties (nerlLinksProperties:
-%% parse/2 result), graph (communication digraph of the device), max_message
-%% (tests only, see config/0).
+%% parse/2 result), graph (communication digraph of the device), routing
+%% (nerlRouting:compute/1 tables of the deployment: next hops of every
+%% entity; without them every entity routes by digraph:get_short_path/3,
+%% which is policy 0), max_message (tests only, see config/0).
 -spec configure(map()) -> ok.
 configure(Opts) when is_map(Opts) ->
   ensure_started(),
   reset(),
   ets:insert(?TRANSPORT_ETS, {config, build_config(Opts)}),
+  %% the tables and what links / registrations need of them live under their
+  %% own keys: config/0 (read by every send) stays small
+  Routing = maps:get(routing, Opts, undefined),
+  case Routing of
+    undefined -> ok;
+    Tables -> ets:insert(?TRANSPORT_ETS, {routing_tables, Tables})
+  end,
+  ets:insert(?TRANSPORT_ETS, {routing_extras, routing_extras(Routing)}),
   case maps:find(graph, Opts) of
     {ok, Graph} when Graph =/= undefined -> register_peers(Graph);
     _ -> ok
@@ -390,7 +431,7 @@ reset() ->
     _ ->
       nerlLinkRegistry:stop_links(),
       lists:foreach(fun(Pattern) -> ets:match_delete(?TRANSPORT_ETS, Pattern) end,
-                    [{config, '_'}, {{route, '_', '_'}, '_'}, {{entity, '_'}, '_'},
+                    [{config, '_'}, {routing_tables, '_'}, {routing_extras, '_'}, {{route, '_', '_'}, '_'}, {{fast_ok, '_', '_'}, '_'}, {{entity, '_'}, '_'},
                      {{peer, '_', '_'}, '_'}, {{counter, '_'}, '_'}]),
       nerlLocalRegistry:clear(),
       catch ets:delete_all_objects(?REASSEMBLY_ETS),
@@ -398,7 +439,8 @@ reset() ->
   end.
 
 %% @doc Transport configuration: #{wire, local_fast_path, max_chunk, limits,
-%% pipelining, links_properties, graph, max_message}. Built from the settings
+%% pipelining, links_properties, graph, max_message, ttl, configured_at}.
+%% Built from the settings
 %% when not configured. max_message (largest frame message sent) is
 %% ?FRAME_MAX_INFLATED_BYTES unless configure/1 gets another (tests).
 -spec config() -> map().
@@ -422,7 +464,45 @@ build_config(Opts) ->
     seed => maps:get(seed, T),
     links_properties => maps:get(links_properties, Opts, #{}),
     graph => maps:get(graph, Opts, undefined),
-    max_message => maps:get(max_message, Opts, ?FRAME_MAX_INFLATED_BYTES)}.
+    max_message => maps:get(max_message, Opts, ?FRAME_MAX_INFLATED_BYTES),
+    ttl => nerlSettings:get([routing, ttl]),
+    configured_at => erlang:monotonic_time(millisecond)}. % origin of linksProperties outages
+
+%% What link creation and entity registration take from the routing
+%% configuration: failover settings, router options (qos, failover) and the
+%% entities keeping route.<dest>.<hop> stats.
+routing_extras(Routing) ->
+  #{failover => failover_settings(Routing),
+    router_options => case Routing of
+                        #{router_options := RO} -> RO;
+                        _ -> #{}
+                      end,
+    route_stats => route_stats_set(Routing)}.
+
+extras() ->
+  case catch ets:lookup(?TRANSPORT_ETS, routing_extras) of
+    [{_, Extras}] -> Extras;
+    _ -> routing_extras(undefined)
+  end.
+
+%% nerlnetSettings.routing.failover (health of every link, detours of routers
+%% with failover on)
+failover_settings(#{settings := #{failover := F}}) -> F;
+failover_settings(_) ->
+  F = nerlSettings:get([routing, failover]),
+  #{fail_threshold => maps:get(failThreshold, F), hold_down_ms => maps:get(holdDownMs, F),
+    revert => maps:get(revert, F), revert_quiet_ms => maps:get(revertQuietMs, F)}.
+
+%% entities keeping per-destination route.<dest>.<hop> stats: routing.routeStats
+%% or a policy other than 0 (nerlRouting:route_stats_enabled/2)
+route_stats_set(undefined) ->
+  case nerlSettings:get([routing, routeStats]) of
+    true -> all;
+    false -> #{}
+  end;
+route_stats_set(Tables = #{graph := G}) ->
+  maps:from_list([{V, true} || V <- maps:get(vertices, nerlRouting:graph(G)),
+                               nerlRouting:route_stats_enabled(Tables, V)]).
 
 
 %%% ==================================================================
@@ -435,8 +515,9 @@ build_config(Opts) ->
 -spec register_entity(atom(), map()) -> ok.
 register_entity(Name, Opts) when is_atom(Name), is_map(Opts) ->
   ensure_started(),
-  ets:insert(?TRANSPORT_ETS, {{entity, Name}, Opts}),
+  ets:insert(?TRANSPORT_ETS, {{entity, Name}, Opts#{route_stats => route_stats_on(Name, extras())}}),
   ets:match_delete(?TRANSPORT_ETS, {{route, Name, '_'}, '_'}),
+  ets:match_delete(?TRANSPORT_ETS, {{fast_ok, Name, '_'}, '_'}),
   case maps:find(graph, Opts) of
     {ok, Graph} -> register_peers(Graph);
     error -> ok
@@ -504,23 +585,143 @@ route(From, Dest) ->
       NextHop
   end.
 
-%% an entity never routes to itself: digraph:get_short_path(G, V, V) returns the
+%% An entity never routes to itself: digraph:get_short_path(G, V, V) returns the
 %% shortest cycle through V (e.g. r1 -> apiServer -> r1), which would bounce the
-%% message to an unrelated entity
+%% message to an unrelated entity.
+%% With the routing tables of the deployment (configure/1 routing), the first
+%% miss of an origin installs its whole next-hop table in the route cache
+%% (router policy, link costs, static routes); route/2 stays one ETS lookup.
+%% Without tables, or for an origin they do not know (tests, anonymous
+%% senders), the next hop is the one of digraph:get_short_path/3 (policy 0).
 compute_route(Same, Same) -> no_route;
 compute_route(From, Dest) ->
+  case routing() of
+    #{next_hops := NH} = Tables when is_map_key(From, NH) ->
+      install_origin_table(From, Tables),
+      case ets:lookup(?TRANSPORT_ETS, {route, From, Dest}) of
+        [{_, NextHop}] -> NextHop;
+        [] -> no_route
+      end;
+    _ -> short_path_route(From, Dest)
+  end.
+
+install_origin_table(From, Tables) ->
+  Graph = graph_of(From),
+  ets:insert(?TRANSPORT_ETS, [{{route, From, D}, hop_ref(Graph, H)}
+                              || {D, H} <- maps:to_list(nerlRouting:table(Tables, From))]).
+
+%% @doc {Name, Host, Port} of entity Name in the graph of entity From, or no_route.
+-spec entity_ref(atom(), atom()) -> {atom(), string(), integer()} | no_route.
+entity_ref(From, Name) -> hop_ref(graph_of(From), Name).
+
+hop_ref(undefined, _Hop) -> no_route;
+hop_ref(Graph, Hop) ->
+  case digraph:vertex(Graph, Hop) of
+    {Hop, {Host, Port, _Device}} -> {Hop, host_str(Host), Port};
+    _ -> no_route
+  end.
+
+short_path_route(From, Dest) ->
   case graph_of(From) of
     undefined -> no_route;
     Graph ->
       case catch digraph:get_short_path(Graph, From, Dest) of
-        [_, Next | _] ->
-          case digraph:vertex(Graph, Next) of
-            {Next, {Host, Port, _Device}} -> {Next, host_str(Host), Port};
-            _ -> no_route
-          end;
+        [_, Next | _] -> hop_ref(Graph, Next);
         _ -> no_route
       end
   end.
+
+%% @doc Routing tables of the deployment (nerlRouting:compute/1), or undefined.
+%% A copy of the whole tables: read on route cache misses and detours only.
+-spec routing() -> nerlRouting:tables() | undefined.
+routing() ->
+  case catch ets:lookup(?TRANSPORT_ETS, routing_tables) of
+    [{_, Tables}] -> Tables;
+    _ -> undefined
+  end.
+
+%% @doc Path a message from From to Dest takes: every hop forwards with its
+%% own next hop (the routing tables, or digraph:get_short_path/3 of each hop
+%% without them). no_route when a hop has none or the path loops.
+-spec forwarding_path(atom(), atom() | binary()) -> [atom()] | no_route.
+forwarding_path(From, Dest0) ->
+  case catch dest_atom(Dest0) of
+    Dest when is_atom(Dest), From =/= Dest ->
+      case routing() of
+        #{next_hops := NH} = Tables when is_map_key(From, NH) -> nerlRouting:path(Tables, From, Dest);
+        _ ->
+          case graph_of(From) of
+            undefined -> no_route;
+            Graph -> follow_short_paths(Graph, From, Dest, [From], digraph:no_vertices(Graph))
+          end
+      end;
+    _ -> no_route
+  end.
+
+follow_short_paths(_Graph, Dest, Dest, Acc, _Left) -> lists:reverse(Acc);
+follow_short_paths(_Graph, _At, _Dest, _Acc, 0) -> no_route;
+follow_short_paths(Graph, At, Dest, Acc, Left) ->
+  case catch digraph:get_short_path(Graph, At, Dest) of
+    [_, Next | _] ->
+      case lists:member(Next, Acc) of
+        true -> no_route;
+        false -> follow_short_paths(Graph, Next, Dest, [Next | Acc], Left - 1)
+      end;
+    _ -> no_route
+  end.
+
+%%% ------------------------------------------------------------------
+%%% Routing statistics of a forwarding entity (numeric, in its stats ETS):
+%%%   router.forwarded   messages queued towards a next hop (a legacy message,
+%%%                      a whole frame or the first chunk of a message; one per
+%%%                      next hop)
+%%%   router.no_route    destinations dropped without a route
+%%%   route.<dest>.<hop> messages to dest forwarded through hop, when the
+%%%                      entity runs a policy other than 0 or routing.routeStats
+%%% ------------------------------------------------------------------
+
+%% @doc Counts messages forwarded by Self through Hop: one per destination
+%% list in DestLists (the destinations each message carries).
+-spec note_forwarded(atom(), atom(), [[atom() | binary()]]) -> ok.
+note_forwarded(_Self, _Hop, []) -> ok;
+note_forwarded(Self, Hop, DestLists) ->
+  case catch ets:lookup(?TRANSPORT_ETS, {entity, Self}) of
+    [{_, #{stats_ets := Ets} = Opts}] ->
+      catch ets:update_counter(Ets, 'router.forwarded', length(DestLists), {'router.forwarded', 0}),
+      case maps:get(route_stats, Opts, false) of
+        false -> ok;
+        true ->
+          lists:foreach(fun(Dests) ->
+                            lists:foreach(fun(D) ->
+                                              K = route_stat_key(D, Hop),
+                                              catch ets:update_counter(Ets, K, 1, {K, 0})
+                                          end, Dests)
+                        end, DestLists)
+      end,
+      ok;
+    _ -> ok
+  end.
+
+%% @doc Whether a registered entity keeps route.<dest>.<hop> stats.
+-spec entity_route_stats(atom()) -> boolean().
+entity_route_stats(Name) ->
+  case catch ets:lookup(?TRANSPORT_ETS, {entity, Name}) of
+    [{_, Opts}] -> maps:get(route_stats, Opts, false);
+    _ -> false
+  end.
+
+%% @doc Counts N destinations Self dropped for lack of a route.
+-spec note_no_route(atom(), non_neg_integer()) -> ok.
+note_no_route(Self, N) -> count_entity(Self, 'router.no_route', N).
+
+%% @doc Statistics key route.<Dest>.<Hop>.
+-spec route_stat_key(atom() | binary() | string(), atom() | binary() | string()) -> atom().
+route_stat_key(Dest, Hop) ->
+  binary_to_atom(<<"route.", (to_bin(Dest))/binary, ".", (to_bin(Hop))/binary>>).
+
+route_stats_on(Self, #{route_stats := all}) -> Self =/= undefined;
+route_stats_on(Self, #{route_stats := Set}) -> is_map_key(Self, Set);
+route_stats_on(_Self, _Extras) -> false.
 
 graph_of(undefined) -> maps:get(graph, config(), undefined);
 graph_of(From) ->
@@ -536,6 +737,7 @@ link_for(Key, Cfg) ->
     {ok, Link} -> {ok, Link};
     error ->
       {Origin, Host, Port} = Key,
+      Extras = extras(),
       Peer = peer_name(Host, Port),
       LinkProps = link_props(Origin, Peer, maps:get(links_properties, Cfg, #{})),
       Wire = case Peer of
@@ -547,8 +749,30 @@ link_for(Key, Cfg) ->
                                           stats_ets => entity_stats(Origin),
                                           wire => Wire, max_chunk => maps:get(max_chunk, Cfg),
                                           pipelining => maps:get(pipelining, Cfg),
-                                          link_props => LinkProps, seed => maps:get(seed, Cfg, 0)})
+                                          link_props => LinkProps, seed => maps:get(seed, Cfg, 0),
+                                          qos => router_qos(Origin, Extras),
+                                          failover => link_failover(Origin, Extras),
+                                          configured_at => maps:get(configured_at, Cfg, erlang:monotonic_time(millisecond))})
   end.
+
+%% health of every link (failThreshold); detours (enabled) only on links of a
+%% router with failover on, frames only
+link_failover(Origin, Extras) ->
+  Enabled = case Extras of
+              #{router_options := #{Origin := #{failover := true}}} -> true;
+              _ -> false
+            end,
+  (maps:get(failover, Extras, #{fail_threshold => 3, hold_down_ms => 5000, revert => never, revert_quiet_ms => 1000}))#{
+    enabled => Enabled, origin => Origin}.
+
+%% qos of a router (nerlRouting router options: classWeights, dropPolicy,
+%% maxQueueDelayMs) for the links it originates; undefined for other entities
+router_qos(Origin, #{router_options := Options}) ->
+  case maps:find(Origin, Options) of
+    {ok, #{qos := Qos}} -> Qos;
+    error -> undefined
+  end;
+router_qos(_Origin, _Cfg) -> undefined.
 
 %% linksProperties of the directed link Origin -> Peer (K10); undefined when
 %% nothing is emulated
@@ -602,7 +826,9 @@ local_payload(Dest, Action, PayloadFun) ->
   end.
 
 %% No emulated link on the path: no linksProperties at all, or none on the
-%% edges of the path From -> Dest (From must be a known entity).
+%% edges of the path a message from From to Dest takes (forwarding_path/2,
+%% From must be a known entity). Cached per (From, Dest) until the next
+%% configure/1 or register_entity/2 of From.
 fast_path_ok(_From, ?API_SERVER_ATOM, _Cfg) -> false;
 fast_path_ok(_From, <<?API_SERVER_STR>>, _Cfg) -> false;
 fast_path_ok(From, Dest, #{links_properties := LP}) ->
@@ -612,12 +838,19 @@ fast_path_ok(From, Dest, #{links_properties := LP}) ->
   case {map_size(Links), Default =:= Builtin} of
     {0, true} -> true;
     {_, false} -> false;
+    {_, true} when From =:= undefined -> false;
     {_, true} ->
-      case catch digraph:get_short_path(graph_of(From), From, dest_atom(Dest)) of
-        Path when is_list(Path), From =/= undefined ->
-          Edges = lists:zip(lists:droplast(Path), tl(Path)),
-          not lists:any(fun(E) -> maps:is_key(E, Links) end, Edges);
-        _ -> false
+      case ets:lookup(?TRANSPORT_ETS, {fast_ok, From, Dest}) of
+        [{_, Ok}] -> Ok;
+        [] ->
+          Ok = case forwarding_path(From, Dest) of
+                 Path when is_list(Path) ->
+                   Edges = lists:zip(lists:droplast(Path), tl(Path)),
+                   not lists:any(fun(E) -> maps:is_key(E, Links) end, Edges);
+                 no_route -> false
+               end,
+          ets:insert(?TRANSPORT_ETS, {{fast_ok, From, Dest}, Ok}),
+          Ok
       end
   end.
 

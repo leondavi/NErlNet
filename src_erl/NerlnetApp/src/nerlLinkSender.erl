@@ -42,6 +42,40 @@
 %%% One message (or chunk) per request while emulating. The RNG is exsss seeded
 %%% with {transport.seed, phash2({From, To})}: runs are reproducible.
 %%% Counted: dropped_loss, dropped_queue, emu_delay_us_total (K11).
+%%% Router QoS (DC router "qos", links originating at that router only):
+%%%   * classWeights replace the WRR weights {8, 4, 2, 1};
+%%%   * dropPolicy head (data/bulk): a full queue takes the new item and drops
+%%%     the oldest item of that class at the head of its queue (counted as a
+%%%     dequeue, so barriers stay correct; dropped_head). Not the item being
+%%%     chunked, not a forwarded chunk of a message still being delivered:
+%%%     then the new item is dropped (dropped_queue). Nobody waits for room
+%%%     in such a queue;
+%%%   * maxQueueDelayMs (data/bulk): an item older than the limit when it
+%%%     reaches the head of its queue is dropped (dropped_stale); a forwarded
+%%%     chunked message is decided on its first chunk, later chunks follow.
+%%% Forwarded chunks: once one chunk of a message is dropped here (full
+%%% queue, head/stale drop, emulated queue), every later chunk of it is
+%%% dropped too - the receiver could not reassemble the message anyway.
+%%% Health and failover (nerlnetSettings.routing.failover, every link):
+%%% failThreshold consecutive hard failures (connect_failed, connection_lost,
+%%% send_failed, connection_down; an HTTP answer, even 4xx/5xx, means alive,
+%%% not_processed is neutral) take the link down (down = 1, down_events + 1);
+%%% an answer brings a link without failover up again. On a router with
+%%% "failover": "true" (frame wire) the link becomes a forwarding shim: it
+%%% stops issuing until its requests in flight complete, then hands back to
+%%% nerlDetour:detour/2, in the order they came, its re-queued items, the
+%%% request it held, the unsent chunks of the message it was chunking and
+%%% its queues; later frames go the same way. What nerlDetour keeps (legacy
+%%% items, REROUTED frames, destinations without alternate or with a static
+%%% route) is still sent here. A REROUTED frame reaching the shim is dropped
+%%% (router.detour_dropped): one detour per message. Revert "never" (default)
+%%% keeps the shim until the next deployment; "auto" probes the peer (empty
+%%% POST /nerlFrame) every holdDownMs and leaves the shim after a 200 once
+%%% the queues of the links to the alternates stayed empty for revertQuietMs
+%%% (messages queued there may then arrive after later ones sent here).
+%%% Outage emulation (linksProperties outages, ms from the transport
+%%% configuration): a request in an outage window fails as connect_failed
+%%% without being sent.
 %%% Credits (flow control, K12) live at the entities; credit is a control
 %%% action and queue_depth/2 exposes the queue depth to adaptive senders.
 %%% Per-link statistics (K11) go to the stats ETS of the sending entity.
@@ -107,18 +141,40 @@
 -define(IS_STALE_CONN(R), (R =:= closed orelse R =:= econnreset orelse R =:= enotconn orelse R =:= epipe)).
 
 %% sender side API (runs in the enqueuing process)
--export([enqueue/3, enqueue_many/3, await_room/3, queue_depth/2]).
+-export([enqueue/3, enqueue_many/3, enqueue_all/3, await_room/3, queue_depth/2]).
 %% link process API
 -export([start_link/1, info/1, stop/1]).
 %% internal, exported for tests
--export([wrr_pick/3, stat_key/2]).
+-export([wrr_pick/3, stat_key/2, head_drop/1]).
 
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2]).
 
 -record(cursor, {queue :: 0..3, item :: #link_item{}, chunks :: [#nerl_frame{}]}).
+%% router qos of the link (constant): WRR weights, classes with dropPolicy
+%% head, maxQueueDelayMs per class, stale = some maxQueueDelayMs is on
+-record(qos, {weights = ?WRR_WEIGHTS :: tuple(), head_drop = {false, false, false, false} :: tuple(),
+              max_delay = {0, 0, 0, 0} :: tuple(), stale = false :: boolean()}).
+%% health of the link: failover settings, consecutive hard failures, down,
+%% revert state, emulated outages (ms from t_conf)
+-record(hl, {fo = #{} :: map(), fails = 0 :: non_neg_integer(), down = false :: boolean(),
+             quiet_since = undefined :: undefined | integer(),
+             outages = [] :: [{number(), number()}], t_conf = 0 :: integer()}).
+%% State changed on rare paths only (router policies, 404 downgrade), in one
+%% field of #st{}: the tuple the link copies on every update stays small
+%% (measured: a larger #st{} costs ~7 reductions per forwarded message)
+-record(ext, {qos = #qos{} :: #qos{},
+              hl = #hl{} :: #hl{},
+              %% forwarded chunked messages with a dropped chunk: {Src, MsgId} => true
+              dropped_msgs = #{} :: map(),
+              %% arrival order of the items (failover hand-back), undefined without failover
+              item_seq = undefined :: undefined | non_neg_integer(),
+              shim = off :: off | draining | on,
+              %% 404 downgrade to legacy (see downgrade/2)
+              downgraded = false :: boolean(),
+              downgrade_seen = [] :: [{binary(), non_neg_integer()}]}).
 
 -record(st, {key, peer :: binary(), host :: string(), port :: integer(), url_base :: string(),
-             conn :: {raw, pid()} | {httpc, atom()}, wire = legacy :: legacy | frame, downgraded = false :: boolean(),
+             conn :: {raw, pid()} | {httpc, atom()}, wire = legacy :: legacy | frame,
              queues = {queue:new(), queue:new(), queue:new(), queue:new()},
              lens = {0, 0, 0, 0}, deq = {0, 0, 0, 0}, wrr = {0, 0, 0, 0},
              pending = #{} :: #{binary() => {integer(), integer(), integer(), integer()}},
@@ -129,13 +185,19 @@
              inflight = #{} :: map(), window = 1 :: pos_integer(),
              post_seq = 0 :: non_neg_integer(), conn_epoch = 0 :: non_neg_integer(),
              held = undefined :: undefined | map(), % built, waits until it may be pipelined
-             downgrade_seen = [] :: [{binary(), non_neg_integer()}],
              waiters = {queue:new(), queue:new(), queue:new(), queue:new()}, expire_timer = undefined,
              counters, limits, stats_ets, stat_keys = #{} :: map(),
              max_chunk :: pos_integer(), queue_max = 0 :: non_neg_integer(),
              max_frames = ?LINK_MAX_FRAMES_PER_POST :: pos_integer(),
              emu = undefined :: undefined | map(),
-             delayline = queue:new(), delay_timer = undefined, released = queue:new()}).
+             delayline = queue:new(), delay_timer = undefined, released = queue:new(),
+             ext = #ext{} :: #ext{}}).
+
+-define(HARD_FAILURES, [connect_failed, connection_lost, send_failed, connection_down]).
+-define(QUIET_CHECK_MS, 50).
+-define(PROBE_TIMEOUT_MS, 2000).
+-define(DEFAULT_FAILOVER, #{enabled => false, fail_threshold => 3, hold_down_ms => 5000,
+                            revert => never, revert_quiet_ms => 1000}).
 
 %%% ==================================================================
 %%% Sender side
@@ -150,7 +212,11 @@
 enqueue(L = #link_ref{pid = Pid}, Item = #link_item{class = C, bytes = B}, Mode) ->
   case reserve(L, C, B) of
     ok -> gen_server:cast(Pid, {enq, Item});
-    full -> enqueue_full(L, Item, Mode)
+    full ->
+      case element(C + 1, L#link_ref.head_drop) of
+        true -> force_reserve(L, C, B), gen_server:cast(Pid, {enq_head, Item});
+        false -> enqueue_full(L, Item, Mode)
+      end
   end.
 
 %% @doc enqueue/3 for several items of one link: one message for the items
@@ -170,11 +236,24 @@ enqueue_many(L = #link_ref{pid = Pid}, Items, Mode) ->
                   end
               end, ok, Rest).
 
+%% @doc enqueue_many/3 that returns the items queued (in order), the others
+%% were refused (full data/bulk queue, dead link).
+-spec enqueue_all(#link_ref{}, [#link_item{}], nowait | force | {wait, non_neg_integer()}) -> [#link_item{}].
+enqueue_all(_L, [], _Mode) -> [];
+enqueue_all(L = #link_ref{pid = Pid}, Items, Mode) ->
+  {Fit, Rest} = reserve_prefix(L, Items, []),
+  case Fit of
+    [] -> ok;
+    _ -> gen_server:cast(Pid, {enq_many, Fit})
+  end,
+  Fit ++ [Item || Item <- Rest, enqueue(L, Item, Mode) =:= ok].
+
 %% @doc Waits (up to Ms) until the queue of Class has room, without queuing
 %% anything (used by the legacy router handler for back-pressure).
 -spec await_room(#link_ref{}, 0..3, non_neg_integer()) -> ok | {error, term()}.
 await_room(L = #link_ref{pid = Pid, counters = Ref}, Class, Ms) ->
-  case has_room(L, Class, 0, counters:get(Ref, Class + 1), counters:get(Ref, Class + 5)) of
+  case element(Class + 1, L#link_ref.head_drop) orelse
+         has_room(L, Class, 0, counters:get(Ref, Class + 1), counters:get(Ref, Class + 5)) of
     true -> ok;
     false ->
       try gen_server:call(Pid, {await_room, Class, now_ms() + Ms}, Ms + ?LINK_SHUTDOWN_MS)
@@ -191,7 +270,13 @@ enqueue_full(L = #link_ref{pid = Pid}, #link_item{class = C, bytes = B} = Item, 
   gen_server:cast(Pid, {enq, Item});
 enqueue_full(L = #link_ref{pid = Pid}, Item = #link_item{class = C, bytes = B}, nowait) ->
   case droppable(C) of
-    true -> count_sender_drop(L), {error, queue_full};
+    true ->
+      count_sender_drop(L),
+      case fwd_chunk_key(Item) of
+        undefined -> ok;
+        _ -> gen_server:cast(Pid, {chunk_dropped, Item}) % the link drops the rest of the message
+      end,
+      {error, queue_full};
     false -> force_reserve(L, C, B), gen_server:cast(Pid, {enq, Item})
   end;
 enqueue_full(L = #link_ref{pid = Pid}, Item, {wait, Ms}) ->
@@ -231,6 +316,20 @@ droppable(?CLASS_DATA) -> true;
 droppable(?CLASS_BULK) -> true;
 droppable(_) -> false.
 
+%% @doc Classes with dropPolicy head in a router qos (nerlRouting router options).
+-spec head_drop(map() | undefined) -> {boolean(), boolean(), boolean(), boolean()}.
+head_drop(#{drop_policy := DP}) ->
+  {false, false, maps:get(data, DP, tail) =:= head, maps:get(bulk, DP, tail) =:= head};
+head_drop(_) -> {false, false, false, false}.
+
+%% message key of a forwarded chunk (a chunk received from another entity), else undefined
+fwd_chunk_key(#link_item{kind = frame, frame = F = #nerl_frame{src = Src, msg_id = Id}}) ->
+  case nerlFrame:is_chunk(F) of
+    true -> {Src, Id};
+    false -> undefined
+  end;
+fwd_chunk_key(_) -> undefined.
+
 count_sender_drop(#link_ref{stats_ets = undefined}) -> ok;
 count_sender_drop(#link_ref{stats_ets = Ets, dropped_key = Key}) -> bump(Ets, Key, 1).
 
@@ -240,7 +339,10 @@ count_sender_drop(#link_ref{stats_ets = Ets, dropped_key = Key}) -> bump(Ets, Ke
 
 %% Opts: key, host, port, peer (binary), counters, limits, stats_ets, wire,
 %% max_chunk, pipelining, link_props (K10 properties of this link), seed
-start_link(Opts) -> gen_server:start_link(?MODULE, Opts, []).
+%% A larger initial heap: the link rebuilds its state on every message, and
+%% with the default heap it spends a noticeable part of its reductions in
+%% minor collections (measured on forwarding routers).
+start_link(Opts) -> gen_server:start_link(?MODULE, Opts, [{spawn_opt, [{min_heap_size, ?LINK_MIN_HEAP_WORDS}]}]).
 
 %% @doc Snapshot of the link state (tests, diagnostics).
 info(Pid) -> gen_server:call(Pid, info).
@@ -258,7 +360,23 @@ init(Opts = #{key := Key, host := Host, port := Port, peer := Peer, counters := 
                    end,
   StatsEts = maps:get(stats_ets, Opts, undefined),
   Emu = emu_init(maps:get(link_props, Opts, undefined), maps:get(seed, Opts, 0), Key, Peer),
+  Qos = maps:get(qos, Opts, undefined),
+  {Weights, MaxDelay} = case Qos of
+                          #{class_weights := CW, max_queue_delay_ms := MD} ->
+                            {{maps:get(control, CW), maps:get(fl, CW), maps:get(data, CW), maps:get(bulk, CW)},
+                             {0, 0, maps:get(data, MD, 0), maps:get(bulk, MD, 0)}};
+                          _ -> {?WRR_WEIGHTS, {0, 0, 0, 0}}
+                        end,
+  Outages = case maps:get(link_props, Opts, undefined) of
+              #{outages := O} -> O;
+              _ -> []
+            end,
+  Fo = maps:merge(?DEFAULT_FAILOVER, maps:get(failover, Opts, #{})),
   {ok, #st{key = Key, peer = Peer, host = Host, port = Port,
+           ext = #ext{qos = #qos{weights = Weights, max_delay = MaxDelay, head_drop = head_drop(Qos),
+                                 stale = MaxDelay =/= {0, 0, 0, 0}},
+                      hl = #hl{fo = Fo, outages = Outages, t_conf = maps:get(configured_at, Opts, now_ms())},
+                      item_seq = case maps:get(enabled, Fo) of true -> 0; false -> undefined end},
            url_base = "http://" ++ Host ++ ":" ++ integer_to_list(Port) ++ "/",
            conn = Conn, wire = maps:get(wire, Opts, legacy), window = Window,
            counters = Ref, limits = Limits, stats_ets = StatsEts,
@@ -270,6 +388,10 @@ handle_cast({enq, Item}, St) ->
   {noreply, maybe_send(accept_item(Item, St))};
 handle_cast({enq_many, Items}, St) ->
   {noreply, maybe_send(lists:foldl(fun accept_item/2, St, Items))};
+handle_cast({enq_head, Item}, St) ->
+  {noreply, maybe_send(accept_head(Item, St))};
+handle_cast({chunk_dropped, Item}, St) ->
+  {noreply, mark_dropped(Item, St)};
 handle_cast(_Msg, St) ->
   {noreply, St}.
 
@@ -306,6 +428,21 @@ handle_info(emu_release, St) ->
   {noreply, maybe_send(emu_release(St#st{delay_timer = undefined}))};
 handle_info(retry_due, St) ->
   {noreply, maybe_send(St#st{retry_timer = undefined})};
+handle_info(probe, St = #st{ext = #ext{shim = on}}) ->
+  case in_outage(St) of
+    true -> {noreply, arm_probe(St)};
+    false ->
+      Self = self(),
+      #st{host = Host, port = Port} = St,
+      spawn(fun() -> Self ! {probe_result, probe(Host, Port)} end),
+      {noreply, St}
+  end;
+handle_info({probe_result, ok}, St = #st{ext = #ext{shim = on, hl = HL}}) ->
+  {noreply, quiet_check(set_hl(St, HL#hl{quiet_since = undefined}))};
+handle_info({probe_result, _Failed}, St = #st{ext = #ext{shim = on}}) ->
+  {noreply, arm_probe(St)};
+handle_info(quiet_check, St = #st{ext = #ext{shim = on}}) ->
+  {noreply, maybe_send(quiet_check(St))};
 handle_info(expire_waiters, St) ->
   {noreply, arm_expiry(expire_waiters(St#st{expire_timer = undefined}))};
 handle_info({'EXIT', Pid, Reason}, St = #st{conn = {raw, Pid}, host = Host, port = Port, window = W}) ->
@@ -362,7 +499,14 @@ profile_name(Key) ->
 %% Places an item: own class queue, or the queue of the pending messages of
 %% its destinations (order per destination), with a barrier when those are in
 %% several queues; barrier actions wait for every queued item.
-insert_item(Item = #link_item{class = C, dests = Dests, barrier = Barrier}, St = #st{lens = Lens, deq = Deq, pending = Pending}) ->
+insert_item(Item0 = #link_item{class = C, dests = Dests, barrier = Barrier},
+            St = #st{lens = Lens, deq = Deq, pending = Pending, ext = Ext}) ->
+  {Item, St1} = case Ext of
+                  #ext{item_seq = undefined, qos = #qos{stale = false}} -> {Item0, St}; % no failover, no maxQueueDelayMs
+                  #ext{item_seq = Seq0, qos = Qos} ->
+                    {Marked, Seq} = mark_item(Item0, C, Seq0, Qos),
+                    {Marked, St#st{ext = Ext#ext{item_seq = Seq}}}
+                end,
   {Q, Targets} =
     case Barrier of
       true -> {C, targets(lists:seq(0, ?NUM_CLASSES - 1), Lens, Deq)};
@@ -377,9 +521,21 @@ insert_item(Item = #link_item{class = C, dests = Dests, barrier = Barrier}, St =
     end,
   Queues = setelement(Q + 1, St#st.queues, queue:in({Item, Targets}, element(Q + 1, St#st.queues))),
   Len = element(Q + 1, Lens) + 1,
-  St2 = St#st{queues = Queues, lens = setelement(Q + 1, Lens, Len),
+  St2 = St1#st{queues = Queues, lens = setelement(Q + 1, Lens, Len),
               pending = add_pending(Dests, Q, 1, Pending)},
   note_queue_len(Len, St2).
+
+%% arrival order (failover) and queuing time (maxQueueDelayMs) of an item
+mark_item(Item, C, Seq0, #qos{stale = Stale, max_delay = MaxDelay}) ->
+  Seq = case Seq0 of
+          undefined -> undefined;
+          _ -> Seq0 + 1
+        end,
+  TEnq = case Stale andalso element(C + 1, MaxDelay) > 0 of
+           true -> now_ms();
+           false -> undefined
+         end,
+  {Item#link_item{mark = {Seq, TEnq}}, Seq}.
 
 targets(Qs, Lens, Deq) ->
   T = lists:foldl(fun(Q, Acc) ->
@@ -487,7 +643,7 @@ expired(From, {item, Item = #link_item{class = C, bytes = B}}, St = #st{counters
     true ->
       bump_stat(St, dropped_queue, 1),
       gen_server:reply(From, {error, queue_full}),
-      St;
+      mark_dropped(Item, St);
     false ->
       force_reserve_ref(Ref, C, B),
       gen_server:reply(From, ok),
@@ -517,6 +673,11 @@ force_reserve_ref(Ref, C, B) ->
 %%% ------------------------------------------------------------------
 %%% Sending
 %%% ------------------------------------------------------------------
+maybe_send(St = #st{ext = #ext{shim = draining}, inflight = Inflight}) ->
+  case map_size(Inflight) of
+    0 -> maybe_send(hand_back(St));
+    _ -> St % nothing new until the requests in flight complete
+  end;
 maybe_send(St = #st{emu = undefined}) ->
   case can_issue(St) of
     false -> St;
@@ -638,7 +799,7 @@ collect(St, Acc, N, Bytes) ->
       case eligible_queues(St) of
         [] -> finish(Acc, St);
         Eligible ->
-          {Q, Wrr} = wrr_pick(Eligible, St#st.wrr, ?WRR_WEIGHTS),
+          {Q, Wrr} = wrr_pick(Eligible, St#st.wrr, ((St#st.ext)#ext.qos)#qos.weights),
           take(Q, St#st{wrr = Wrr}, Acc, N, Bytes, Budget)
       end
   end.
@@ -657,34 +818,45 @@ take(Q, St = #st{cursor = #cursor{queue = Q, item = Item, chunks = [Chunk | More
   end;
 take(Q, St = #st{queues = Queues, wire = Wire, max_chunk = Max}, Acc, N, Bytes, Budget) ->
   {value, {Item, _}} = queue:peek(element(Q + 1, Queues)),
-  case Item of
-    #link_item{kind = legacy} when Acc =:= [] ->
-      {_, St2} = pop(Q, St),
-      {legacy_post(Item), St2};
-    #link_item{kind = legacy} -> finish(Acc, St);
-    #link_item{kind = frame} when Wire =:= legacy, Acc =:= [] ->
-      {_, St2} = pop(Q, St),
-      convert_and_post(Item, St2, undefined);
-    #link_item{kind = frame} when Wire =:= legacy -> finish(Acc, St);
-    #link_item{kind = frame, frame = F, header = Header} ->
-      PLen = iolist_size(F#nerl_frame.payload),
-      case PLen > Max andalso not nerlFrame:is_chunk(F) of
-        true -> % start chunking this message
-          case Acc =/= [] andalso Bytes + Max + 64 > Budget of
-            true -> finish(Acc, St);
+  Drop = case St of
+           #st{ext = #ext{qos = #qos{stale = false}, dropped_msgs = Dropped}} when map_size(Dropped) =:= 0 -> keep; % usual
+           _ -> drop_at_head(Item, St)
+         end,
+  case Drop of
+    keep ->
+      case Item of
+        #link_item{kind = legacy} when Acc =:= [] ->
+          {_, St2} = pop(Q, St),
+          {legacy_post(Item), St2};
+        #link_item{kind = legacy} -> finish(Acc, St);
+        #link_item{kind = frame} when Wire =:= legacy, Acc =:= [] ->
+          {_, St2} = pop(Q, St),
+          convert_and_post(Item, St2, undefined);
+        #link_item{kind = frame} when Wire =:= legacy -> finish(Acc, St);
+        #link_item{kind = frame, frame = F, header = Header} ->
+          PLen = iolist_size(F#nerl_frame.payload),
+          case PLen > Max andalso not nerlFrame:is_chunk(F) of
+            true -> % start chunking this message
+              case Acc =/= [] andalso Bytes + Max + 64 > Budget of
+                true -> finish(Acc, St);
+                false ->
+                  Chunks = nerlFrame:chunk(F, Max),
+                  take(Q, St#st{cursor = #cursor{queue = Q, item = Item, chunks = Chunks}}, Acc, N, Bytes, Budget)
+              end;
             false ->
-              Chunks = nerlFrame:chunk(F, Max),
-              take(Q, St#st{cursor = #cursor{queue = Q, item = Item, chunks = Chunks}}, Acc, N, Bytes, Budget)
-          end;
-        false ->
-          FB = case Header of undefined -> nerlFrame:frame_bytes(F); _ -> byte_size(Header) + PLen end,
-          case Acc =/= [] andalso Bytes + FB > Budget of
-            true -> finish(Acc, St);
-            false ->
-              {_, St2} = pop(Q, St),
-              collect(St2, [{Item, F, true} | Acc], N + 1, Bytes + FB)
+              FB = case Header of undefined -> nerlFrame:frame_bytes(F); _ -> byte_size(Header) + PLen end,
+              case Acc =/= [] andalso Bytes + FB > Budget of
+                true -> finish(Acc, St);
+                false ->
+                  {_, St2} = pop(Q, St),
+                  collect(St2, [{Item, F, true} | Acc], N + 1, Bytes + FB)
+              end
           end
-      end
+      end;
+    Stat ->
+      {_, St2} = pop(Q, St),
+      Stat =:= follow orelse bump_stat(St2, Stat, 1),
+      collect(mark_dropped(Item, St2), Acc, N, Bytes)
   end.
 
 chunk_bytes(F = #nerl_frame{payload = P}) -> iolist_size(P) + 40 + byte_size(F#nerl_frame.action) + byte_size(F#nerl_frame.src)
@@ -758,17 +930,108 @@ emu_init(Props, Seed, Key, Peer) ->
   end.
 
 %% queuePkts: the emulated link buffer drops data/bulk beyond its size
-accept_item(Item = #link_item{class = C, bytes = B}, St = #st{emu = #{queue_pkts := QP}, lens = Lens, counters = Ref})
-  when QP > 0 ->
+accept_item(Item, St = #st{ext = #ext{shim = on}}) ->
+  case Item of
+    #link_item{kind = frame, frame = #nerl_frame{flags = Flags}} when Flags band ?FRAME_FLAG_REROUTED =/= 0 ->
+      %% one detour per message: a detoured frame never takes a second one
+      bump_entity(St, 'router.detour_dropped', 1),
+      release(Item, St);
+    #link_item{kind = frame} ->
+      {Kept, N} = nerlDetour:detour(origin(St), [Item]),
+      bump_stat(St, detoured, N),
+      lists:foldl(fun requeue_item/2, release(Item, St), Kept);
+    _ -> accept_item_queue(Item, St)
+  end;
+accept_item(Item, St = #st{ext = #ext{dropped_msgs = Dropped}, emu = undefined}) when map_size(Dropped) =:= 0 ->
+  insert_item(Item, St); % the usual case
+accept_item(Item, St) -> accept_item_queue(Item, St).
+
+accept_item_queue(Item, St = #st{ext = #ext{dropped_msgs = Dropped}}) when map_size(Dropped) > 0 ->
+  case fwd_chunk_key(Item) of
+    undefined -> accept_item2(Item, St);
+    MsgKey ->
+      case maps:is_key(MsgKey, Dropped) of
+        true -> mark_dropped(Item, release(Item, St)); % the rest of a message with a dropped chunk
+        false -> accept_item2(Item, St)
+      end
+  end;
+accept_item_queue(Item, St) -> accept_item2(Item, St).
+
+accept_item2(Item = #link_item{class = C}, St = #st{emu = #{queue_pkts := QP}, lens = Lens}) when QP > 0 ->
   case droppable(C) andalso lists:sum(tuple_to_list(Lens)) >= QP of
     true ->
-      counters:sub(Ref, C + 1, 1),
-      counters:sub(Ref, C + 5, B),
       bump_stat(St, dropped_queue, 1),
-      St;
+      mark_dropped(Item, release(Item, St));
     false -> insert_item(Item, St)
   end;
-accept_item(Item, St) -> insert_item(Item, St).
+accept_item2(Item, St) -> insert_item(Item, St).
+
+%% releases the reservation of an item that is not queued
+release(#link_item{class = C, bytes = B}, St = #st{counters = Ref}) ->
+  counters:sub(Ref, C + 1, 1),
+  counters:sub(Ref, C + 5, B),
+  St.
+
+%% A forwarded chunk was dropped: later chunks of its message are dropped
+%% too, until its last chunk.
+mark_dropped(Item, St = #st{ext = Ext = #ext{dropped_msgs = Dropped}}) ->
+  case fwd_chunk_key(Item) of
+    undefined -> St;
+    MsgKey ->
+      case nerlFrame:is_last(Item#link_item.frame) of
+        true -> St#st{ext = Ext#ext{dropped_msgs = maps:remove(MsgKey, Dropped)}};
+        false -> St#st{ext = Ext#ext{dropped_msgs = Dropped#{MsgKey => true}}}
+      end
+  end.
+
+%% dropPolicy head: a full queue takes the new item and drops the oldest item
+%% of its class at the head of its queue, when that one may be dropped (not
+%% being chunked, not a chunk of a message still delivered); otherwise the
+%% new item is dropped. The head drop counts as a dequeue (pop/2).
+accept_head(Item = #link_item{class = C}, St = #st{queues = Queues, ext = #ext{dropped_msgs = Dropped}}) ->
+  Head = case queue:peek(element(C + 1, Queues)) of
+           {value, {H = #link_item{class = C}, _}} -> H;
+           _ -> none
+         end,
+  HeadDroppable = Head =/= none andalso not cursor_queue(St, C) andalso
+                    case fwd_chunk_key(Head) of
+                      undefined -> true;
+                      K -> maps:is_key(K, Dropped)
+                    end,
+  case HeadDroppable of
+    true ->
+      {Old, St1} = pop(C, St),
+      bump_stat(St1, dropped_head, 1),
+      accept_item(Item, mark_dropped(Old, St1));
+    false ->
+      bump_stat(St, dropped_queue, 1),
+      mark_dropped(Item, release(Item, St))
+  end.
+
+%% data/bulk item at the head of its queue: keep it, drop it as stale
+%% (older than maxQueueDelayMs; a forwarded chunked message is decided on its
+%% first chunk) or follow the drop of an earlier chunk of its message
+drop_at_head(Item = #link_item{class = C}, St = #st{ext = #ext{dropped_msgs = Dropped}}) ->
+  TEnq = case Item#link_item.mark of
+           {_, T} -> T;
+           undefined -> undefined
+         end,
+  case fwd_chunk_key(Item) of
+    undefined -> stale(TEnq, C, St);
+    MsgKey ->
+      case maps:is_key(MsgKey, Dropped) of
+        true -> follow;
+        false when (Item#link_item.frame)#nerl_frame.chunk_idx =:= 0 -> stale(TEnq, C, St);
+        false -> keep
+      end
+  end.
+
+stale(undefined, _C, _St) -> keep;
+stale(TEnq, C, #st{ext = #ext{qos = #qos{max_delay = MaxDelay}}}) ->
+  case now_ms() - TEnq > element(C + 1, MaxDelay) of
+    true -> dropped_stale;
+    false -> keep
+  end.
 
 %% delivered messages to the connection, then the next message to the bucket
 emu_pump(St0) ->
@@ -898,7 +1161,23 @@ issue(Post0 = #{kind := Kind, entries := Entries}, St0 = #st{url_base = Base, co
         #link_item{path = P, ctype = CT, body = B} = maps:get(item, Post),
         {P, CT, case Conn of {raw, _} -> to_iodata(B); {httpc, _} -> to_body(B) end}
     end,
-  Sent = case Conn of
+  Sent = case St#st.ext of
+           #ext{hl = #hl{outages = []}} -> send_request(Conn, St, Base, Path, CType, Body);
+           _ ->
+             case in_outage(St) of
+               true -> {error, {connect_failed, outage}}; % emulated outage: not sent
+               false -> send_request(Conn, St, Base, Path, CType, Body)
+             end
+         end,
+  case Sent of
+    {ok, ReqId} ->
+      St#st{inflight = (St#st.inflight)#{ReqId => Post#{bytes => iolist_size(Body), t0 => erlang:monotonic_time(microsecond)}}};
+    {error, Reason} ->
+      complete(Post#{bytes => iolist_size(Body), t0 => erlang:monotonic_time(microsecond)}, {error, Reason}, St)
+  end.
+
+send_request(Conn, St, Base, Path, CType, Body) ->
+  case Conn of
            {raw, ConnPid} ->
              ReqRef = make_ref(),
              ConnPid ! {request, ReqRef, St#st.conn_epoch, Path, CType, Body},
@@ -907,12 +1186,6 @@ issue(Post0 = #{kind := Kind, entries := Entries}, St0 = #st{url_base = Base, co
              Request = {Base ++ Path, [], CType, Body},
              HttpOpts = [{timeout, ?LINK_HTTP_REQUEST_TIMEOUT_MS}, {connect_timeout, ?LINK_HTTP_CONNECT_TIMEOUT_MS}],
              httpc:request(post, Request, HttpOpts, [{sync, false}, {receiver, self()}, {body_format, binary}], Profile)
-         end,
-  case Sent of
-    {ok, ReqId} ->
-      St#st{inflight = (St#st.inflight)#{ReqId => Post#{bytes => iolist_size(Body), t0 => erlang:monotonic_time(microsecond)}}};
-    {error, Reason} ->
-      complete(Post#{bytes => iolist_size(Body), t0 => erlang:monotonic_time(microsecond)}, {error, Reason}, St)
   end.
 
 to_iodata(B) when is_binary(B) -> B;
@@ -938,7 +1211,11 @@ complete_req(ReqId, Result, St = #st{inflight = Inflight}) ->
     error -> St
   end.
 
-complete(Post = #{entries := Entries, keys := Keys, bytes := Bytes, t0 := T0}, Result, St) ->
+complete(Post = #{entries := Entries, keys := Keys, bytes := Bytes, t0 := T0}, Result, St0) ->
+  St = case {Result, St0#st.ext} of
+         {{_, _, _}, #ext{hl = #hl{fails = 0, down = false}}} -> St0; % an answer on a healthy link
+         _ -> health(Result, St0)
+       end,
   Code = case Result of
            {{_, C, _}, _Headers, _Body} -> C;
            {error, _} -> error
@@ -1006,7 +1283,7 @@ cancel_timer(T) -> erlang:cancel_timer(T), undefined.
 %% legacy requests ahead of the queues. Frame posts pipelined behind the first
 %% one fail the same way: a message chunked here is re-sent once (seen).
 downgrade(#{entries := Entries, keys := Keys, seq := Seq}, St = #st{key = Key, peer = Peer}) ->
-  St#st.downgraded orelse
+  (St#st.ext)#ext.downgraded orelse
     begin
       ?LOG_NOTICE("link ~p -> ~s: peer has no /~s route, using legacy requests", [Key, Peer, ?FRAME_PATH]),
       nerlTransport:count(?STAT_LINK_DOWNGRADES)
@@ -1022,7 +1299,7 @@ downgrade(#{entries := Entries, keys := Keys, seq := Seq}, St = #st{key = Key, p
                           false -> {[{K, Item} | Acc], [MsgKey | SeenAcc]} % whole message (chunked here or not)
                         end
                     end
-                end, {[], St#st.downgrade_seen}, lists:zip(Keys, Entries)),
+                end, {[], (St#st.ext)#ext.downgrade_seen}, lists:zip(Keys, Entries)),
   %% a message whose chunking started is re-sent whole: drop its cursor
   {Items2, Seen2, St2} =
     case St#st.cursor of
@@ -1035,7 +1312,7 @@ downgrade(#{entries := Entries, keys := Keys, seq := Seq}, St = #st{key = Key, p
         end;
       undefined -> {Items, Seen, St}
     end,
-  St2#st{wire = legacy, downgraded = true, downgrade_seen = Seen2,
+  St2#st{wire = legacy, ext = (St2#st.ext)#ext{downgraded = true, downgrade_seen = Seen2},
          retry = requeue(lists:reverse(Items2), St2#st.retry), retry_at = min(St2#st.retry_at, now_ms())}.
 
 %%% ------------------------------------------------------------------
@@ -1371,6 +1648,149 @@ conn_flush_socket(Sock) ->
   end.
 
 %%% ------------------------------------------------------------------
+%%% Health, failover, outages
+%%% ------------------------------------------------------------------
+health({_Status, _Headers, _Body}, St = #st{ext = #ext{hl = #hl{fails = 0, down = false}}}) ->
+  St; % the usual case: an answer on a healthy link
+health({error, not_processed}, St) -> St;
+health({error, {Hard, _}}, St = #st{ext = #ext{hl = HL = #hl{fails = F, down = Down, fo = #{fail_threshold := Threshold}}}}) ->
+  case lists:member(Hard, ?HARD_FAILURES) of
+    false -> St;
+    true when F + 1 >= Threshold, not Down -> go_down(set_hl(St, HL#hl{fails = F + 1}));
+    true -> set_hl(St, HL#hl{fails = F + 1})
+  end;
+health({error, _}, St) -> St;
+health(_Answer, St = #st{ext = #ext{hl = #hl{down = true}, shim = off}}) -> link_up(St);
+health(_Answer, St = #st{ext = #ext{hl = HL}}) -> set_hl(St, HL#hl{fails = 0}).
+
+set_hl(St = #st{ext = Ext}, HL) -> St#st{ext = Ext#ext{hl = HL}}.
+
+set_shim(St = #st{ext = Ext}, Shim) -> St#st{ext = Ext#ext{shim = Shim}}.
+
+go_down(St = #st{ext = #ext{hl = HL = #hl{fo = Fo, fails = F}}, key = Key, peer = Peer}) ->
+  set_stat(St, down, 1),
+  bump_stat(St, down_events, 1),
+  Detours = maps:get(enabled, Fo) andalso St#st.wire =:= frame,
+  ?LOG_WARNING("link ~p -> ~s is down (~p consecutive failures)~s", [Key, Peer, F,
+               case Detours of true -> ": frames go to the loop-free alternates"; false -> "" end]),
+  case Detours of
+    true -> arm_probe(set_shim(set_hl(St, HL#hl{down = true}), draining));
+    false -> set_hl(St, HL#hl{down = true})
+  end.
+
+link_up(St = #st{key = Key, peer = Peer, ext = #ext{hl = HL}}) ->
+  set_stat(St, down, 0),
+  ?LOG_NOTICE("link ~p -> ~s is up again", [Key, Peer]),
+  set_shim(set_hl(St, HL#hl{down = false, fails = 0, quiet_since = undefined}), off).
+
+%% The shim takes over: everything this link holds goes to nerlDetour in the
+%% order it came (re-queued items, the held request, the unsent chunks of the
+%% message being chunked, the queues); what stays here is queued again.
+hand_back(St0 = #st{retry = Retry, held = Held, cursor = Cursor}) ->
+  St1 = set_shim(St0#st{retry = [], retry_timer = cancel_timer(St0#st.retry_timer), held = undefined}, on),
+  RetryItems = [Item || {_, Item} <- Retry],
+  HeldItems = case Held of
+                undefined -> [];
+                #{entries := Entries} -> [entry_item(E) || E <- Entries]
+              end,
+  {CursorItems, St2} = case Cursor of
+                         #cursor{queue = Q, chunks = Chunks, item = CItem} ->
+                           {_, S} = pop(Q, St1#st{cursor = undefined}),
+                           {[entry_item({CItem, C, false}) || C <- Chunks], S};
+                         undefined -> {[], St1}
+                       end,
+  {Queued, St3} = drain_queues(St2, []),
+  {Kept, N} = nerlDetour:detour(origin(St3), RetryItems ++ HeldItems ++ CursorItems ++ Queued),
+  bump_stat(St3, detoured, N),
+  lists:foldl(fun requeue_item/2, St3, Kept).
+
+%% every queued item (reservations released), in arrival order
+drain_queues(St = #st{queues = Queues}, Acc) ->
+  case [Q || Q <- lists:seq(0, ?NUM_CLASSES - 1), not queue:is_empty(element(Q + 1, Queues))] of
+    [] -> {[I || {_, I} <- lists:keysort(1, [{item_seq(I), I} || I <- Acc])], St};
+    [Q | _] ->
+      {Item, St2} = pop(Q, St),
+      drain_queues(St2, [Item | Acc])
+  end.
+
+item_seq(#link_item{mark = {Seq, _}}) when is_integer(Seq) -> Seq;
+item_seq(_) -> 0.
+
+%% an entry of a request ({Item, Frame, Last}) as an item of its own
+entry_item({Item, undefined, _}) -> Item;
+entry_item({Item, F, _}) -> Item#link_item{frame = F, header = undefined, bytes = iolist_size(F#nerl_frame.payload)}.
+
+%% queued here again (reserved again: its former reservation was released)
+requeue_item(Item = #link_item{class = C, bytes = B}, St = #st{counters = Ref}) ->
+  force_reserve_ref(Ref, C, B),
+  insert_item(Item, St).
+
+origin(#st{key = {Origin, _, _}}) -> Origin;
+origin(#st{key = Key}) -> Key.
+
+arm_probe(St = #st{ext = #ext{hl = #hl{fo = #{revert := auto, hold_down_ms := Ms}}}}) ->
+  erlang:send_after(Ms, self(), probe),
+  St;
+arm_probe(St) -> St.
+
+%% revert auto: once the probe got a 200, the queues of the links to the
+%% alternates must stay empty for revertQuietMs
+quiet_check(St = #st{ext = #ext{hl = HL = #hl{fo = #{revert_quiet_ms := QuietMs}, quiet_since = Since}}}) ->
+  Now = now_ms(),
+  case alternates_quiet(St) of
+    false ->
+      erlang:send_after(?QUIET_CHECK_MS, self(), quiet_check),
+      set_hl(St, HL#hl{quiet_since = undefined});
+    true when Since =/= undefined, Now - Since >= QuietMs ->
+      ?LOG_NOTICE("link ~p -> ~s: probe answered and alternates quiet, leaving failover", [St#st.key, St#st.peer]),
+      link_up(St);
+    true ->
+      erlang:send_after(?QUIET_CHECK_MS, self(), quiet_check),
+      set_hl(St, HL#hl{quiet_since = case Since of undefined -> Now; _ -> Since end})
+  end.
+
+alternates_quiet(St) ->
+  Origin = origin(St),
+  Alts = case nerlTransport:routing() of
+           #{alternates := A} -> lists:usort([N || {_D, {N, _}} <- maps:to_list(maps:get(Origin, A, #{}))]);
+           _ -> []
+         end,
+  lists:all(fun(N) ->
+                case nerlTransport:entity_ref(Origin, N) of
+                  {N, Host, Port} ->
+                    case nerlLinkRegistry:lookup_link({Origin, Host, Port}) of
+                      {ok, #link_ref{counters = Ref}} -> lists:all(fun(I) -> counters:get(Ref, I) =:= 0 end, [1, 2, 3, 4]);
+                      error -> true
+                    end;
+                  no_route -> true
+                end
+            end, Alts).
+
+%% empty POST /nerlFrame on a fresh connection: ok when answered 200
+probe(Host, Port) ->
+  case gen_tcp:connect(Host, Port, [binary, {active, false}, {packet, http_bin}], ?PROBE_TIMEOUT_MS) of
+    {ok, Sock} ->
+      Req = [<<"POST /">>, ?FRAME_PATH, <<" HTTP/1.1\r\nhost: ">>, Host, $:, integer_to_list(Port),
+             <<"\r\ncontent-type: ">>, ?FRAME_CONTENT_TYPE, <<"\r\ncontent-length: 0\r\nconnection: close\r\n\r\n">>],
+      Result = case gen_tcp:send(Sock, Req) of
+                 ok ->
+                   case gen_tcp:recv(Sock, 0, ?PROBE_TIMEOUT_MS) of
+                     {ok, {http_response, _, 200, _}} -> ok;
+                     Other -> {failed, Other}
+                   end;
+                 Err -> {failed, Err}
+               end,
+      gen_tcp:close(Sock),
+      Result;
+    Err -> {failed, Err}
+  end.
+
+in_outage(#st{ext = #ext{hl = #hl{outages = []}}}) -> false;
+in_outage(#st{ext = #ext{hl = #hl{outages = Outages, t_conf = T0}}}) ->
+  T = now_ms() - T0,
+  lists:any(fun({Start, End}) -> T >= Start andalso T < End end, Outages).
+
+%%% ------------------------------------------------------------------
 %%% Statistics (K11): 'link.<peer>.<stat>' in the sending entity's stats ETS
 %%% ------------------------------------------------------------------
 
@@ -1388,17 +1808,25 @@ set_stat(#st{stats_ets = Ets, stat_keys = Keys}, Stat, V) ->
   catch ets:insert(Ets, {maps:get(Stat, Keys), V}),
   ok.
 
+%% a stat of the sending entity itself (router.*)
+bump_entity(#st{stats_ets = undefined}, _Key, _N) -> ok;
+bump_entity(#st{stats_ets = Ets}, Key, N) -> bump(Ets, Key, N).
+
 bump(Ets, Key, N) ->
   catch ets:update_counter(Ets, Key, N, {Key, 0}),
   ok.
 
-info_map(St = #st{lens = Lens, inflight = Inflight}) ->
-  #{key => St#st.key, peer => St#st.peer, wire => St#st.wire, downgraded => St#st.downgraded,
+info_map(St = #st{lens = Lens, inflight = Inflight, ext = Ext = #ext{qos = Qos, hl = HL}}) ->
+  #{key => St#st.key, peer => St#st.peer, wire => St#st.wire, downgraded => Ext#ext.downgraded,
     queue_lens => tuple_to_list(Lens), inflight => map_size(Inflight), retry => length(St#st.retry),
     held => St#st.held =/= undefined,
     waiters => length(all_waiters(St)), queue_max => St#st.queue_max,
     reserved => [counters:get(St#st.counters, I) || I <- lists:seq(1, ?NUM_CLASSES)],
-    emulated => St#st.emu =/= undefined,
+    emulated => St#st.emu =/= undefined, weights => Qos#qos.weights,
+    max_delay => Qos#qos.max_delay, head_drop => Qos#qos.head_drop,
+    dropped_msgs => map_size(Ext#ext.dropped_msgs),
+    down => HL#hl.down, fails => HL#hl.fails, shim => Ext#ext.shim,
+    outages => HL#hl.outages,
     delay_line => queue:len(St#st.delayline) + queue:len(St#st.released)}.
 
 %%% ------------------------------------------------------------------

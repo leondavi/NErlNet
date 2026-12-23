@@ -45,7 +45,7 @@ tests/bench/nerl_transport_bench.escript --rebar-base /tmp/nerl_bench_build \
 ```
 
 If you leave out `--rebar-base`, the script uses `$REBAR_BASE_DIR`, then
-`<repo>/build/rebar` (the build dir of `NerlnetBuild.sh`, found from the
+`<repo>/build/rebar` (the build dir of `nerlnet build`, found from the
 script's own location). It adds
 `<base>/default/lib/*/ebin` (nerlnetApp, cowboy, cowlib, ranch, jsx) to the
 code path.
@@ -63,6 +63,7 @@ code path.
 | `--out FILE` | also write the JSON to FILE |
 | `--note TEXT` | free text saved in the report |
 | `--flood` | turn off the in-flight window, so senders run ahead of the router (see below) |
+| `--routing 0\|1` | router policy of the S5 diamond: 0 shortest path (default), 1 ECMP |
 | `--verbose` | show Nerlnet log output (on stderr) |
 
 Exit codes: `0` ok, `1` gate failed, `2` usage or setup error.
@@ -75,6 +76,17 @@ Exit codes: `0` ok, `1` gate failed, `2` usage or setup error.
 | S2 | unicast, 4 MiB payload, one sender | 200 msgs | 20 | 8 | `batch` (data) | s1 |
 | S3 | S2-style bulk load (600 × 4 MiB) plus a 64 B control message every 10 ms from a second process | 600 bulk | 60 | 8 (bulk only) | bulk `batch`, control `clientReady` (control) | bulk s1, control s2 |
 | S4 | broadcast, 16 KiB payload, one router request per broadcast | 2,500 broadcasts = 20,000 deliveries | 250 | 16 broadcasts | `pass` (fl) | s1 … s8 |
+| S5 | broadcast, 16 KiB payload, through a diamond of three routers x1 → {x2, x3} → s1 … s4 with nerlRouting tables (`--routing`) | 2,500 broadcasts = 10,000 deliveries | 250 | 16 broadcasts | `pass` (fl) | s1 … s4 |
+
+**S5 (router policies).** S5 runs last, on its own topology: three real
+routers (routerGenserver, listeners, link senders) and the sinks s1 … s4,
+configured like a deployment (`nerlTransport:configure/1` with the tables of
+`nerlRouting:compute/1`). With `--routing 0` x1 sends every broadcast to x2
+(one copy); with `--routing 1` (ECMP) x1 balances the destinations over x2
+and x3 (s1, s3 via x2; s2, s4 via x3), so each broadcast leaves x1 as two
+copies. The report adds `routing_policy` and `x1_link_msgs_sent` (messages
+x1 sent to x2 and x3) to S5; `router_reductions_per_msg` counts the three
+routers and their link senders.
 
 **In-flight window.** A bulk or flood sender keeps at most `window` messages
 in flight (sent but not yet delivered to every destination). It checks every

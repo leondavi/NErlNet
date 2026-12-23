@@ -373,7 +373,10 @@ json_to_ets(IPv4, JsonDCMap) ->
 
   %%  retrive THIS device Routers, returns a list of tuples:[{RoutersArgumentsMap, ConnectionMap},..]
   Routers = get_device_routers(JsonDCMap, DeviceEntities),
-  ets:insert(nerlnet_data, {routers, maps:from_list(Routers)}). % Stores list of Routers in ets as {RouterName, {Port,Routing,Filtering}}
+  %% {RouterName, {Port, Policy}}: Policy is the DC policy code; routing itself
+  %% (policy 0 shortest path / 1 ECMP, router options, conn routing section)
+  %% is computed by nerlRouting at deployment (nerlnetDeploy:compute_routing/3)
+  ets:insert(nerlnet_data, {routers, maps:from_list(Routers)}).
 
 
 %% all data of host is stored to an ets named table: nerlnet_data

@@ -1,0 +1,13 @@
+{
+    "connectionsMap":
+    {
+        "r1":["mainServer", "r2"],
+        "r2":["r3", "s1"],
+        "r3":["r4", "c1"],
+        "r4":["r1", "c2"]
+    },
+    "linksProperties":
+    {
+        "r2->r1": {"outages": [[20000, 26000]]}
+    }
+}

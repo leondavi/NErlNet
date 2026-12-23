@@ -91,3 +91,27 @@ get_from_ets_test() ->
   after
     ets:delete(nerlnet_data)
   end.
+
+%% nerlnetSettings.routing (router policies): ttl 2..255 (initial TTL of the
+%% frames), routeStats, failover parameters
+routing_test_() ->
+  P = fun(Routing) -> nerlSettings:parse(maps:merge(?MIN, #{<<"routing">> => Routing})) end,
+  {ok, D} = nerlSettings:parse(?MIN),
+  [?_assertEqual(#{ttl => 16, routeStats => false,
+                   failover => #{failThreshold => 3, holdDownMs => 5000, revert => never, revertQuietMs => 1000}},
+                 maps:get(routing, D)),
+   ?_assertMatch({ok, #{routing := #{ttl := 32, routeStats := true,
+                                     failover := #{failThreshold := 2, revert := auto, holdDownMs := 0}}}},
+                 P(#{<<"ttl">> => <<" 32 ">>, <<"routeStats">> => <<"TRUE">>,
+                     <<"failover">> => #{<<"failThreshold">> => 2.0, <<"revert">> => <<"Auto">>,
+                                         <<"holdDownMs">> => "0"}})),
+   ?_assertMatch({ok, #{routing := #{ttl := 2}}}, P(#{<<"ttl">> => 2})),
+   ?_assertMatch({ok, #{routing := #{ttl := 255}}}, P(#{<<"ttl">> => 255})),
+   ?_assertEqual({error, {[routing, ttl], {out_of_range, 1, 2, 255}}}, P(#{<<"ttl">> => 1})),
+   ?_assertEqual({error, {[routing, ttl], {out_of_range, <<"256">>, 2, 255}}}, P(#{<<"ttl">> => <<"256">>})),
+   ?_assertEqual({error, {[routing, ttl], {not_an_integer, <<"x">>}}}, P(#{<<"ttl">> => <<"x">>})),
+   ?_assertEqual({error, {[routing, failover, revert], {not_one_of, [never, auto], <<"sometimes">>}}},
+                 P(#{<<"failover">> => #{<<"revert">> => <<"sometimes">>}})),
+   ?_assertEqual({error, {[routing, failover, failThreshold], {not_positive, 0}}},
+                 P(#{<<"failover">> => #{<<"failThreshold">> => 0}})),
+   ?_assertEqual({error, {routing, {not_an_object, 5}}}, P(5))].

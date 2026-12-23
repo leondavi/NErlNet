@@ -8,7 +8,9 @@
 %%%   {config, Map}                         transport settings (nerlTransport:configure/1)
 %%%   {{link, Key}, #link_ref{}}            link senders, Key = {Origin, Host, Port}
 %%%   {{entity, Name}, Map}                 graph / stats ETS of local entities
+%%%   {routing_tables, Tables}              nerlRouting:compute/1 tables of the deployment
 %%%   {{route, From, Dest}, NextHop}        next hop cache ({Name, Host, Port} | no_route)
+%%%   {{fast_ok, From, Dest}, Boolean}      no emulated link on the forwarding path (fast path)
 %%%   {{peer, Host, Port}, Name}            entity listening on Host:Port
 %%%   {{counter, Name}, N}                  transport counters
 %%%   {{deliverer, Entity}, Pid}            in-order local delivery of frames
@@ -35,7 +37,8 @@ start_link() ->
   gen_server:start_link({local, ?SERVER}, ?MODULE, [], []).
 
 %% @doc Link sender of Key, started with Opts when it does not exist yet.
-%% Opts: host, port, peer, limits, stats_ets, wire, max_chunk, pipelining, shaper.
+%% Opts: host, port, peer, limits, stats_ets, wire, max_chunk, pipelining,
+%% link_props, seed, qos (router qos of the origin), failover.
 -spec ensure_link(term(), map()) -> {ok, #link_ref{}} | {error, term()}.
 ensure_link(Key, Opts) ->
   case lookup_link(Key) of
@@ -86,7 +89,8 @@ handle_call({ensure_link, Key, Opts}, _From, State = #{monitors := Mons}) ->
         {ok, Pid} ->
           Ref = #link_ref{key = Key, pid = Pid, peer = Peer, counters = Counters,
                           limits = maps:get(limits, Opts), stats_ets = maps:get(stats_ets, Opts, undefined),
-                          dropped_key = nerlLinkSender:stat_key(Peer, dropped_queue)},
+                          dropped_key = nerlLinkSender:stat_key(Peer, dropped_queue),
+                          head_drop = nerlLinkSender:head_drop(maps:get(qos, Opts, undefined))},
           ets:insert(?TRANSPORT_ETS, {{link, Key}, Ref}),
           MonRef = erlang:monitor(process, Pid),
           {reply, {ok, Ref}, State#{monitors => Mons#{MonRef => Key}}};

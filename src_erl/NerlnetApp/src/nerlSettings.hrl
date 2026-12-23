@@ -32,6 +32,17 @@
 -define(NS_DEFAULT_RESULTS_CHUNK_BYTES, 4194304).
 -define(NS_DEFAULT_RESULTS_FLUSH_INTERVAL_MS, 2000).
 
+%% routing (router policies, see nerlRouting)
+-define(NS_DEFAULT_ROUTING_TTL, 16).                 % initial TTL of a frame
+-define(NS_MIN_ROUTING_TTL, 2).
+-define(NS_MAX_ROUTING_TTL, 255).
+-define(NS_DEFAULT_ROUTING_ROUTE_STATS, false).
+-define(NS_DEFAULT_FAILOVER_FAIL_THRESHOLD, 3).      % consecutive hard failures -> link down
+-define(NS_DEFAULT_FAILOVER_HOLD_DOWN_MS, 5000).
+-define(NS_DEFAULT_FAILOVER_REVERT, never).          % never | auto
+-define(NS_FAILOVER_REVERTS, [never, auto]).
+-define(NS_DEFAULT_FAILOVER_REVERT_QUIET_MS, 1000).
+
 %% ---------------------------------------------------------------------------
 %% linksProperties (conn_*.json), see nerlLinksProperties
 %% ---------------------------------------------------------------------------
