@@ -75,7 +75,8 @@ LOG_FILE="$NERLNET_TEST_LOG_DIR/nerlnet_torch_nif_test-$(date +%Y-%m-%d_%H_%M_%S
 nerl_step "Check the TorchScript model generator"
 if [ "$RegenModels" = 1 ]; then
     PY="$(nerl_test_python)"
-    MODELS_DIR="$(nerl_test_work_dir)/models"
+    nerl_test_work_dir
+    MODELS_DIR="$NERL_TEST_WORK/models"
     nerl_info "Using python: $PY (models go to $MODELS_DIR)"
     nerl_test_generate_torch_model "$PY" "$MODELS_DIR/placeholder_perceptron.pt"
     nerl_test_generate_torch_model "$PY" "$MODELS_DIR/placeholder_autoencoder.pt" --input-size 32 --hidden-sizes 16 8 4 8 16 --labels 32

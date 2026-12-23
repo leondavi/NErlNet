@@ -144,10 +144,7 @@ start_train_negotiator(ModelID, WorkerPid) ->
       put(nerlnif_train_negotiator_pid, spawn_negotiator(fun() -> nerlTorchNIF:train_negotiator(ModelID, WorkerPid, none, none) end, WorkerPid)).
 
 stop_train_negotiator() ->
-      TrainNegotiatorPID = get(nerlnif_train_negotiator_pid),
-      TrainNegotiatorPID ! {nerlnif_stop_train},
-      put(nerlnif_train_negotiator_pid, undefined),
-      ok.
+      stop_negotiator(nerlnif_train_negotiator_pid, {nerlnif_stop_train}).
 
 train_negotiator(ModelID, WorkerPid, _LastBatchID, _LastSourceName) ->
       receive
@@ -179,9 +176,16 @@ start_predict_negotiator(ModelID, WorkerPid) ->
       put(nerlnif_predict_negotiator_pid, spawn_negotiator(fun() -> nerlTorchNIF:predict_negotiator(ModelID, WorkerPid, none, none) end, WorkerPid)).
 
 stop_predict_negotiator() ->
-      PredictNegotiatorPID = get(nerlnif_predict_negotiator_pid),
-      PredictNegotiatorPID ! {nerlnif_stop_predict},
-      put(nerlnif_predict_negotiator_pid, undefined),
+      stop_negotiator(nerlnif_predict_negotiator_pid, {nerlnif_stop_predict}).
+
+%% idempotent: a negotiator that never started (or already stopped) is skipped
+%% (worker terminate stops both negotiators whatever the phase was)
+stop_negotiator(Key, StopMsg) ->
+      case get(Key) of
+            Pid when is_pid(Pid) -> Pid ! StopMsg;
+            _ -> ok
+      end,
+      put(Key, undefined),
       ok.
 
 predict_negotiator(ModelID, WorkerPid, _LastBatchID, _LastSourceName) ->

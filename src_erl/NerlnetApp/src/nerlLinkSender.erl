@@ -1057,7 +1057,9 @@ conn_loop(C = #{sent := Sent, window := Window, sock := Sock}) ->
 %% A request the link issued before it learned of the last failure of the
 %% socket (older epoch) is not written: requests failed before it are sent
 %% again first. Reused: the socket was open with nothing in flight, so the
-%% peer may have closed it while it was idle.
+%% peer may have closed it while it was idle. A write that fails while the
+%% oldest request in flight went out on a reused socket (no byte of its
+%% response read yet) means none of them reached the peer.
 conn_send(C = #{epoch := Current}, Ref, Epoch, _Path, _CType, _Body) when Epoch < Current ->
   conn_reply(C, Ref, {error, not_processed});
 conn_send(C = #{sock := Sock0, sent := Sent0}, Ref, _Epoch, Path, CType, Body) ->
@@ -1067,11 +1069,15 @@ conn_send(C = #{sock := Sock0, sent := Sent0}, Ref, _Epoch, Path, CType, Body) -
       Request = [<<"POST /">>, Path, <<" HTTP/1.1\r\nhost: ">>, Host, $:, integer_to_list(Port),
                  <<"\r\ncontent-type: ">>, CType, <<"\r\ncontent-length: ">>, integer_to_list(iolist_size(Body)),
                  <<"\r\n\r\n">>, Body],
+      Sent = queue:in({Ref, Reused}, Sent0),
       case gen_tcp:send(Sock, Request) of
-        ok -> C1#{sent => queue:in({Ref, Reused}, Sent0)};
-        {error, Reason} when Reused, ?IS_STALE_CONN(Reason) ->
-          conn_fail(conn_reply(C1, Ref, {error, not_processed}), not_processed);
-        {error, Reason} -> conn_fail(conn_reply(C1, Ref, {error, {send_failed, Reason}}), Reason)
+        ok -> C1#{sent => Sent};
+        {error, Reason} ->
+          {value, {_, HeadReused}} = queue:peek(Sent),
+          case HeadReused andalso ?IS_STALE_CONN(Reason) of
+            true -> conn_fail(C1#{sent => Sent}, not_processed);
+            false -> conn_fail(C1#{sent => Sent}, {send_failed, Reason})
+          end
       end;
     {error, Reason, C1} -> conn_reply(C1, Ref, {error, {connect_failed, Reason}})
   end.

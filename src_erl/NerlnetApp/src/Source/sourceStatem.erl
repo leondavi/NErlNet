@@ -214,16 +214,7 @@ idle(cast, {stopCasting}, State) ->
   {next_state, idle, State};
 
 idle(cast, {statistics}, State) ->
-  EtsRef = get(source_ets),
-  StatsEtsRef = get(source_stats_ets),
-  stats:increment_messages_received(StatsEtsRef),
-
-  MyName = ets:lookup_element(EtsRef, my_name, ?DATA_IDX),
-  StatsEtsStr = stats:encode_ets_to_http_bin_str(StatsEtsRef),
-  StatisticsBody = {MyName , StatsEtsStr}, 
-  {RouterHost,RouterPort} = ets:lookup_element(EtsRef, my_router, ?DATA_IDX),
-  nerl_tools:http_router_request(RouterHost, RouterPort, [?MAIN_SERVER_ATOM], atom_to_list(statistics), StatisticsBody),
-  stats:increment_messages_sent(StatsEtsRef),
+  send_statistics(),
   {next_state, idle, State#source_statem_state{}};
 
 idle(cast, {credit, Body}, State) ->
@@ -279,6 +270,11 @@ castingData(cast, {finishedCasting, BatchesSent}, State) ->
   stats:increment_messages_sent(StatsEtsRef),
   {next_state, idle, State#source_statem_state{transmitter_pid = none}};
 
+%% statistics are answered while casting too (the main server waits for every entity)
+castingData(cast, {statistics}, State) ->
+  send_statistics(),
+  {keep_state, State};
+
 castingData(cast, {credit, Body}, State) ->
   add_credits(Body),
   {keep_state, State};
@@ -317,6 +313,18 @@ code_change(_OldVsn, StateName, State = #source_statem_state{}, _Extra) ->
 
 %%% spawnTransmitter - creates a transmitter process to send batches
 %%% Flow: transmitter -> transmit_func -> send_policy_<policy> -> prepare_send -> sendBatch
+%% statistics of the source to the main server
+send_statistics() ->
+  EtsRef = get(source_ets),
+  StatsEtsRef = get(source_stats_ets),
+  stats:increment_messages_received(StatsEtsRef),
+  MyName = ets:lookup_element(EtsRef, my_name, ?DATA_IDX),
+  StatsEtsStr = stats:encode_ets_to_http_bin_str(StatsEtsRef),
+  StatisticsBody = {MyName , StatsEtsStr},
+  {RouterHost,RouterPort} = ets:lookup_element(EtsRef, my_router, ?DATA_IDX),
+  nerl_tools:http_router_request(RouterHost, RouterPort, [?MAIN_SERVER_ATOM], atom_to_list(statistics), StatisticsBody),
+  stats:increment_messages_sent(StatsEtsRef).
+
 spawnTransmitter(SourceEtsRef, WorkersListOfNames, BatchesListToSend, NumOfBatches)->
   WorkersMap = ets:lookup_element(SourceEtsRef, workers_map, ?DATA_IDX),
   Method = ets:lookup_element(SourceEtsRef, method , ?DATA_IDX),
@@ -349,8 +357,9 @@ transmitter(TimeInterval_ms, SourceEtsRef, SourcePid, Epochs ,ClientWorkerPairs,
   ets:insert(TransmitterEts, {batch_multi, batch_multi_enabled(Method, ClientWorkerPairs)}),
   % Message to all workrers : "start_stream" , TRANSFER TO FUNCTIONS
   {RouterHost, RouterPort} = ets:lookup_element(TransmitterEts, my_router, ?DATA_IDX),
+  %% the pairs hold workers of the experiment only (nerl_tools:get_client_worker_pairs/3): existing atoms
   FuncStart = fun({ClientName, WorkerNameStr}) ->
-    ToSend = {MyName, ClientName, list_to_atom(WorkerNameStr)},
+    ToSend = {MyName, ClientName, list_to_existing_atom(WorkerNameStr)},
     nerl_tools:http_router_request(RouterHost, RouterPort, [ClientName], atom_to_list(start_stream), ToSend)
   end,
   lists:foreach(FuncStart, ClientWorkerPairs),
@@ -375,7 +384,7 @@ transmitter(TimeInterval_ms, SourceEtsRef, SourcePid, Epochs ,ClientWorkerPairs,
   TransmissionTimeTook_sec = timer:now_diff(erlang:timestamp(), TransmissionStart) / 1000000,
   % Message to workers : "end_stream"
   FuncEnd = fun({ClientName, WorkerNameStr}) ->
-    ToSend = {MyName, ClientName, list_to_atom(WorkerNameStr)},
+    ToSend = {MyName, ClientName, list_to_existing_atom(WorkerNameStr)},
     nerl_tools:http_router_request(RouterHost, RouterPort, [ClientName], atom_to_list(end_stream), ToSend)
   end,
   lists:foreach(FuncEnd, ClientWorkerPairs),

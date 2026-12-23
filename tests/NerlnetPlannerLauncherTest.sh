@@ -32,7 +32,8 @@ done
 nerl_strict
 nerl_banner "NerlnetPlanner.sh launcher tests"
 
-WORK="$(nerl_test_work_dir)"
+nerl_test_work_dir
+WORK="$NERL_TEST_WORK"
 PLANNER="$NERLNET_REPO/NerlnetPlanner.sh"
 FAKE="$WORK/fake_designer.sh"
 mkdir -p "$WORK/home"

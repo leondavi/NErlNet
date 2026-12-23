@@ -19,12 +19,17 @@ init(Req0, [Action,Source_StateM_Pid]) ->
 %%  io:format("casting handler got Body:~p~n",[Body]),
   case Action of
     csv ->  {_ , Body} = nerl_tools:read_all_data(Req0 , <<>>),
-            {WorkersList, Phase, NumOfBatches, NerlTensorType, CompressedData} = binary_to_term(Body, [safe]),
-            %% the zlib CSV piece is inflated here (bounded): a bad piece gets 400
-            case sourceStatem:inflate_csv(CompressedData) of
-              {ok, CsvBinary} ->
-                gen_statem:cast(Source_StateM_Pid, {batchList, WorkersList, list_to_atom(Phase), list_to_integer(NumOfBatches), NerlTensorType , CsvBinary}),
-                reply_received(Req0, Source_StateM_Pid);
+            %% remote input: the phase must be an existing atom, the zlib CSV piece
+            %% is inflated here (bounded): a bad body or piece gets 400
+            case parse_csv_body(Body) of
+              {ok, {WorkersList, PhaseAtom, NumOfBatches, NerlTensorType, CompressedData}} ->
+                case sourceStatem:inflate_csv(CompressedData) of
+                  {ok, CsvBinary} ->
+                    gen_statem:cast(Source_StateM_Pid, {batchList, WorkersList, PhaseAtom, NumOfBatches, NerlTensorType , CsvBinary}),
+                    reply_received(Req0, Source_StateM_Pid);
+                  {error, Reason} ->
+                    bad_csv_piece(Req0, Source_StateM_Pid, Reason)
+                end;
               {error, Reason} ->
                 bad_csv_piece(Req0, Source_StateM_Pid, Reason)
             end;
@@ -39,6 +44,18 @@ init(Req0, [Action,Source_StateM_Pid]) ->
                       gen_statem:cast(Source_StateM_Pid, {credit, Body}),
                       reply_received(Req0, Source_StateM_Pid);
     pushSamples   ->  push_samples(Req0, Source_StateM_Pid)
+  end.
+
+%% CSV piece body {WorkersList, Phase, NumOfBatches, NerlTensorType, CompressedData}
+%% (remote input): no atom is created, the phase must already exist as an atom
+%% (it does for every phase of Nerlnet), the number of batches is an integer.
+parse_csv_body(Body) ->
+  try
+    {WorkersList, Phase, NumOfBatches, NerlTensorType, CompressedData} = binary_to_term(Body, [safe]),
+    true = is_list(WorkersList),
+    {ok, {WorkersList, list_to_existing_atom(Phase), list_to_integer(NumOfBatches), NerlTensorType, CompressedData}}
+  catch
+    error:Reason -> {error, {bad_csv_body, Reason}}
   end.
 
 %% Every action except pushSamples is fire-and-forget: acknowledge receipt.
@@ -80,16 +97,14 @@ push_samples(Req0, Source_StateM_Pid) ->
 %% Same effect as the matching legacy request; returns ok | {error, Reason}.
 -spec dispatch(atom(), binary(), list()) -> ok | {error, term()}.
 dispatch(csv, Body, [SourcePid]) ->
-  try binary_to_term(Body, [safe]) of
-    {WorkersList, Phase, NumOfBatches, NerlTensorType, CompressedData} ->
+  case parse_csv_body(Body) of
+    {ok, {WorkersList, PhaseAtom, NumOfBatches, NerlTensorType, CompressedData}} ->
       case sourceStatem:inflate_csv(CompressedData) of
         {ok, CsvBinary} ->
-          gen_statem:cast(SourcePid, {batchList, WorkersList, list_to_existing_atom(Phase), list_to_integer(NumOfBatches),
-                                      NerlTensorType, CsvBinary});
+          gen_statem:cast(SourcePid, {batchList, WorkersList, PhaseAtom, NumOfBatches, NerlTensorType, CsvBinary});
         {error, Reason} -> {error, Reason} % logged and counted by the caller (nerlFrameHandler)
       end;
-    Other -> {error, {bad_csv_body, Other}}
-  catch error:Reason -> {error, {bad_csv_body, Reason}}
+    {error, Reason} -> {error, Reason}
   end;
 dispatch(startCasting, Body, [SourcePid]) -> gen_statem:cast(SourcePid, {startCasting, Body});
 dispatch(statistics, _Body, [SourcePid]) -> gen_statem:cast(SourcePid, {statistics});

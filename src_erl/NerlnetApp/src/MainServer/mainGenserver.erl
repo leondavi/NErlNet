@@ -83,7 +83,7 @@ init({MyName,ClientsNames,BatchSize,WorkersMap,NerlnetGraph , DeviceName}) ->
   ets:insert(MainServerEts , {batch_size , BatchSize}),
   ets:insert(MainServerEts , {workers_map , WorkersMap}),
   ets:insert(MainServerEts , {clients_names_list , ClientsNames}),
-  ets:insert(MainServerEts , {counter_received_stats, 0}),
+  ets:insert(MainServerEts , {stats_pending_entities, []}), % entities that did not answer the current getStatistics yet
   ets:insert(MainServerEts , {json_received_counter, 0}),
   % Getting the router that main server is connected with
   {MyRouterHost,MyRouterPort} = nerl_tools:getShortPath(MyName,hd(ClientsNames),get(nerlnet_graph)),
@@ -194,6 +194,8 @@ handle_cast({statistics,Body}, State = #main_genserver_state{myName = MyName}) -
     StatsEts = get_entity_stats_ets(?MAIN_SERVER_ATOM),
     stats:increment_messages_received(StatsEts),
     if Body == <<"getStatistics">> ->   %% initial message from APIServer, get stats from entities
+        %% a new request: replies still missing from an earlier one do not count for it
+        ets:insert(get(main_server_ets), {stats_pending_entities, ets:lookup_element(get(main_server_ets), entities_names_list, ?DATA_IDX)}),
         statistics_requests_to_entities(), % Broadcast sends - worth 1 message
         stats:increment_messages_sent(StatsEts);
       Body == <<>> ->  ?LOG_ERROR("~p: Wrong statistics message",[MyName]);
@@ -201,9 +203,8 @@ handle_cast({statistics,Body}, State = #main_genserver_state{myName = MyName}) -
       true ->
           %% statistics arrived from Entity
           case nerl_tools:safe_binary_to_term(Body) of
-            {ok, {From, StatsEtsEncStr}} when is_atom(From) ->
-              set_entity_stats_ets_str(From, StatsEtsEncStr),
-              entity_statistics_received();
+            {ok, {From, StatsEtsEncStr}} when is_atom(From), is_list(StatsEtsEncStr) ->
+              entity_statistics_received(From, StatsEtsEncStr);
             Bad -> bad_message(statistics, Bad)
           end
       end,
@@ -465,27 +466,40 @@ new_results_phase(Format, Tag) ->
   put(results_pending_bytes, 0),
   ?LOG_INFO("Phase results format: ~p, tag: ~p", [Format, Tag]).
 
-%% statistics of one entity stored; all in: one report to the apiServer
-entity_statistics_received() ->
+%% statistics of one entity for the current getStatistics request; when every
+%% entity answered it: one report to the apiServer. A reply of an entity that
+%% is not pending (duplicate, late answer of an earlier request, unknown name,
+%% the main server itself) is ignored: it must neither complete the request
+%% early nor replace the main server's own statistics table.
+entity_statistics_received(From, StatsEtsEncStr) ->
   StatsEts = get_entity_stats_ets(?MAIN_SERVER_ATOM),
-  ets:update_counter(get(main_server_ets), counter_received_stats, 1),
   stats:increment_messages_received(StatsEts),
-  ReceivedCounterStatsValue = ets:lookup_element(get(main_server_ets), counter_received_stats, ?DATA_IDX),
-  EntitiesNamesList = ets:lookup_element(get(main_server_ets), entities_names_list, ?DATA_IDX),
-  TotalNumOfEntities = length(EntitiesNamesList), % without MainServer!
-  if ReceivedCounterStatsValue == TotalNumOfEntities ->  %% got stats from all entities
-    ets:update_element(get(main_server_ets), counter_received_stats, {?STATS_KEYVAL_VAL_IDX, 0}),
-    Func = fun(Entity) ->
-      EntityStatsEncStr = get_entity_stats_ets_str(Entity),
-      atom_to_list(Entity) ++ ?API_SERVER_WITHIN_ENTITY_SEPERATOR ++ EntityStatsEncStr ++ ?API_SERVER_ENTITY_SEPERATOR
-    end,
-    MainServerEncStatsEts = stats:encode_ets_to_http_bin_str(get_entity_stats_ets_str(?MAIN_SERVER_ATOM)),
-    MainServerStr = atom_to_list(?MAIN_SERVER_ATOM) ++ ?API_SERVER_WITHIN_ENTITY_SEPERATOR ++ MainServerEncStatsEts ++ ?API_SERVER_ENTITY_SEPERATOR,
-    StatsToSend = lists:flatten([Func(Entity) || Entity <- EntitiesNamesList] ++ MainServerStr), % add main server to the list
-    {RouterHost,RouterPort} = ets:lookup_element(get(main_server_ets), my_router, ?DATA_IDX),
-    ActionStr = atom_to_list(statistics),
-    nerl_tools:http_router_request(RouterHost,RouterPort, [?API_SERVER_ATOM], ActionStr, list_to_binary(StatsToSend));
-  true -> wait_for_more_stats
+  MainServerEts = get(main_server_ets),
+  Pending = ets:lookup_element(MainServerEts, stats_pending_entities, ?DATA_IDX),
+  case lists:member(From, Pending) of
+    false ->
+      ?LOG_WARNING("statistics of ~p ignored: no getStatistics request is waiting for it", [From]),
+      ignored;
+    true ->
+      set_entity_stats_ets_str(From, StatsEtsEncStr),
+      case Pending -- [From] of
+        [] ->  %% got stats from all entities
+          ets:insert(MainServerEts, {stats_pending_entities, []}),
+          EntitiesNamesList = ets:lookup_element(MainServerEts, entities_names_list, ?DATA_IDX),
+          Func = fun(Entity) ->
+            EntityStatsEncStr = get_entity_stats_ets_str(Entity),
+            atom_to_list(Entity) ++ ?API_SERVER_WITHIN_ENTITY_SEPERATOR ++ EntityStatsEncStr ++ ?API_SERVER_ENTITY_SEPERATOR
+          end,
+          MainServerEncStatsEts = stats:encode_ets_to_http_bin_str(get_entity_stats_ets_str(?MAIN_SERVER_ATOM)),
+          MainServerStr = atom_to_list(?MAIN_SERVER_ATOM) ++ ?API_SERVER_WITHIN_ENTITY_SEPERATOR ++ MainServerEncStatsEts ++ ?API_SERVER_ENTITY_SEPERATOR,
+          StatsToSend = lists:flatten([Func(Entity) || Entity <- EntitiesNamesList] ++ MainServerStr), % add main server to the list
+          {RouterHost,RouterPort} = ets:lookup_element(MainServerEts, my_router, ?DATA_IDX),
+          ActionStr = atom_to_list(statistics),
+          nerl_tools:http_router_request(RouterHost,RouterPort, [?API_SERVER_ATOM], ActionStr, list_to_binary(StatsToSend));
+        StillPending ->
+          ets:insert(MainServerEts, {stats_pending_entities, StillPending}),
+          wait_for_more_stats
+      end
   end.
 
 %% a source finished casting; the last one moves the clients to idle

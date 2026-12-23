@@ -59,10 +59,19 @@ http_request(Host, Port, Path, ContentType, Body) ->
       Err
   end.
 
+%% WorkersNames are remote input (forwarded by the apiServer): only workers of
+%% the experiment (existing atoms in WorkersMap) are paired, others are skipped
 get_client_worker_pairs([],_WorkersMap,Ret)-> Ret;
 get_client_worker_pairs([WorkerName|WorkersNames],WorkersMap,Ret)->
-  ClientName = maps:get(list_to_atom(WorkerName),WorkersMap),
-  get_client_worker_pairs(WorkersNames,WorkersMap, Ret++[{ClientName,WorkerName}]).
+  Known = try maps:find(list_to_existing_atom(WorkerName), WorkersMap)
+          catch error:badarg -> error
+          end,
+  case Known of
+    {ok, ClientName} -> get_client_worker_pairs(WorkersNames,WorkersMap, Ret++[{ClientName,WorkerName}]);
+    error ->
+      ?LOG_WARNING("unknown worker ~p skipped (not a worker of this experiment)", [WorkerName]),
+      get_client_worker_pairs(WorkersNames,WorkersMap, Ret)
+  end.
 
 getShortPath(From,To,NerlnetGraph) when is_list(To) -> getShortPath(From,list_to_atom(To),NerlnetGraph);
 getShortPath(From,To,NerlnetGraph) when is_list(From) -> getShortPath(list_to_atom(From),To,NerlnetGraph);

@@ -156,7 +156,15 @@ waitforWorkers(cast, In = {worker_to_worker_msg, FromWorker, ToWorker, Data}, St
   handle_w2w_msg(EtsRef, FromWorker, ToWorker, Data),
   {keep_state, State};
 
-waitforWorkers(cast, In = {NewState}, State = #client_statem_state{myName = _MyName, etsRef = EtsRef}) ->
+%% statistics are answered in every state (the main server waits for every entity)
+waitforWorkers(cast, {statistics}, State) ->
+  send_statistics(State),
+  {keep_state, State};
+
+%% a phase change of the main server; other 1-tuples are not phases and must not
+%% be forwarded to the workers as one (they never acknowledge it: the client would wait forever)
+waitforWorkers(cast, In = {NewState}, State = #client_statem_state{myName = _MyName, etsRef = EtsRef})
+  when NewState =:= training; NewState =:= predict; NewState =:= idle ->
   ClientStatsEts = get(client_stats_ets),
   stats:increment_messages_received(ClientStatsEts),
   stats:increment_bytes_received(ClientStatsEts , nerl_tools:calculate_size(In)),
@@ -188,22 +196,8 @@ idle(cast, In = {worker_to_worker_msg, FromWorker, ToWorker, Data}, State = #cli
   handle_w2w_msg(EtsRef, FromWorker, ToWorker, Data),
   {keep_state, State};
 
-idle(cast, _In = {statistics}, State = #client_statem_state{ myName = MyName, etsRef = EtsRef}) ->
-  flush_loss(),
-  EtsStats = get(ets_stats),
-  ClientStatsEts = get(client_stats_ets),
-  ClientStatsEncStr = stats:encode_ets_to_http_bin_str(ClientStatsEts),
-  stats:increment_messages_received(ClientStatsEts),
-  ListStatsEts = ets:tab2list(EtsStats) -- [{MyName , ClientStatsEts}], 
-  PerformenceStatsEts = get(performance_stats_ets),
-  ClientPerformenceStatsEncStr = ?PERF_STATS_SEPERATOR ++ stats:encode_ets_to_http_bin_str(PerformenceStatsEts) ++ ?PERF_STATS_SEPERATOR,
-  WorkersStatsEncStr = create_encoded_stats_str(ListStatsEts),
-  DataToSend = ClientStatsEncStr ++ ClientPerformenceStatsEncStr ++ WorkersStatsEncStr,
-  StatsBody = {MyName , DataToSend},
-  {RouterHost,RouterPort} = ets:lookup_element(EtsRef, my_router, ?DATA_IDX),
-  nerl_tools:http_router_request(RouterHost, RouterPort, [?MAIN_SERVER_ATOM], atom_to_list(statistics), StatsBody),
-  stats:increment_messages_sent(ClientStatsEts),
-
+idle(cast, _In = {statistics}, State) ->
+  send_statistics(State),
   erlang:garbage_collect(), % free memory when phase is changed to idle
   {next_state, idle, State};
 
@@ -367,6 +361,10 @@ training(cast, In = {idle}, State = #client_statem_state{myName = MyName, etsRef
               {keep_state, State#client_statem_state{etsRef = EtsRef}}
   end;
 
+training(cast, {statistics}, State) ->
+  send_statistics(State),
+  {keep_state, State};
+
 training(cast, _In = {predict}, State = #client_statem_state{myName = MyName, etsRef = EtsRef}) ->
   ?LOG_ERROR("Wrong request , client ~p can't go from training to predict directly", [MyName]),
   {next_state, training, State#client_statem_state{etsRef = EtsRef}};
@@ -488,6 +486,10 @@ predict(cast, In = {predictRes,WorkerName, SourceName ,{PredictNerlTensor, NetlT
   {next_state, predict, State#client_statem_state{etsRef = EtsRef}};
 
 % TODO from predict directly to training?!?!?
+predict(cast, {statistics}, State) ->
+  send_statistics(State),
+  {keep_state, State};
+
 predict(cast,_In = {training}, State = #client_statem_state{myName = MyName}) ->
   ClientStatsEts = get(client_stats_ets),
   stats:increment_bad_messages(ClientStatsEts),
@@ -602,6 +604,23 @@ cast_message_to_workers(EtsRef, Msg) ->
     stats:increment_messages_sent(ClientStatsEts)
   end,
   lists:foreach(Func, Workers).
+
+%% statistics of the client, its performance and its workers to the main server
+send_statistics(#client_statem_state{myName = MyName, etsRef = EtsRef}) ->
+  flush_loss(),
+  EtsStats = get(ets_stats),
+  ClientStatsEts = get(client_stats_ets),
+  ClientStatsEncStr = stats:encode_ets_to_http_bin_str(ClientStatsEts),
+  stats:increment_messages_received(ClientStatsEts),
+  ListStatsEts = ets:tab2list(EtsStats) -- [{MyName , ClientStatsEts}],
+  PerformenceStatsEts = get(performance_stats_ets),
+  ClientPerformenceStatsEncStr = ?PERF_STATS_SEPERATOR ++ stats:encode_ets_to_http_bin_str(PerformenceStatsEts) ++ ?PERF_STATS_SEPERATOR,
+  WorkersStatsEncStr = create_encoded_stats_str(ListStatsEts),
+  DataToSend = ClientStatsEncStr ++ ClientPerformenceStatsEncStr ++ WorkersStatsEncStr,
+  StatsBody = {MyName , DataToSend},
+  {RouterHost,RouterPort} = ets:lookup_element(EtsRef, my_router, ?DATA_IDX),
+  nerl_tools:http_router_request(RouterHost, RouterPort, [?MAIN_SERVER_ATOM], atom_to_list(statistics), StatsBody),
+  stats:increment_messages_sent(ClientStatsEts).
 
 create_encoded_stats_str(ListStatsEts) ->
   Func = fun({WorkerName , StatsEts}) ->

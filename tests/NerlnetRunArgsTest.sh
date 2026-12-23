@@ -37,7 +37,8 @@ done
 nerl_strict
 nerl_banner "NerlnetRun.sh argument tests"
 
-WORK="$(nerl_test_work_dir)"
+nerl_test_work_dir
+WORK="$NERL_TEST_WORK"
 RUN="$NERLNET_REPO/NerlnetRun.sh"
 BD="${BuildDirArg:-$WORK/build}"
 mkdir -p "$BD" "$WORK/home" "$WORK/bin" "$WORK/state" "$WORK/cwd"
@@ -113,7 +114,8 @@ run_case "missing --build-dir directory is an error" fail "does not exist" -- \
     /bin/bash "$RUN" release --build-dir "$WORK/does-not-exist"
 run_case "runtime files go to NERLNET_RUNTIME_DIR" ok "Runtime directory: $WORK/run" -- \
     /bin/bash "$RUN" --dry-run release --build-dir "$BD"
-run_case "the release binary lives under REBAR_BASE_DIR" ok "$WORK/rebar/(nerlnetApp|default/rel/nerlnetApp)/bin/nerlnetApp foreground" -- \
+# rebar3 builds under REBAR_BASE_DIR; relx may write the release to <repo>/build/rebar (output_dir).
+run_case "the release binary comes from this checkout's rebar3 output" ok "($WORK/rebar|$NERLNET_REPO/build/rebar)/(nerlnetApp|default/rel/nerlnetApp)/bin/nerlnetApp foreground" -- \
     env REBAR_BASE_DIR="$WORK/rebar" /bin/bash "$RUN" --dry-run release --build-dir "$BD"
 run_case "no system-wide link is referenced" ok "" -- /bin/bash -c \
     "! '$RUN' --dry-run release --build-dir '$BD' 2>&1 | grep -q nerlnet-lib"

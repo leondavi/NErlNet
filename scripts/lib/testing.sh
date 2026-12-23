@@ -26,8 +26,9 @@ nerl_test_init()
     mkdir -p "$NERLNET_TEST_LOG_DIR"
 }
 
-# nerl_test_work_dir - create (once) the private work directory of this test run,
-# removed on exit unless NERLNET_TEST_KEEP_WORK=1. Prints its path.
+# nerl_test_work_dir - create (once) the private work directory of this test run
+# in NERL_TEST_WORK, removed on exit unless NERLNET_TEST_KEEP_WORK=1.
+# Call it directly (not in $(...)): the exit handler must be registered in this shell.
 nerl_test_work_dir()
 {
     if [ -z "$NERL_TEST_WORK" ]; then
@@ -39,7 +40,6 @@ nerl_test_work_dir()
             nerl_on_exit "rm -rf '$NERL_TEST_WORK'"
         fi
     fi
-    printf '%s\n' "$NERL_TEST_WORK"
 }
 
 # nerl_test_temp_file FILE - delete FILE when the script exits.
@@ -203,7 +203,8 @@ nerl_test_full_flow()
     for f in "$dc_noip" "$conn" "$exp"; do [ -f "$f" ] || nerl_die "missing test input $f"; done
 
     nerl_step "Prepare a private test environment"
-    work="$(nerl_test_work_dir)"
+    nerl_test_work_dir
+    work="$NERL_TEST_WORK"
     ip="${NERLNET_DEVICE_IP:-127.0.0.1}"
     nerl_validate_device_ip "$ip" || nerl_die "NERLNET_DEVICE_IP=$ip is not a local IPv4 address" \
         "Local addresses: $(nerl_local_ipv4s | tr '\n' ' ')"
