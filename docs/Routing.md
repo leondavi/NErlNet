@@ -26,32 +26,21 @@ JSON keys that configure it, the validation messages and the statistics.
 
 ## Status in this release
 
-Router policies are being delivered in steps. This table states what a
-1.7.2 cluster does **today**; update it when a step lands.
+Everything below is implemented in 1.7.2.
 
 | Part | Status |
 |---|---|
-| Routing engine: policies 0 / 1, link costs, static routes, tables, loop and reachability checks, TTL check, loop-free alternates (`nerlRouting.erl`) | **implemented** (pure module, unit and golden-vector tests) |
-| Python validation with the same messages (`router_policies.py`, `ApiServer.validate_jsons()`, run by `ApiServer.initialization()`) | **implemented** |
-| `linksProperties.outages` validation in Python (`links_properties.py`) | **implemented** |
-| Python parsers for `router.*`, `route.*` and the new `link.*` statistics (`Stats.get_router_stats()`, `get_route_stats()`, `get_link_stats()`) | **implemented** (tolerant of missing keys: the runtime does not report them yet) |
-| Runtime wiring: routers forward by the policy tables, deploy rejects an invalid routing configuration, `routing.ttl` applied to new frames, `router.*` / `route.*` statistics | planned (next step) |
-| NerlDesigner / NerlWorld validation and route overlays (`nerl_model` `routing.rs`) | planned (next step) |
-| Router QoS (`qos` in a DC router entry) | planned — keys validated only |
-| Failover (`failover`, `nerlnetSettings.routing.failover`, `linksProperties.outages` in the runtime) | planned — keys validated only, alternates computed |
+| Routing engine: policies 0 / 1, link costs, static routes, tables, loop and reachability checks, TTL check, loop-free alternates (`nerlRouting.erl`) | **implemented** (unit and golden-vector tests) |
+| Runtime: routers forward by the policy tables on both wires, deploy rejects an invalid routing configuration (`invalid_routing`), `routing.ttl` applied to new frames, `router.*` / `route.*` statistics | **implemented** (full-flow ECMP variant) |
+| Router QoS (`qos` in a DC router entry) | **implemented** |
+| Failover (`failover`, `nerlnetSettings.routing.failover`) and `linksProperties.outages` | **implemented** (frame wire; full-flow failover variant) |
+| Python validation with the same messages (`router_policies.py`, `ApiServer.validate_jsons()`, run by `ApiServer.initialization()`) and statistics parsers (`Stats.get_router_stats()`, `get_route_stats()`) | **implemented** |
+| NerlDesigner router inspector, routes overlay and validation (`nerl_model` `routing.rs`) | **implemented** |
 | `nextHopWeights` (weighted ECMP) | planned — validated only (info message) |
 
-Until the runtime wiring lands, **every entity routes exactly as in earlier
-releases**: the next hop of the shortest path in hops
-(`digraph:get_short_path/3`, which is policy 0 without link costs). A router
-with policy `"1"` behaves as policy 0, `linkCosts` and `staticRoutes` have no
-effect at runtime, and the main server does not report `router.*` / `route.*`
-statistics. `ApiServer.initialization()` already rejects an invalid routing
-configuration with the messages the main server will use.
-
-> The main server of this step does not know `linksProperties.<link>.outages`
-> yet and refuses a conn file that uses it (`unknown_property`). Use
-> `outages` only once failover is wired.
+Policy 0 without link costs routes exactly as earlier releases: the next hop of
+the shortest path in hops. Devices older than 1.7.2 ignore the new DC and conn
+keys but refuse a conn file that uses `linksProperties.<link>.outages`.
 
 ## Quick start
 
@@ -195,7 +184,7 @@ applies `routing.ttl`. Legacy messages have no TTL.
 
 ## Failover (loop-free alternates)
 
-*Planned.* A router with `"failover": "true"` will detect a dead link (after
+A router with `"failover": "true"` detects a dead link (after
 `failThreshold` consecutive connection failures) and hand the frames queued for
 it to a precomputed **loop-free alternate** (RFC 5286, checked on the real
 forwarding graph: every forwarding path from the alternate to the destination
@@ -204,9 +193,8 @@ avoid the primary next hop, else *link protecting*. One detour per frame
 (`REROUTED` flag) keeps detours loop free. Frames only; legacy messages and
 statically routed destinations are never detoured. `revert`: `"never"`
 (default, stay on the alternate until redeploy) or `"auto"` (probe the primary
-after `holdDownMs`). Today validation already computes the alternates and
-reports the coverage of each router with failover on, and warns that
-failover has no effect with the legacy wire.
+after `holdDownMs`). Validation reports the coverage of each router with
+failover on and warns that failover has no effect with the legacy wire.
 
 `linksProperties.<link>.outages: [[startMs, endMs], ...]` emulates a link
 failure (requests fail as `connect_failed` without being sent) during windows
@@ -215,13 +203,12 @@ measured from the moment the sender's transport is configured; windows are
 
 ## Router QoS
 
-*Planned.* `qos` in a DC router entry tunes the router's outgoing links:
+`qos` in a DC router entry tunes the router's outgoing links:
 `classWeights` (weighted round robin between the control / fl / data / bulk
 queues, default 8 / 4 / 2 / 1), `dropPolicy` for data and bulk (`"tail"`,
 today's behaviour, or `"head"`: drop the oldest queued item instead of the new
 one) and `maxQueueDelayMs` for data and bulk (drop items that waited longer; 0
-= off). Control and FL messages are never dropped. Validated today, not
-applied yet.
+= off). Control and FL messages are never dropped.
 
 ## JSON reference
 
