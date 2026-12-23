@@ -12,17 +12,17 @@
             "phaseType": "training",
             "sourcePieces": [
                 {
-                    "sourceName": "s1",
+                    "sourceName": "source_1",
                     "startingSample": "0",
                     "numOfBatches": "120",
-                    "workers": "w1,w2",
+                    "workers": "worker_1,worker_2",
                     "nerltensorType": "float"
                 },
                 {
-                    "sourceName": "s2",
+                    "sourceName": "source_2",
                     "startingSample": "6000",
                     "numOfBatches": "60",
-                    "workers": "w3,w4",
+                    "workers": "worker_3,worker_4",
                     "nerltensorType": "float"
                 }
             ]
@@ -32,10 +32,10 @@
             "phaseType": "prediction",
             "sourcePieces": [
                 {
-                    "sourceName": "s2",
+                    "sourceName": "source_2",
                     "startingSample": "9000",
                     "numOfBatches": "60",
-                    "workers": "w1,w2,w3,w4",
+                    "workers": "worker_1,worker_2,worker_3,worker_4",
                     "nerltensorType": "float"
                 }
             ]

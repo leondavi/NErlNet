@@ -216,9 +216,9 @@ def test_routing_examples_tables():
         return rp.compute(rp.conn_edges(conn), dc=load(os.path.join(REPO_ROOT, dc_path)), conn=conn)
 
     ring = tables(*ROUTING_EXAMPLES[1])
-    assert (ring.next_hop("r1", "c1"), ring.next_hop("r1", "c2")) == ("r2", "r4")      # ECMP splits s1's traffic
+    assert (ring.next_hop("router_1", "client_1"), ring.next_hop("router_1", "client_2")) == ("router_2", "router_4")  # ECMP splits source_1's traffic
     ring0 = tables(*ROUTING_EXAMPLES[2])
-    assert (ring0.next_hop("r1", "c1"), ring0.next_hop("r1", "c2")) == ("r2", "r2")    # policy 0: one side of the ring
+    assert (ring0.next_hop("router_1", "client_1"), ring0.next_hop("router_1", "client_2")) == ("router_2", "router_2")  # policy 0: one side of the ring
     mnist = tables(*ROUTING_EXAMPLES[0])
     assert mnist.next_hop("r3", "mainServer") == "r4" and mnist.static == {"r3": {"apiServer": "r4", "mainServer": "r4"}}
     assert mnist.next_hop("r2", "r4") == "r3" and mnist.next_hop("r4", "c2") == "r3"   # costs keep transit off r1

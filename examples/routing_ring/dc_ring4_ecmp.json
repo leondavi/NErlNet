@@ -19,34 +19,34 @@
         {
             "name": "local",
             "ipv4": "127.0.0.1",
-            "entities": "mainServer,apiServer,r1,r2,r3,r4,s1,c1,c2"
+            "entities": "mainServer,apiServer,router_1,router_2,router_3,router_4,source_1,client_1,client_2"
         }
     ],
     "routers": [
         {
-            "name": "r1",
+            "name": "router_1",
             "port": "8086",
             "policy": "1"
         },
         {
-            "name": "r2",
+            "name": "router_2",
             "port": "8088",
             "policy": "1"
         },
         {
-            "name": "r3",
+            "name": "router_3",
             "port": "8089",
             "policy": "1"
         },
         {
-            "name": "r4",
+            "name": "router_4",
             "port": "8090",
             "policy": "1"
         }
     ],
     "sources": [
         {
-            "name": "s1",
+            "name": "source_1",
             "port": "8087",
             "frequency": "100",
             "policy": "1",
@@ -56,31 +56,31 @@
     ],
     "clients": [
         {
-            "name": "c1",
+            "name": "client_1",
             "port": "8083",
-            "workers": "w1,w2"
+            "workers": "worker_1,worker_2"
         },
         {
-            "name": "c2",
+            "name": "client_2",
             "port": "8084",
-            "workers": "w3,w4"
+            "workers": "worker_3,worker_4"
         }
     ],
     "workers": [
         {
-            "name": "w1",
+            "name": "worker_1",
             "model_sha": "local_mlp_torch"
         },
         {
-            "name": "w2",
+            "name": "worker_2",
             "model_sha": "local_mlp_torch"
         },
         {
-            "name": "w3",
+            "name": "worker_3",
             "model_sha": "local_mlp_torch"
         },
         {
-            "name": "w4",
+            "name": "worker_4",
             "model_sha": "local_mlp_torch"
         }
     ],

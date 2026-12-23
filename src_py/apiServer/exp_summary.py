@@ -6,6 +6,19 @@ import os
 from collections import OrderedDict
 from definitions import PHASE_PREDICTION_STR, PHASE_TRAINING_STR
 
+
+def _client_candidates(stats_obj, worker_name):
+    """Client names to look up for a worker: the real client from the distributed
+    config first (worker -> client map), then legacy name guesses (w1 -> c1)."""
+    names = []
+    net_comps = getattr(stats_obj, "net_comps", None)
+    mapping = net_comps.get_map_worker_to_client() if net_comps is not None else {}
+    if worker_name in mapping:
+        names.append(mapping[worker_name])
+    names += [worker_name, f"c{worker_name}", f"client{worker_name}",
+              f"c{worker_name.replace('w', '')}", f"client{worker_name.replace('w', '')}"]
+    return names
+
 class ExperimentSummary:
     def __init__(self, stats_list: List[Stats]):
         self.stats_list = stats_list
@@ -197,13 +210,7 @@ class ExperimentSummary:
                 
                 # Map worker to client using the same logic as before
                 client_perf = {}
-                possible_client_names = [
-                    worker_name,
-                    f"c{worker_name}",
-                    f"client{worker_name}",
-                    f"c{worker_name.replace('w', '')}",
-                    f"client{worker_name.replace('w', '')}"
-                ]
+                possible_client_names = _client_candidates(train_stats_obj, worker_name)
                 
                 if debug:
                     print(f"    Trying client mappings: {possible_client_names}")
@@ -330,13 +337,7 @@ class ExperimentSummary:
         for worker_name in self.workers:
             # Try different possible mappings: worker_name, c+worker_name, client+worker_name
             client_perf = {}
-            possible_client_names = [
-                worker_name,
-                f"c{worker_name}",
-                f"client{worker_name}",
-                f"c{worker_name.replace('w', '')}",  # if worker is 'w1', try 'c1'
-                f"client{worker_name.replace('w', '')}"  # if worker is 'w1', try 'client1'
-            ]
+            possible_client_names = _client_candidates(stats_obj, worker_name)
             
             for possible_name in possible_client_names:
                 if possible_name in perf_stats:

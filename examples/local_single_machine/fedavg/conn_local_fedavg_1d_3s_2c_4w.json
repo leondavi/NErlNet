@@ -1,12 +1,12 @@
 {
     "connectionsMap": {
-        "r1": [
+        "router_1": [
             "mainServer",
-            "s1",
-            "s2",
-            "s3",
-            "c1",
-            "c2"
+            "source_1",
+            "source_2",
+            "source_3",
+            "client_1",
+            "client_2"
         ]
     }
 }
