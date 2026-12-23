@@ -1,9 +1,6 @@
 <div align="center">
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="src_rs/assets/nerlnet_logo_dark.png">
-  <img alt="Nerlnet" src="src_rs/assets/nerlnet_logo.png" width="170">
-</picture>
+<img alt="Nerlnet" src="src_rs/assets/nerlnet_logo_card.png" width="190">
 
 ### Distributed machine learning on the edge
 
@@ -15,11 +12,12 @@ Federated and distributed training on real devices — designed, run and measure
 ![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20macOS-555.svg)
 ![Erlang/OTP](https://img.shields.io/badge/Erlang%2FOTP-28-A90533.svg?logo=erlang&logoColor=white)
 ![Backends](https://img.shields.io/badge/backends-libtorch%20%7C%20ONNX%20Runtime-EE4C2C.svg)
+[![Website](https://img.shields.io/badge/website-leondavi.github.io%2FNErlNet-A90533.svg)](https://leondavi.github.io/NErlNet/)
 [![Cite](https://img.shields.io/badge/cite-CITATION.cff-1f6feb.svg)](CITATION.cff)
 [![Discord](https://img.shields.io/badge/Discord-join-5865F2.svg?logo=discord&logoColor=white)](https://discord.gg/xwBTbzER)
 [![Hugging Face](https://img.shields.io/badge/Hugging%20Face-Nerlnet-FFD21E.svg?logo=huggingface&logoColor=000)](https://huggingface.co/Nerlnet)
 
-[Quick start](#-quick-start) · [Features](#-features) · [Documentation](#-documentation) · [Examples](examples/) · [Install guide](docs/Install.md) · [Changelog](docs/CHANGELOG.md)
+[Website](https://leondavi.github.io/NErlNet/) · [Quick start](#-quick-start) · [Features](#-features) · [Documentation](#-documentation) · [Examples](examples/) · [Install guide](docs/Install.md) · [Changelog](docs/CHANGELOG.md)
 
 <img src="docs/assets/nerlnet-demo.gif" alt="Nerlnet in motion: a sensor streams into a source, an FP16 NerlTensor batch travels to a libtorch / ONNX Runtime worker, which turns it into predictions" width="800">
 
@@ -327,10 +325,25 @@ before opening a pull request.
 Nerlnet is developed by **David Leon**, **Dr. Yehuda Ben-Shimol**, and the community of Nerlnet
 open-source contributors.
 
+### Supported by
+
+Nerlnet is supported by cloud credits granted to the project.
+We are grateful to both programs for supporting open-source research.
+
 <table>
 <tr>
-<td align="center" width="50%"><img src="https://github.com/leondavi/NErlNet/assets/18975070/5fe285fd-43c9-4de8-a619-5ebaace33b29" width="50" alt="Amazon AWS"><br><b>Amazon AWS</b><br>A grant of AWS credits as part of the AWSOpen program for open source projects (2025-2027).</td>
-<td align="center" width="50%"><img src="https://github.com/leondavi/NErlNet/assets/18975070/d3255b30-ae3b-46fd-a87f-6c1ec7ae231b" width="50" alt="Microsoft Azure"><br><b>Microsoft Azure</b><br>A grant of Azure credits as part of Microsoft’s Azure credits for open source projects program (2024-2025).</td>
+<td align="center" width="50%" valign="top">
+<a href="https://aws.amazon.com/"><img src="https://github.com/leondavi/NErlNet/assets/18975070/5fe285fd-43c9-4de8-a619-5ebaace33b29" height="64" alt="Amazon Web Services"></a><br><br>
+<b>Amazon Web Services</b><br>
+AWS credits from the <b>AWSOpen</b> program for open-source projects<br>
+<sub>2025 – 2027</sub>
+</td>
+<td align="center" width="50%" valign="top">
+<a href="https://azure.microsoft.com/"><img src="https://github.com/leondavi/NErlNet/assets/18975070/d3255b30-ae3b-46fd-a87f-6c1ec7ae231b" height="64" alt="Microsoft Azure"></a><br><br>
+<b>Microsoft Azure</b><br>
+Azure credits from Microsoft's <b>Azure credits for open-source projects</b> program<br>
+<sub>2024 – 2025</sub>
+</td>
 </tr>
 </table>
 
