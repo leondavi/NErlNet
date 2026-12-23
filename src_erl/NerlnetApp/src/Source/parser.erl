@@ -19,7 +19,7 @@
 
 
 parseCSV(SourceName, BatchSize, NerlTensorType, CSVData)->
-  ErlType = nerlTensor:erl_type_conversion(list_to_atom(NerlTensorType)),
+  ErlType = nerlTensor:erl_type_conversion(list_to_existing_atom(NerlTensorType)), % remote input: no new atom
   put(erl_tensor_type, ErlType),
   try
     Res = parse_file(SourceName, BatchSize, NerlTensorType, ErlType, CSVData), %% change so read data only when sending (currently loading all data)
@@ -138,7 +138,7 @@ batchesProcFunc(PPID, Table, BatchesKey, BatchFunc) ->
       PPID ! done.
 
 encodeListOfBatchesToNerlTensorsBinBatches(ListOfBatches, ErlType, TargetBinaryType, SampleSize) ->
-  NerlTensorAtom = list_to_atom(TargetBinaryType),
+  NerlTensorAtom = list_to_existing_atom(TargetBinaryType),
   BatchFunc =
     fun(Batch) ->
       NumOfSamples = round(length(Batch)/SampleSize),

@@ -421,6 +421,8 @@ handle_info({http_batch, Epoch, Results}, St) ->
   {noreply, maybe_send(St2)};
 handle_info({http, {ReqId, Result}}, St) ->
   {noreply, maybe_send(complete_req(ReqId, Result, St))};
+handle_info(emu_tokens, St = #st{emu = #{hold := undefined}}) ->
+  {noreply, St}; % the held request was handed back (failover) before the timer fired
 handle_info(emu_tokens, St = #st{emu = Emu = #{hold := Post}}) ->
   %% the token bucket holds the bytes of the held message now
   {noreply, maybe_send(emu_depart(Post, St#st{emu = Emu#{hold => undefined, hold_timer => undefined}}))};
@@ -1033,12 +1035,15 @@ stale(TEnq, C, #st{ext = #ext{qos = #qos{max_delay = MaxDelay}}}) ->
     false -> keep
   end.
 
-%% delivered messages to the connection, then the next message to the bucket
+%% delivered messages to the connection, then the next message to the bucket.
+%% A failed request waiting for its retry already crossed the emulated link:
+%% it goes back to the connection ahead of everything (issue_released/1), never
+%% through the bucket and the delay line again behind later messages.
 emu_pump(St0) ->
   St = issue_released(St0),
   Backlog = queue:len(St#st.delayline) + queue:len(St#st.released),
   case St#st.emu of
-    #{hold := undefined} when Backlog < ?LINK_EMU_MAX_BACKLOG ->
+    #{hold := undefined} when Backlog < ?LINK_EMU_MAX_BACKLOG, St#st.retry =:= [] ->
       case next_post(St) of
         {none, St2} -> St2;
         {Post, St2} -> emu_pump(emu_admit(Post#{t_pick => now_us()}, St2))
@@ -1046,6 +1051,17 @@ emu_pump(St0) ->
     _ -> St % waiting for tokens, or the connection is behind the emulated link
   end.
 
+issue_released(St = #st{retry = [_ | _], retry_at = At, inflight = Inflight}) ->
+  case now_ms() >= At of
+    false -> arm_retry(St); % nothing overtakes a retry waiting for its backoff
+    true when map_size(Inflight) =:= 0 ->
+      case can_issue(St) andalso retry_post(St) of
+        false -> St;
+        {none, St2} -> issue_released(St2);
+        {Post, St2} -> issue_released(issue(Post, St2))
+      end;
+    true -> St % issued once the requests in flight completed
+  end;
 issue_released(St = #st{released = R}) ->
   case can_issue(St) andalso queue:peek(R) of
     {value, Post} ->
@@ -1674,7 +1690,7 @@ go_down(St = #st{ext = #ext{hl = HL = #hl{fo = Fo, fails = F}}, key = Key, peer 
   ?LOG_WARNING("link ~p -> ~s is down (~p consecutive failures)~s", [Key, Peer, F,
                case Detours of true -> ": frames go to the loop-free alternates"; false -> "" end]),
   case Detours of
-    true -> arm_probe(set_shim(set_hl(St, HL#hl{down = true}), draining));
+    true -> set_shim(set_hl(St, HL#hl{down = true}), draining); % probes start with the shim (hand_back/1)
     false -> set_hl(St, HL#hl{down = true})
   end.
 
@@ -1686,9 +1702,16 @@ link_up(St = #st{key = Key, peer = Peer, ext = #ext{hl = HL}}) ->
 %% The shim takes over: everything this link holds goes to nerlDetour in the
 %% order it came (re-queued items, the held request, the unsent chunks of the
 %% message being chunked, the queues); what stays here is queued again.
-hand_back(St0 = #st{retry = Retry, held = Held, cursor = Cursor}) ->
-  St1 = set_shim(St0#st{retry = [], retry_timer = cancel_timer(St0#st.retry_timer), held = undefined}, on),
-  RetryItems = [Item || {_, Item} <- Retry],
+%% revert auto: the probes start here, once the shim is on (a probe due while
+%% the link was still draining would find no handler and never be re-armed).
+%% On an emulated link the requests inside the emulation (released to the
+%% connection, in the delay line, held by the token bucket) are handed back
+%% too, after the re-queued items: they left the queues before the held request.
+hand_back(St00 = #st{retry = Retry}) ->
+  {EmuItems, St0} = take_emulated(St00),
+  #st{held = Held, cursor = Cursor} = St0,
+  St1 = arm_probe(set_shim(St0#st{retry = [], retry_timer = cancel_timer(St0#st.retry_timer), held = undefined}, on)),
+  RetryItems = [Item || {_, Item} <- Retry] ++ EmuItems,
   HeldItems = case Held of
                 undefined -> [];
                 #{entries := Entries} -> [entry_item(E) || E <- Entries]
@@ -1703,6 +1726,19 @@ hand_back(St0 = #st{retry = Retry, held = Held, cursor = Cursor}) ->
   {Kept, N} = nerlDetour:detour(origin(St3), RetryItems ++ HeldItems ++ CursorItems ++ Queued),
   bump_stat(St3, detoured, N),
   lists:foldl(fun requeue_item/2, St3, Kept).
+
+%% the items of the requests inside the link emulation, in departure order
+take_emulated(St = #st{emu = undefined}) -> {[], St};
+take_emulated(St = #st{emu = Emu, released = Rel, delayline = DL}) ->
+  Hold = case maps:get(hold, Emu, undefined) of
+           undefined -> [];
+           HoldPost -> [HoldPost]
+         end,
+  Posts = queue:to_list(Rel) ++ [P || {_, P} <- queue:to_list(DL)] ++ Hold,
+  Items = [entry_item(E) || #{entries := Entries} <- Posts, E <- Entries],
+  _ = cancel_timer(maps:get(hold_timer, Emu, undefined)),
+  {Items, St#st{released = queue:new(), delayline = queue:new(), delay_timer = cancel_timer(St#st.delay_timer),
+                emu = Emu#{hold => undefined, hold_timer => undefined}}}.
 
 %% every queued item (reservations released), in arrival order
 drain_queues(St = #st{queues = Queues}, Acc) ->

@@ -300,22 +300,30 @@ maybe_inflate(_Flags, Payload, _MaxBytes) -> {ok, Payload}.
 %%% ------------------------------------------------------------------
 
 %% @doc term_to_binary({Dest, {Action, Body}}) from Payload = term_to_binary(Body).
+%% The payload is remote input and is never decoded: a compressed term is
+%% inflated (bounded by its declared size) and spliced, so no atom of the
+%% payload is created and Dest need not be an existing atom. A payload that is
+%% not an external term raises error {bad_frame_payload, Reason}.
 -spec legacy_unicast_body(Dest :: binary() | atom(), Action :: binary() | string(), Payload :: binary()) -> iodata().
-legacy_unicast_body(Dest, Action, <<131, BodyExt/binary>> = Payload) ->
-  case BodyExt of
-    <<80, _/binary>> -> % compressed external term: rebuild through decode
-      term_to_binary({to_atom_safe(Dest), {to_list(Action), binary_to_term(Payload)}});
-    _ -> legacy_unicast_ext(Dest, Action, BodyExt)
-  end.
+legacy_unicast_body(Dest, Action, Payload) ->
+  legacy_unicast_ext(Dest, Action, payload_ext(Payload)).
 
-%% @doc term_to_binary({Dests, {Action, Body}}) from Payload = term_to_binary(Body).
+%% @doc term_to_binary({Dests, {Action, Body}}) from Payload = term_to_binary(Body)
+%% (see legacy_unicast_body/3).
 -spec legacy_broadcast_body([binary() | atom()], binary() | string(), binary()) -> iodata().
-legacy_broadcast_body(Dests, Action, <<131, BodyExt/binary>> = Payload) ->
-  case BodyExt of
-    <<80, _/binary>> ->
-      term_to_binary({[to_atom_safe(D) || D <- Dests], {to_list(Action), binary_to_term(Payload)}});
-    _ -> legacy_broadcast_ext(Dests, Action, BodyExt)
-  end.
+legacy_broadcast_body(Dests, Action, Payload) ->
+  legacy_broadcast_ext(Dests, Action, payload_ext(Payload)).
+
+%% external format of the payload term without its version byte, uncompressed
+payload_ext(<<131, 80, Size:32, Z/binary>>) -> % COMPRESSED: <<131, 80, UncompressedSize:32, Zlib>>
+  case Size =< ?FRAME_MAX_INFLATED_BYTES andalso nerl_tools:bounded_inflate(Z, max(Size, 1)) of
+    {ok, Ext} when byte_size(Ext) =:= Size, Size > 0 -> Ext;
+    {ok, _} -> erlang:error({bad_frame_payload, compressed_size_mismatch});
+    false -> erlang:error({bad_frame_payload, {inflated_payload_too_large, Size}});
+    {error, Reason} -> erlang:error({bad_frame_payload, Reason})
+  end;
+payload_ext(<<131, BodyExt/binary>>) when BodyExt =/= <<>> -> BodyExt;
+payload_ext(_) -> erlang:error({bad_frame_payload, not_an_external_term}).
 
 %% @doc term_to_binary({Dest, {Action, Body}}) from BodyExt, the external
 %% format of Body without its version byte (uncompressed).
@@ -404,9 +412,3 @@ ceil_div(A, B) -> (A + B - 1) div B.
 to_bin(B) when is_binary(B) -> B;
 to_bin(A) when is_atom(A) -> atom_to_binary(A);
 to_bin(L) when is_list(L) -> unicode:characters_to_binary(L).
-
-to_list(B) when is_binary(B) -> binary_to_list(B);
-to_list(L) when is_list(L) -> L.
-
-to_atom_safe(A) when is_atom(A) -> A;
-to_atom_safe(B) when is_binary(B) -> binary_to_existing_atom(B).

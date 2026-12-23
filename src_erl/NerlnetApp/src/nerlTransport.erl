@@ -118,6 +118,7 @@ enqueue_item(Key, Item) -> enqueue(Key, Item, {wait, ?LINK_LOCAL_ADMISSION_MS}).
 
 %% @doc Queues an item on the link Key = {Origin, Host, Port} (created on demand).
 -spec enqueue(term(), #link_item{}, nowait | force | {wait, non_neg_integer()}) -> ok | {error, term()}.
+enqueue(_Key, {error, _} = Refused, _Mode) -> Refused; % an item the transport refused to build
 enqueue(Key, Item, Mode) ->
   Found = case nerlLinkRegistry:lookup_link(Key) of
             {ok, _} = Ok -> Ok;
@@ -280,21 +281,47 @@ legacy_item(Class, Dests, Action, Body, EncodedBody) ->
 %% term_to_binary(Body), or the apiServer body (JSON / text) for the apiServer.
 %% A Body still encoded ({?ENCODED_BODY, BodyExt}) is sent as it is (decoded
 %% only for the apiServer).
--spec final_legacy_item(0..3, dest(), action(), term()) -> #link_item{}.
-final_legacy_item(Class, ?API_SERVER_ATOM, Action, {?ENCODED_BODY, Ext}) ->
+%% The action becomes the path of the request line: an action that is not a
+%% plain name (remote input forwarded by a router: CRLF, spaces, characters
+%% above 255) is refused with {error, {bad_action, Action}}.
+-spec final_legacy_item(0..3, dest(), action(), term()) -> #link_item{} | {error, {bad_action, term()}}.
+final_legacy_item(Class, Dest, Action, Body) ->
+  case valid_action(Action) of
+    true -> final_item(Class, Dest, Action, Body);
+    false -> bad_action(Action)
+  end.
+
+final_item(Class, ?API_SERVER_ATOM, Action, {?ENCODED_BODY, Ext}) ->
   case nerl_tools:safe_binary_to_term(<<131, Ext/binary>>) of
-    {ok, Body} -> final_legacy_item(Class, ?API_SERVER_ATOM, Action, Body);
+    {ok, Body} -> final_item(Class, ?API_SERVER_ATOM, Action, Body);
     {error, _} -> encoded_final_item(Class, ?API_SERVER_ATOM, Action, Ext)
   end;
-final_legacy_item(Class, Dest, Action, {?ENCODED_BODY, Ext}) ->
+final_item(Class, Dest, Action, {?ENCODED_BODY, Ext}) ->
   encoded_final_item(Class, Dest, Action, Ext);
-final_legacy_item(Class, Dest, Action, Body) ->
+final_item(Class, Dest, Action, Body) ->
   {CType, Bin} = case Dest of
                    ?API_SERVER_ATOM -> legacy_api_body(Body);
                    _ -> {?HTTP_CONTENT_TYPE_FORM_URLENCODED, term_to_binary(Body)}
                  end,
   #link_item{kind = legacy, class = Class, dests = [to_bin(Dest)], bytes = iolist_size(Bin),
              barrier = is_barrier(Action), path = to_list(Action), ctype = CType, body = Bin}.
+
+%% an action is a name: [A-Za-z0-9_.-], 1 to 255 characters
+-spec valid_action(term()) -> boolean().
+valid_action(Action) ->
+  case catch to_list(Action) of
+    L when is_list(L), L =/= [], length(L) =< 255 -> lists:all(fun action_char/1, L);
+    _ -> false
+  end.
+
+action_char(C) when C >= $a, C =< $z -> true;
+action_char(C) when C >= $A, C =< $Z -> true;
+action_char(C) when C >= $0, C =< $9 -> true;
+action_char(C) -> C =:= $_ orelse C =:= $- orelse C =:= $..
+
+bad_action(Action) ->
+  ?LOG_WARNING("message with action ~P refused: not a plain name", [Action, 8]),
+  {error, {bad_action, Action}}.
 
 encoded_final_item(Class, Dest, Action, Ext) ->
   #link_item{kind = legacy, class = Class, dests = [to_bin(Dest)], bytes = 1 + byte_size(Ext),
@@ -318,7 +345,8 @@ decode_router_body(Other) -> nerl_tools:safe_binary_to_term(Other).
 %% @doc Converts a frame item for a legacy peer: the destination gets
 %% /<Action> with the payload as body (the payload is the legacy final-hop
 %% body), a router gets /unicast or /broadcast built from the payload.
-%% {error, Reason} when a ZLIB payload cannot be inflated (corrupt / too large).
+%% {error, Reason} when a ZLIB payload cannot be inflated (corrupt / too large)
+%% or a payload for a router is not an external term.
 -spec frame_to_legacy(binary(), #link_item{}, #nerl_frame{}) -> #link_item{} | {error, term()}.
 frame_to_legacy(Peer, Item, F = #nerl_frame{flags = Flags}) ->
   case nerlFrame:maybe_inflate(Flags, nerlFrame:payload_bin(F)) of
@@ -326,7 +354,14 @@ frame_to_legacy(Peer, Item, F = #nerl_frame{flags = Flags}) ->
     {error, Reason} -> {error, Reason}
   end.
 
-frame_to_legacy(Peer, Item, #nerl_frame{action = Action, dsts = Dsts}, P) ->
+frame_to_legacy(Peer, Item, F = #nerl_frame{action = Action, dsts = Dsts}, P) ->
+  %% the action of a frame for the destination itself becomes the request path
+  case Dsts =/= [Peer] orelse valid_action(Action) of
+    true -> frame_to_legacy_item(Peer, Item, F, P);
+    false -> bad_action(Action)
+  end.
+
+frame_to_legacy_item(Peer, Item, #nerl_frame{action = Action, dsts = Dsts}, P) ->
   {Path, CType, Body} =
     case Dsts of
       [Peer] when Peer =:= <<?API_SERVER_STR>> ->
@@ -335,10 +370,20 @@ frame_to_legacy(Peer, Item, #nerl_frame{action = Action, dsts = Dsts}, P) ->
           {error, _} -> {binary_to_list(Action), ?HTTP_CONTENT_TYPE_FORM_URLENCODED, P}
         end;
       [Peer] -> {binary_to_list(Action), ?HTTP_CONTENT_TYPE_FORM_URLENCODED, P};
-      [Dest] -> {"unicast", ?HTTP_CONTENT_TYPE_FORM_URLENCODED, iolist_to_binary(nerlFrame:legacy_unicast_body(Dest, Action, P))};
-      _ -> {"broadcast", ?HTTP_CONTENT_TYPE_FORM_URLENCODED, iolist_to_binary(nerlFrame:legacy_broadcast_body(Dsts, Action, P))}
+      [Dest] -> {"unicast", ?HTTP_CONTENT_TYPE_FORM_URLENCODED, legacy_router_body(fun nerlFrame:legacy_unicast_body/3, Dest, Action, P)};
+      _ -> {"broadcast", ?HTTP_CONTENT_TYPE_FORM_URLENCODED, legacy_router_body(fun nerlFrame:legacy_broadcast_body/3, Dsts, Action, P)}
     end,
-  Item#link_item{kind = legacy, path = Path, ctype = CType, body = Body, frame = undefined, header = undefined}.
+  case Body of
+    {error, _} = Error -> Error;
+    _ -> Item#link_item{kind = legacy, path = Path, ctype = CType, body = Body, frame = undefined, header = undefined}
+  end.
+
+%% a forwarded payload is remote input: one that is not an external term is
+%% refused ({error, {bad_frame_payload, Reason}}), the link sender drops it
+legacy_router_body(Build, Dests, Action, Payload) ->
+  try iolist_to_binary(Build(Dests, Action, Payload))
+  catch error:{bad_frame_payload, Reason} -> {error, {bad_frame_payload, Reason}}
+  end.
 
 %% @doc Body of a request to the apiServer: {json, Term} as JSON, text otherwise.
 -spec legacy_api_body(term()) -> {string(), binary()}.
@@ -576,6 +621,8 @@ route(From, Dest) when is_binary(Dest) ->
     DestAtom -> route(From, DestAtom)
   catch error:badarg -> no_route
   end;
+route(_From, Dest) when not is_atom(Dest) ->
+  no_route; % remote input that names no entity (decoded legacy body): nothing cached
 route(From, Dest) ->
   case ets:lookup(?TRANSPORT_ETS, {route, From, Dest}) of
     [{_, NextHop}] -> NextHop;

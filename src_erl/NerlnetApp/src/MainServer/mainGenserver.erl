@@ -522,8 +522,16 @@ entity_statistics_received(From, StatsEtsEncStr) ->
       end
   end.
 
-%% a source finished casting; the last one moves the clients to idle
+%% a source finished casting; the last one moves the clients to idle. A
+%% sourceDone of a source that is not casting (a re-sent control message, a
+%% late one) is dropped: it must not move the clients to idle again.
 source_done(SourceName, MyName, SourcesCastingList, StatsEts, State) ->
+  case lists:member(SourceName, SourcesCastingList) of
+    true -> source_done_member(SourceName, MyName, SourcesCastingList, StatsEts, State);
+    false -> bad_message(sourceDone_not_casting, SourceName), {noreply, State}
+  end.
+
+source_done_member(SourceName, MyName, SourcesCastingList, StatsEts, State) ->
   UpdatedSourcesCastingList = SourcesCastingList--[SourceName],
   NextState =
     case UpdatedSourcesCastingList of
@@ -538,8 +546,16 @@ source_done(SourceName, MyName, SourcesCastingList, StatsEts, State) ->
   {noreply, NextState}.
 
 %% the data of a source is ready; the apiServer streams each source separately,
-%% so readiness is counted against the total of sources it announced
+%% so readiness is counted against the total of sources it announced. Only a
+%% source that waits for its data counts (a re-sent dataReady must not
+%% complete update_csv_done while another source is not ready).
 source_data_ready(SourceName, WaitingList, TotalSources, SourcesDataReadyCtr, State) ->
+  case lists:member(SourceName, WaitingList) of
+    true -> source_data_ready_member(SourceName, WaitingList, TotalSources, SourcesDataReadyCtr, State);
+    false -> bad_message(dataReady_not_waiting, SourceName), {noreply, State}
+  end.
+
+source_data_ready_member(SourceName, WaitingList, TotalSources, SourcesDataReadyCtr, State) ->
   NewWaitingList = WaitingList--[SourceName],
   SourcesDataReadyCtrNew = SourcesDataReadyCtr + 1,
   if
@@ -549,8 +565,17 @@ source_data_ready(SourceName, WaitingList, TotalSources, SourcesDataReadyCtr, St
     true -> {noreply, State#main_genserver_state{sourcesWaitingList = NewWaitingList, sources_data_ready_ctr = SourcesDataReadyCtrNew}}
   end.
 
-%% a client reached the new phase; the last one completes the phase
+%% a client reached the new phase; the last one completes the phase. A
+%% clientReady of a client that is not awaited (a re-sent control message, a
+%% stray one before any phase) is dropped: acking again would answer a wait
+%% of the apiServer that belongs to a later phase.
 client_ack(ClientName, WaitingList, State) ->
+  case lists:member(ClientName, WaitingList) of
+    true -> client_ack_member(ClientName, WaitingList, State);
+    false -> bad_message(clientAck_not_waiting, ClientName), {noreply, State}
+  end.
+
+client_ack_member(ClientName, WaitingList, State) ->
   NewWaitingList = WaitingList--[ClientName], % waitingList is initialized in clientsTraining or clientsPredict handl cast calls
   if length(NewWaitingList) == 0 ->
        CurrPhaseAck = get(curr_phase_ack),
@@ -632,6 +657,14 @@ store_loss(MyName, {WorkerName , SourceName , nan , _TimeNIF , _WorkerToken, Bat
 store_loss(MyName, Other) ->
   ?LOG_ERROR("~p Wrong loss function pattern received from client and its worker ~p", [MyName, Other]).
 
+%% a record the results codec cannot encode (remote input: a tensor that is
+%% not a binary, a key above ?NRES_MAX_KEY_BYTES) is dropped here; stored, it
+%% would crash the linked notifier, and the main server with it, at the next
+%% flush or at the end of the phase
+store_phase_result_data_to_send_ets(KeyBin, NerlTensorBin)
+    when not is_binary(KeyBin); not is_binary(NerlTensorBin);
+         byte_size(KeyBin) > ?NRES_MAX_KEY_BYTES; byte_size(NerlTensorBin) > 16#FFFFFFFF ->
+  bad_message(result_record, {KeyBin, NerlTensorBin});
 store_phase_result_data_to_send_ets(KeyBin, NerlTensorBin) ->
   ets:insert(get(phase_res_data_ets), {KeyBin, NerlTensorBin}),
   case get(results_format) of

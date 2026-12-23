@@ -38,14 +38,17 @@ credits_off_test() ->
   ?assert(sourceSendingPolicies:take_credit(Tx, c1)).
 
 credits_wait_test() ->
-  {Tx, CreditsEts, StatsEts} = transmitter_ets(wait, 60, [{c1, 2}]),
+  %% the credit below arrives after 20 ms of a WaitMs wait: scale the wait
+  %% so a loaded machine still delivers it before the deadline
+  WaitMs = round(60 * slack()),
+  {Tx, CreditsEts, StatsEts} = transmitter_ets(wait, WaitMs, [{c1, 2}]),
   ?assert(sourceSendingPolicies:take_credit(Tx, c1)),
   ?assert(sourceSendingPolicies:take_credit(Tx, c1)),
   ?assertEqual([{c1, 0}], ets:lookup(CreditsEts, c1)),
   %% no credit: the CSV source waits, then sends anyway (credit_timeouts)
   T0 = erlang:monotonic_time(millisecond),
   ?assert(sourceSendingPolicies:take_credit(Tx, c1)),
-  ?assert(erlang:monotonic_time(millisecond) - T0 >= 55),
+  ?assert(erlang:monotonic_time(millisecond) - T0 >= WaitMs - 5),
   ?assertEqual(1, stat(StatsEts, credit_timeouts)),
   ?assertEqual([{c1, 0}], ets:lookup(CreditsEts, c1)),
   %% a credit arriving while waiting releases the batch at once

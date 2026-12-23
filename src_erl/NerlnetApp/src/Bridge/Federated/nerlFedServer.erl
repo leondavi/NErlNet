@@ -278,9 +278,10 @@ handle_update(collecting, Sid, Round, BaseVersion, Client, Payload, Meta,
                  keep_state_and_data;
     Duplicate -> keep_state_and_data;
     BaseVersion =/= Version ->
-      case nerlFedPayload:kind(Payload) of
+      case catch nerlFedPayload:kind(Payload) of
         delta -> stale(Client, D);   % a delta of another base cannot be rebuilt
-        full -> accept_update(Round, BaseVersion, Client, Payload, Meta, D)
+        full -> accept_update(Round, BaseVersion, Client, Payload, Meta, D);
+        _ -> reject_update(Client, bad_payload, D)
       end;
     true -> accept_update(Round, BaseVersion, Client, Payload, Meta, D)
   end;
@@ -291,9 +292,9 @@ handle_update(State, Sid, Round, _BaseVersion, Client, _Payload, Meta, D) ->
     true -> ?LOG_WARNING("[nerlFedServer] update of future round ~p from ~p dropped", [Round, Client]),
             keep_state_and_data;
     false ->
-      D1 = case maps:get(final, Meta, false) of
+      D1 = case is_map(Meta) andalso maps:get(final, Meta, false) of
              true -> set_client(Client, #{active => false, final => true}, D);
-             false -> D
+             _ -> D % false, or meta from the network that is not valid
            end,
       Rejoin = State =:= registering andalso rejoins(Client, D1),
       case Rejoin andalso D1#srv.parent =/= undefined andalso not D1#srv.parent_joined of
@@ -353,15 +354,19 @@ decode_update(Round, BaseVersion, Client, Payload, Meta, D0 = #srv{global = Glob
       end
   end.
 
-%% update meta from the network: numbers where the aggregation computes with them
+%% update meta from the network: numbers where the aggregation computes with
+%% them, non-negative and bounded (the coordinator sums them over rounds and
+%% clients: a huge value would overflow float arithmetic outside the guards)
 valid_meta(Meta) ->
-  is_number(maps:get(n, Meta, 1)) andalso is_number(maps:get(steps, Meta, 0)) andalso
+  meta_count(maps:get(n, Meta, 1)) andalso meta_count(maps:get(steps, Meta, 0)) andalso
     is_boolean(maps:get(final, Meta, false)) andalso
     case maps:get(label_counts, Meta, undefined) of
       undefined -> true;
-      Counts when is_list(Counts) -> lists:all(fun is_number/1, Counts);
+      Counts when is_list(Counts) -> lists:all(fun meta_count/1, Counts);
       _ -> false
     end.
+
+meta_count(X) -> is_number(X) andalso X >= 0 andalso X =< ?FL_META_MAX_COUNT.
 
 reject_update(Client, Reason, D) ->
   ?LOG_WARNING("[nerlFedServer] ~p: malformed update from ~p rejected: ~P", [D#srv.name, Client, Reason, 20]),

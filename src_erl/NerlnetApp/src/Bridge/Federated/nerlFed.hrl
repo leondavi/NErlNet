@@ -204,4 +204,10 @@
   cfg = #{}             % client configuration received in fl_join_ack
 }).
 
+%% largest sample / step / label count an update may carry (nerlFedServer:valid_meta/1)
+-define(FL_META_MAX_COUNT, 1.0e12).
+%% largest model a sparse payload may densify to when the receiver has no model
+%% of reference (nerlFedPayload:unpack/4): 2^28 elements (1 GiB as float)
+-define(FL_MAX_SPARSE_DENSE_ELEMENTS, 268435456).
+
 -endif.

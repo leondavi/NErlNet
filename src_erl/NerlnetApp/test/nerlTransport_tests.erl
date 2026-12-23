@@ -47,6 +47,7 @@ transport_test_() ->
          {"router answers a statistics request addressed to itself", fun router_own_statistics/0},
          {"after the peer closed an idle connection nothing is lost and order is kept", fun idle_close_resend/0},
          {"a 5xx on control: later control to the same destination stays behind it", fun retry_keeps_order/0},
+         {"the same on an emulated link (latency): the retry is not overtaken", fun retry_keeps_order_emulated/0},
          {"pipelining 2 and connection: close: unanswered requests re-sent in order", fun pipelined_close_order/0},
          {"window 2: a 5xx on a data post never reorders a later control message", fun data_5xx_keeps_control_order/0},
          {"control is never issued while a retryable request is in flight", fun control_waits_for_retryable/0},
@@ -719,6 +720,26 @@ retry_keeps_order() ->
   ?assertEqual(1, stat(Stats, <<"kretry">>, retries)),
   ?assertEqual(0, stat(Stats, <<"kretry">>, failed)),
   script_teardown(kretry, G).
+
+%% the same with link emulation: the retried request already crossed the
+%% emulated link; it must not go through the delay line again behind the
+%% messages sent after it
+retry_keeps_order_emulated() ->
+  flush(),
+  clear_scripts(kemu),
+  Port = script_sink(kemu, #{}),
+  G = graph([{kemu, Port}]),
+  {ok, LP} = nerlLinksProperties:parse(#{<<"linksProperties">> => #{<<"src->kemu">> => #{<<"latencyMs">> => 30}}}, G),
+  configure(#{<<"wire">> => <<"legacy">>, <<"pipelining">> => 2}, #{links_properties => LP}),
+  Stats = register_src(G),
+  script(kemu, c1, [{500, keep}]),
+  send_k(kemu, "clientTraining", c1),
+  send_k(kemu, "clientIdle", c2),
+  send_k(kemu, "clientTraining", c3),
+  ?assertEqual([c1, c2, c3], rx_ok(kemu, 3)),
+  rx_none(kemu, 100),
+  ?assertEqual(1, stat(Stats, <<"kemu">>, retries)),
+  script_teardown(kemu, G).
 
 %% items handed to the link in one message: the link issues them back to back,
 %% so a pipelined request is written before the first response arrives

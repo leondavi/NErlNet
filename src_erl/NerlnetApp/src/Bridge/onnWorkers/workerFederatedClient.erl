@@ -108,13 +108,21 @@ end_stream({GenWorkerEts, [_SourceName, ModelPhase]}) when ModelPhase =/= predic
   end;
 end_stream({_GenWorkerEts, _Data}) -> ok.
 
+%% an fl message is remote input: one the client cannot use (malformed, a
+%% model of another shape) is logged and ignored; raised here it would end
+%% the worker and its client (linked)
 fl({GenWorkerEts, Msg}) ->
-  {C1, Directive} = nerlFedClient:on_message(Msg, client(), env(GenWorkerEts)),
-  case ?FL_MSG_TAG(Msg) of
-    ?FL_JOIN_ACK -> cancel_timer(join_retry);
-    _ -> ok
-  end,
-  apply_directive(C1, Directive).
+  try nerlFedClient:on_message(Msg, client(), env(GenWorkerEts)) of
+    {C1, Directive} ->
+      case catch ?FL_MSG_TAG(Msg) of
+        ?FL_JOIN_ACK -> cancel_timer(join_retry);
+        _ -> ok
+      end,
+      apply_directive(C1, Directive)
+  catch Class:Reason ->
+    ?LOG_WARNING("[nerlFedClient] fl message ignored (~P): ~p:~P", [Msg, 6, Class, Reason, 12]),
+    ok
+  end.
 
 fl_timeout({GenWorkerEts, {fl_timer, Kind, Ref}}) ->
   case get(?TIMER_KEY(Kind)) of

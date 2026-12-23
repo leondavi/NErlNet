@@ -75,7 +75,11 @@ fl(GenWorkerEts, {?FL_GOSSIP, Token, Peer, _Step, Payload}) ->
     true ->
       {Module, ModelId} = model(GenWorkerEts),
       Type = model_type(Module, ModelId),
-      put(?PEER_KEY, P#{latest => maps:put(Peer, nerlFedPayload:unpack(Payload, undefined, Type), Latest)});
+      try nerlFedPayload:unpack(Payload, undefined, Type) of
+        Model -> put(?PEER_KEY, P#{latest => maps:put(Peer, Model, Latest)})
+      catch Class:Reason -> % remote input: a payload that does not unpack is ignored
+        ?LOG_WARNING("gossip peer ~p ignored a malformed model from ~p: ~p:~P", [maps:get(name, P), Peer, Class, Reason, 10])
+      end;
     false ->
       ?LOG_WARNING("gossip peer ~p ignored a model from ~p", [maps:get(name, P), Peer])
   end,

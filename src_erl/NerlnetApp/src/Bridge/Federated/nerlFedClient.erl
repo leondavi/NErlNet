@@ -190,11 +190,12 @@ send_update(C = #fl_client{name = Name, server = Server, cfg = Cfg, base = Base}
 %% decode the global model in the model type and set it (Base is only needed
 %% for delta payloads, which the downlink never uses)
 apply_global(Payload, #fl_client{base = Base}, Env) ->
-  Type = case Base of
-           {_, T} -> T;
-           undefined -> element(2, (maps:get(get, Env))())
-         end,
-  Global = nerlFedPayload:unpack(Payload, Base, Type),
+  %% the model of reference: its type, and the shape a sparse payload must have
+  Reference = case Base of
+                {_, _} -> Base;
+                undefined -> (maps:get(get, Env))()
+              end,
+  Global = nerlFedPayload:unpack(Payload, Base, element(2, Reference), Reference),
   (maps:get(set, Env))(Global),
   Global.
 

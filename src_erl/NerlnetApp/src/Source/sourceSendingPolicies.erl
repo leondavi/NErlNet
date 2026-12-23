@@ -163,6 +163,9 @@ send_method_casting(TransmitterEts, Epochs, TimeInterval_ms, ClientWorkerPairs, 
   send_method_casting(TransmitterEts, Epochs, TimeInterval_ms, ClientWorkerPairs, BatchesListToSend , EpochIdx + 1).
 
 
+%% no known worker in the source's workers list (unknown names are skipped by
+%% nerl_tools:get_client_worker_pairs/3): nothing to send to, nothing sent
+send_method_round_robin(_TransmitterEts, _Epochs, _TimeInterval_ms, [], _BatchesListToSend) -> no_workers();
 send_method_round_robin(TransmitterEts, Epochs, TimeInterval_ms, ClientWorkerPairs, BatchesListToSend) ->
   send_method_round_robin(TransmitterEts, Epochs, TimeInterval_ms, ClientWorkerPairs, BatchesListToSend, 0).
 send_method_round_robin(_TransmitterEts, Epochs, _TimeInterval_ms, _ClientWorkerPairs, _BatchesListToSend, EpochIdx) when EpochIdx >= Epochs -> ok;
@@ -186,6 +189,7 @@ send_method_round_robin(TransmitterEts, Epochs, TimeInterval_ms, ClientWorkerPai
   send_method_round_robin(TransmitterEts, Epochs, TimeInterval_ms, ClientWorkerPairs, BatchesListToSend, EpochIdx + 1).
 
 
+send_method_random(_TransmitterEts, _Epochs, _TimeInterval_ms, [], _BatchesListToSend) -> no_workers();
 send_method_random(TransmitterEts, Epochs, TimeInterval_ms, ClientWorkerPairs, BatchesListToSend) ->
   send_method_random(TransmitterEts, Epochs, TimeInterval_ms, ClientWorkerPairs, BatchesListToSend, 0).
 send_method_random(_TransmitterEts, Epochs, _TimeInterval_ms, _ClientWorkerPairs, _BatchesListToSend, EpochIdx) when EpochIdx >= Epochs -> ok;
@@ -206,3 +210,7 @@ send_method_random(TransmitterEts, Epochs, TimeInterval_ms, ClientWorkerPairs, B
   Skipped = count_skipped(TransmitterEts, fun() -> lists:foreach(BatchFunc, BatchesWithIndexes) end),
   ets:update_counter(TransmitterEts, batches_sent, length(BatchesListToSend) - Skipped),
   send_method_random(TransmitterEts, Epochs, TimeInterval_ms, ClientWorkerPairs, BatchesListToSend, EpochIdx + 1).
+
+no_workers() ->
+  ?LOG_ERROR("source has no known worker to send to (check the workers of the source): no batch sent"),
+  ok.

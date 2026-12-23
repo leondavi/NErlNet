@@ -29,8 +29,59 @@ failover_test_() ->
         [{timeout, 60, T} || T <- [{"health: down after failThreshold failures, up on an answer", fun health/0},
                                    {"failover detours frames to the loop-free alternate", fun detour/0},
                                    {"outage windows fail requests without sending them", fun outages/0},
-                                   {"revert auto returns to the primary after the outage", fun revert_auto/0}]]}
+                                   {"revert auto returns to the primary after the outage", fun revert_auto/0},
+                                   {"revert auto: a probe due while the link drains is not lost", fun probe_while_draining/0},
+                                   {"failover on an emulated link detours the delay line too", fun detour_emulated/0}]]}
    end}.
+
+%% failover on an emulated link (latency): the messages in the emulation
+%% delay line when the link goes down are handed to the alternate as well,
+%% not sent to the dead primary
+detour_emulated() ->
+  {APid, APort} = raw_sink(a),
+  PPort = free_port(),
+  Conn = #{<<"linksProperties">> => #{<<"rf->p">> => #{<<"latencyMs">> => 50}}},
+  Ctx = #{stats := Stats} = setup_rf(#{<<"failover">> => #{<<"failThreshold">> => 1}}, Conn, #{a => APort, p => PPort}),
+  ok = nerlTransport:send(rf, [d], "pass", fl1),
+  [ok = nerlTransport:send(rf, [d], "batch", {data, N}) || N <- lists:seq(1, 5)],
+  Got = [binary_to_term(F#nerl_frame.payload) || F <- rx_n_frames(a, 6)],
+  ?assertEqual([fl1 | [{data, N} || N <- lists:seq(1, 5)]], Got),
+  ?assertEqual(0, link_stat(Stats, p, failed)),
+  teardown(Ctx, [APid]).
+
+%% revert auto: the link goes down while a second request is still in flight
+%% (draining); the probe that falls due meanwhile must not be lost, so once
+%% the primary listens again the link reverts
+probe_while_draining() ->
+  {APid, APort} = raw_sink(a),
+  PPort = free_port(),
+  Routing = #{<<"failover">> => #{<<"failThreshold">> => 1, <<"revert">> => <<"auto">>,
+                                  <<"holdDownMs">> => 0, <<"revertQuietMs">> => 50}},
+  Ctx = #{stats := Stats} = setup_rf(Routing, #{}, #{a => APort, p => PPort}, 2),
+  {ok, Link} = nerlTransport:link_for({rf, ?HOST, PPort}, nerlTransport:config()),
+  LPid = Link#link_ref.pid,
+  [Conn] = [C || {raw, C} <- tuple_to_list(sys:get_state(LPid)), is_pid(C)],
+  erlang:suspend_process(Conn), % the connection process holds both requests
+  Items = [nerlTransport:legacy_item(?CLASS_DATA, [D], "batch", {n, D}, undefined) || D <- [d, d2]],
+  ok = nerlLinkSender:enqueue_many(Link, Items, nowait),
+  wait_until(fun() -> maps:get(inflight, nerlLinkSender:info(LPid)) =:= 2 end),
+  [Inflight] = [M || M <- tuple_to_list(sys:get_state(LPid)), is_map(M), map_size(M) =:= 2,
+                     lists:all(fun is_reference/1, maps:keys(M))],
+  [{_, Ref1} | _] = lists:sort([{maps:get(seq, P), R} || {R, P} <- maps:to_list(Inflight)]),
+  %% what the connection process reports when the first request cannot connect
+  LPid ! {http_batch, 0, [{Ref1, {error, {connect_failed, econnrefused}}}]},
+  wait_until(fun() -> maps:get(shim, nerlLinkSender:info(LPid)) =:= draining end),
+  timer:sleep(50), % the probe (holdDownMs 0) falls due while draining
+  erlang:resume_process(Conn),
+  %% the primary listens again
+  {ok, L} = gen_tcp:listen(PPort, [binary, {active, false}, {reuseaddr, true}]),
+  Test = self(),
+  PPid = spawn(fun() -> sink_accept(L, p, Test) end),
+  ok = gen_tcp:controlling_process(L, PPid),
+  wait_until(fun() -> maps:get(down, nerlLinkSender:info(LPid)) =:= false end, 500),
+  ?assertEqual(off, maps:get(shim, nerlLinkSender:info(LPid))),
+  ?assertEqual(1, link_stat(Stats, p, down_events)),
+  teardown(Ctx, [APid, PPid]).
 
 %%% ==================================================================
 %%% Raw sink: answers 200 to every request, reports {raw, Name, Path, Body}
@@ -119,10 +170,12 @@ free_port() ->
 
 %% rf -> {p, a} -> {d, d2}; rf has failover on; Routing: nerlnetSettings.routing;
 %% Conn: conn json (routing, linksProperties); Ports: #{Name => Port}
-setup_rf(Routing, Conn, Ports) ->
+setup_rf(Routing, Conn, Ports) -> setup_rf(Routing, Conn, Ports, 1).
+
+setup_rf(Routing, Conn, Ports, Pipelining) ->
   nerlTransport_tests:flush(),
   G = nerlRouterPolicies_tests:topology([{rf, p}, {rf, a}, {p, d}, {a, d}, {p, d2}, {a, d2}], Ports),
-  Settings = #{<<"transport">> => #{<<"wire">> => <<"frame">>, <<"pipelining">> => 1}, <<"routing">> => Routing},
+  Settings = #{<<"transport">> => #{<<"wire">> => <<"frame">>, <<"pipelining">> => Pipelining}, <<"routing">> => Routing},
   DC = #{<<"routers">> => [#{<<"name">> => <<"rf">>, <<"policy">> => <<"0">>, <<"failover">> => <<"true">>},
                            #{<<"name">> => <<"p">>, <<"policy">> => <<"0">>},
                            #{<<"name">> => <<"a">>, <<"policy">> => <<"0">>}],

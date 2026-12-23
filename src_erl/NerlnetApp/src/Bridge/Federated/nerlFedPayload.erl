@@ -33,7 +33,7 @@
 
 -include("nerlFed.hrl").
 
--export([pack/4, pack/5, opts/3, unpack/3, accumulate/3, bytes/1, kind/1]).
+-export([pack/4, pack/5, opts/3, unpack/3, unpack/4, accumulate/3, bytes/1, kind/1]).
 
 -type pack_opts() :: #{ratio => float(), error_feedback => boolean(), seed => integer(),
                        residual => nerlFedTensor:nerltensor() | undefined}.
@@ -80,15 +80,35 @@ opts(Cfg, Seed, Residual) ->
 %% @doc Decode a payload into full weights of type Type.
 %% Base is required for delta payloads (the global model of the update's base version).
 -spec unpack(tuple(), nerlFedTensor:nerltensor() | undefined, atom()) -> nerlFedTensor:nerltensor().
-unpack({full, NT}, _Base, Type) -> nerlFedTensor:convert(NT, Type);
-unpack({delta, _NT}, undefined, _Type) -> erlang:error({nerlfed_payload, delta_without_base});
-unpack({delta, NT}, Base, Type) -> nerlFedTensor:add(nerlFedTensor:convert(Base, Type), NT);
-unpack({quant, int8, {Kind, {Scales, Data, Dims, Chunk}}}, Base, Type) ->
-  unpack({Kind, nerlFedTensor:dequantize_int8(Scales, Data, Chunk, Dims, Type)}, Base, Type);
-unpack({quant, sparse, {Kind, Sparse = {_Idx, _Vals, _Dims}}}, Base, Type) ->
-  unpack({Kind, nerlFedTensor:sparse_to_dense(Sparse, Type)}, Base, Type);
-unpack({quant, _WireType, {Kind, NT}}, Base, Type) ->
-  unpack({Kind, nerlFedTensor:convert(NT, Type)}, Base, Type).
+unpack(Payload, Base, Type) -> unpack(Payload, Base, Type, Base).
+
+%% @doc unpack/3 with Expected, a tensor of the model's shape (or undefined):
+%% the dims a sparse payload declares (remote input, densified to that many
+%% elements) must be those of Expected; without Expected they are bounded by
+%% ?FL_MAX_SPARSE_DENSE_ELEMENTS. A payload that fails raises
+%% error {nerlfed_payload, Reason}.
+-spec unpack(tuple(), nerlFedTensor:nerltensor() | undefined, atom(), nerlFedTensor:nerltensor() | undefined) ->
+        nerlFedTensor:nerltensor().
+unpack({quant, sparse, {_Kind, {_Idx, _Vals, Dims}}} = Payload, Base, Type, Expected) ->
+  check_sparse_dims(Dims, Expected),
+  unpack_checked(Payload, Base, Type);
+unpack(Payload, Base, Type, _Expected) -> unpack_checked(Payload, Base, Type).
+
+check_sparse_dims({X, Y, Z} = Dims, undefined) when is_integer(X), is_integer(Y), is_integer(Z), X > 0, Y > 0, Z > 0 ->
+  X * Y * Z =< ?FL_MAX_SPARSE_DENSE_ELEMENTS orelse erlang:error({nerlfed_payload, {sparse_dims_too_large, Dims}});
+check_sparse_dims(Dims, undefined) -> erlang:error({nerlfed_payload, {bad_sparse_dims, Dims}});
+check_sparse_dims(Dims, Expected) ->
+  Dims =:= nerlFedTensor:dims(Expected) orelse erlang:error({nerlfed_payload, {sparse_dims_mismatch, Dims}}).
+
+unpack_checked({full, NT}, _Base, Type) -> nerlFedTensor:convert(NT, Type);
+unpack_checked({delta, _NT}, undefined, _Type) -> erlang:error({nerlfed_payload, delta_without_base});
+unpack_checked({delta, NT}, Base, Type) -> nerlFedTensor:add(nerlFedTensor:convert(Base, Type), NT);
+unpack_checked({quant, int8, {Kind, {Scales, Data, Dims, Chunk}}}, Base, Type) ->
+  unpack_checked({Kind, nerlFedTensor:dequantize_int8(Scales, Data, Chunk, Dims, Type)}, Base, Type);
+unpack_checked({quant, sparse, {Kind, Sparse = {_Idx, _Vals, _Dims}}}, Base, Type) ->
+  unpack_checked({Kind, nerlFedTensor:sparse_to_dense(Sparse, Type)}, Base, Type);
+unpack_checked({quant, _WireType, {Kind, NT}}, Base, Type) ->
+  unpack_checked({Kind, nerlFedTensor:convert(NT, Type)}, Base, Type).
 
 %% @doc Streaming aggregation: Acc += W * content of the payload, decoded inside
 %% the accumulator (int8 blocks and sparse updates are never densified).

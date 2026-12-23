@@ -19,6 +19,7 @@
 -export([state_name/3, handle_event/4, terminate/3, code_change/4, callback_mode/0]).
 %% states and misc
 -export([init/1,  idle/3, castingData/3, transmitter/8]).
+-export([parse_csv_data/4]). % unit tests: test/sourceInput_tests.erl
 %% utils
 
 
@@ -485,5 +486,24 @@ parse_csv_data(MyName, BatchSize, NerlTensorType, CsvBinary) ->
     {ok, Batches, SampleSize, _NumOfSamples} -> {Batches, SampleSize};
     Other ->
       ?LOG_WARNING("Source ~p native CSV parser unavailable (~p) - using the Erlang parser", [MyName, Other]),
-      parser:parseCSV(MyName, BatchSize, NerlTensorType, binary_to_list(CsvBinary))
+      erlang_parse_csv(MyName, BatchSize, NerlTensorType, CsvBinary)
+  end.
+
+%% The Erlang parser runs in its own process: it crashes on a CSV it cannot
+%% parse (unknown type, a cell that is not a number, no rows) and its
+%% receive loops must not take the messages of this source. A failed parse
+%% is logged and counted (bad_messages); the source keeps running with no
+%% batch and still acks dataReady, so the experiment does not wait forever.
+erlang_parse_csv(MyName, BatchSize, NerlTensorType, CsvBinary) ->
+  {Pid, Ref} = spawn_monitor(fun() ->
+                                 exit({parsed, parser:parseCSV(MyName, BatchSize, NerlTensorType, binary_to_list(CsvBinary))})
+                             end),
+  receive
+    {'DOWN', Ref, process, Pid, {parsed, {Batches, SampleSize}}} when is_list(Batches), is_integer(SampleSize) ->
+      {Batches, SampleSize};
+    {'DOWN', Ref, process, Pid, Reason} ->
+      ?LOG_ERROR("Source ~p could not parse its CSV data (type ~p): ~P - no batch to send",
+                 [MyName, NerlTensorType, Reason, 12]),
+      catch stats:increment_bad_messages(get(source_stats_ets)),
+      {[], 0}
   end.

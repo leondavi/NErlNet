@@ -100,6 +100,7 @@ send_batches(Ets, [Batch | Rest], BatchIdx, Interval, Pairs, Method) ->
   send_batches(Ets, Rest, BatchIdx + 1, Interval, Pairs, Method).
 
 %% casting: every worker gets every batch; round robin / random: one worker per batch
+select_targets(_Method, _BatchIdx, []) -> []; % no known worker: nothing to send to
 select_targets(?SOURCE_POLICY_ROUNDROBIN_IDX, BatchIdx, Pairs) ->
   [lists:nth((BatchIdx rem length(Pairs)) + 1, Pairs)];
 select_targets(?SOURCE_POLICY_RANDOM_IDX, _BatchIdx, Pairs) ->
