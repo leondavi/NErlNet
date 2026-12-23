@@ -47,7 +47,7 @@
     "model_sha": {
         "62f7cb1a684f78159c8b283fe9415167a7fb2430b6a4b538c5920f9969fafb14": {
             "infraType": "torch",
-            "_doc_infraType": " opennn:0 | wolfengine:1 | torch:2 |",
+            "_doc_infraType": " torch:2 | onnx:3 |",
             "distributedSystemType": "0",
             "_doc_distributedSystemType": " none:0 | fedClientAvg:1 | fedServerAvg:2 |",
             "distributedSystemArgs": "",

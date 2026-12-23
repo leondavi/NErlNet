@@ -1,276 +1,687 @@
-#!/bin/bash
-NERLNET_LIB_DIR="/usr/local/lib/nerlnet-lib"
-NERLNET_DIR=$NERLNET_LIB_DIR/NErlNet
-NERLNET_PREFIX="[NERLNET_RUN]"
-INPUT_DATA_DIR="inputDataDir"
-BUILD_DIRECTORY="build/release"
-buildNerlnetLibrary=0
-TMP_DIR_RUN=/tmp/nerlnet/run
-REMOTE_JSONS_DIR=/tmp/nerlnet/jsons
-TORCH_MODELS_DIR=/tmp/nerlnet/torch/models/pt
-NERLNET_APP_BUILD_DIR=build/rebar/default/lib
-NERLNET_APP_DIR=src_erl/NerlnetApp
-NERLNET_APP_RELEASE_BIN=$NERLNET_DIR/build/rebar/nerlnetApp/bin
+#!/usr/bin/env bash
+# -----------------------------------------------------------------------------
+# NerlnetRun.sh - run NerlnetApp on this device (foreground, shell or daemon)
+# and manage its lifecycle as a background service (start/stop/status/logs,
+# start at boot/login with systemd or launchd).
+# NerlnetInstall.sh and NerlnetBuild.sh must have been run first.
+# Run ./NerlnetRun.sh --help for usage.
+# -----------------------------------------------------------------------------
 
-function print()
+_nerl_src="${BASH_SOURCE[0]}"
+while [ -L "$_nerl_src" ]; do
+    _nerl_dir="$(cd -P "$(dirname "$_nerl_src")" && pwd)"
+    _nerl_src="$(readlink "$_nerl_src")"
+    case "$_nerl_src" in /*) ;; *) _nerl_src="$_nerl_dir/$_nerl_src" ;; esac
+done
+NERLNET_REPO="$(cd -P "$(dirname "$_nerl_src")" && pwd)"
+NERLNET_COMPONENT="NERLNET RUN"
+# shellcheck source=scripts/lib/nerlnet_common.sh
+. "$NERLNET_REPO/scripts/lib/nerlnet_common.sh"
+
+# ----------------------------------------------------------------------------
+# Paths (the Erlang code hard-codes the /tmp/nerlnet ones - see nerl_tools.hrl)
+# ----------------------------------------------------------------------------
+NERLNET_APP_DIR="$NERLNET_REPO/src_erl/NerlnetApp"
+# rebar.config writes the release under the linked path.
+NERLNET_APP_RELEASE_BIN="$NERLNET_LINK/build/rebar/nerlnetApp/bin/nerlnetApp"
+NERLNET_INIT_PORT="${NERLNET_INIT_PORT:-8484}"
+INPUT_DATA_DIR="$NERLNET_REPO/inputDataDir"
+TMP_DIR_RUN="$NERLNET_TMP_DIR/run"
+REMOTE_JSONS_DIR="$NERLNET_TMP_DIR/jsons"
+TORCH_MODELS_DIR="$NERLNET_TMP_DIR/torch/models/pt"
+START_LOG_DIR="$NERLNET_TMP_DIR/logs/start"
+
+# Daemon state (per user, survives reboots for the log).
+NERLNET_STATE_DIR="${NERLNET_STATE_DIR:-${XDG_STATE_HOME:-${HOME:-/tmp}/.local/state}/nerlnet}"
+DAEMON_PID_FILE="$NERLNET_STATE_DIR/nerlnet.pid"
+DAEMON_LOG_FILE="$NERLNET_STATE_DIR/nerlnet.log"
+DAEMON_TIMEOUT="${NERLNET_DAEMON_TIMEOUT:-90}"
+STOP_TIMEOUT="${NERLNET_STOP_TIMEOUT:-20}"
+
+# Autostart units.
+SERVICE_NAME="nerlnet"
+LAUNCHD_LABEL="org.nerlnet.nerlnet"
+LAUNCHD_PLIST="${HOME:-/tmp}/Library/LaunchAgents/$LAUNCHD_LABEL.plist"
+SYSTEMD_USER_UNIT="${XDG_CONFIG_HOME:-${HOME:-/tmp}/.config}/systemd/user/$SERVICE_NAME.service"
+SYSTEMD_SYSTEM_UNIT="/etc/systemd/system/$SERVICE_NAME.service"
+
+# ----------------------------------------------------------------------------
+# Options
+# ----------------------------------------------------------------------------
+RunMode="shell"
+DaemonAction=""
+OptClear=0
+OptBeamKill=0
+OptBuild=0
+OptReleaseBuild=1
+OptFollow=0
+OptLines=100
+OptSystem=0
+OptNow=0
+
+usage()
 {
-    echo "[NERLNET-RUN] $1"
+    cat <<EOF
+${C_BOLD}NerlnetRun.sh${C_RESET} - run NerlnetApp on this device and manage it as a service.
+
+${C_BOLD}Usage:${C_RESET}
+  ./NerlnetRun.sh [MODE] [options]
+  ./NerlnetRun.sh daemon <start|stop|restart|status|logs|enable|disable> [options]
+
+Run modes (foreground unless noted):
+  shell                  Interactive rebar3 shell (default)
+  release                Build the release and run it in the foreground (used by systemd/launchd)
+  release-bg             Same as 'daemon start' (kept for compatibility)
+  stop                   Same as 'daemon stop'
+  status                 Same as 'daemon status'
+  The mode can also be given as -r/--run-mode <mode>.
+
+Daemon (background service) actions:
+  daemon start           Start Nerlnet detached; waits until port $NERLNET_INIT_PORT listens
+  daemon stop            Graceful stop (SIGTERM, SIGKILL after ${STOP_TIMEOUT}s); removes stale PID files
+  daemon restart         stop + start
+  daemon status          Running/stopped, PID, uptime, listening ports, log, autostart state
+  daemon logs [-f] [-n N]   Show the last N log lines (default $OptLines); -f follows
+  daemon enable [--now]  Start Nerlnet at login/boot: launchd LaunchAgent on macOS,
+                         systemd user unit on Linux (--system: system unit via sudo)
+  daemon disable         Remove the autostart unit (and stop it)
+
+Options:
+  -c, --clear            Remove build/rebar (rebar3 artefacts) before running
+  -k, --beam-kill        Kill this user's running beam.smp processes before starting
+  -b, --build            Run ./NerlnetBuild.sh (last backend choice) before starting
+      --no-release-build Reuse the existing Erlang release instead of running 'rebar3 release'
+  -f, --follow           daemon logs: follow the log
+  -n, --lines <N>        daemon logs: number of lines (default $OptLines; -n alone = --dry-run)
+      --system           daemon enable/disable: system-wide systemd unit (Linux, needs sudo)
+      --now              daemon enable: also start the service immediately (Linux)
+      --timeout <sec>    daemon start: readiness timeout (default $DAEMON_TIMEOUT)
+$NERL_COMMON_FLAGS_HELP
+
+${C_BOLD}Files:${C_RESET}
+  PID file  $DAEMON_PID_FILE
+  Log file  $DAEMON_LOG_FILE   (systemd-managed: journalctl --user -u $SERVICE_NAME)
+  Override the directory with NERLNET_STATE_DIR.
+
+${C_BOLD}Examples:${C_RESET}
+  ./NerlnetRun.sh                       # rebar3 shell (development)
+  ./NerlnetRun.sh release               # production run in the foreground
+  ./NerlnetRun.sh daemon start          # run in the background
+  ./NerlnetRun.sh daemon logs -f        # follow its log
+  ./NerlnetRun.sh daemon status
+  ./NerlnetRun.sh daemon enable         # start automatically at login/boot
+  ./NerlnetRun.sh -k --clear release    # kill stale VMs, clean rebar3 build, run
+EOF
 }
 
-function init()
+parse_args()
 {
-    if [ -d "$INPUT_DATA_DIR" ]; then
-            print "$NERLNET_PREFIX Input data directory of nerlnet is: $INPUT_DATA_DIR"
+    local positional_done=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -h|--help) usage; exit 0 ;;
+            -r|--run-mode) nerl_need_value "$1" $# "${2:-}"; RunMode="$2"; shift ;;
+            --run-mode=*) RunMode="${1#*=}" ;;
+            -c|--clear) OptClear=1 ;;
+            --no-clear) OptClear=0 ;;
+            -k|--beam-kill) OptBeamKill=1 ;;
+            --no-beam-kill) OptBeamKill=0 ;;
+            -b|--build) OptBuild=1 ;;
+            --no-release-build) OptReleaseBuild=0 ;;
+            -f|--follow) OptFollow=1 ;;
+            -n|--lines)
+                # -n is --dry-run elsewhere; here it takes a number when one follows.
+                if [ -n "${2:-}" ] && nerl_is_uint "$2"; then OptLines="$2"; shift
+                else NERLNET_DRY_RUN=1; fi ;;
+            --lines=*) OptLines="${1#*=}" ;;
+            --system) OptSystem=1 ;;
+            --now) OptNow=1 ;;
+            --timeout) nerl_need_value "$1" $# "${2:-}"; DAEMON_TIMEOUT="$2"; shift ;;
+            -*) nerl_parse_common_flag "$1" || nerl_unknown_arg "$1" ;;
+            *)
+                if [ "$RunMode" = daemon ] && [ -z "$DaemonAction" ]; then
+                    DaemonAction="$1"
+                elif [ "$positional_done" = 0 ]; then
+                    RunMode="$1"; positional_done=1
+                else
+                    nerl_unknown_arg "$1"
+                fi ;;
+        esac
+        shift
+    done
+    # Legacy aliases map onto the daemon actions.
+    case "$RunMode" in
+        release-bg) RunMode=daemon; DaemonAction=start ;;
+        stop|status|restart|logs) DaemonAction="$RunMode"; RunMode=daemon ;;
+        shell|release|daemon) ;;
+        *) nerl_die "unknown run mode '$RunMode'" "Use shell, release, release-bg, stop, status or 'daemon <action>'" ;;
+    esac
+    if [ "$RunMode" = daemon ]; then
+        case "$DaemonAction" in
+            start|stop|restart|status|logs|enable|disable) ;;
+            "") nerl_die "missing daemon action" "Use: ./NerlnetRun.sh daemon start|stop|restart|status|logs|enable|disable" ;;
+            *) nerl_die "unknown daemon action '$DaemonAction'" "Use: start, stop, restart, status, logs, enable or disable" ;;
+        esac
+    fi
+    nerl_is_uint "$OptLines" || nerl_die "invalid --lines value '$OptLines'"
+    nerl_is_uint "$DAEMON_TIMEOUT" || nerl_die "invalid --timeout value '$DAEMON_TIMEOUT'"
+}
+
+# ----------------------------------------------------------------------------
+# Preparation shared by every way of starting Nerlnet
+# ----------------------------------------------------------------------------
+# Empty a directory's content safely (never `cd dir && rm -rf *`).
+clear_dir()
+{
+    local d="$1"
+    if [ -d "$d" ]; then
+        nerl_run find "$d" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
     else
-            print "$NERLNET_PREFIX $INPUT_DATA_DIR is generated and is empty!"
-            mkdir $INPUT_DATA_DIR
-            print "$NERLNET_PREFIX Add input data to $INPUT_DATA_DIR"
+        nerl_run mkdir -p "$d"
     fi
-    #--------------------------------------------#
+}
 
-    if [ -d "$BUILD_DIRECTORY" ]; then
-        print "$NERLNET_PREFIX Build Directory exists"
+preflight()
+{
+    nerl_have erl || nerl_die "Erlang (erl) not found" "$(nerl_pkg_hint "erlang-nox erlang-dev" erlang)"
+    nerl_have rebar3 || nerl_die "rebar3 not found in PATH" \
+        "./NerlnetInstall.sh sets it up, or: $(nerl_pkg_hint rebar3 rebar3)"
+    # rebar.config, the NIF loaders and apiServer all use $NERLNET_LINK.
+    nerl_check_link strict
+    if [ "$OptBuild" = 1 ]; then
+        nerl_info "Building first (--build)"
+        local bargs=()
+        if [ "$NERLNET_ASSUME_YES" = 1 ]; then bargs[${#bargs[@]}]="--yes"; fi
+        nerl_run "$NERLNET_REPO/NerlnetBuild.sh" ${bargs[@]+"${bargs[@]}"}
+    fi
+    if [ "$NERLNET_DRY_RUN" != 1 ]; then nerl_require_built_libs; fi
+    nerl_info "Worker backends available: $(nerl_built_backends)"
+}
+
+prepare_runtime()
+{
+    if [ ! -d "$INPUT_DATA_DIR" ]; then
+        nerl_run mkdir -p "$INPUT_DATA_DIR"
+        nerl_info "Created empty $INPUT_DATA_DIR - add input data there."
+    fi
+    clear_dir "$TMP_DIR_RUN"
+    clear_dir "$REMOTE_JSONS_DIR"
+    nerl_run rm -rf "$TORCH_MODELS_DIR"
+    nerl_run mkdir -p "$TORCH_MODELS_DIR" "$START_LOG_DIR"
+
+    # libatomic workaround for Raspberry Pi OS (32-bit).
+    if nerl_is_raspi && [ -f /usr/lib/arm-linux-gnueabihf/libatomic.so.1.2.0 ]; then
+        export LD_PRELOAD=/usr/lib/arm-linux-gnueabihf/libatomic.so.1.2.0
+    fi
+    # Runtime library path for libtorch workers (the build also sets an rpath).
+    if nerl_built_lib nerlnet_torch >/dev/null && [ -f "$NERLNET_TORCH_ENV_FILE" ]; then
+        # shellcheck disable=SC1090
+        . "$NERLNET_TORCH_ENV_FILE"
+        nerl_debug "loaded $NERLNET_TORCH_ENV_FILE"
+    fi
+    if [ "$OptClear" = 1 ]; then
+        nerl_info "Clearing rebar3 artefacts (build/rebar)"
+        nerl_run rm -rf "$NERLNET_REPO/build/rebar"
+    fi
+    if [ "$OptBeamKill" = 1 ]; then
+        local procs
+        procs="$(pgrep -u "$(id -u)" -l beam.smp 2>/dev/null || pgrep -u "$(id -u)" -fl beam.smp 2>/dev/null || true)"
+        if [ -n "$procs" ]; then
+            nerl_warn "Killing this user's Erlang VMs (beam.smp):"
+            printf '%s\n' "$procs" | while IFS= read -r l; do nerl_note "$l"; done
+            nerl_run pkill -u "$(id -u)" beam.smp || true
+            sleep 1
+        else
+            nerl_info "No running beam.smp processes to kill."
+        fi
+    fi
+    if nerl_port_in_use "$NERLNET_INIT_PORT"; then
+        nerl_die "port $NERLNET_INIT_PORT (Nerlnet initiator) is already in use by $(nerl_port_owner "$NERLNET_INIT_PORT" || echo "another process")" \
+            "Is Nerlnet already running? Check: ./NerlnetRun.sh daemon status" \
+            "Stop it with ./NerlnetRun.sh daemon stop, or use --beam-kill to kill stale Erlang VMs."
+    fi
+}
+
+build_release()
+{
+    if [ "$OptReleaseBuild" = 0 ] && [ -x "$NERLNET_APP_RELEASE_BIN" ]; then
+        nerl_info "Reusing the existing release (--no-release-build)"
+        return 0
+    fi
+    nerl_info "Building the Erlang release (rebar3 release)"
+    nerl_run_in "$NERLNET_APP_DIR" rebar3 release
+    if [ "$NERLNET_DRY_RUN" != 1 ] && [ ! -x "$NERLNET_APP_RELEASE_BIN" ]; then
+        nerl_die "release binary not found at $NERLNET_APP_RELEASE_BIN" "Check the rebar3 output above."
+    fi
+}
+
+# ----------------------------------------------------------------------------
+# Foreground modes
+# ----------------------------------------------------------------------------
+run_shell()
+{
+    preflight
+    prepare_runtime
+    nerl_info "Starting Nerlnet in a rebar3 shell (quit with q(). or Ctrl+C twice)"
+    cd "$NERLNET_APP_DIR"
+    if [ "$NERLNET_DRY_RUN" = 1 ]; then nerl_run rebar3 shell; return 0; fi
+    exec rebar3 shell
+}
+
+run_release()
+{
+    preflight
+    prepare_runtime
+    build_release
+    nerl_info "Starting Nerlnet release in the foreground (initiator port $NERLNET_INIT_PORT)"
+    cd "$NERLNET_APP_DIR"
+    if [ "$NERLNET_DRY_RUN" = 1 ]; then nerl_run "$NERLNET_APP_RELEASE_BIN" foreground; return 0; fi
+    exec "$NERLNET_APP_RELEASE_BIN" foreground
+}
+
+# ----------------------------------------------------------------------------
+# Daemon helpers
+# ----------------------------------------------------------------------------
+daemon_pid()
+{
+    [ -f "$DAEMON_PID_FILE" ] || return 1
+    local pid
+    pid="$(cat "$DAEMON_PID_FILE" 2>/dev/null)"
+    nerl_is_uint "$pid" || return 1
+    kill -0 "$pid" 2>/dev/null || return 1
+    # The PID file survives crashes and reboots, so its PID may have been reused
+    # by an unrelated process: only accept it while it still runs the Nerlnet
+    # release (the start script / beam.smp command line contains "nerlnetApp").
+    case "$(ps -ww -o command= -p "$pid" 2>/dev/null || true)" in
+        *nerlnetApp*) ;;
+        *) return 1 ;;
+    esac
+    echo "$pid"
+}
+
+clean_stale_pid()
+{
+    if [ -f "$DAEMON_PID_FILE" ] && ! daemon_pid >/dev/null; then
+        nerl_info "Removing stale PID file $DAEMON_PID_FILE"
+        nerl_run rm -f "$DAEMON_PID_FILE"
+    fi
+}
+
+# Autostart manager in use: systemd-user | systemd-system | launchd | none
+autostart_kind()
+{
+    if nerl_is_macos; then
+        if [ -f "$LAUNCHD_PLIST" ]; then echo launchd; return; fi
     else
-        print "$NERLNET_PREFIX Build Directory is missing - first time library build is on"
-        buildNerlnetLibrary=1
+        if [ -f "$SYSTEMD_USER_UNIT" ]; then echo systemd-user; return; fi
+        if [ -f "$SYSTEMD_SYSTEM_UNIT" ]; then echo systemd-system; return; fi
     fi
+    echo none
+}
 
-    if [ -d "$TMP_DIR_RUN" ]; then
-        print "$NERLNET_PREFIX Delete temp directory content"
-        cd $TMP_DIR_RUN
-        rm -rf *
-        cd -
+systemctl_cmd()
+{
+    case "$(autostart_kind)" in
+        systemd-system) if [ "$(id -u)" -eq 0 ]; then echo "systemctl"; else echo "sudo systemctl"; fi ;;
+        *) echo "systemctl --user" ;;
+    esac
+}
+
+# True when the autostart service is currently running Nerlnet.
+service_active()
+{
+    case "$(autostart_kind)" in
+        launchd)
+            local info
+            info="$(launchctl print "gui/$(id -u)/$LAUNCHD_LABEL" 2>/dev/null || true)"
+            grep -q "state = running" <<< "$info" ;;
+        systemd-user) systemctl --user is-active --quiet "$SERVICE_NAME" 2>/dev/null ;;
+        systemd-system) systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null ;;
+        *) return 1 ;;
+    esac
+}
+
+service_pid()
+{
+    local pid=""
+    case "$(autostart_kind)" in
+        launchd) pid="$(launchctl print "gui/$(id -u)/$LAUNCHD_LABEL" 2>/dev/null | awk '/^[[:space:]]*pid = /{print $3; exit}')" ;;
+        systemd-user) pid="$(systemctl --user show -p MainPID --value "$SERVICE_NAME" 2>/dev/null || true)" ;;
+        systemd-system) pid="$(systemctl show -p MainPID --value "$SERVICE_NAME" 2>/dev/null || true)" ;;
+    esac
+    if nerl_is_uint "$pid" && [ "$pid" -gt 0 ]; then echo "$pid"; return 0; fi
+    return 1
+}
+
+wait_ready()
+{
+    local pid="$1" waited=0
+    while [ "$waited" -lt "$DAEMON_TIMEOUT" ]; do
+        if ! kill -0 "$pid" 2>/dev/null; then return 1; fi
+        if nerl_port_in_use "$NERLNET_INIT_PORT"; then return 0; fi
+        sleep 1; waited=$((waited + 1))
+        if [ $((waited % 10)) -eq 0 ]; then nerl_note "still starting... (${waited}s)"; fi
+    done
+    return 2
+}
+
+# ----------------------------------------------------------------------------
+# Daemon actions
+# ----------------------------------------------------------------------------
+daemon_start()
+{
+    local pid
+    if pid="$(daemon_pid)"; then
+        nerl_ok "Nerlnet is already running (PID $pid). Use 'daemon restart' to restart it."
+        return 0
+    fi
+    if service_active; then
+        nerl_ok "Nerlnet is already running under $(autostart_kind) (PID $(service_pid || echo '?'))."
+        return 0
+    fi
+    clean_stale_pid
+    case "$(autostart_kind)" in
+        systemd-user|systemd-system)
+            nerl_info "Starting the $(autostart_kind) unit '$SERVICE_NAME'"
+            # shellcheck disable=SC2046
+            nerl_run $(systemctl_cmd) start "$SERVICE_NAME"
+            nerl_hint "Logs: ./NerlnetRun.sh daemon logs -f"
+            return 0 ;;
+        launchd)
+            nerl_info "Starting the launchd agent $LAUNCHD_LABEL"
+            nerl_run launchctl kickstart "gui/$(id -u)/$LAUNCHD_LABEL"
+            nerl_hint "Logs: ./NerlnetRun.sh daemon logs -f"
+            return 0 ;;
+    esac
+
+    preflight
+    prepare_runtime
+    build_release
+    nerl_run mkdir -p "$NERLNET_STATE_DIR"
+    if [ "$NERLNET_DRY_RUN" = 1 ]; then
+        nerl_run nohup "$NERLNET_APP_RELEASE_BIN" foreground ">>$DAEMON_LOG_FILE" "2>&1" "&"
+        return 0
+    fi
+    printf '\n===== Nerlnet daemon start %s (repo %s) =====\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$NERLNET_REPO" >> "$DAEMON_LOG_FILE"
+    (
+        cd "$NERLNET_APP_DIR" || exit 1
+        # setsid detaches from the terminal session where available (Linux);
+        # on macOS nohup + background is enough (asynchronous jobs ignore SIGINT).
+        if nerl_have setsid; then
+            exec setsid nohup "$NERLNET_APP_RELEASE_BIN" foreground >> "$DAEMON_LOG_FILE" 2>&1 < /dev/null
+        else
+            exec nohup "$NERLNET_APP_RELEASE_BIN" foreground >> "$DAEMON_LOG_FILE" 2>&1 < /dev/null
+        fi
+    ) &
+    pid=$!
+    echo "$pid" > "$DAEMON_PID_FILE"
+    nerl_info "Started Nerlnet (PID $pid); waiting for port $NERLNET_INIT_PORT (timeout ${DAEMON_TIMEOUT}s)..."
+    local rc=0
+    wait_ready "$pid" || rc=$?
+    case "$rc" in
+        0) nerl_ok "Nerlnet is up (PID $pid, initiator port $NERLNET_INIT_PORT)"
+           nerl_kv "Log" "$DAEMON_LOG_FILE"
+           nerl_kv "Stop" "./NerlnetRun.sh daemon stop" ;;
+        1) rm -f "$DAEMON_PID_FILE"
+           nerl_error "Nerlnet exited during startup. Last log lines:"
+           tail -n 25 "$DAEMON_LOG_FILE" | sed 's/^/      /' >&2
+           nerl_die "daemon start failed" "Full log: $DAEMON_LOG_FILE" ;;
+        *) nerl_warn "Nerlnet (PID $pid) is running but port $NERLNET_INIT_PORT is not listening after ${DAEMON_TIMEOUT}s"
+           nerl_hint "Inspect the log: ./NerlnetRun.sh daemon logs -f" ;;
+    esac
+}
+
+stop_pid()
+{
+    local pid="$1" waited=0
+    nerl_info "Stopping Nerlnet (PID $pid) gracefully..."
+    nerl_run kill -TERM "$pid" 2>/dev/null || true
+    [ "$NERLNET_DRY_RUN" = 1 ] && return 0
+    while kill -0 "$pid" 2>/dev/null && [ "$waited" -lt "$STOP_TIMEOUT" ]; do
+        sleep 1; waited=$((waited + 1))
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+        nerl_warn "still running after ${STOP_TIMEOUT}s - sending SIGKILL"
+        kill -KILL "$pid" 2>/dev/null || true
+        sleep 1
+    fi
+    nerl_ok "Nerlnet stopped (PID $pid)"
+}
+
+daemon_stop()
+{
+    local stopped=0 pid
+    if service_active; then
+        case "$(autostart_kind)" in
+            launchd)
+                # SIGTERM -> clean exit; KeepAlive only restarts on failures.
+                nerl_run launchctl kill SIGTERM "gui/$(id -u)/$LAUNCHD_LABEL" ;;
+            *)
+                # shellcheck disable=SC2046
+                nerl_run $(systemctl_cmd) stop "$SERVICE_NAME" ;;
+        esac
+        nerl_ok "Stopped the $(autostart_kind) service (it starts again at next login/boot; 'daemon disable' prevents that)"
+        stopped=1
+    fi
+    if pid="$(daemon_pid)"; then
+        stop_pid "$pid"
+        nerl_run rm -f "$DAEMON_PID_FILE"
+        stopped=1
+    fi
+    clean_stale_pid
+    # A release started some other way (e.g. 'release' in another terminal): ask it to stop.
+    if [ "$stopped" = 0 ] && [ -x "$NERLNET_APP_RELEASE_BIN" ] && "$NERLNET_APP_RELEASE_BIN" ping >/dev/null 2>&1; then
+        nerl_info "Stopping a Nerlnet release node that was not started by the daemon"
+        nerl_run "$NERLNET_APP_RELEASE_BIN" stop || true
+        stopped=1
+    fi
+    if [ "$stopped" = 0 ]; then nerl_info "Nerlnet is not running."; fi
+}
+
+daemon_status()
+{
+    local pid="" how="" kind
+    kind="$(autostart_kind)"
+    if pid="$(daemon_pid)"; then how="daemon (PID file)"
+    elif service_active && pid="$(service_pid)"; then how="$kind service"
+    fi
+    nerl_banner "Nerlnet status"
+    if [ -n "$pid" ]; then
+        nerl_kv "State" "${C_GREEN}running${C_RESET} via $how"
+        nerl_kv "PID" "$pid"
+        nerl_kv "Uptime" "$(ps -o etime= -p "$pid" 2>/dev/null | tr -d ' ' || echo '?')"
+        local ports=""
+        if nerl_have lsof; then
+            # lsof exits 1 when nothing listens yet; with pipefail that is not an error here.
+            ports="$( { lsof -nP -a -p "$pid" -iTCP -sTCP:LISTEN 2>/dev/null || true; } | awk 'NR > 1 { sub(/.*:/, "", $9); print $9 }' | sort -n | uniq | tr '\n' ' ')"
+        fi
+        nerl_kv "Ports" "${ports:-$( nerl_port_in_use "$NERLNET_INIT_PORT" && echo "$NERLNET_INIT_PORT (initiator)" || echo 'none listening yet' )}"
     else
-        print "$NERLNET_PREFIX Create temp directory"
-        mkdir -p $TMP_DIR_RUN
+        nerl_kv "State" "${C_YELLOW}stopped${C_RESET}"
+        if nerl_port_in_use "$NERLNET_INIT_PORT"; then
+            nerl_kv "Note" "port $NERLNET_INIT_PORT is in use by $(nerl_port_owner "$NERLNET_INIT_PORT" || echo 'another process') (Nerlnet started outside the daemon?)"
+        fi
     fi
+    case "$kind" in
+        systemd-*) nerl_kv "Log" "journalctl $( [ "$kind" = systemd-user ] && echo '--user ')-u $SERVICE_NAME" ;;
+        *) nerl_kv "Log" "$DAEMON_LOG_FILE" ;;
+    esac
+    case "$kind" in
+        launchd) nerl_kv "Autostart" "enabled (launchd agent $LAUNCHD_PLIST)" ;;
+        systemd-user) nerl_kv "Autostart" "enabled (systemd user unit $SYSTEMD_USER_UNIT)" ;;
+        systemd-system) nerl_kv "Autostart" "enabled (systemd system unit $SYSTEMD_SYSTEM_UNIT)" ;;
+        *) nerl_kv "Autostart" "disabled (./NerlnetRun.sh daemon enable)" ;;
+    esac
+    nerl_kv "Backends" "$(nerl_built_backends | sed 's/^$/none built/')"
+    [ -n "$pid" ]
+}
 
-    if [ -d "$REMOTE_JSONS_DIR" ]; then
-        print "$NERLNET_PREFIX Delete $REMOTE_JSONS_DIR directory content"
-        cd $REMOTE_JSONS_DIR
-        rm -rf *
-        cd -
+daemon_logs()
+{
+    case "$(autostart_kind)" in
+        systemd-user|systemd-system)
+            local j=(journalctl -u "$SERVICE_NAME" -n "$OptLines" --no-pager)
+            if [ "$(autostart_kind)" = systemd-user ]; then j=(journalctl --user -u "$SERVICE_NAME" -n "$OptLines" --no-pager); fi
+            if [ "$OptFollow" = 1 ]; then j[${#j[@]}]="-f"; fi
+            nerl_run "${j[@]}"
+            return ;;
+    esac
+    if [ ! -f "$DAEMON_LOG_FILE" ]; then
+        nerl_info "No log yet at $DAEMON_LOG_FILE (start Nerlnet with ./NerlnetRun.sh daemon start)"
+        return 0
+    fi
+    nerl_info "Log: $DAEMON_LOG_FILE"
+    if [ "$OptFollow" = 1 ]; then
+        nerl_run tail -n "$OptLines" -f "$DAEMON_LOG_FILE"
     else
-        print "$NERLNET_PREFIX Create $REMOTE_JSONS_DIR directory"
-        mkdir -p $REMOTE_JSONS_DIR
+        nerl_run tail -n "$OptLines" "$DAEMON_LOG_FILE"
+    fi
+}
+
+# XML-escape a string for the launchd plist.
+xml_escape() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
+
+daemon_enable()
+{
+    nerl_check_link strict
+    if nerl_is_macos; then
+        nerl_info "Installing launchd agent $LAUNCHD_PLIST"
+        nerl_run mkdir -p "$(dirname "$LAUNCHD_PLIST")" "$NERLNET_STATE_DIR"
+        if [ "$NERLNET_DRY_RUN" != 1 ]; then
+            cat > "$LAUNCHD_PLIST" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Generated by NerlnetRun.sh daemon enable. Remove with: ./NerlnetRun.sh daemon disable -->
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>$LAUNCHD_LABEL</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>$(xml_escape "$NERLNET_REPO/NerlnetRun.sh")</string>
+        <string>release</string>
+        <string>--yes</string>
+    </array>
+    <key>WorkingDirectory</key><string>$(xml_escape "$NERLNET_REPO")</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key><string>$(xml_escape "$PATH")</string>
+        <key>NO_COLOR</key><string>1</string>
+    </dict>
+    <key>RunAtLoad</key><true/>
+    <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+    <key>ThrottleInterval</key><integer>15</integer>
+    <key>StandardOutPath</key><string>$(xml_escape "$DAEMON_LOG_FILE")</string>
+    <key>StandardErrorPath</key><string>$(xml_escape "$DAEMON_LOG_FILE")</string>
+</dict>
+</plist>
+EOF
+            plutil -lint "$LAUNCHD_PLIST" >/dev/null || nerl_die "generated plist is invalid: $LAUNCHD_PLIST"
+        fi
+        launchctl bootout "gui/$(id -u)/$LAUNCHD_LABEL" >/dev/null 2>&1 || true
+        nerl_run launchctl bootstrap "gui/$(id -u)" "$LAUNCHD_PLIST"
+        nerl_ok "Autostart enabled - Nerlnet starts at every login (and was started now)."
+        nerl_hint "Status: ./NerlnetRun.sh daemon status   Logs: ./NerlnetRun.sh daemon logs -f"
+        return 0
     fi
 
-	if [ -d "$TORCH_MODELS_DIR" ]; then
-		print "$NERLNET_PREFIX Delete $TORCH_MODELS_DIR directory content"
-		rm -rf "$TORCH_MODELS_DIR"
-	fi
-	mkdir -p "$TORCH_MODELS_DIR"
-
-    # only for raspberry
-    is_rasp="$(grep -c raspbian /etc/os-release)"
-    if [ $is_rasp -gt "0" ]; then 
-        export LD_PRELOAD=/usr/lib/arm-linux-gnueabihf/libatomic.so.1.2.0 
+    nerl_have systemctl || nerl_die "systemd (systemctl) is not available on this system" \
+        "Start Nerlnet manually with ./NerlnetRun.sh daemon start (e.g. from your init system or cron @reboot)."
+    local unit_file="$SYSTEMD_USER_UNIT" sc="systemctl --user" wanted="default.target" user_line=""
+    if [ "$OptSystem" = 1 ]; then
+        unit_file="$SYSTEMD_SYSTEM_UNIT"; sc="systemctl"; wanted="multi-user.target"
+        user_line="User=$(id -un)"
+        [ "$(id -u)" -eq 0 ] || sc="sudo systemctl"
     fi
+    local tmp
+    tmp="$(mktemp "${TMPDIR:-/tmp}/nerlnet-unit.XXXXXX")"
+    nerl_on_exit "rm -f '$tmp'"
+    cat > "$tmp" <<EOF
+# Generated by NerlnetRun.sh daemon enable. Remove with: ./NerlnetRun.sh daemon disable
+[Unit]
+Description=Nerlnet distributed machine learning runtime
+After=network-online.target
+Wants=network-online.target
 
-	if [ "$_arg_beam_kill" = "on" ]; then
-		pkill beam.smp
-	fi
+[Service]
+Type=simple
+$user_line
+WorkingDirectory=$NERLNET_REPO
+Environment=NO_COLOR=1
+Environment=PATH=$PATH
+ExecStart=$NERLNET_REPO/NerlnetRun.sh release --yes
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=$STOP_TIMEOUT
+
+[Install]
+WantedBy=$wanted
+EOF
+    nerl_info "Installing systemd unit $unit_file"
+    if [ "$OptSystem" = 1 ]; then
+        nerl_sudo install -m 644 "$tmp" "$unit_file"
+    else
+        nerl_run mkdir -p "$(dirname "$unit_file")"
+        nerl_run install -m 644 "$tmp" "$unit_file"
+    fi
+    # shellcheck disable=SC2086
+    nerl_run $sc daemon-reload
+    local now=()
+    if [ "$OptNow" = 1 ]; then now=(--now); fi
+    # shellcheck disable=SC2086
+    nerl_run $sc enable ${now[@]+"${now[@]}"} "$SERVICE_NAME"
+    nerl_ok "Autostart enabled ($unit_file)."
+    if [ "$OptSystem" = 0 ]; then
+        nerl_hint "User units start at login. To start at boot without logging in: sudo loginctl enable-linger $(id -un)"
+    fi
+    if [ "$OptNow" = 0 ]; then nerl_hint "Start it now with: ./NerlnetRun.sh daemon start"; fi
 }
 
-function status()
+daemon_disable()
 {
-    cd src_erl/NerlnetApp
-    $NERLNET_APP_RELEASE_BIN/nerlnetApp status
-    cd -
+    case "$(autostart_kind)" in
+        launchd)
+            launchctl bootout "gui/$(id -u)/$LAUNCHD_LABEL" >/dev/null 2>&1 || true
+            nerl_run rm -f "$LAUNCHD_PLIST"
+            nerl_ok "launchd agent removed" ;;
+        systemd-user)
+            nerl_run systemctl --user disable --now "$SERVICE_NAME" || true
+            nerl_run rm -f "$SYSTEMD_USER_UNIT"
+            nerl_run systemctl --user daemon-reload
+            nerl_ok "systemd user unit removed" ;;
+        systemd-system)
+            local sc="systemctl"; [ "$(id -u)" -eq 0 ] || sc="sudo systemctl"
+            # shellcheck disable=SC2086
+            nerl_run $sc disable --now "$SERVICE_NAME" || true
+            nerl_sudo rm -f "$SYSTEMD_SYSTEM_UNIT"
+            # shellcheck disable=SC2086
+            nerl_run $sc daemon-reload
+            nerl_ok "systemd system unit removed" ;;
+        *) nerl_info "Autostart is not enabled." ;;
+    esac
 }
 
-function stop()
+# ----------------------------------------------------------------------------
+# Main
+# ----------------------------------------------------------------------------
+main()
 {
-    cd src_erl/NerlnetApp
-    $NERLNET_APP_RELEASE_BIN/nerlnetApp stop
-    cd -
+    parse_args "$@"
+    nerl_strict
+    case "$RunMode" in
+        shell) run_shell ;;
+        release) run_release ;;
+        daemon)
+            case "$DaemonAction" in
+                start) daemon_start ;;
+                stop) daemon_stop ;;
+                restart) daemon_stop; daemon_start ;;
+                status) daemon_status || exit 3 ;;
+                logs) daemon_logs ;;
+                enable) daemon_enable ;;
+                disable) daemon_disable ;;
+            esac ;;
+    esac
 }
 
-function run_release_bg()
-{
-    init
-    print "running Nerlnet in background daemon"
-    cd src_erl/NerlnetApp
-    rebar3 release
-    $NERLNET_APP_RELEASE_BIN/nerlnetApp daemon
-    cd -
-}
-
-function run_release()
-{
-    init
-    print "running Nerlnet release"
-    cd src_erl/NerlnetApp
-    rebar3 release
-	local -a _nerlnet_app_cmd=("$NERLNET_APP_RELEASE_BIN/nerlnetApp" foreground)
-	"${_nerlnet_app_cmd[@]}"
-	cd -
-}
-
-function run_shell()
-{
-    init
-    print "running Nerlnet shell (default)"
-    cd src_erl/NerlnetApp
-    rebar3 shell 
-    cd -
-}
-
-#------------------------- S C R I P T   S T A R T -------------------------#
-
-# # When called, the process ends.
-# Args:
-# 	$1: The exit message (print to stderr)
-# 	$2: The exit code (default is 1)
-# if env var _PRINT_HELP is set to 'yes', the usage is print to stderr (prior to $1)
-# Example:
-# 	test -f "$_arg_infile" || _PRINT_HELP=yes die "Can't continue, have to supply file as an argument, got '$_arg_infile'" 4
-die()
-{
-	local _ret="${2:-1}"
-	test "${_PRINT_HELP:-no}" = yes && print_help >&2
-	echo "$1" >&2
-	exit "${_ret}"
-}
-
-
-# Function that evaluates whether a value passed to it begins by a character
-# that is a short option of an argument the script knows about.
-# This is required in order to support getopts-like short options grouping.
-begins_with_short_option()
-{
-	local first_option all_short_options='rkch'
-	first_option="${1:0:1}"
-	test "$all_short_options" = "${all_short_options/$first_option/}" && return 1 || return 0
-}
-
-# THE DEFAULTS INITIALIZATION - OPTIONALS
-_arg_run_mode="shell"
-_arg_clear="off"
-_arg_beam_kill="off"
-
-
-# Function that prints general usage of the script.
-# This is useful if users asks for it, or if there is an argument parsing error (unexpected / spurious arguments)
-# and it makes sense to remind the user how the script is supposed to be called.
-print_help()
-{
-	printf '%s\n' "NerlnetRun.sh script runs NerlnetApp on device"
-    printf '%s\n' "NerlnetInstall.sh and NerlnetBuild.sh must be performed before this script!"
-	printf 'Usage: %s [-r|--run-mode <arg>] [-c|--(no-)clear] [-k|--(no-)beam-kill] [-h|--help]\n' "$0"
-	printf '\t%s\n' "-r, --run-mode: NerlnetApp running modes: shell, release, release-bg, stop, status (default: 'shell')"
-	printf '\t%s\n' "-c, --clear, --no-clear: clear rebar3 directories (off by default)"
-	printf '\t%s\n' "-k, --beam-kill, --no-beam-kill: kill running beam.smp instances before start (off by default)"
-	printf '\t%s\n' "-h, --help: Prints help"
-}
-
-
-# The parsing of the command-line
-parse_commandline()
-{
-	while test $# -gt 0
-	do
-		_key="$1"
-		case "$_key" in
-			# We support whitespace as a delimiter between option argument and its value.
-			# Therefore, we expect the --run-mode or -r value.
-			# so we watch for --run-mode and -r.
-			# Since we know that we got the long or short option,
-			# we just reach out for the next argument to get the value.
-			-r|--run-mode)
-				test $# -lt 2 && die "Missing value for the optional argument '$_key'." 1
-				_arg_run_mode="$2"
-				shift
-				;;
-			# We support the = as a delimiter between option argument and its value.
-			# Therefore, we expect --run-mode=value, so we watch for --run-mode=*
-			# For whatever we get, we strip '--run-mode=' using the ${var##--run-mode=} notation
-			# to get the argument value
-			--run-mode=*)
-				_arg_run_mode="${_key##--run-mode=}"
-				;;
-			# We support getopts-style short arguments grouping,
-			# so as -r accepts value, we allow it to be appended to it, so we watch for -r*
-			# and we strip the leading -r from the argument string using the ${var##-r} notation.
-			-r*)
-				_arg_run_mode="${_key##-r}"
-				;;
-			# The clear argurment doesn't accept a value,
-			# we expect the --clear or -c, so we watch for them.
-			-c|--no-clear|--clear)
-				_arg_clear="on"
-				test "${1:0:5}" = "--no-" && _arg_clear="off"
-				;;
-			# We support getopts-style short arguments clustering,
-			# so as -c doesn't accept value, other short options may be appended to it, so we watch for -c*.
-			# After stripping the leading -c from the argument, we have to make sure
-			# that the first character that follows coresponds to a short option.
-			-c*)
-				_arg_clear="on"
-				_next="${_key##-c}"
-				if test -n "$_next" -a "$_next" != "$_key"
-				then
-					{ begins_with_short_option "$_next" && shift && set -- "-c" "-$_next" "$@"; } || die "The short option '$_key' can't be decomposed to ${_key:0:2} and -${_key:2}, because ${_key:0:2} doesn't accept value and '-${_key:2:1}' doesn't correspond to a short option."
-				fi
-				;;
-			-k|--no-beam-kill|--beam-kill)
-				_arg_beam_kill="on"
-				test "${1:0:5}" = "--no-" && _arg_beam_kill="off"
-				;;
-			-k*)
-				_arg_beam_kill="on"
-				_next="${_key##-k}"
-				if test -n "$_next" -a "$_next" != "$_key"
-				then
-					{ begins_with_short_option "$_next" && shift && set -- "-k" "-$_next" "$@"; } || die "The short option '$_key' can't be decomposed to ${_key:0:2} and -${_key:2}, because ${_key:0:2} doesn't accept value and '-${_key:2:1}' doesn't correspond to a short option."
-				fi
-				;;
-			# See the comment of option '--clear' to see what's going on here - principle is the same.
-			-h|--help)
-				print_help
-				exit 0
-				;;
-			# See the comment of option '-c' to see what's going on here - principle is the same.
-			-h*)
-				print_help
-				exit 0
-				;;
-			*)
-				_PRINT_HELP=yes die "FATAL ERROR: Got an unexpected argument '$1'" 1
-				;;
-		esac
-		shift
-	done
-}
-
-# Now call all the functions defined above that are needed to get the job done
-parse_commandline "$@"
-
-case "$_arg_run_mode" in
-("shell") run_shell ;;
-("release") run_release ;;
-("release-bg") run_release_bg ;;
-("status") status ;;
-("stop") stop ;;
-(*) exit 1 ;;
-esac
-
-exit 0
-
-#TODO TO BE REMOVED
-# only for CI debug
-# cd src_erl/NerlnetApp
-# echo "$NERLNET_PREFIX Compile NerlnetApp"
-# rebar3 compile 
-# cd -
-
-# NERLNET_TEST_DIR=/home/parallels/workspace/NErlNet/build/test #tmp
-# mkdir -p $NERLNET_TEST_DIR
-# LOG_FILE="log.txt" #tmp 
-
-# BUILD_LIB=$NERLNET_LIB_DIR/build/rebar/default/lib
-# REBAR3_COMPILED_EBIN_DIRS="jsx/ebin ranch/ebin cowlib/ebin cowboy/ebin nerlnetApp/ebin"
-# cd $NERLNET_APP_BUILD_DIR
-# echo "erl -noshell -pa $REBAR3_COMPILED_EBIN_DIRS -eval \"nerlnetApp_app:start(a,b).\" -s init stop > "$NERLNET_TEST_DIR/$LOG_FILE""
-# erl -pa $REBAR3_COMPILED_EBIN_DIRS -s application start nerlnetApp_app > "$NERLNET_TEST_DIR/$LOG_FILE"
-# cat $NERLNET_TEST_DIR/$LOG_FILE
+main "$@"

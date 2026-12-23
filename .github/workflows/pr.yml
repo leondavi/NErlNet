@@ -5,6 +5,9 @@ on:
 
 env:
   RUNNING_IN_DOCKER: true
+  # libtorch downloaded by NerlnetInstall.sh and the Python torch used by the tests
+  # must be the same version (nerl_torch_default_version honours this variable)
+  NERLNET_TORCH_VERSION: "2.5.1"
 
 jobs:
   build:
@@ -15,28 +18,51 @@ jobs:
         uses: actions/checkout@v4
         with:
           submodules: recursive
-      - name: Install
+      - name: Install (libtorch)
         run: |
-          ./NerlnetInstall.sh --torch
+          ./NerlnetInstall.sh --infra torch --torch cpu --yes
+      - name: Install ONNX Runtime
+        id: onnx
+        continue-on-error: true   # optional backend: the torch suites still run without it
+        run: |
+          ./NerlnetInstall.sh --infra all --onnx cpu --yes
       - name: Install Python Torch dependency
         run: |
           python3 -m pip install --no-input --no-cache-dir --break-system-packages \
-            torch==2.2.1 --extra-index-url https://download.pytorch.org/whl/cpu
+            "torch==${NERLNET_TORCH_VERSION}" --extra-index-url https://download.pytorch.org/whl/cpu
       - name: Build
         id: build
         run: |
-          ./NerlnetBuild.sh  --infra all
-      - name: Run NIF unit tests
-        id: nif
+          if [ "${{ steps.onnx.outcome }}" = "success" ]; then infra=all; else infra=torch; fi
+          echo "Building worker backends: $infra"
+          ./NerlnetBuild.sh --infra "$infra" --yes
+      - name: Native bridge tests (torch_bridge_tests, onnx_bridge_tests)
+        id: native
         if: steps.build.outcome == 'success'
         run: |
-          ./tests/NerlnetNifTest.sh
-        timeout-minutes: 15
+          targets=torch_bridge_tests
+          if [ "${{ steps.onnx.outcome }}" = "success" ]; then targets="$targets onnx_bridge_tests"; fi
+          cmake --build build/release --target $targets -j "$(nproc)"
+          ./build/release/src_cpp/torchBridge/torch_bridge_tests
+          if [ "${{ steps.onnx.outcome }}" = "success" ]; then ./build/release/src_cpp/onnxBridge/onnx_bridge_tests; fi
+        timeout-minutes: 20
       - name: Source NIF unit tests
         id: sourcenif
         if: steps.build.outcome == 'success'
         run: |
-          ./tests/NerlnetSourceNifTest.sh
+          ./tests/NerlnetSourceNifTest.sh --build-dir build/release
+        timeout-minutes: 15
+      - name: Legacy (OpenNN-format) model conversion tests
+        id: nif
+        if: steps.build.outcome == 'success'
+        run: |
+          ./tests/NerlnetLegacyModelTest.sh --build-dir build/release
+        timeout-minutes: 15
+      - name: ONNX NIF unit tests
+        id: onnxnif
+        if: steps.build.outcome == 'success' && steps.onnx.outcome == 'success'
+        run: |
+          ./tests/NerlnetNIFOnnxTest.sh --build-dir build/release
         timeout-minutes: 15
       - name: Torch NIF unit tests
         id: torchnif
@@ -44,6 +70,15 @@ jobs:
         run: |
           ./tests/NerlnetNIFTorchTest.sh
         timeout-minutes: 15
+      - name: Erlang EUnit tests
+        id: eunit
+        if: steps.build.outcome == 'success'
+        working-directory: src_erl/NerlnetApp
+        run: |
+          NERLNET_BUILD_DIR="$GITHUB_WORKSPACE/build/release" \
+          REBAR_BASE_DIR="$GITHUB_WORKSPACE/build/rebar" \
+            rebar3 eunit
+        timeout-minutes: 30
       - name: Run FullFlow test
         id: fullflow
         if: steps.nif.outcome == 'success'

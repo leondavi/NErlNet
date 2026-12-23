@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Generate a TorchScript model that mirrors the synthetic perceptron used by NerlnetNifTest.
+"""Generate a TorchScript model of the synthetic perceptron used by the Nerlnet NIF tests.
 
-The OpenNN NIF test (`nerlTests.erl`) exercises a 4-layer perceptron with synthetic data
-(5 input features, 30 and 5 hidden neurons, and 3 output neurons). This script builds an
-identical architecture in PyTorch, fits it on similarly generated synthetic samples, and
+The model is a 4-layer perceptron for synthetic data (5 input features, 30 and 5 hidden
+neurons, and 3 output neurons). This script builds the architecture in PyTorch, fits it on
+generated synthetic samples, and
 exports the trained network as a TorchScript `.pt` artefact that Nerlnet's Torch worker can
 load during `NerlnetNIFTorchTest.sh`.
 """

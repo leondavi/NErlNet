@@ -1,113 +1,97 @@
-#!/bin/bash
+#!/usr/bin/env bash
+# -----------------------------------------------------------------------------
+# NerlnetNIFTorchTest.sh - unit tests of the libtorch worker NIF
+# (libnerlnet_torch.so) through torchTests.erl. Generates the TorchScript test
+# models first. Requires ./NerlnetInstall.sh --torch and
+# ./NerlnetBuild.sh (--infra torch|all; torch is the default).
+# -----------------------------------------------------------------------------
 
-function print()
+_nerl_src="${BASH_SOURCE[0]}"
+while [ -L "$_nerl_src" ]; do
+    _nerl_dir="$(cd -P "$(dirname "$_nerl_src")" && pwd)"
+    _nerl_src="$(readlink "$_nerl_src")"
+    case "$_nerl_src" in /*) ;; *) _nerl_src="$_nerl_dir/$_nerl_src" ;; esac
+done
+NERLNET_REPO="$(cd -P "$(dirname "$_nerl_src")/.." && pwd)"
+NERLNET_COMPONENT="NERLNET-TORCH-NIF-TEST"
+# shellcheck source=../scripts/lib/nerlnet_common.sh
+. "$NERLNET_REPO/scripts/lib/nerlnet_common.sh"
+# shellcheck source=../scripts/lib/testing.sh
+. "$NERLNET_REPO/scripts/lib/testing.sh"
+
+SkipModels=0
+
+usage()
 {
-    echo "[NERLNET-TORCH-NIF-TEST] $1"
+    cat <<EOF
+${C_BOLD}NerlnetNIFTorchTest.sh${C_RESET} - run the libtorch NIF unit tests (torchTests:run_tests/0).
+
+${C_BOLD}Usage:${C_RESET} ./tests/NerlnetNIFTorchTest.sh [--skip-models] [-v|--verbose] [--no-color] [-h|--help]
+
+  --skip-models   Reuse existing TorchScript models instead of regenerating them
+
+Requires: build/torch_env.sh (./NerlnetInstall.sh --torch), libnerlnet_torch.so
+(./NerlnetBuild.sh --infra torch|all) and a python with torch for the model generator
+(NERLNET_TEST_PYTHON, the tests venv from 'source tests/set_env.sh --torch', or python3).
+EOF
 }
 
-DEFAULT_NERLNET_PATH="/usr/local/lib/nerlnet-lib/NErlNet"
-if [ -z "$NERLNET_PATH" ]; then
-    if [ -d "$PWD/src_erl" ]; then
-        NERLNET_PATH="$PWD"
-    else
-        NERLNET_PATH="$DEFAULT_NERLNET_PATH"
-    fi
-fi
-export NERLNET_PATH
-NOW=$(date +"%Y-%m-%d_%H_%M_%S")
-LOG_FILE="nerlnet_torch_test-$NOW.log"
-TEST_LOG_PATH="/usr/local/lib/nerlnet-lib/log"
-TEST_LOG_FILE_PATH="$TEST_LOG_PATH/$LOG_FILE"
-ERL_BRIDGE_SOURCE_PATH="$NERLNET_PATH/src_erl/NerlnetApp/src/Bridge"
-NERLNET_BUILD_DIR="$NERLNET_PATH/build"
-NERLNET_TEST_DIR="$NERLNET_BUILD_DIR/test/torchNifTest"
-TORCH_WORKER_DIR="torchWorkers"
-TORCH_WORKER_PATH_FULL="$ERL_BRIDGE_SOURCE_PATH/$TORCH_WORKER_DIR"
-TORCH_ENV_FILE="$NERLNET_PATH/build/torch_env.sh"
-
-if [ ! -f "$TORCH_ENV_FILE" ]; then
-    print "Missing $TORCH_ENV_FILE. Run NerlnetInstall.sh --torch first."
-    exit 1
-fi
-
-source "$TORCH_ENV_FILE"
-
-DEFAULT_TEST_PYTHON="/tmp/nerlnet/virtualenv/bin/python"
-if [ -n "$NERLNET_TEST_PYTHON" ]; then
-    PYTHON_BIN="$NERLNET_TEST_PYTHON"
-elif [ -x "$DEFAULT_TEST_PYTHON" ]; then
-    PYTHON_BIN="$DEFAULT_TEST_PYTHON"
-else
-    PYTHON_BIN="python3"
-fi
-
-if ! command -v "$PYTHON_BIN" >/dev/null 2>&1; then
-    print "Python executable $PYTHON_BIN not found. Run tests/set_env.sh --torch first or set NERLNET_TEST_PYTHON."
-    exit 1
-fi
-
-print "Using python executable: $PYTHON_BIN"
-
-MODEL_GENERATOR="$NERLNET_PATH/tests/scripts/generate_torch_test_model.py"
-MODEL_PERCEPTRON_RELATIVE="tests/inputTorchJsonsFiles/models/placeholder_perceptron.pt"
-MODEL_AUTOENCODER_RELATIVE="tests/inputTorchJsonsFiles/models/placeholder_autoencoder.pt"
-MODEL_CNN_RELATIVE="tests/inputTorchJsonsFiles/models/placeholder_cnn.pt"
-MODEL_OUTPUT_PERCEPTRON="$NERLNET_PATH/$MODEL_PERCEPTRON_RELATIVE"
-MODEL_OUTPUT_AUTOENCODER="$NERLNET_PATH/$MODEL_AUTOENCODER_RELATIVE"
-MODEL_OUTPUT_CNN="$NERLNET_PATH/$MODEL_CNN_RELATIVE"
-
-generate_torch_model() {
-    local output="$1"
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -h|--help) usage; exit 0 ;;
+        --skip-models) SkipModels=1 ;;
+        *) nerl_parse_common_flag "$1" || nerl_unknown_arg "$1" ;;
+    esac
     shift
-    print "Generating TorchScript test model at $output"
-    # Ensure the Python wheel-provided libtorch is used instead of the system libtorch
-    # by clearing LD_LIBRARY_PATH for this invocation only.
-    if ! env LD_LIBRARY_PATH= "$PYTHON_BIN" "$MODEL_GENERATOR" --output "$output" "$@"; then
-        print "Failed to generate TorchScript model"
-        exit 1
-    fi
-}
+done
 
-if [ -x "$MODEL_GENERATOR" ] || [ -f "$MODEL_GENERATOR" ]; then
-    generate_torch_model "$MODEL_OUTPUT_PERCEPTRON"
-    generate_torch_model "$MODEL_OUTPUT_AUTOENCODER" --input-size 32 --hidden-sizes 16 8 4 8 16 --labels 32
-    generate_torch_model "$MODEL_OUTPUT_CNN" --input-size 784 --hidden-sizes 128 64 --labels 10
+nerl_strict
+nerl_banner "Nerlnet libtorch NIF test"
+nerl_test_init
+nerl_require erl "erlang-nox erlang-dev" erlang
+[ -f "$NERLNET_TORCH_ENV_FILE" ] || nerl_die "missing $NERLNET_TORCH_ENV_FILE" "Run ./NerlnetInstall.sh --torch first."
+# shellcheck disable=SC1090
+. "$NERLNET_TORCH_ENV_FILE"
+nerl_built_lib nerlnet_torch >/dev/null || nerl_die "libnerlnet_torch.so is not built" \
+    "Build the libtorch workers: ./NerlnetBuild.sh --infra torch (or --infra all)"
+nerl_info "libtorch: $(nerl_torch_status)"
+
+BRIDGE_DIR="$NERLNET_PATH/src_erl/NerlnetApp/src/Bridge"
+TORCH_DIR="$BRIDGE_DIR/torchWorkers"
+TEST_DIR="$NERLNET_PATH/build/test/torchNifTest"
+MODELS_DIR="$NERLNET_PATH/tests/inputTorchJsonsFiles/models"
+LOG_FILE="$NERLNET_TEST_LOG_DIR/nerlnet_torch_nif_test-$(date +%Y-%m-%d_%H_%M_%S).log"
+
+nerl_step "Generate TorchScript test models"
+if [ "$SkipModels" = 1 ]; then
+    nerl_step_done skipped
 else
-    print "Model generator script not found at $MODEL_GENERATOR"
+    PY="$(nerl_test_python)"
+    nerl_info "Using python: $PY"
+    nerl_test_generate_torch_model "$PY" "$MODELS_DIR/placeholder_perceptron.pt"
+    nerl_test_generate_torch_model "$PY" "$MODELS_DIR/placeholder_autoencoder.pt" --input-size 32 --hidden-sizes 16 8 4 8 16 --labels 32
+    nerl_test_generate_torch_model "$PY" "$MODELS_DIR/placeholder_cnn.pt" --input-size 784 --hidden-sizes 128 64 --labels 10
+    nerl_step_done ok
 fi
 
-print "Nerlnet testing script initiated for Torch-NIF"
-print "Copy files to $NERLNET_TEST_DIR"
+nerl_step "Prepare $TEST_DIR"
+rm -rf "$TEST_DIR"
+mkdir -p "$TEST_DIR/torchWorkers"
+for f in nerlTorchNIF.erl torchDefs.hrl torchTests.erl torchTestsDefs.hrl torchTestsModels.hrl; do
+    cp "$TORCH_DIR/$f" "$TEST_DIR/torchWorkers/$f"
+done
+for f in nerl.erl nerlTensor.hrl nerlTensor.erl nerlTensorNIF.erl nerlTensorNIF.hrl layers_types_ag.hrl models_types_ag.hrl; do
+    cp "$BRIDGE_DIR/$f" "$TEST_DIR/$f"
+done
+# the NIFs load from the build directory of this checkout
+export NERLNET_BUILD_DIR="${NERLNET_BUILD_DIR:-$NERLNET_PATH/build/release}"
+nerl_test_raspi_preload
+nerl_step_done ok
 
-rm -rf "$NERLNET_TEST_DIR"
-mkdir -p "$NERLNET_TEST_DIR/$TORCH_WORKER_DIR"
-
-cd "$NERLNET_PATH"
-cp "$TORCH_WORKER_PATH_FULL/nerlTorchNIF.erl" "$NERLNET_TEST_DIR/$TORCH_WORKER_DIR/nerlTorchNIF.erl"
-cp "$TORCH_WORKER_PATH_FULL/torchDefs.hrl" "$NERLNET_TEST_DIR/$TORCH_WORKER_DIR/torchDefs.hrl"
-cp "$TORCH_WORKER_PATH_FULL/torchTests.erl" "$NERLNET_TEST_DIR/$TORCH_WORKER_DIR/torchTests.erl"
-cp "$TORCH_WORKER_PATH_FULL/torchTestsDefs.hrl" "$NERLNET_TEST_DIR/$TORCH_WORKER_DIR/torchTestsDefs.hrl"
-cp "$TORCH_WORKER_PATH_FULL/torchTestsModels.hrl" "$NERLNET_TEST_DIR/$TORCH_WORKER_DIR/torchTestsModels.hrl"
-cp "$ERL_BRIDGE_SOURCE_PATH/nerl.erl" "$NERLNET_TEST_DIR/nerl.erl"
-cp "$ERL_BRIDGE_SOURCE_PATH/nerlTensor.hrl" "$NERLNET_TEST_DIR/nerlTensor.hrl"
-cp "$ERL_BRIDGE_SOURCE_PATH/nerlTensor.erl" "$NERLNET_TEST_DIR/nerlTensor.erl"
-cp "$ERL_BRIDGE_SOURCE_PATH/layers_types_ag.hrl" "$NERLNET_TEST_DIR/layers_types_ag.hrl"
-cp "$ERL_BRIDGE_SOURCE_PATH/models_types_ag.hrl" "$NERLNET_TEST_DIR/models_types_ag.hrl"
-
-print "Starting compilation:"
-cd "$NERLNET_TEST_DIR"
-
-COMPILE_NERL="compile:file(\"nerl.erl\")"
-COMPILE_NERLTENSOR="compile:file(\"nerlTensor.erl\")"
-COMPILE_TORCHNIF="compile:file(\"$TORCH_WORKER_DIR/nerlTorchNIF.erl\")"
-COMPILE_TORCHTESTS="compile:file(\"$TORCH_WORKER_DIR/torchTests.erl\")"
-
-COMPILE_FILES="$COMPILE_NERL,$COMPILE_NERLTENSOR,$COMPILE_TORCHNIF,$COMPILE_TORCHTESTS"
-
-erl -noshell -pa "$NERLNET_PATH/_build/default/lib" -eval "$COMPILE_FILES, torchTests:run_tests()." -s init stop > "$NERLNET_TEST_DIR/$LOG_FILE"
-rc=$(echo $?)
-cat "$NERLNET_TEST_DIR/$LOG_FILE"
-cd -
-
-print "Test returned: $rc"
-exit $rc
+nerl_step "Compile and run torchTests"
+rc=0
+nerl_test_run_erl "$TEST_DIR" "$LOG_FILE" \
+    'compile:file("nerl.erl"), compile:file("nerlTensor.erl"), compile:file("nerlTensorNIF.erl"), compile:file("torchWorkers/nerlTorchNIF.erl"), compile:file("torchWorkers/torchTests.erl"), torchTests:run_tests().' \
+    || rc=$?
+if [ "$rc" -eq 0 ]; then nerl_step_done ok; else nerl_step_done failed; fi
+nerl_test_finish "$rc" "libtorch NIF test"
