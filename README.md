@@ -11,7 +11,7 @@ Federated and distributed training on real devices — designed, run and measure
 
 [![CI](https://github.com/leondavi/NErlNet/actions/workflows/pr.yml/badge.svg?branch=master)](https://github.com/leondavi/NErlNet/actions/workflows/pr.yml)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-1.7.0-crimson.svg)](docs/CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.7.1-crimson.svg)](docs/CHANGELOG.md)
 ![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20macOS-555.svg)
 ![Erlang/OTP](https://img.shields.io/badge/Erlang%2FOTP-28-A90533.svg?logo=erlang&logoColor=white)
 ![Backends](https://img.shields.io/badge/backends-libtorch%20%7C%20ONNX%20Runtime-EE4C2C.svg)
@@ -301,7 +301,7 @@ Academic researchers can use Nerlnet for free, provided they cite this repositor
 @software{Leon_NErlNet,
   author  = {Leon, David and Ben-Shimol, Yehuda},
   title   = {{NErlNet}},
-  version = {1.7.0},
+  version = {1.7.1},
   year    = {2026},
   url     = {https://github.com/leondavi/NErlNet}
 }

@@ -2,6 +2,19 @@
 
 All notable changes to Nerlnet. Versions follow `VERSION` in the repository root.
 
+## 1.7.1 — unreleased
+
+Development continues on the 1.7.x line. Planned for this release:
+
+- Transport: link senders close idle connections before the peer does, resend a request that
+  hit a connection the peer had already closed, and keep per-destination order across retries;
+  data links keep two requests in flight.
+- Full-flow tests run without the system link and never touch `config/` or tracked files;
+  baselines re-recorded on libtorch with a fixed seed and one-sided comparisons.
+- `NerlnetRun.sh --device-ip`, `nerlnet doctor`, desktop app installation (`.desktop` on
+  Linux, `.app` bundles on macOS) and the NerlPlanner launcher redirect to NerlDesigner.
+- Website: dedicated pages for examples, NerlDesigner and NerlWorld.
+
 ## 1.7.0 — 2026-12-23
 
 ### Highlights
