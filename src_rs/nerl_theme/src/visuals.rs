@@ -82,6 +82,11 @@ pub fn apply(ctx: &egui::Context, mode: ThemeMode) {
         s.spacing.menu_margin = Margin::same(8);
         s.spacing.indent = 16.0;
         s.spacing.combo_width = 160.0;
+        // thin scroll bars that stay visible: cut-off content always shows that it scrolls
+        let mut scroll = egui::style::ScrollStyle::thin();
+        scroll.dormant_background_opacity = 0.0;
+        scroll.dormant_handle_opacity = 0.55;
+        s.spacing.scroll = scroll;
         s.text_styles = [
             (TextStyle::Heading, FontId::new(21.0, crate::fonts::heading_family())),
             (TextStyle::Body, FontId::new(13.5, FontFamily::Proportional)),
