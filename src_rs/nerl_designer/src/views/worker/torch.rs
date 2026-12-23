@@ -18,6 +18,12 @@ const LAYER_ROW_FIXED_W: f32 = 58.0 + 104.0 + 2.0 * 26.0 + 6.0 * 8.0;
 /// Narrowest the layer list gets (it scrolls horizontally below that).
 const LAYER_ROW_MIN_W: f32 = 380.0;
 
+/// Whether the layer palette goes above the layer list (too narrow for both
+/// side by side).
+pub fn stack_palette(available: f32, palette_w: f32) -> bool {
+    available < palette_w + 12.0 + LAYER_ROW_MIN_W
+}
+
 /// Drag payload: a palette entry or an existing row.
 #[derive(Clone)]
 enum Dnd {
@@ -137,7 +143,7 @@ impl TorchEditor {
             let out = shapes.last().and_then(|s| s.output.clone()).map(|s| torch_spec::format_shape(&s)).unwrap_or_else(|| "—".into());
             let n_issues: usize = shapes.iter().map(|s| s.issues.len()).sum();
             let mem = memory_estimate(w, &shapes);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(
                     RichText::new(format!(
                         "{} layers · {} parameters · input {} → output {}",
@@ -179,19 +185,28 @@ impl TorchEditor {
                     .weak(),
             );
         } else {
-            // palette at a fixed width, the layer list gets the rest
+            // palette at a fixed width, the layer list gets the rest; when both do not fit
+            // side by side the palette goes above the list
             let palette_w = (ui.available_width() * 0.36).clamp(220.0, 330.0);
-            ui.horizontal_top(|ui| {
-                ui.allocate_ui_with_layout(egui::vec2(palette_w, 460.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                    ui.set_width(palette_w);
+            if stack_palette(ui.available_width(), palette_w) {
+                ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 300.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                     self.palette(ui, &mut layers);
                 });
-                ui.add_space(12.0);
-                ui.vertical(|ui| {
-                    ui.set_min_width((ui.available_width()).max(LAYER_ROW_MIN_W));
-                    self.layer_list(ui, &mut layers, &shapes);
+                ui.add_space(10.0);
+                self.layer_list(ui, &mut layers, &shapes);
+            } else {
+                ui.horizontal_top(|ui| {
+                    ui.allocate_ui_with_layout(egui::vec2(palette_w, 460.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                        ui.set_width(palette_w);
+                        self.palette(ui, &mut layers);
+                    });
+                    ui.add_space(12.0);
+                    ui.vertical(|ui| {
+                        ui.set_min_width((ui.available_width()).max(LAYER_ROW_MIN_W));
+                        self.layer_list(ui, &mut layers, &shapes);
+                    });
                 });
-            });
+            }
         }
         // write back only real edits: an untouched spec keeps its comments and layout
         if layers != original && (self.code_error.is_none() || !self.code_view) {
@@ -203,7 +218,7 @@ impl TorchEditor {
         tw::caption(ui, "Layer palette");
         ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("\u{E30C} search layers…").desired_width(f32::INFINITY));
         let q = self.search.to_lowercase();
-        egui::ScrollArea::vertical().id_salt("palette").max_height(420.0).auto_shrink([false, true]).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt("palette").max_height(ui.available_height().clamp(160.0, 420.0)).auto_shrink([false, true]).show(ui, |ui| {
             for cat in Category::ALL {
                 let items: Vec<_> = CATALOG
                     .iter()
