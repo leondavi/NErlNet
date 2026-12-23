@@ -48,8 +48,8 @@ through native NIFs, and experiments are driven from **Python**, **Jupyter** or 
   partitioning are declared in JSON and wired automatically.
 - **From design to results without glue code.** NerlDesigner builds and validates the cluster,
   NerlWorld runs it and compares results, the Python API exposes every statistic.
-- **Installs per user.** No `sudo`, no system directories — `./NerlnetInstall.sh` and
-  `nerlnet doctor`.
+- **Installs in one line, per user.** `curl -fsSL https://leondavi.github.io/NErlNet/install.sh | bash`
+  detects your hardware and installs into `~/.local` — no system directories; `nerlnet doctor` checks it.
 
 ## ✨ Features
 
@@ -126,13 +126,33 @@ An experiment is three JSON files:
 
 ## 🚀 Quick start
 
-Linux or macOS, no `sudo` needed ([requirements](docs/Install.md#requirements)):
+One line on **macOS, Ubuntu or Debian** ([requirements](docs/Install.md#requirements)):
+
+```bash
+curl -fsSL https://leondavi.github.io/NErlNet/install.sh | bash
+```
+
+It clones Nerlnet into `~/NErlNet` (latest release, with submodules) and starts the guided
+installer: it detects your machine (Apple Silicon or Intel, NVIDIA GPU and the CUDA version its
+driver supports, Jetson / Raspberry Pi, RAM, free disk, existing libtorch / ONNX Runtime), shows
+what it recommends — e.g. libtorch with MPS + ONNX Runtime with CoreML on Apple Silicon, the
+matching CUDA build of libtorch on an NVIDIA machine — and asks a few questions. Everything
+installs per user under `~/.local`; then it builds Nerlnet and runs `nerlnet doctor`.
+Add `| bash -s -- --yes` to accept the recommendations without questions
+(`--infra torch|onnx|all`, `--dir DIR`, `--version vX.Y.Z` and the
+[installer options](docs/Install.md#the-nerlnet-command-and-installer-options) work too).
+
+<details>
+<summary>Prefer to clone yourself?</summary>
 
 ```bash
 git clone --recurse-submodules https://github.com/leondavi/NErlNet.git && cd NErlNet
-./NerlnetInstall.sh                 # per-user install into ~/.local, then builds Nerlnet
+./NerlnetInstall.sh                 # the same guided installer (also: ./NerlnetInstall.sh --yes)
 nerlnet doctor                      # verifies the toolchain, backends and build
 ```
+
+`nerlnet build` (= `./NerlnetInstall.sh build`) rebuilds the native libraries later.
+</details>
 
 <sub>`nerlnet` not found? Open a new terminal, or run `eval "$(~/.local/bin/nerlnet env)"`.</sub>
 
@@ -140,18 +160,19 @@ Run the [single-machine example](examples/local_single_machine) — a router, tw
 four libtorch workers, all on `127.0.0.1`:
 
 ```bash
-nerlnet run daemon start --device-ip 127.0.0.1      # = ./NerlnetRun.sh daemon start ...
+cd ~/NErlNet
+nerlnet run daemon start --device-ip 127.0.0.1      # starts Nerlnet in the background
 nerlnet world examples/local_single_machine         # opens NerlWorld: press "Run experiment"
 ```
 
-Prefer notebooks? `nerlnet jupyter` and open
-`examples/local_single_machine/local_single_machine.ipynb`. When you are done:
-`nerlnet run daemon stop`.
+Prefer notebooks? `nerlnet jupyter -d examples/local_single_machine` and open
+`local_single_machine.ipynb`. When you are done: `nerlnet run daemon stop`.
+Step by step with screenshots: [Get started](https://leondavi.github.io/NErlNet/get-started.html).
 
-> If the installer reports missing system packages, it prints the exact command to install
-> them (the only step that may need an administrator) and exits — run it, then run
-> `./NerlnetInstall.sh` again. Options such as `--infra all` (add ONNX Runtime) and
-> `--torch cu124` are in the [install guide](docs/Install.md).
+> Missing system packages (compiler, CMake, Erlang, Python)? On macOS the installer adds them
+> with Homebrew. On Debian/Ubuntu it shows the exact `sudo apt-get install …` command and runs it
+> only after you confirm — the one step that uses `sudo`; without a terminal it prints the command
+> and exits with code 2. Re-running the one-liner continues where it stopped.
 
 ## 🖼️ Desktop apps
 
@@ -252,7 +273,7 @@ Full reference: [docs/DistributedLearning.md](docs/DistributedLearning.md).
 <details>
 <summary><b>Running Nerlnet on several devices</b></summary>
 
-1. On **every** device: clone the same Nerlnet version, `./NerlnetInstall.sh`, `nerlnet doctor`.
+1. On **every** device: install the same Nerlnet version (`curl -fsSL https://leondavi.github.io/NErlNet/install.sh | bash -s -- --version vX.Y.Z`, or clone + `./NerlnetInstall.sh`), then `nerlnet doctor`.
 2. Design the cluster with NerlDesigner: one device entry per machine (its IPv4 address) and the
    entities it hosts. Ports must be free on their device.
 3. Start Nerlnet on each device: `nerlnet run daemon start` — the device finds itself in the

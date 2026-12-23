@@ -28,7 +28,7 @@
 | `exp_onnx_s1_w4.json` | experiment flow (training + prediction, float16 batches) |
 | `models/` | `synthetic_mlp.onnx`, `synthetic_mlp_fp16.onnx` |
 
-Requirements: `./NerlnetInstall.sh --onnx` and `./NerlnetBuild.sh --infra onnx` (or `all`).
+Requirements: `./NerlnetInstall.sh --onnx` and `nerlnet build --infra onnx` (or `all`).
 Set the device `ipv4` in the distributed config before running.
 
 **Inference-only workers and the training phase.** With an ONNX Runtime build without the
@@ -42,7 +42,7 @@ pip install "numpy<2" onnx==1.16.2 onnxruntime-training==1.19.2 torch==2.4.1 --e
 python3 src_py/onnxTools/generate_training_artifacts.py examples/onnx/s1_w4_synthetic/models/synthetic_mlp.onnx \
     --out-dir examples/onnx/s1_w4_synthetic/models/artifacts --loss crossentropy --optimizer adamw
 # every Linux device (x64 / aarch64)
-./NerlnetInstall.sh --onnx --onnx-training && ./NerlnetBuild.sh --infra onnx
+./NerlnetInstall.sh --onnx --onnx-training && nerlnet build --infra onnx
 ```
 
 then run with `dc_onnx_training_s1_w4.json`. See

@@ -2,7 +2,7 @@
 # -----------------------------------------------------------------------------
 # NerlnetNIFOnnxTest.sh - unit tests of the ONNX Runtime worker NIF
 # (libnerlnet_onnx.so) through onnxTests.erl. Requires ./NerlnetInstall.sh --onnx
-# and ./NerlnetBuild.sh --infra onnx|all.
+# and nerlnet build --infra onnx|all.
 # -----------------------------------------------------------------------------
 
 _nerl_src="${BASH_SOURCE[0]}"
@@ -30,7 +30,7 @@ ${C_BOLD}Usage:${C_RESET} ./tests/NerlnetNIFOnnxTest.sh [--build-dir <dir>] [-v|
   --build-dir <dir>   Directory with libnerlnet_onnx.so and libnerltensor_nif.so
                       (default: \$NERLNET_BUILD_DIR or build/release)
 
-Requires: libnerlnet_onnx.so (./NerlnetInstall.sh --onnx, ./NerlnetBuild.sh --infra onnx|all).
+Requires: libnerlnet_onnx.so (./NerlnetInstall.sh --onnx, nerlnet build --infra onnx|all).
 Training tests run only against an ONNX Runtime training build (Linux; --onnx-training).
 USAGE
 }
@@ -59,7 +59,7 @@ case "$NERLNET_BUILD_DIR" in /*) ;; *) NERLNET_BUILD_DIR="$PWD/$NERLNET_BUILD_DI
 export NERLNET_PATH
 for lib in libnerlnet_onnx.so libnerltensor_nif.so; do
     [ -f "$NERLNET_BUILD_DIR/$lib" ] || nerl_die "$NERLNET_BUILD_DIR/$lib is not built" \
-        "Build the ONNX workers: ./NerlnetBuild.sh --infra onnx (or --infra all)"
+        "Build the ONNX workers: nerlnet build --infra onnx (or --infra all)"
 done
 
 BRIDGE_DIR="$NERLNET_PATH/src_erl/NerlnetApp/src/Bridge"

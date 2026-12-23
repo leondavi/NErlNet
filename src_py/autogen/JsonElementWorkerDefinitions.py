@@ -204,7 +204,7 @@ def doc_print_dict(d):#define d
     return pretty_dict#return result
 
 # DC fields of worker must be suitable with erlang atoms convention! (lower case first letter)
-# Please run ./NerlnetBuild.sh to test any changes of this file!
+# Please run `nerlnet build` (./NerlnetInstall.sh build) to test any changes of this file!
 # Update here when adding new fields to the worker
 KEY_DOC_PREFIX = "_doc_"
 KEY_MODEL_TYPE = "modelType"

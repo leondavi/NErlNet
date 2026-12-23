@@ -89,7 +89,7 @@ One command, no sudo (writes `build/onnx_env.sh`, which the build picks up):
 ./NerlnetInstall.sh --onnx --onnx-dir /opt/onnxruntime-1.32.0   # use an existing ONNX Runtime root
 ./NerlnetInstall.sh --onnx-uninstall
 
-./NerlnetBuild.sh --infra onnx              # or --infra all (libtorch + ONNX Runtime)
+nerlnet build --infra onnx              # or --infra all (libtorch + ONNX Runtime)
 ```
 
 Packages come from <https://github.com/microsoft/onnxruntime/releases> (verified with a

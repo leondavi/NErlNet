@@ -1,10 +1,11 @@
 name: Website
 
-# Publishes website/ to GitHub Pages (https://leondavi.github.io/NErlNet/).
+# Publishes website/ to GitHub Pages (https://leondavi.github.io/NErlNet/), together with
+# the one-line installer install.sh (https://leondavi.github.io/NErlNet/install.sh).
 on:
   push:
     branches: [ master ]
-    paths: [ 'website/**', '.github/workflows/pages.yml' ]
+    paths: [ 'website/**', 'install.sh', '.github/workflows/pages.yml' ]
   workflow_dispatch:
 
 permissions:
@@ -26,8 +27,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/configure-pages@v5
+      - name: Assemble the site (website/ + install.sh)
+        run: |
+          bash -n install.sh
+          mkdir -p "$RUNNER_TEMP/site"
+          cp -R website/. "$RUNNER_TEMP/site/"
+          cp install.sh "$RUNNER_TEMP/site/install.sh"
+          test -s "$RUNNER_TEMP/site/index.html"
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: website
+          path: ${{ runner.temp }}/site
       - id: deployment
         uses: actions/deploy-pages@v4

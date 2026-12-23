@@ -7,7 +7,7 @@
 # It never exits the calling shell: failures return a non-zero status.
 # Inside docker (RUNNING_IN_DOCKER set) packages go to the system python.
 # Virtualenv: NERLNET_TEST_VENV_PATH, default <repo>/build/test/venv (per checkout,
-# removed by ./NerlnetBuild.sh --clean). Torch defaults to the libtorch version
+# removed by nerlnet build --clean). Torch defaults to the libtorch version
 # of build/torch_env.sh so TorchScript files match the workers.
 # -----------------------------------------------------------------------------
 

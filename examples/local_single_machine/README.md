@@ -49,7 +49,7 @@ little, so a good model reaches about 92-94 % accuracy - not a trivial 100 %.
 
 ```bash
 ./NerlnetInstall.sh          # per-user install: libtorch, Python venv, `nerlnet` command (see docs/Install.md)
-./NerlnetBuild.sh            # Erlang application + native workers
+nerlnet build            # Erlang application + native workers
 nerlnet doctor               # checks the installation
 ```
 
@@ -87,7 +87,7 @@ daemon between runs.
 * **Jupyter**:
 
   ```bash
-  ./NerlnetJupyterLaunch.sh          # then open examples/local_single_machine/local_single_machine.ipynb
+  nerlnet jupyter -d examples/local_single_machine   # then open local_single_machine.ipynb
   ```
 
   Run all cells; set `VARIANT = "fedavg"` in the first cell for the federated variant.

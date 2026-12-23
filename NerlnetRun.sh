@@ -3,7 +3,7 @@
 # NerlnetRun.sh - run NerlnetApp on this device (foreground, shell or daemon)
 # and manage its lifecycle as a background service (start/stop/status/logs,
 # start at boot/login with systemd or launchd).
-# NerlnetInstall.sh and NerlnetBuild.sh must have been run first. Nothing here
+# NerlnetInstall.sh (install, which also builds; or build) must have run first. Nothing here
 # needs root: Nerlnet runs from this checkout (no system-wide link).
 # Run ./NerlnetRun.sh --help for usage.
 # -----------------------------------------------------------------------------
@@ -95,7 +95,7 @@ Daemon (background service) actions:
 Options:
   -c, --clear            Remove the rebar3 artefacts (\$REBAR_BASE_DIR, default build/rebar) before running
   -k, --beam-kill        Kill this user's running beam.smp processes before starting
-  -b, --build            Run ./NerlnetBuild.sh (last backend choice) before starting
+  -b, --build            Run 'nerlnet build' (last backend choice) before starting
       --no-release-build Reuse the existing Erlang release instead of running 'rebar3 release'
   -f, --follow           daemon logs: follow the log
   -n, --lines <N>        daemon logs: number of lines (default $OptLines; -n alone = --dry-run)
@@ -197,7 +197,7 @@ parse_args()
         esac
     fi
     if [ -n "$OptBuildDir" ] && [ ! -d "$OptBuildDir" ] && [ "$NERLNET_DRY_RUN" != 1 ]; then
-        nerl_die "--build-dir '$OptBuildDir' does not exist" "Build first: ./NerlnetBuild.sh (or pass the CMake build directory)"
+        nerl_die "--build-dir '$OptBuildDir' does not exist" "Build first: nerlnet build (or pass the CMake build directory)"
     fi
 }
 
@@ -270,7 +270,7 @@ preflight()
         nerl_info "Building first (--build)"
         local bargs=()
         if [ "$NERLNET_ASSUME_YES" = 1 ]; then bargs[${#bargs[@]}]="--yes"; fi
-        nerl_run "$NERLNET_REPO/NerlnetBuild.sh" --build-dir "$NERLNET_BUILD_DIR" ${bargs[@]+"${bargs[@]}"}
+        nerl_run "$NERLNET_REPO/NerlnetInstall.sh" build --build-dir "$NERLNET_BUILD_DIR" ${bargs[@]+"${bargs[@]}"}
     fi
     if [ "$NERLNET_DRY_RUN" != 1 ]; then nerl_require_built_libs; fi
     nerl_info "Repository: $NERLNET_HOME"

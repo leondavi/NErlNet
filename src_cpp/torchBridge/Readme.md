@@ -85,7 +85,7 @@ One command installs libtorch for the device and writes `build/torch_env.sh`
 
 ```bash
 ./NerlnetInstall.sh --torch                 # auto: CUDA build if an NVIDIA GPU is found, MPS on Apple silicon, else CPU
-./NerlnetBuild.sh --infra torch             # libtorch workers (--infra all builds every backend)
+nerlnet build --infra torch             # libtorch workers (--infra all builds every backend)
 ```
 
 | `NerlnetInstall.sh` flag | Meaning |
@@ -96,7 +96,7 @@ One command installs libtorch for the device and writes `build/torch_env.sh`
 | `--torch-from-pip` | reuse the `torch` installed in the active venv / `python3` |
 | `--torch-uninstall` | remove the libtorch installed by the script and `build/torch_env.sh` |
 
-`NerlnetBuild.sh` sources `build/torch_env.sh`. Manual CMake builds find libtorch in this order:
+`nerlnet build` sources `build/torch_env.sh`. Manual CMake builds find libtorch in this order:
 `-DTorch_DIR=<dir with TorchConfig.cmake>` / `-DTORCH_CMAKE_PREFIX`, `-DTORCH_ROOT` or `$TORCH_ROOT`,
 the `torch` package of the `python3` found by CMake, then common locations
 (`/usr/local/lib/libtorch`, `/opt/libtorch`, `~/libtorch`, Homebrew's `pytorch`):

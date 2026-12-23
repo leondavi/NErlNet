@@ -45,7 +45,7 @@ Options:
 
 Suites: native C++ -> Erlang testSourceNIF (in BEAM) -> Python nerlSensors.
 Exit status: 0 all passed, 1 a suite failed or libraries are missing, 2 bad argument.
-Requires libsource_nif.so and libnerltensor_nif.so (./NerlnetBuild.sh).
+Requires libsource_nif.so and libnerltensor_nif.so (nerlnet build).
 EOF
 }
 
@@ -80,7 +80,7 @@ nerl_kv "Build dir" "$BUILD_DIR"
 for lib in libsource_nif.so libnerltensor_nif.so; do
     if [ ! -f "$BUILD_DIR/$lib" ]; then
         nerl_die "$BUILD_DIR/$lib not found" \
-            "Build first: ./NerlnetBuild.sh (or cmake --build $BUILD_DIR --target source_nif nerltensor_nif)"
+            "Build first: nerlnet build (or cmake --build $BUILD_DIR --target source_nif nerltensor_nif)"
     fi
 done
 

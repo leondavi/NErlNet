@@ -114,14 +114,14 @@ impl RunView {
                     tw::badge(ui, if ok { "found" } else { "not found" }, if ok { palette::SUCCESS } else { palette::ERROR });
                 });
                 ui.label(
-                    RichText::new("The folder that contains NerlnetBuild.sh, NerlnetRun.sh and NerlnetJupyterLaunch.sh.").small().weak(),
+                    RichText::new("The folder that contains NerlnetInstall.sh, NerlnetRun.sh and NerlnetJupyterLaunch.sh.").small().weak(),
                 );
             });
             ui.add_space(10.0);
             tw::card(ui, Some("\u{E3D0} Actions"), |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button("\u{E80E} Build (NerlnetBuild.sh)").clicked() {
-                        self.launch(st, "Build", "NerlnetBuild.sh", &[]);
+                    if ui.button("\u{E80E} Build (NerlnetInstall.sh build)").clicked() {
+                        self.launch(st, "Build", "NerlnetInstall.sh", &["build"]);
                     }
                     if tw::primary_button(ui, "\u{E3D0} Run Nerlnet (NerlnetRun.sh)").clicked() {
                         self.launch(st, "Nerlnet", "NerlnetRun.sh", &[]);

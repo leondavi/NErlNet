@@ -54,6 +54,12 @@
               <span class="page__text"><b>Overview</b><small>Platform, install &amp; citation</small></span>
             </a>
           </li>
+          <li class="page" data-page="get-started">
+            <a class="page__link" href="get-started.html">
+              <span class="page__icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="2.5" y="3.5" width="15" height="13" rx="2.2"/><path d="M6 8l2.5 2L6 12M10.5 12.5H14" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+              <span class="page__text"><b>Get started</b><small>Install &amp; first experiment</small></span>
+            </a>
+          </li>
           <li class="page" data-page="examples">
             <a class="page__link" href="examples.html">
               <span class="page__icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M7.5 2.5h5M8.5 2.5v5L4 15.2A1.5 1.5 0 005.3 17.5h9.4a1.5 1.5 0 001.3-2.3L11.5 7.5v-5" stroke-linejoin="round" stroke-linecap="round"/><path d="M6.2 12h7.6"/></svg></span>
@@ -127,7 +133,7 @@
         <div class="gsec__head">
           <span class="gsec__num" aria-hidden="true">00</span>
           <h2>Running an example</h2>
-          <p>Install once (<a href="index.html#start">Get started</a>), then pick the route you prefer. Each card below lists the exact folder and files.</p>
+          <p>Install once (<a href="get-started.html">Get started</a>), then pick the route you prefer. Each card below lists the exact folder and files.</p>
         </div>
         <div class="vswitch" data-vswitch>
           <div class="vswitch__list" role="tablist" aria-orientation="vertical" aria-label="Ways to run an example">
@@ -154,7 +160,7 @@ api.initialization("local", f"{ex}/dc_local_1d_2s_2c_4w.json", f"{ex}/conn_local
                    f"{ex}/exp_local_1d_2s_2c_4w.json", f"{ex}/data/local_blobs_5f_3c.csv")
 api.send_jsons_to_devices()
 train_stats, prediction_stats = api.run_all_experiment_phases()</code></pre></div>
-              <p class="flow__note" style="margin-top:12px"><code class="inline">nerlnet jupyter</code> opens JupyterLab with the Nerlnet environment; the single-machine folder ships <code class="inline">local_single_machine.ipynb</code>. Datasets hosted on Hugging Face download with <code class="inline">api.download_dataset(i)</code> into <code class="inline">~/.cache/nerlnet/data</code>.</p>
+              <p class="flow__note" style="margin-top:12px"><code class="inline">nerlnet jupyter -d examples/local_single_machine</code> opens JupyterLab with the Nerlnet environment on the single-machine folder, which ships <code class="inline">local_single_machine.ipynb</code>. Datasets hosted on Hugging Face download with <code class="inline">api.download_dataset(i)</code> into <code class="inline">~/.cache/nerlnet/data</code>.</p>
             </div>
             <div class="vswitch__panel" role="tabpanel" id="rp-design" aria-labelledby="rt-design" hidden>
               <div class="code"><div class="code__head"><span class="file">Open any example folder as a project</span>
@@ -205,7 +211,7 @@ train_stats, prediction_stats = api.run_all_experiment_phases()</code></pre></di
                 <button class="copy-btn" type="button"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="2"/><path d="M11 5V3.5A1.5 1.5 0 009.5 2h-6A1.5 1.5 0 002 3.5v6A1.5 1.5 0 003.5 11H5"/></svg><span>Copy</span></button></div>
 <pre class="hl" data-lang="bash" tabindex="0"><code>nerlnet run daemon start --device-ip 127.0.0.1
 nerlnet world examples/local_single_machine     # NerlWorld: press "Run experiment"
-# or: nerlnet jupyter → local_single_machine.ipynb → run all cells</code></pre></div>
+# or: nerlnet jupyter -d examples/local_single_machine → local_single_machine.ipynb → run all cells</code></pre></div>
               <h4 class="h3" style="font-size:1rem">Expected results <span class="faint" style="font-weight:400;font-size:.85rem">· as documented in the example README</span></h4>
               <div class="table-wrap">
                 <table class="table table--num">
@@ -491,7 +497,7 @@ nerlnet world examples/local_single_machine/fedavg
           <div>
             <h2>Learn</h2>
             <ul>
-              <li><a href="index.html#start">Get started</a></li>
+              <li><a href="get-started.html">Get started</a></li>
               <li><a href="examples.html">Examples</a></li>
               <li><a href="nerldesigner.html">NerlDesigner guide</a></li>
               <li><a href="nerlworld.html">NerlWorld guide</a></li>

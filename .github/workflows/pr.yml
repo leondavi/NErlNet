@@ -60,6 +60,30 @@ jobs:
           echo "no legacy link references"
 
   # ---------------------------------------------------------------------------
+  # Installer: build command, hardware detection / recommendations, sudo consent,
+  # dry-run and the one-line install.sh (offline, fake sudo, local repository)
+  # ---------------------------------------------------------------------------
+  installer:
+    name: Installer tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-24.04, macos-14 ]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: shellcheck (macOS runner)
+        if: ${{ runner.os == 'macOS' }}
+        run: brew list shellcheck >/dev/null 2>&1 || brew install shellcheck
+      - name: tests/NerlnetInstallTest.sh
+        env:
+          NERLNET_ASSUME_YES: ""
+        run: ./tests/NerlnetInstallTest.sh
+      - name: install.sh is served by the website workflow
+        run: grep -q 'cp install.sh' .github/workflows/pages.yml
+
+  # ---------------------------------------------------------------------------
   # Linux: full install (libtorch + ONNX Runtime + venv), build and every test suite
   # ---------------------------------------------------------------------------
   linux:
@@ -112,7 +136,7 @@ jobs:
 
       - name: Build
         id: build
-        run: ./NerlnetBuild.sh --infra all --yes
+        run: ./NerlnetInstall.sh build --infra all --yes
 
       - name: nerlnet doctor --deep
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -334,7 +358,7 @@ jobs:
 
       - name: Build
         id: build
-        run: ./NerlnetBuild.sh --infra all --yes
+        run: ./NerlnetInstall.sh build --infra all --yes
 
       - name: nerlnet doctor --deep
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}

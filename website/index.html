@@ -55,6 +55,12 @@
               <span class="page__text"><b>Overview</b><small>Platform, install &amp; citation</small></span>
             </a>
           </li>
+          <li class="page" data-page="get-started">
+            <a class="page__link" href="get-started.html">
+              <span class="page__icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="2.5" y="3.5" width="15" height="13" rx="2.2"/><path d="M6 8l2.5 2L6 12M10.5 12.5H14" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+              <span class="page__text"><b>Get started</b><small>Install &amp; first experiment</small></span>
+            </a>
+          </li>
           <li class="page" data-page="examples">
             <a class="page__link" href="examples.html">
               <span class="page__icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M7.5 2.5h5M8.5 2.5v5L4 15.2A1.5 1.5 0 005.3 17.5h9.4a1.5 1.5 0 001.3-2.3L11.5 7.5v-5" stroke-linejoin="round" stroke-linecap="round"/><path d="M6.2 12h7.6"/></svg></span>
@@ -114,7 +120,7 @@
       <div class="wrap">
         <div class="hero__copy">
           <a class="hero__announce" href="https://github.com/leondavi/NErlNet/blob/master/docs/CHANGELOG.md" rel="noopener">
-            <span class="tag tag--new">Nerlnet 1.7 · <span data-codename>Serotonin</span></span><span>Per-user installer, NerlDesigner &amp; NerlWorld desktop apps</span>
+            <span class="tag tag--new">Nerlnet 1.7 · <span data-codename>Serotonin</span></span><span>One-line installer, NerlDesigner &amp; NerlWorld desktop apps</span>
           </a>
           <h1 class="display" id="hero-title">Distributed machine learning, <span class="grad">on&nbsp;real&nbsp;devices.</span></h1>
           <p class="lede">
@@ -123,7 +129,7 @@
             what happened: loss, accuracy, messages, throughput and drops, per worker and per link.
           </p>
           <div class="hero__ctas">
-            <a class="btn btn--primary" href="#start">Get started
+            <a class="btn btn--primary" href="get-started.html">Get started
               <svg class="arrow" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5" stroke-linecap="round" stroke-linejoin="round"/></svg>
             </a>
             <a class="btn btn--ghost" href="examples.html">Browse examples</a>
@@ -134,8 +140,8 @@
           </div>
           <div class="hero__quick" aria-label="Quick install">
             <span aria-hidden="true">$</span>
-            <code>./NerlnetInstall.sh &amp;&amp; nerlnet doctor</code>
-            <button class="copy-btn" type="button" data-copy="./NerlnetInstall.sh && nerlnet doctor"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="2"/><path d="M11 5V3.5A1.5 1.5 0 009.5 2h-6A1.5 1.5 0 002 3.5v6A1.5 1.5 0 003.5 11H5"/></svg><span>Copy</span></button>
+            <code>curl -fsSL https://leondavi.github.io/NErlNet/install.sh | bash</code>
+            <button class="copy-btn" type="button" data-copy="curl -fsSL https://leondavi.github.io/NErlNet/install.sh | bash"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="2"/><path d="M11 5V3.5A1.5 1.5 0 009.5 2h-6A1.5 1.5 0 002 3.5v6A1.5 1.5 0 003.5 11H5"/></svg><span>Copy</span></button>
           </div>
           <dl class="hero__meta">
             <div><dt>Version</dt><dd><span data-version></span> <span data-codename></span> · <span data-version-status></span></dd></div>
@@ -264,8 +270,8 @@
           <article class="why" data-reveal style="--d:.12s">
             <div class="icon-tile icon-tile--teal" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 3v11M7.5 9.5L12 14l4.5-4.5M4 17v3h16v-3" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
             <span class="kicker">Installs per user</span>
-            <h3 class="h3">No sudo, no system directories</h3>
-            <p><code class="inline">./NerlnetInstall.sh</code> installs everything under <code class="inline">~/.local</code>, <code class="inline">nerlnet doctor</code> checks it, <code class="inline">nerlnet uninstall</code> removes it again.</p>
+            <h3 class="h3">One command, no system directories</h3>
+            <p>The installer puts everything under <code class="inline">~/.local</code> and <code class="inline">~/.nerlnet</code>, <code class="inline">nerlnet doctor</code> checks it, <code class="inline">nerlnet uninstall</code> removes it. The only <code class="inline">sudo</code> is an optional, confirmed <code class="inline nowrap">apt-get</code> for missing system packages on Ubuntu and Debian.</p>
           </article>
         </div>
       </div>
@@ -708,90 +714,39 @@ train_stats.get_fl_rounds_df()                                   # federated rou
       <div class="wrap">
         <div class="sec__head" data-reveal>
           <span class="eyebrow"><span class="num">07</span> Get started</span>
-          <h2 class="h2" id="start-title">Install without sudo. <span class="grad">Run your first cluster.</span></h2>
-          <p class="lede">Linux or macOS. Everything installs per user under <code class="inline">~/.local</code>; Nerlnet never runs <code class="inline">sudo</code> for you. For a first experiment, one machine is enough.</p>
+          <h2 class="h2" id="start-title">One command to install. <span class="grad">Three steps to a first result.</span></h2>
+          <p class="lede">macOS, Ubuntu or Debian. Nerlnet installs per user under <code class="inline">~/.local</code>; the only <code class="inline">sudo</code> is an optional, confirmed <code class="inline nowrap">apt-get</code> for missing system packages on Ubuntu and Debian. For a first experiment, one machine is enough.</p>
         </div>
         <div class="install">
           <ol class="vsteps" data-reveal>
             <li class="is-key">
               <div class="vsteps__body">
-                <h3>Clone the repository</h3>
+                <h3>Install</h3>
+                <p>Detects your hardware, recommends libtorch and/or ONNX Runtime, builds Nerlnet and runs <code class="inline">nerlnet doctor</code>. Add <code class="inline">-s -- --yes</code> after <code class="inline">bash</code> to accept the recommendations without questions.</p>
                 <div class="code"><div class="code__head"><span class="file">Terminal</span>
-                  <button class="copy-btn" type="button"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="2"/><path d="M11 5V3.5A1.5 1.5 0 009.5 2h-6A1.5 1.5 0 002 3.5v6A1.5 1.5 0 003.5 11H5"/></svg><span>Copy</span></button></div>
-<pre class="hl" data-lang="bash" tabindex="0"><code>git clone --recurse-submodules https://github.com/leondavi/NErlNet.git && cd NErlNet</code></pre></div>
+                  <button class="copy-btn" type="button" data-copy="curl -fsSL https://leondavi.github.io/NErlNet/install.sh | bash"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="2"/><path d="M11 5V3.5A1.5 1.5 0 009.5 2h-6A1.5 1.5 0 002 3.5v6A1.5 1.5 0 003.5 11H5"/></svg><span>Copy</span></button></div>
+<pre class="hl" data-lang="bash" tabindex="0"><code>curl -fsSL https://leondavi.github.io/NErlNet/install.sh | bash</code></pre></div>
+                <p class="muted small"><a href="get-started.html#install">Per-system notes, what the installer asks, options and a manual install →</a></p>
               </div>
             </li>
             <li class="is-key">
               <div class="vsteps__body">
-                <h3>Install and build</h3>
-                <p>The installer shows a plan and asks once: worker backends (libtorch by default; CPU, CUDA or Apple MPS is detected), a Python virtual environment, the <code class="inline">nerlnet</code> command and — with a Rust toolchain — the desktop apps. Then it builds Nerlnet.</p>
+                <h3>Start Nerlnet</h3>
+                <p>In the background, as device <code class="inline">127.0.0.1</code> — the single-machine example's only device.</p>
                 <div class="code"><div class="code__head"><span class="file">Terminal</span>
-                  <button class="copy-btn" type="button"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="2"/><path d="M11 5V3.5A1.5 1.5 0 009.5 2h-6A1.5 1.5 0 002 3.5v6A1.5 1.5 0 003.5 11H5"/></svg><span>Copy</span></button></div>
-<pre class="hl" data-lang="bash" tabindex="0"><code>./NerlnetInstall.sh</code></pre></div>
-                <div>
-                  <details class="acc">
-                    <summary>Linux notes <span class="acc__hint">system packages</span></summary>
-                    <div class="acc__body">
-                      <p>If system packages are missing (compiler, CMake, Erlang, Python), the installer stops with exit code 2 and prints the one command that installs them — for example on Ubuntu:</p>
-                      <div class="code"><div class="code__head"><span class="file">Printed by the installer · run it yourself or ask your administrator</span></div>
-<pre class="hl" data-lang="bash" tabindex="0"><code>sudo apt-get update && sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends build-essential cmake pkg-config erlang-nox erlang-dev python3-venv</code></pre></div>
-                      <p>Then run <code class="inline">./NerlnetInstall.sh</code> again. Desktop entries are added under <code class="inline">~/.local/share/applications</code>.</p>
-                    </div>
-                  </details>
-                  <details class="acc">
-                    <summary>macOS notes <span class="acc__hint">Homebrew, no sudo</span></summary>
-                    <div class="acc__body">
-                      <p>Install the Xcode Command Line Tools once, then let the installer add missing packages with Homebrew:</p>
-                      <div class="code"><div class="code__head"><span class="file">Terminal</span>
-                        <button class="copy-btn" type="button"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="2"/><path d="M11 5V3.5A1.5 1.5 0 009.5 2h-6A1.5 1.5 0 002 3.5v6A1.5 1.5 0 003.5 11H5"/></svg><span>Copy</span></button></div>
-<pre class="hl" data-lang="bash" tabindex="0"><code>xcode-select --install
-./NerlnetInstall.sh --system-deps install</code></pre></div>
-                      <p>The apps are installed as <code class="inline">~/Applications/NerlDesigner.app</code> and <code class="inline">NerlWorld.app</code>.</p>
-                    </div>
-                  </details>
-                  <details class="acc">
-                    <summary>Common options <span class="acc__hint">backends, CUDA, dry run</span></summary>
-                    <div class="acc__body">
-                      <div class="code"><div class="code__head"><span class="file">./NerlnetInstall.sh --help lists them all</span></div>
-<pre class="hl" data-lang="bash" tabindex="0"><code>./NerlnetInstall.sh --infra all                 # libtorch + ONNX Runtime workers
-./NerlnetInstall.sh --infra onnx --onnx coreml  # ONNX Runtime only, CoreML provider (macOS)
-./NerlnetInstall.sh --torch cu124               # a specific CUDA build of libtorch
-./NerlnetInstall.sh --dry-run                   # print the plan, change nothing
-./NerlnetInstall.sh --yes --modify-path yes     # non-interactive, also add ~/.local/bin to PATH</code></pre></div>
-                    </div>
-                  </details>
-                </div>
+                  <button class="copy-btn" type="button" data-copy="nerlnet run daemon start --device-ip 127.0.0.1"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="2"/><path d="M11 5V3.5A1.5 1.5 0 009.5 2h-6A1.5 1.5 0 002 3.5v6A1.5 1.5 0 003.5 11H5"/></svg><span>Copy</span></button></div>
+<pre class="hl" data-lang="bash" tabindex="0"><code>nerlnet run daemon start --device-ip 127.0.0.1</code></pre></div>
+                <p class="muted small"><a href="get-started.html#start-nerlnet">Status, logs and stopping it →</a></p>
               </div>
             </li>
             <li class="is-key">
               <div class="vsteps__body">
-                <h3>Check the installation</h3>
+                <h3>Run your first experiment</h3>
+                <p>A router, two sources and four libtorch workers. NerlWorld opens the example; press <b>▶ Run experiment</b>.</p>
                 <div class="code"><div class="code__head"><span class="file">Terminal</span>
-                  <button class="copy-btn" type="button"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="2"/><path d="M11 5V3.5A1.5 1.5 0 009.5 2h-6A1.5 1.5 0 002 3.5v6A1.5 1.5 0 003.5 11H5"/></svg><span>Copy</span></button></div>
-<pre class="hl" data-lang="bash" tabindex="0"><code>nerlnet doctor          # toolchain, backends and build (add --deep for a real NIF load)</code></pre></div>
-                <div class="callout callout--tip">
-                  <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M10 9v5M10 6.2v.1" stroke-linecap="round"/></svg>
-                  <p><b><code class="inline">nerlnet</code> not found?</b> Open a new terminal, or run <code class="inline">eval "$(~/.local/bin/nerlnet env)"</code>.</p>
-                </div>
-              </div>
-            </li>
-            <li class="is-key">
-              <div class="vsteps__body">
-                <h3>Run the single-machine example</h3>
-                <p>A router, two sources and four libtorch workers, all on <code class="inline">127.0.0.1</code>.</p>
-                <div class="code"><div class="code__head"><span class="file">Terminal</span>
-                  <button class="copy-btn" type="button"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="2"/><path d="M11 5V3.5A1.5 1.5 0 009.5 2h-6A1.5 1.5 0 002 3.5v6A1.5 1.5 0 003.5 11H5"/></svg><span>Copy</span></button></div>
-<pre class="hl" data-lang="bash" tabindex="0"><code>nerlnet run daemon start --device-ip 127.0.0.1
-nerlnet world examples/local_single_machine     # opens NerlWorld: press "Run experiment"
-nerlnet run daemon stop                         # when you are done</code></pre></div>
-                <p class="muted small">Prefer notebooks? <code class="inline">nerlnet jupyter</code> and open <code class="inline">examples/local_single_machine/local_single_machine.ipynb</code>.</p>
-              </div>
-            </li>
-            <li>
-              <div class="vsteps__body">
-                <h3>Design your own</h3>
-                <p><code class="inline">nerlnet designer</code> opens NerlDesigner. The former NerlPlanner is deprecated — <code class="inline">./NerlnetPlanner.sh</code> now opens NerlDesigner.</p>
-                <div class="app__links" style="margin:0"><a class="btn btn--ghost btn--sm" href="nerldesigner.html">NerlDesigner guide</a><a class="btn btn--ghost btn--sm" href="nerlworld.html">NerlWorld guide</a></div>
+                  <button class="copy-btn" type="button" data-copy="cd ~/NErlNet && nerlnet world examples/local_single_machine"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="2"/><path d="M11 5V3.5A1.5 1.5 0 009.5 2h-6A1.5 1.5 0 002 3.5v6A1.5 1.5 0 003.5 11H5"/></svg><span>Copy</span></button></div>
+<pre class="hl" data-lang="bash" tabindex="0"><code>cd ~/NErlNet && nerlnet world examples/local_single_machine</code></pre></div>
+                <p class="muted small"><a href="get-started.html#first-experiment">What you will see, and the Python / Jupyter route →</a></p>
               </div>
             </li>
           </ol>
@@ -799,7 +754,7 @@ nerlnet run daemon stop                         # when you are done</code></pre>
           <aside class="reqs" data-reveal style="--d:.08s">
             <h3>Requirements</h3>
             <dl>
-              <dt>OS</dt><dd>Linux (x86_64, aarch64) · macOS 13+</dd>
+              <dt>OS</dt><dd>macOS 13+ · Ubuntu · Debian</dd>
               <dt>Erlang/OTP</dt><dd>≥ 25 · 28 recommended</dd>
               <dt>Compiler</dt><dd>g++ 10.3+ / clang (C++17)</dd>
               <dt>CMake</dt><dd>≥ 3.16.3 (3.26+ recommended)</dd>
@@ -809,7 +764,9 @@ nerlnet run daemon stop                         # when you are done</code></pre>
             <div class="sep"></div>
             <h3>The <code class="inline">nerlnet</code> command</h3>
             <ul>
+              <li><code class="inline">nerlnet doctor</code> — check, with a fix per problem</li>
               <li><code class="inline">nerlnet status</code> — version, backends, PATH</li>
+              <li><code class="inline">nerlnet build</code> — rebuild the native libraries</li>
               <li><code class="inline">nerlnet test</code> — run the test suites</li>
               <li><code class="inline">nerlnet upgrade</code> — update and rebuild</li>
               <li><code class="inline">nerlnet prune</code> — reclaim disk space</li>
@@ -817,6 +774,7 @@ nerlnet run daemon stop                         # when you are done</code></pre>
             </ul>
             <div class="sep"></div>
             <p class="muted small">Upgrading, Docker, several devices and troubleshooting: <a href="https://github.com/leondavi/NErlNet/blob/master/docs/Install.md" rel="noopener">docs/Install.md</a>.</p>
+            <a class="btn btn--primary btn--sm" href="get-started.html" style="justify-self:start">Full get-started guide <svg class="arrow" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
           </aside>
         </div>
       </div>
@@ -914,7 +872,7 @@ nerlnet run daemon stop                         # when you are done</code></pre>
             <p>One machine, three JSON files and two commands are all it takes to start.</p>
           </div>
           <div class="row">
-            <a class="btn btn--primary" href="#start">Get started</a>
+            <a class="btn btn--primary" href="get-started.html">Get started</a>
             <a class="btn btn--ghost" href="examples.html">Browse examples</a>
           </div>
         </div>
@@ -934,7 +892,7 @@ nerlnet run daemon stop                         # when you are done</code></pre>
           <div>
             <h2>Learn</h2>
             <ul>
-              <li><a href="index.html#start">Get started</a></li>
+              <li><a href="get-started.html">Get started</a></li>
               <li><a href="examples.html">Examples</a></li>
               <li><a href="nerldesigner.html">NerlDesigner guide</a></li>
               <li><a href="nerlworld.html">NerlWorld guide</a></li>

@@ -3,7 +3,7 @@
 # NerlnetNIFTorchTest.sh - unit tests of the libtorch worker NIF
 # (libnerlnet_torch.so) through torchTests.erl, using the tracked TorchScript
 # test models (tests/inputTorchJsonsFiles/models). Requires ./NerlnetInstall.sh
-# (--infra torch|all) and ./NerlnetBuild.sh (--infra torch|all; torch is the default).
+# (--infra torch|all) and nerlnet build (--infra torch|all; torch is the default).
 # -----------------------------------------------------------------------------
 
 _nerl_src="${BASH_SOURCE[0]}"
@@ -40,7 +40,7 @@ ${C_BOLD}Usage:${C_RESET} ./tests/NerlnetNIFTorchTest.sh [options]
   -h, --help          Show this help
 
 Requires: build/torch_env.sh (./NerlnetInstall.sh --infra torch) and libnerlnet_torch.so
-(./NerlnetBuild.sh --infra torch|all).
+(nerlnet build --infra torch|all).
 EOF
 }
 
@@ -64,7 +64,7 @@ nerl_require erl "erlang-nox erlang-dev" erlang
 # shellcheck disable=SC1090
 . "$NERLNET_TORCH_ENV_FILE"
 nerl_built_lib nerlnet_torch >/dev/null || nerl_die "libnerlnet_torch.so is not built in $NERLNET_BUILD_DIR" \
-    "Build the libtorch workers: ./NerlnetBuild.sh --infra torch (or --infra all), or pass --build-dir"
+    "Build the libtorch workers: nerlnet build --infra torch (or --infra all), or pass --build-dir"
 nerl_info "libtorch: $(nerl_torch_status)"
 
 BRIDGE_DIR="$NERLNET_PATH/src_erl/NerlnetApp/src/Bridge"

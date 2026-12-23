@@ -26,6 +26,39 @@ Oxytocin, Vasopressin, Endorphins, Neuropeptide, Dopamine). The release name is 
   still runs as its own process); a file that puts it on another device is kept as written and
   validation offers to move it next to the main server.
 
+- **One-line install** on macOS, Debian and Ubuntu:
+  `curl -fsSL https://leondavi.github.io/NErlNet/install.sh | bash` (new `install.sh`, also served
+  by the website). It clones the latest release with its submodules into `~/NErlNet` (or updates
+  an existing clone without touching local changes), runs the guided installer reading answers
+  from the terminal even through the pipe, then `nerlnet doctor`. Options: `--dir`, `--version`,
+  `--branch`, `--repo`, `--no-doctor`, `--dry-run`; everything else goes to the installer
+  (`… | bash -s -- --yes --infra onnx`). No telemetry.
+- **Guided setup with hardware detection**: `./NerlnetInstall.sh` detects the OS and version, CPU,
+  memory, free disk, Apple Silicon vs Intel (and Rosetta terminals), NVIDIA GPUs with the CUDA
+  version their driver supports and the CUDA runtime / cuDNN libraries, Jetson and Raspberry Pi
+  boards, existing libtorch / ONNX Runtime installs (including a Python `torch` and Homebrew's
+  onnxruntime), Erlang, CMake, the compiler and Rust; it shows "Detected … / Recommended …" with
+  download and disk sizes and a menu (recommended, libtorch only, ONNX Runtime only, both,
+  customize), then asks for the extras (Python + JupyterLab, desktop apps, PATH). Recommendations:
+  MPS + CoreML on Apple Silicon, the newest pinned libtorch CUDA build the driver supports
+  (cu124 / cu121 / cu118) and ONNX Runtime CUDA 12 when the runtime is installed, ONNX Runtime on
+  aarch64 boards, ONNX Runtime only on low memory / disk. `--yes` accepts the recommendation;
+  `--print-detection` prints it. Numbered steps with elapsed time and a final summary with the
+  next commands.
+- **`NerlnetBuild.sh` is merged into the installer**: `nerlnet build` / `./NerlnetInstall.sh build`
+  with the same options (`--infra`, `-j`, `--build-dir`, `--rebuild`, `--clean`, `--build-type`,
+  `-g`, `-DVAR=VALUE`, …); `install` runs it as its last step (new `--build-dir`). Update scripts
+  that called `./NerlnetBuild.sh …` to `./NerlnetInstall.sh build …`.
+- **System packages**: on Debian/Ubuntu, in an interactive terminal, the installer shows the exact
+  `sudo apt-get` command and runs it only after you confirm (non-interactive or declined: printed,
+  exit code 2 as before); on macOS it offers `brew install` and prints Homebrew's official install
+  command when Homebrew is missing. On Ubuntu < 24.04 / Debian < 12, whose Erlang is too old, it
+  offers to build OTP from source or prints the RabbitMQ / Erlang Solutions repository commands.
+  `--system-deps install` without a terminal now fails before anything is written.
+- New `tests/NerlnetInstallTest.sh` (suite `install`, CI job "Installer tests" on Linux and
+  macOS): detection and recommendation table with fake inputs, sudo consent through a
+  pseudo-terminal, dry-run, and `install.sh` against a local repository.
+
 - **Router policies** (first step, [Routing.md](Routing.md)): policy `"1"` (ECMP — destinations
   balanced deterministically over equal-cost next hops, one fixed path per destination so
   per-destination order holds), conn `routing.linkCosts` / `staticRoutes`,

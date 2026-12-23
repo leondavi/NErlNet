@@ -12,8 +12,10 @@ nerl_have() { command -v "$1" >/dev/null 2>&1; }
 
 nerl_lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 
-NERL_KERNEL="$(uname -s 2>/dev/null || echo unknown)"
-NERL_ARCH="$(uname -m 2>/dev/null || echo unknown)"
+# NERLNET_UNAME_S / NERLNET_UNAME_M override uname -s / -m (tests of the hardware
+# detection and of the per-platform recommendations; never needed otherwise).
+NERL_KERNEL="${NERLNET_UNAME_S:-$(uname -s 2>/dev/null || echo unknown)}"
+NERL_ARCH="${NERLNET_UNAME_M:-$(uname -m 2>/dev/null || echo unknown)}"
 case "$NERL_KERNEL" in
     Darwin) NERL_OS="macos" ;;
     Linux)  NERL_OS="linux" ;;
@@ -27,10 +29,11 @@ nerl_in_docker() { [ -n "${RUNNING_IN_DOCKER:-}" ] || [ -f /.dockerenv ]; }
 # Linux distribution id (ubuntu, debian, raspbian, fedora...) or "macos".
 nerl_distro_id()
 {
+    local osr="${NERLNET_OS_RELEASE:-/etc/os-release}"
     if nerl_is_macos; then echo "macos"; return; fi
-    if [ -r /etc/os-release ]; then
-        # shellcheck disable=SC1091
-        ( . /etc/os-release && echo "${ID:-unknown}" )
+    if [ -r "$osr" ]; then
+        # shellcheck disable=SC1090
+        ( . "$osr" && echo "${ID:-unknown}" )
     else
         echo "unknown"
     fi
@@ -75,11 +78,12 @@ nerl_distro_version()
 
 nerl_os_pretty()
 {
+    local osr="${NERLNET_OS_RELEASE:-/etc/os-release}"
     if nerl_is_macos; then
-        printf 'macOS %s' "$(sw_vers -productVersion 2>/dev/null || echo '?')"
-    elif [ -r /etc/os-release ]; then
-        # shellcheck disable=SC1091
-        ( . /etc/os-release && printf '%s' "${PRETTY_NAME:-${NAME:-Linux}}" )
+        printf 'macOS %s' "${NERLNET_MACOS_VERSION:-$(sw_vers -productVersion 2>/dev/null || echo '?')}"
+    elif [ -r "$osr" ]; then
+        # shellcheck disable=SC1090
+        ( . "$osr" && printf '%s' "${PRETTY_NAME:-${NAME:-Linux}}" )
     else
         printf '%s' "$NERL_KERNEL"
     fi
@@ -88,9 +92,10 @@ nerl_os_pretty()
 # True on Raspberry Pi OS / Raspberry Pi hardware.
 nerl_is_raspi()
 {
+    local osr="${NERLNET_OS_RELEASE:-/etc/os-release}" model="${NERLNET_SYSFS_ROOT:-}/proc/device-tree/model"
     nerl_is_linux || return 1
-    if [ -r /etc/os-release ] && grep -qi raspbian /etc/os-release 2>/dev/null; then return 0; fi
-    if [ -r /proc/device-tree/model ] && grep -qi "raspberry pi" /proc/device-tree/model 2>/dev/null; then return 0; fi
+    if [ -r "$osr" ] && grep -qi raspbian "$osr" 2>/dev/null; then return 0; fi
+    if [ -r "$model" ] && grep -qi "raspberry pi" "$model" 2>/dev/null; then return 0; fi
     return 1
 }
 

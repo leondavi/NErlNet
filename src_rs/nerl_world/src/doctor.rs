@@ -249,7 +249,7 @@ pub fn run_all(input: &DoctorInput) -> Vec<Check> {
                 title,
                 Fail,
                 format!("{name} not built"),
-                "./NerlnetBuild.sh --infra torch     # or onnx | all",
+                "nerlnet build --infra torch     # or onnx | all",
             )),
         }
     }

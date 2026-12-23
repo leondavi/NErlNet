@@ -648,7 +648,7 @@ pre.hl code { font-family: inherit; }
 .hero__announce .tag { padding: 2px 8px; }
 .hero__announce span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hero__ctas { display: flex; flex-wrap: wrap; gap: 12px; }
-.hero__quick { display: flex; align-items: center; gap: 12px; padding: 0 6px 0 16px; height: 46px; border-radius: 12px; border: 1px solid var(--line-2); background: var(--surface); font-family: var(--font-mono); font-size: 13.5px; color: var(--text-2); max-width: 560px; }
+.hero__quick { display: flex; align-items: center; gap: 12px; padding: 0 6px 0 16px; height: 46px; border-radius: 12px; border: 1px solid var(--line-2); background: var(--surface); font-family: var(--font-mono); font-size: 13.5px; color: var(--text-2); max-width: 660px; }
 .hero__quick > span { color: var(--faint); user-select: none; }
 .hero__quick code { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1 1 auto; }
 .hero__quick .copy-btn { border-color: var(--line-2); background: var(--glass); color: var(--text-2); }
@@ -975,6 +975,33 @@ pre.hl code { font-family: inherit; }
 .group-head:first-child { margin-top: 0; }
 .group-head h2 { font-size: clamp(1.5rem, 2.4vw, 2rem); letter-spacing: -0.03em; }
 .group-head p { color: var(--muted); max-width: 70ch; }
+
+/* --------------------------------------------------------------------------
+   Get started page
+   -------------------------------------------------------------------------- */
+.gs-path { list-style: none; display: flex; flex-wrap: wrap; gap: 8px; }
+.gs-path a {
+  display: inline-flex; align-items: center; gap: 10px; padding: 6px 14px 6px 6px; border-radius: 999px;
+  border: 1px solid var(--line-2); background: var(--surface); font-size: 14px; color: var(--text-2);
+  transition: border-color .25s, color .25s;
+}
+.gs-path a:hover { border-color: var(--accent-line); color: var(--text); }
+.gs-path .n {
+  flex: none; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center;
+  background: var(--crimson); color: #fff; font: 600 12px var(--font-mono);
+}
+/* the one-line install command: large, and wraps instead of scrolling on narrow screens */
+.code--hero { border-color: var(--accent-line); box-shadow: var(--shadow-1), 0 0 0 4px var(--accent-soft); }
+.code--hero pre.hl { font-size: clamp(14px, 1.45vw, 17px); padding: 22px 24px 24px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.os-note {
+  display: flex; gap: 10px; align-items: baseline; font-size: 14.5px; color: var(--muted);
+  padding: 10px 14px; border-radius: var(--radius); border: 1px dashed var(--line-2);
+}
+.os-note::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--crimson-glow); transform: translateY(-1px); }
+.os-note[hidden] { display: none; }
+.os-panel { display: grid; gap: 14px; color: var(--text-2); font-size: 15.5px; }
+.os-panel b { color: var(--text); font-weight: 600; }
+code.nowrap { white-space: nowrap; overflow-wrap: normal; }
 
 /* --------------------------------------------------------------------------
    Footer

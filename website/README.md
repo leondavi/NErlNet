@@ -8,7 +8,8 @@ no CDN and no analytics — the folder can be served as-is.
 
 | Page | What it shows |
 |---|---|
-| `index.html` | Overview: hero with the interactive cluster model, why Nerlnet, architecture explorer, workflow, capabilities, desktop apps, examples teaser, installation (sudo-free installer), citation and community |
+| `index.html` | Overview: hero with the interactive cluster model, why Nerlnet, architecture explorer, workflow, capabilities, desktop apps, examples teaser, get started in three steps (one-line installer), citation and community |
+| `get-started.html` | From zero to a first result: the one-line installer (OS detected in the browser pre-selects the macOS / Ubuntu / Debian notes; what the guided installer asks; non-interactive and manual variants), starting Nerlnet, the first experiment in NerlWorld, what's next, uninstall and troubleshooting |
 | `examples.html` | Gallery of the repository's examples — what each shows, its files, how to run it (NerlWorld, Python/Jupyter, NerlDesigner) and documented results only |
 | `nerldesigner.html` | Step-by-step NerlDesigner guide with annotated screenshots |
 | `nerlworld.html` | Step-by-step NerlWorld guide with annotated screenshots |
@@ -36,7 +37,7 @@ starts paused).
 
 ```
 website/
-├── index.html · examples.html · nerldesigner.html · nerlworld.html
+├── index.html · get-started.html · examples.html · nerldesigner.html · nerlworld.html
 ├── css/styles.css        # design system: tokens (dark + light), rail, components, pages
 ├── js/
 │   ├── version.js        # THE version shown on the site (see below)
@@ -44,6 +45,7 @@ website/
 │   ├── site.js           # every page: rail/TOC/stepper, drawer, theme, vertical switchers,
 │   │                     #   copy buttons, screenshot lightbox, reveal, highlighting
 │   ├── main.js           # landing page: citation, policy matrix, architecture, cluster model
+│   ├── get-started.js    # Get started page: pre-selects the OS panel (loaded before site.js)
 │   ├── hero-sim.js       # interactive canvas model of a Nerlnet cluster (loaded when idle)
 │   ├── architecture.js   # interactive architecture explorer (SVG + details panel)
 │   ├── highlight.js      # tiny syntax highlighter (python, bash, json, yaml, bibtex)
@@ -75,7 +77,8 @@ from the same values.
 
 The rail and footer markup is identical on every page (between the
 `<!-- RAIL:start -->` / `<!-- RAIL:end -->` and `<!-- FOOTER:start -->` /
-`<!-- FOOTER:end -->` markers). When you change it, change all four pages the same way.
+`<!-- FOOTER:end -->` markers). When you change it, change all five pages the same way (and keep the page order in
+`js/boot.js` in step with the rail).
 The current page and its table of contents are set by `site.js` from
 `<body data-page="…">` and the page's `data-toc` sections.
 
@@ -130,7 +133,8 @@ under a project sub-path.
 ## Keeping content in sync
 
 - **Version / citation** — `js/version.js` and `js/citation.js` (mirrors `CITATION.cff`).
-- **Install commands** — from `README.md` and `docs/Install.md`.
+- **Install commands** — from `README.md`, `docs/Install.md`, `install.sh` and `NerlnetInstall.sh --help`
+  (the one-liner is `curl -fsSL https://leondavi.github.io/NErlNet/install.sh | bash`).
 - **Guides** — every statement is based on `src_rs/nerl_designer`, `src_rs/nerl_world`,
   `src_rs/nerl_model` and `src_rs/README.md`; re-check labels and shortcuts when the apps change.
 - **Examples** — from `examples/**` and their READMEs; show results only where a README
