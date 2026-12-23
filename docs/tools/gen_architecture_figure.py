@@ -16,16 +16,16 @@ THEMES = {
         ink="#111114", ink2="#55585F", ink3="#868991",
         crimson_fill="#A90533", crimson="#A90533", crimson_line="#A90533", crimson_tint="#FBEBEF", crimson_tint_stroke="#EFC3CF",
         teal="#0D7C86", teal_tint="#E4F3F4", teal_tint_stroke="#B9DFE2",
-        result="#3A3D45", link="#B4B6BE", mark_dark="#111114", halo="#FFFFFF",
+        result="#3A3D45", link="#B4B6BE", mark_dark="#000000", halo="#FFFFFF",
         shadow_op="0.07",
     ),
     "dark": dict(
         bg="#0E1015", bg_stroke="#232733", panel="#151821", panel_stroke="#232835",
         card="#1B1F2A", card_stroke="#2D3342", chip="#222735", chip_stroke="#323949",
         ink="#F2F3F5", ink2="#A9AEBA", ink3="#7A8090",
-        crimson_fill="#C4123F", crimson="#F0577D", crimson_line="#EE4A73", crimson_tint="#33141E", crimson_tint_stroke="#6A2337",
+        crimson_fill="#A90533", crimson="#A90533", crimson_line="#A90533", crimson_tint="#2A0E16", crimson_tint_stroke="#A90533",
         teal="#45C3C9", teal_tint="#122B30", teal_tint_stroke="#1F4D54",
-        result="#C9CDD6", link="#4A5164", mark_dark="#F3EFE9", halo="#151821",
+        result="#C9CDD6", link="#4A5164", mark_dark="#000000", halo="#151821",
         shadow_op="0.35",
     ),
 }
@@ -88,12 +88,14 @@ def build(theme_name):
     add('<title id="title">Nerlnet architecture</title>')
     add('<desc id="desc">NerlDesigner produces three JSON files (dc: devices, entities, workers and models; '
         'conn: router connection map; exp: experiment phases and source pieces). The experiment controller '
-        '(NerlWorld driving the Python apiServer) sends the JSONs and phase, data and casting requests over HTTP '
-        'to the mainServer, which controls every entity of the cluster. Devices (machines identified by IPv4) host '
+        '(NerlWorld, or Jupyter notebooks) talks to the mainServer through its API endpoint, the apiServer: a Python '
+        'process on its own port that is part of the main server and runs on its device. Through it the controller '
+        'sends the JSONs and phase, data and casting requests over HTTP to the mainServer, which controls every '
+        'entity of the cluster. Devices (machines identified by IPv4) host '
         'entities. Sources (CSV, synthetic, live sensors) stream NerlTensor batches through routers to clients, which '
-        'relay them to workers running OpenNN or libtorch models; federated clients exchange weights with a federated '
-        'server. Loss values, predictions and statistics travel back through the routers to the mainServer and on to '
-        'the apiServer.</desc>')
+        'relay them to workers running libtorch or ONNX Runtime models; federated clients exchange weights with a federated '
+        'server. Loss values, predictions and statistics travel back through the routers to the mainServer and out '
+        'through its API endpoint.</desc>')
 
     # ------------------------------------------------------------ styles & markers
     add('<defs>')
@@ -154,15 +156,19 @@ def build(theme_name):
 
     # ------------------------------------------------------------ canvas & header
     add(rect(0.5, 0.5, W - 1, H - 1, "bg", rx=24))
-    # Nerlnet mark (vector re-drawing of NerlnetLogo.png)
+    # Nerlnet mark (vector re-drawing of src_rs/assets/nerlnet_logo.png) in its original
+    # colours: crimson N, black triangles, white gaps, on a white disk so the black
+    # triangles keep their outline on dark backgrounds.
+    add('<circle cx="67" cy="57" r="28.4" fill="#FFFFFF"/>')
     add(f'<g transform="translate(40 30) scale(0.54)" clip-path="url(#mk)">'
+        f'<rect x="-5" y="-5" width="110" height="110" fill="#FFFFFF"/>'
         f'<path fill="#A90533" d="M-5-5H6.8L82.1 100H74.3L18.6 21.6Q17.3 20.4 15.8 21.4Q14.4 22.6 14.4 24V105H-5Z"/>'
         f'<path fill="#A90533" d="M85.5-5H105V105H85.5Z"/>'
         f'<path fill="{c["mark_dark"]}" d="M13.7-5H79.7V86.7Z"/>'
         f'<path fill="{c["mark_dark"]}" d="M20.2 33.3L71 104.6H20.2Z"/></g>')
     add(f'<text x="110" y="58" class="h1"><tspan fill="{c["crimson"]}">Nerlnet</tspan> architecture</text>')
     add(t(110, 83, "Distributed machine learning on clusters of devices: Erlang/OTP entities over HTTP, "
-                   "ML workers as OpenNN / libtorch NIFs", "sub"))
+                   "ML workers as libtorch / ONNX Runtime NIFs", "sub"))
 
     # legend (right aligned)
     legend = [("ctl", "aR", "Control"), ("dat", "aT", "Data batches"), ("res", "aG", "Results"),
@@ -224,15 +230,14 @@ def build(theme_name):
     add(rect(LX + 140, 553, 64, 18, "card", rx=9))
     add(t(LX + 172, 566, "Rust app", "tag", "middle"))
     add(t(LX + 62, 585, "pick sources, models & machines · run · collect", "small"))
-    add(arrow("M222 601V617", "neu", "aN"))
-    add(t(234, 613, "drives", "small"))
-    add(rect(LX + 12, 620, LW - 24, 66, "chipE", rx=12))
-    add(icon("api", LX + 26, 641, cls="icR"))
-    add(t(LX + 62, 645, "apiServer", "h3"))
-    add(rect(LX + 140, 633, 128, 18, "card", rx=9))
-    add(t(LX + 204, 646, "entity · Python API", "tagR", "middle"))
-    add(t(LX + 62, 666, "HTTP transmitter + receiver", "small"))
-    add(t(LX + 62, 680, "scriptable from Jupyter", "small"))
+    add(t(222, 614, "or", "small", "middle"))
+    add(rect(LX + 12, 620, LW - 24, 66, "chip", rx=12))
+    add(icon("api", LX + 26, 641))
+    add(t(LX + 62, 645, "Jupyter notebooks", "h3"))
+    add(rect(LX + 200, 633, 56, 18, "card", rx=9))
+    add(t(LX + 228, 646, "Python", "tag", "middle"))
+    add(t(LX + 62, 666, "scripted experiments through the", "small"))
+    add(t(LX + 62, 680, "same main server API endpoint", "small"))
 
     add(arrow("M222 702V724", "res", "aG"))
     add(t(234, 717, "collects", "small"))
@@ -254,18 +259,19 @@ def build(theme_name):
     add(f'<path d="M{LX+18} 838C{LX+70} 848 {LX+95} 860 {LX+150} 862S{LX+250} 864 {LX+LW-18} 863" '
         f'fill="none" stroke="{c["teal"]}" stroke-width="2" stroke-linecap="round" opacity=".9"/>')
 
-    # ============================================================ apiServer <-> mainServer link
-    add(arrow("M396 636H638", "ctl", "aR"))
-    add(arrow("M640 670H398", "res", "aG"))
-    add(t(424, 548, "REQUESTS · HTTP", "capR"))
+    # ============================================================ controller <-> main server API endpoint
+    MX, MY, MW, MH = 644, 380, 220, 460
+    AX, AY, AW, AH = MX + 12, MY + 102, MW - 24, 100  # the API endpoint, part of the main server
+    add(arrow(f"M396 520H{AX-3}", "ctl", "aR"))
+    add(arrow(f"M{AX-1} 556H398", "res", "aG"))
+    add(t(424, 432, "REQUESTS · HTTP", "capR"))
     for i, s in enumerate(["sendJsons (dc + conn)", "clientsPhaseUpdate", "updateCSV · startCasting", "statistics"]):
-        add(t(424, 568 + i * 16, s, "lblR"))
-    add(t(424, 696, "REPLIES", "capG"))
+        add(t(424, 450 + i * 16, s, "lblR"))
+    add(t(424, 584, "REPLIES", "capG"))
     for i, s in enumerate(["loss values · predictions", "statistics · comm. stats", "acks · status"]):
-        add(t(424, 716 + i * 16, s, "lblG"))
+        add(t(424, 602 + i * 16, s, "lblG"))
 
-    # ============================================================ mainServer
-    MX, MY, MW, MH = 644, 380, 220, 350
+    # ============================================================ mainServer (with its API endpoint)
     add(rect(MX, MY, MW, MH, "card", rx=16, extra=' filter="url(#sh)"'))
     add(f'<path d="M{MX} {MY+16}a16 16 0 0 1 16-16h{MW-32}a16 16 0 0 1 16 16v4H{MX}z" fill="{c["crimson_fill"]}"/>')
     add(rect(MX + 16, MY + 30, 44, 44, "chipE", rx=12))
@@ -273,12 +279,20 @@ def build(theme_name):
     add(t(MX + 72, MY + 50, "mainServer", "h2"))
     add(t(MX + 72, MY + 68, "cluster control · one", "small"))
     add(f'<path d="M{MX+16} {MY+90}H{MX+MW-16}" class="neu" opacity=".35"/>')
-    add(t(MX + 16, MY + 114, "ORCHESTRATES", "cap"))
+    # the API endpoint: how the controller talks to the main server
+    add(rect(AX, AY, AW, AH, "chipE", rx=12))
+    add(f'<circle cx="{AX}" cy="520" r="3.4" class="dotR"/><circle cx="{AX}" cy="556" r="3.4" class="dotR"/>')
+    add(icon("api", AX + 12, AY + 12, cls="icR"))
+    add(t(AX + 44, AY + 24, "API endpoint", "h3"))
+    add(t(AX + 44, AY + 40, "apiServer · own port", "tagR"))
+    add(t(AX + 12, AY + 66, "Python ApiServer process", "small"))
+    add(t(AX + 12, AY + 82, "requests in · results out", "small"))
+    add(t(MX + 16, AY + AH + 26, "ORCHESTRATES", "cap"))
     jobs = ["Distributes JSONs to devices", "Sets the phase on clients", "Sends data pieces to sources",
             "Starts / stops casting", "Collects acks & statistics", "Buffers loss & predictions",
-            "Returns results to apiServer"]
+            "Returns results via its API"]
     for i, s in enumerate(jobs):
-        jy = MY + 140 + i * 25
+        jy = AY + AH + 50 + i * 24
         add(f'<circle cx="{MX+20}" cy="{jy-4}" r="2.6" class="dotR"/>')
         add(t(MX + 30, jy, s, "body"))
     add(rect(MX + 16, MY + MH - 40, 136, 22, "chip", rx=11))
@@ -331,7 +345,7 @@ def build(theme_name):
     # ============================================================ cluster: clients band
     CY, CH = 604, 232
     clients = [
-        (900, 196, "c1", [("w1", "OpenNN", "tag"), ("w2", "libtorch", "tag")], "NIF backends per worker"),
+        (900, 196, "c1", [("w1", "ONNX", "tag"), ("w2", "libtorch", "tag")], "NIF backends per worker"),
         (1116, 180, "c2", [("w3", "fedClient", "tagT"), ("w4", "fedClient", "tagT")], "federated clients"),
         (1356, 192, "c3", [("w5", "fedServer", "tagT")], "averages weights, sends back"),
     ]
@@ -413,8 +427,8 @@ def build(theme_name):
     add(f'<path d="M{SPX} 512V528" class="halo"/>')
     add(arrow("M898 520H870", "res", "aG"))
 
-    add(t(644, 886, "Entities talk HTTP through routers along conn_*.json; mainServer → apiServer replies are routed too. "
-                    "apiServer → mainServer requests go direct.", "small"))
+    add(t(644, 886, "Entities talk HTTP through routers along conn_*.json. Requests through the main server's API endpoint "
+                    "go direct; replies to it are routed like any message.", "small"))
 
     # ============================================================ lifecycle strip
     steps = [("Design", "dc · conn · exp JSON in NerlDesigner"),
@@ -422,7 +436,7 @@ def build(theme_name):
              ("Phase", "clients set to training or prediction"),
              ("Data", "source pieces sent, then startCasting"),
              ("Stream", "batches → routers → clients → workers"),
-             ("Collect", "loss, predictions & stats → apiServer")]
+             ("Collect", "loss, predictions & stats → main server API")]
     sw = (W - 64) / len(steps)
     for i, (h, d) in enumerate(steps):
         x0 = 32 + i * sw

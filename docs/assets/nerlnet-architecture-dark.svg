@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1000" width="1600" height="1000" role="img" aria-labelledby="title desc" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, 'Helvetica Neue', Arial, sans-serif">
 <title id="title">Nerlnet architecture</title>
-<desc id="desc">NerlDesigner produces three JSON files (dc: devices, entities, workers and models; conn: router connection map; exp: experiment phases and source pieces). The experiment controller (NerlWorld driving the Python apiServer) sends the JSONs and phase, data and casting requests over HTTP to the mainServer, which controls every entity of the cluster. Devices (machines identified by IPv4) host entities. Sources (CSV, synthetic, live sensors) stream NerlTensor batches through routers to clients, which relay them to workers running OpenNN or libtorch models; federated clients exchange weights with a federated server. Loss values, predictions and statistics travel back through the routers to the mainServer and on to the apiServer.</desc>
+<desc id="desc">NerlDesigner produces three JSON files (dc: devices, entities, workers and models; conn: router connection map; exp: experiment phases and source pieces). The experiment controller (NerlWorld, or Jupyter notebooks) talks to the mainServer through its API endpoint, the apiServer: a Python process on its own port that is part of the main server and runs on its device. Through it the controller sends the JSONs and phase, data and casting requests over HTTP to the mainServer, which controls every entity of the cluster. Devices (machines identified by IPv4) host entities. Sources (CSV, synthetic, live sensors) stream NerlTensor batches through routers to clients, which relay them to workers running libtorch or ONNX Runtime models; federated clients exchange weights with a federated server. Loss values, predictions and statistics travel back through the routers to the mainServer and out through its API endpoint.</desc>
 <defs>
-<style>.bg{fill:#0E1015;stroke:#232733;stroke-width:1}.panel{fill:#151821;stroke:#232835;stroke-width:1}.card{fill:#1B1F2A;stroke:#2D3342;stroke-width:1}.chip{fill:#222735;stroke:#323949;stroke-width:1}.chipE{fill:#33141E;stroke:#6A2337;stroke-width:1}.chipT{fill:#122B30;stroke:#1F4D54;stroke-width:1}.ic{fill:none;stroke:#F2F3F5;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}.icR{fill:none;stroke:#F0577D;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}.icT{fill:none;stroke:#45C3C9;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}.h1{font-size:28px;font-weight:700;fill:#F2F3F5;letter-spacing:-.4px}.sub{font-size:14px;fill:#A9AEBA}.lane{font-size:12px;font-weight:700;fill:#F0577D;letter-spacing:1.6px}.laneR{font-size:12px;fill:#7A8090}.h2{font-size:16px;font-weight:650;fill:#F2F3F5}.h3{font-size:14px;font-weight:650;fill:#F2F3F5}.body{font-size:12.5px;fill:#A9AEBA}.small{font-size:11.5px;fill:#A9AEBA}.cap{font-size:10.5px;font-weight:700;letter-spacing:1.3px;fill:#7A8090}.capR{font-size:10.5px;font-weight:700;letter-spacing:1.3px;fill:#F0577D}.capG{font-size:10.5px;font-weight:700;letter-spacing:1.3px;fill:#C9CDD6}.mono{font-family:ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;font-size:12.5px;font-weight:600;fill:#F2F3F5}.dev{font-family:ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;font-size:10.5px;fill:#7A8090}.tag{font-size:10.5px;font-weight:650;fill:#A9AEBA}.tagR{font-size:10.5px;font-weight:650;fill:#F0577D}.tagT{font-size:10.5px;font-weight:650;fill:#45C3C9}.lblR{font-size:12px;fill:#F0577D}.lblT{font-size:12px;font-weight:600;fill:#45C3C9}.lblG{font-size:12px;fill:#C9CDD6}.num{font-size:12px;font-weight:700;fill:#FFFFFF}.ctl{fill:none;stroke:#EE4A73;stroke-width:1.8;stroke-dasharray:6 5;stroke-linecap:round}.dat{fill:none;stroke:#45C3C9;stroke-width:2.2;stroke-linecap:round}.res{fill:none;stroke:#C9CDD6;stroke-width:1.8;stroke-linecap:round}.fed{fill:none;stroke:#45C3C9;stroke-width:2;stroke-dasharray:1.5 4.5;stroke-linecap:round}.lnk{fill:none;stroke:#4A5164;stroke-width:2;stroke-linecap:round}.neu{fill:none;stroke:#7A8090;stroke-width:1.6;stroke-linecap:round}.halo{fill:none;stroke:#151821;stroke-width:7}.dot{fill:#7A8090}.dotR{fill:#F0577D}.pkt{fill:#45C3C9}.pktbar{fill:#1B1F2A}.flow{fill:none;stroke:#1B1F2A;stroke-width:1;stroke-dasharray:2 16;stroke-linecap:round;opacity:0}@media (prefers-reduced-motion:no-preference){.flow{opacity:.85;animation:nerl-flow 1.1s linear infinite}}@keyframes nerl-flow{to{stroke-dashoffset:-18}}</style>
-<marker id="aR" viewBox="0 0 10 10" refX="8.6" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M1 1.2L9 5 1 8.8z" fill="#EE4A73"/></marker>
+<style>.bg{fill:#0E1015;stroke:#232733;stroke-width:1}.panel{fill:#151821;stroke:#232835;stroke-width:1}.card{fill:#1B1F2A;stroke:#2D3342;stroke-width:1}.chip{fill:#222735;stroke:#323949;stroke-width:1}.chipE{fill:#2A0E16;stroke:#A90533;stroke-width:1}.chipT{fill:#122B30;stroke:#1F4D54;stroke-width:1}.ic{fill:none;stroke:#F2F3F5;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}.icR{fill:none;stroke:#A90533;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}.icT{fill:none;stroke:#45C3C9;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}.h1{font-size:28px;font-weight:700;fill:#F2F3F5;letter-spacing:-.4px}.sub{font-size:14px;fill:#A9AEBA}.lane{font-size:12px;font-weight:700;fill:#A90533;letter-spacing:1.6px}.laneR{font-size:12px;fill:#7A8090}.h2{font-size:16px;font-weight:650;fill:#F2F3F5}.h3{font-size:14px;font-weight:650;fill:#F2F3F5}.body{font-size:12.5px;fill:#A9AEBA}.small{font-size:11.5px;fill:#A9AEBA}.cap{font-size:10.5px;font-weight:700;letter-spacing:1.3px;fill:#7A8090}.capR{font-size:10.5px;font-weight:700;letter-spacing:1.3px;fill:#A90533}.capG{font-size:10.5px;font-weight:700;letter-spacing:1.3px;fill:#C9CDD6}.mono{font-family:ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;font-size:12.5px;font-weight:600;fill:#F2F3F5}.dev{font-family:ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;font-size:10.5px;fill:#7A8090}.tag{font-size:10.5px;font-weight:650;fill:#A9AEBA}.tagR{font-size:10.5px;font-weight:650;fill:#A90533}.tagT{font-size:10.5px;font-weight:650;fill:#45C3C9}.lblR{font-size:12px;fill:#A90533}.lblT{font-size:12px;font-weight:600;fill:#45C3C9}.lblG{font-size:12px;fill:#C9CDD6}.num{font-size:12px;font-weight:700;fill:#FFFFFF}.ctl{fill:none;stroke:#A90533;stroke-width:1.8;stroke-dasharray:6 5;stroke-linecap:round}.dat{fill:none;stroke:#45C3C9;stroke-width:2.2;stroke-linecap:round}.res{fill:none;stroke:#C9CDD6;stroke-width:1.8;stroke-linecap:round}.fed{fill:none;stroke:#45C3C9;stroke-width:2;stroke-dasharray:1.5 4.5;stroke-linecap:round}.lnk{fill:none;stroke:#4A5164;stroke-width:2;stroke-linecap:round}.neu{fill:none;stroke:#7A8090;stroke-width:1.6;stroke-linecap:round}.halo{fill:none;stroke:#151821;stroke-width:7}.dot{fill:#7A8090}.dotR{fill:#A90533}.pkt{fill:#45C3C9}.pktbar{fill:#1B1F2A}.flow{fill:none;stroke:#1B1F2A;stroke-width:1;stroke-dasharray:2 16;stroke-linecap:round;opacity:0}@media (prefers-reduced-motion:no-preference){.flow{opacity:.85;animation:nerl-flow 1.1s linear infinite}}@keyframes nerl-flow{to{stroke-dashoffset:-18}}</style>
+<marker id="aR" viewBox="0 0 10 10" refX="8.6" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M1 1.2L9 5 1 8.8z" fill="#A90533"/></marker>
 <marker id="aT" viewBox="0 0 10 10" refX="8.6" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M1 1.2L9 5 1 8.8z" fill="#45C3C9"/></marker>
 <marker id="aG" viewBox="0 0 10 10" refX="8.6" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M1 1.2L9 5 1 8.8z" fill="#C9CDD6"/></marker>
 <marker id="aN" viewBox="0 0 10 10" refX="8.6" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M1 1.2L9 5 1 8.8z" fill="#7A8090"/></marker>
@@ -12,9 +12,10 @@
 <clipPath id="mk"><circle cx="50" cy="50" r="50"/></clipPath>
 </defs>
 <rect x="0.5" y="0.5" width="1599" height="999" rx="24" class="bg"/>
-<g transform="translate(40 30) scale(0.54)" clip-path="url(#mk)"><path fill="#A90533" d="M-5-5H6.8L82.1 100H74.3L18.6 21.6Q17.3 20.4 15.8 21.4Q14.4 22.6 14.4 24V105H-5Z"/><path fill="#A90533" d="M85.5-5H105V105H85.5Z"/><path fill="#F3EFE9" d="M13.7-5H79.7V86.7Z"/><path fill="#F3EFE9" d="M20.2 33.3L71 104.6H20.2Z"/></g>
-<text x="110" y="58" class="h1"><tspan fill="#F0577D">Nerlnet</tspan> architecture</text>
-<text x="110" y="83" class="sub">Distributed machine learning on clusters of devices: Erlang/OTP entities over HTTP, ML workers as OpenNN / libtorch NIFs</text>
+<circle cx="67" cy="57" r="28.4" fill="#FFFFFF"/>
+<g transform="translate(40 30) scale(0.54)" clip-path="url(#mk)"><rect x="-5" y="-5" width="110" height="110" fill="#FFFFFF"/><path fill="#A90533" d="M-5-5H6.8L82.1 100H74.3L18.6 21.6Q17.3 20.4 15.8 21.4Q14.4 22.6 14.4 24V105H-5Z"/><path fill="#A90533" d="M85.5-5H105V105H85.5Z"/><path fill="#000000" d="M13.7-5H79.7V86.7Z"/><path fill="#000000" d="M20.2 33.3L71 104.6H20.2Z"/></g>
+<text x="110" y="58" class="h1"><tspan fill="#A90533">Nerlnet</tspan> architecture</text>
+<text x="110" y="83" class="sub">Distributed machine learning on clusters of devices: Erlang/OTP entities over HTTP, ML workers as libtorch / ONNX Runtime NIFs</text>
 <g aria-label="Legend">
 <path d="M819 50h32" class="ctl" marker-end="url(#aR)"/>
 <text x="861" y="54" class="small">Control</text>
@@ -66,15 +67,14 @@
 <rect x="192" y="553" width="64" height="18" rx="9" class="card"/>
 <text x="224" y="566" class="tag" text-anchor="middle">Rust app</text>
 <text x="114" y="585" class="small">pick sources, models &amp; machines · run · collect</text>
-<path d="M222 601V617" class="neu" marker-end="url(#aN)"/>
-<text x="234" y="613" class="small">drives</text>
-<rect x="64" y="620" width="316" height="66" rx="12" class="chipE"/>
-<g class="icR" transform="translate(78 641) scale(1.000)"><rect x="2.8" y="4" width="18.4" height="16" rx="3"/><path d="M7 10l2.6 2.2L7 14.4M12 15h5"/></g>
-<text x="114" y="645" class="h3">apiServer</text>
-<rect x="192" y="633" width="128" height="18" rx="9" class="card"/>
-<text x="256" y="646" class="tagR" text-anchor="middle">entity · Python API</text>
-<text x="114" y="666" class="small">HTTP transmitter + receiver</text>
-<text x="114" y="680" class="small">scriptable from Jupyter</text>
+<text x="222" y="614" class="small" text-anchor="middle">or</text>
+<rect x="64" y="620" width="316" height="66" rx="12" class="chip"/>
+<g class="ic" transform="translate(78 641) scale(1.000)"><rect x="2.8" y="4" width="18.4" height="16" rx="3"/><path d="M7 10l2.6 2.2L7 14.4M12 15h5"/></g>
+<text x="114" y="645" class="h3">Jupyter notebooks</text>
+<rect x="252" y="633" width="56" height="18" rx="9" class="card"/>
+<text x="280" y="646" class="tag" text-anchor="middle">Python</text>
+<text x="114" y="666" class="small">scripted experiments through the</text>
+<text x="114" y="680" class="small">same main server API endpoint</text>
 <path d="M222 702V724" class="res" marker-end="url(#aG)"/>
 <text x="234" y="717" class="small">collects</text>
 <rect x="52" y="728" width="340" height="160" rx="14" class="card" filter="url(#sh)"/>
@@ -89,43 +89,50 @@
 <circle cx="247" cy="802" r="3" class="dotR"/>
 <text x="257" y="806" class="body">Communication stats</text>
 <path d="M70 870h304" class="neu" opacity=".45"/>
-<path d="M70 830C112 842 132 856 182 860S292 866 374 866" fill="none" stroke="#F0577D" stroke-width="2" stroke-linecap="round"/>
+<path d="M70 830C112 842 132 856 182 860S292 866 374 866" fill="none" stroke="#A90533" stroke-width="2" stroke-linecap="round"/>
 <path d="M70 838C122 848 147 860 202 862S302 864 374 863" fill="none" stroke="#45C3C9" stroke-width="2" stroke-linecap="round" opacity=".9"/>
-<path d="M396 636H638" class="ctl" marker-end="url(#aR)"/>
-<path d="M640 670H398" class="res" marker-end="url(#aG)"/>
-<text x="424" y="548" class="capR">REQUESTS · HTTP</text>
-<text x="424" y="568" class="lblR">sendJsons (dc + conn)</text>
-<text x="424" y="584" class="lblR">clientsPhaseUpdate</text>
-<text x="424" y="600" class="lblR">updateCSV · startCasting</text>
-<text x="424" y="616" class="lblR">statistics</text>
-<text x="424" y="696" class="capG">REPLIES</text>
-<text x="424" y="716" class="lblG">loss values · predictions</text>
-<text x="424" y="732" class="lblG">statistics · comm. stats</text>
-<text x="424" y="748" class="lblG">acks · status</text>
-<rect x="644" y="380" width="220" height="350" rx="16" class="card" filter="url(#sh)"/>
-<path d="M644 396a16 16 0 0 1 16-16h188a16 16 0 0 1 16 16v4H644z" fill="#C4123F"/>
+<path d="M396 520H653" class="ctl" marker-end="url(#aR)"/>
+<path d="M655 556H398" class="res" marker-end="url(#aG)"/>
+<text x="424" y="432" class="capR">REQUESTS · HTTP</text>
+<text x="424" y="450" class="lblR">sendJsons (dc + conn)</text>
+<text x="424" y="466" class="lblR">clientsPhaseUpdate</text>
+<text x="424" y="482" class="lblR">updateCSV · startCasting</text>
+<text x="424" y="498" class="lblR">statistics</text>
+<text x="424" y="584" class="capG">REPLIES</text>
+<text x="424" y="602" class="lblG">loss values · predictions</text>
+<text x="424" y="618" class="lblG">statistics · comm. stats</text>
+<text x="424" y="634" class="lblG">acks · status</text>
+<rect x="644" y="380" width="220" height="460" rx="16" class="card" filter="url(#sh)"/>
+<path d="M644 396a16 16 0 0 1 16-16h188a16 16 0 0 1 16 16v4H644z" fill="#A90533"/>
 <rect x="660" y="410" width="44" height="44" rx="12" class="chipE"/>
 <g class="icR" transform="translate(670 420) scale(1.000)"><rect x="3.5" y="3.5" width="17" height="6" rx="2"/><rect x="3.5" y="14.5" width="17" height="6" rx="2"/><path d="M7 6.5h.01M7 17.5h.01M11 6.5h5M11 17.5h5"/></g>
 <text x="716" y="430" class="h2">mainServer</text>
 <text x="716" y="448" class="small">cluster control · one</text>
 <path d="M660 470H848" class="neu" opacity=".35"/>
-<text x="660" y="494" class="cap">ORCHESTRATES</text>
-<circle cx="664" cy="516" r="2.6" class="dotR"/>
-<text x="674" y="520" class="body">Distributes JSONs to devices</text>
-<circle cx="664" cy="541" r="2.6" class="dotR"/>
-<text x="674" y="545" class="body">Sets the phase on clients</text>
-<circle cx="664" cy="566" r="2.6" class="dotR"/>
-<text x="674" y="570" class="body">Sends data pieces to sources</text>
-<circle cx="664" cy="591" r="2.6" class="dotR"/>
-<text x="674" y="595" class="body">Starts / stops casting</text>
-<circle cx="664" cy="616" r="2.6" class="dotR"/>
-<text x="674" y="620" class="body">Collects acks &amp; statistics</text>
-<circle cx="664" cy="641" r="2.6" class="dotR"/>
-<text x="674" y="645" class="body">Buffers loss &amp; predictions</text>
-<circle cx="664" cy="666" r="2.6" class="dotR"/>
-<text x="674" y="670" class="body">Returns results to apiServer</text>
-<rect x="660" y="690" width="136" height="22" rx="11" class="chip"/>
-<text x="728" y="705" class="dev" text-anchor="middle">device · 10.0.0.1</text>
+<rect x="656" y="482" width="196" height="100" rx="12" class="chipE"/>
+<circle cx="656" cy="520" r="3.4" class="dotR"/><circle cx="656" cy="556" r="3.4" class="dotR"/>
+<g class="icR" transform="translate(668 494) scale(1.000)"><rect x="2.8" y="4" width="18.4" height="16" rx="3"/><path d="M7 10l2.6 2.2L7 14.4M12 15h5"/></g>
+<text x="700" y="506" class="h3">API endpoint</text>
+<text x="700" y="522" class="tagR">apiServer · own port</text>
+<text x="668" y="548" class="small">Python ApiServer process</text>
+<text x="668" y="564" class="small">requests in · results out</text>
+<text x="660" y="608" class="cap">ORCHESTRATES</text>
+<circle cx="664" cy="628" r="2.6" class="dotR"/>
+<text x="674" y="632" class="body">Distributes JSONs to devices</text>
+<circle cx="664" cy="652" r="2.6" class="dotR"/>
+<text x="674" y="656" class="body">Sets the phase on clients</text>
+<circle cx="664" cy="676" r="2.6" class="dotR"/>
+<text x="674" y="680" class="body">Sends data pieces to sources</text>
+<circle cx="664" cy="700" r="2.6" class="dotR"/>
+<text x="674" y="704" class="body">Starts / stops casting</text>
+<circle cx="664" cy="724" r="2.6" class="dotR"/>
+<text x="674" y="728" class="body">Collects acks &amp; statistics</text>
+<circle cx="664" cy="748" r="2.6" class="dotR"/>
+<text x="674" y="752" class="body">Buffers loss &amp; predictions</text>
+<circle cx="664" cy="772" r="2.6" class="dotR"/>
+<text x="674" y="776" class="body">Returns results via its API</text>
+<rect x="660" y="800" width="136" height="22" rx="11" class="chip"/>
+<text x="728" y="815" class="dev" text-anchor="middle">device · 10.0.0.1</text>
 <rect x="644" y="178" width="220" height="140" rx="14" class="card" filter="url(#sh)"/>
 <text x="658" y="200" class="cap">EVERY DEVICE</text>
 <rect x="656" y="212" width="40" height="40" rx="11" class="chip"/>
@@ -188,8 +195,8 @@
 <rect x="912" y="670" width="172" height="44" rx="11" class="chip"/>
 <g class="ic" transform="translate(922 680) scale(1.000)"><circle cx="4.5" cy="7" r="2"/><circle cx="4.5" cy="17" r="2"/><circle cx="12" cy="4.8" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19.2" r="2"/><circle cx="19.5" cy="12" r="2"/><path d="M6.4 7.6l3.7 4M6.4 16.4l3.7-4M6.3 6.2l3.8-1M6.3 17.8l3.8 1M14 5.6l3.8 5.4M14 12h3.5M14 18.4l3.8-5.4"/></g>
 <text x="954" y="697" class="h3">w1</text>
-<rect x="1019.6" y="683" width="54.400000000000006" height="18" rx="9" class="card"/>
-<text x="1046.8" y="696" class="tag" text-anchor="middle">OpenNN</text>
+<rect x="1032.4" y="683" width="41.6" height="18" rx="9" class="card"/>
+<text x="1053.2" y="696" class="tag" text-anchor="middle">ONNX</text>
 <rect x="912" y="722" width="172" height="44" rx="11" class="chip"/>
 <g class="ic" transform="translate(922 732) scale(1.000)"><circle cx="4.5" cy="7" r="2"/><circle cx="4.5" cy="17" r="2"/><circle cx="12" cy="4.8" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19.2" r="2"/><circle cx="19.5" cy="12" r="2"/><path d="M6.4 7.6l3.7 4M6.4 16.4l3.7-4M6.3 6.2l3.8-1M6.3 17.8l3.8 1M14 5.6l3.8 5.4M14 12h3.5M14 18.4l3.8-5.4"/></g>
 <text x="954" y="749" class="h3">w2</text>
@@ -264,34 +271,34 @@
 <path d="M1452.0 856V840" class="ctl" marker-end="url(#aR)"/>
 <path d="M882 512V528" class="halo"/>
 <path d="M898 520H870" class="res" marker-end="url(#aG)"/>
-<text x="644" y="886" class="small">Entities talk HTTP through routers along conn_*.json; mainServer → apiServer replies are routed too. apiServer → mainServer requests go direct.</text>
-<circle cx="46" cy="948" r="11" fill="#C4123F"/>
+<text x="644" y="886" class="small">Entities talk HTTP through routers along conn_*.json. Requests through the main server's API endpoint go direct; replies to it are routed like any message.</text>
+<circle cx="46" cy="948" r="11" fill="#A90533"/>
 <text x="46" y="952" class="num" text-anchor="middle">1</text>
 <text x="64" y="953" class="h3">Design</text>
 <text x="64" y="972" class="small">dc · conn · exp JSON in NerlDesigner</text>
 <path d="M270 943l5 5-5 5" class="neu"/>
-<circle cx="302" cy="948" r="11" fill="#C4123F"/>
+<circle cx="302" cy="948" r="11" fill="#A90533"/>
 <text x="302" y="952" class="num" text-anchor="middle">2</text>
 <text x="320" y="953" class="h3">Deploy</text>
 <text x="320" y="972" class="small">JSONs sent; each device spawns entities</text>
 <path d="M526 943l5 5-5 5" class="neu"/>
-<circle cx="558" cy="948" r="11" fill="#C4123F"/>
+<circle cx="558" cy="948" r="11" fill="#A90533"/>
 <text x="558" y="952" class="num" text-anchor="middle">3</text>
 <text x="576" y="953" class="h3">Phase</text>
 <text x="576" y="972" class="small">clients set to training or prediction</text>
 <path d="M782 943l5 5-5 5" class="neu"/>
-<circle cx="814" cy="948" r="11" fill="#C4123F"/>
+<circle cx="814" cy="948" r="11" fill="#A90533"/>
 <text x="814" y="952" class="num" text-anchor="middle">4</text>
 <text x="832" y="953" class="h3">Data</text>
 <text x="832" y="972" class="small">source pieces sent, then startCasting</text>
 <path d="M1038 943l5 5-5 5" class="neu"/>
-<circle cx="1070" cy="948" r="11" fill="#C4123F"/>
+<circle cx="1070" cy="948" r="11" fill="#A90533"/>
 <text x="1070" y="952" class="num" text-anchor="middle">5</text>
 <text x="1088" y="953" class="h3">Stream</text>
 <text x="1088" y="972" class="small">batches → routers → clients → workers</text>
 <path d="M1294 943l5 5-5 5" class="neu"/>
-<circle cx="1326" cy="948" r="11" fill="#C4123F"/>
+<circle cx="1326" cy="948" r="11" fill="#A90533"/>
 <text x="1326" y="952" class="num" text-anchor="middle">6</text>
 <text x="1344" y="953" class="h3">Collect</text>
-<text x="1344" y="972" class="small">loss, predictions &amp; stats → apiServer</text>
+<text x="1344" y="972" class="small">loss, predictions &amp; stats → main server API</text>
 </svg>
