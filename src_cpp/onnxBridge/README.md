@@ -170,7 +170,7 @@ creation with a message naming the key.
 | `output_type` | `float` | prediction NerlTensor type: `float` \| `double` \| `float16` \| `bfloat16` |
 | `lr` | the optimizer model's | learning rate (training) |
 | `epochs` | `1` | local passes over every batch (training) |
-| `batch_size` | `0` (whole batch) | mini-batch inside a Nerlnet batch (training) |
+| `batch_size` | `0` (whole batch) | mini-batch inside a Nerlnet batch (training). The loss reported for a batch is the loss of its last mini-batch in the last local epoch (the batch mean loss with the defaults `batch_size` 0 and `epochs` 1) |
 | `fl_trainable_only` | `true` | training workers exchange trainable parameters only |
 
 Batch layout: like torch workers, a Nerlnet batch has one sample per row,

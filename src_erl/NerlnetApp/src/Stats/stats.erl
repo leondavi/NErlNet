@@ -16,6 +16,7 @@
 -export([set_value/3]).
 -export([encode_ets_to_http_bin_str/1 , decode_http_bin_str_to_ets/1 , encode_workers_ets_to_http_bin_str/1]).
 -export([update_workers_ets/4, increment_workers_ets/4 , generate_workers_stats_ets/0, tic/2, toc/2]).
+-export([add_worker_batch_time/3]).
 
 % performance stats
 -export([generate_performance_stats_ets/0]).
@@ -194,6 +195,21 @@ generate_workers_stats_ets() -> %% workers..
     WorkersStatsEts.
 
 %% ---- Workers Stats ETS Methods ----%%
+
+%% NIF time of one batch of a worker (microseconds, as reported by the backend):
+%% acc_time_<phase> is the sum of the batch times and average_time_<phase> that sum
+%% over the batches received in the phase (batches_received_<phase>).
+add_worker_batch_time(WorkerStatsEts, Phase, TimeUs) when is_number(TimeUs), TimeUs >= 0 ->
+    {AccKey, AvgKey, CountKey} = case Phase of
+                                   train -> {acc_time_training, average_time_training, batches_received_train};
+                                   predict -> {acc_time_prediction, average_time_prediction, batches_received_predict}
+                                 end,
+    Acc = ets:update_counter(WorkerStatsEts, AccKey, trunc(TimeUs)),
+    Count = ets:lookup_element(WorkerStatsEts, CountKey, ?STATS_KEYVAL_VAL_IDX),
+    ets:update_element(WorkerStatsEts, AvgKey, {?STATS_KEYVAL_VAL_IDX, Acc / max(Count, 1)}),
+    ok;
+add_worker_batch_time(_WorkerStatsEts, _Phase, _TimeUs) -> ok.
+
 update_workers_ets(StatsEts, WorkerName, WorkerAttribute, Value) ->
     WorkerStatsEts = ets:lookup_element(StatsEts, workers_ets, ?STATS_KEYVAL_VAL_IDX),
     Key = {WorkerName, WorkerAttribute},

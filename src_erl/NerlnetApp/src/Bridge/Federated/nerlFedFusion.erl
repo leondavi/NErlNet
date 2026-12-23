@@ -21,7 +21,9 @@
 %%% a slow member's first prediction arrives). A configured member that sent
 %%% nothing is waited for member_grace_ms (default ?FL_FUSION_MEMBER_GRACE_MS),
 %%% then the batches are fused without it, so a member without a stream never
-%%% blocks the phase.
+%%% blocks the phase. The fuser's per phase state is reset when a phase starts
+%%% (post_idle); fusion messages that arrive while it is idle belong to a
+%%% finished phase and are dropped (batch ids restart every phase).
 %%% @end
 %%%-------------------------------------------------------------------
 -module(nerlFedFusion).
@@ -42,7 +44,8 @@ controller(FuncName, {GenWorkerEts, WorkerData}) ->
     {post_predict, member}  -> member_prediction(GenWorkerEts, WorkerData);
     {end_stream, member}    -> member_stream_end(GenWorkerEts, WorkerData);
     {fl, fuser}             -> fuser_message(GenWorkerEts, WorkerData);
-    {pre_idle, fuser}       -> fuser_flush(GenWorkerEts), put(?FUSION_KEY, new_phase(get_state())), ok;
+    {pre_idle, fuser}       -> fuser_flush(GenWorkerEts), put(?FUSION_KEY, (new_phase(get_state()))#{idle => true}), ok;
+    {post_idle, fuser}      -> put(?FUSION_KEY, (new_phase(get_state()))#{idle => false, pending => #{}}), ok;
     {post_train, _}         -> train;
     _                       -> ok
   end.
@@ -88,7 +91,28 @@ member_stream_end(_GenWorkerEts, _Other) -> ok.
 %%% Fuser
 %%%===================================================================
 
-fuser_message(GenWorkerEts, {?FL_FUSION, Token, Member, eos}) ->
+fuser_message(GenWorkerEts, Msg) ->
+  case maps:get(idle, get_state(), false) of
+    false -> fuser_active_message(GenWorkerEts, Msg);
+    true -> fuser_idle_message(GenWorkerEts, Msg)
+  end,
+  ok.
+
+fuser_idle_message(_GenWorkerEts, Msg = {?FL_FUSION, _Token, Member, _SourceOrEos}) when Member =/= grace_timeout ->
+  idle_drop(Msg);
+fuser_idle_message(_GenWorkerEts, Msg = {?FL_FUSION, _Token, _Member, _SourceName, _BatchID, _NT}) ->
+  idle_drop(Msg);
+fuser_idle_message(_GenWorkerEts, _Other) -> ok.
+
+%% predictions and stream ends that arrive while the fuser is idle belong to a
+%% phase that is over (pre_idle fused what it had): dropped, so they neither
+%% open a virtual stream nor mix with the next phase's batches of the same id
+idle_drop(Msg) ->
+  ?LOG_WARNING("fuser ~p dropped a late fusion message of a finished phase from ~p",
+               [maps:get(name, get_state(), undefined), element(4, Msg)]),
+  ok.
+
+fuser_active_message(GenWorkerEts, {?FL_FUSION, Token, Member, eos}) ->
   S = #{token := MyToken, members := Members, active := Active} = get_state(),
   case Token =:= MyToken andalso lists:member(Member, Members) of
     false -> ok;
@@ -98,14 +122,14 @@ fuser_message(GenWorkerEts, {?FL_FUSION, Token, Member, eos}) ->
       maybe_finish(GenWorkerEts, S1)
   end,
   ok;
-fuser_message(GenWorkerEts, {?FL_FUSION, Token, grace_timeout, Ref}) ->
+fuser_active_message(GenWorkerEts, {?FL_FUSION, Token, grace_timeout, Ref}) ->
   %% the members never heard from did not show up in time: fuse without them
   case get_state() of
     S = #{token := Token, grace := Ref, active := [], streaming := true} -> finish(GenWorkerEts, S);
     _ -> ok
   end,
   ok;
-fuser_message(GenWorkerEts, {?FL_FUSION, Token, Member, SourceName, BatchID, NT}) ->
+fuser_active_message(GenWorkerEts, {?FL_FUSION, Token, Member, SourceName, BatchID, NT}) ->
   S0 = #{token := MyToken, members := Members, active := Active0} = get_state(),
   Ended = lists:member(Member, maps:get(seen, S0, [])) andalso not lists:member(Member, Active0),
   case Token =:= MyToken andalso lists:member(Member, Members) andalso not Ended of
@@ -132,7 +156,7 @@ fuser_message(GenWorkerEts, {?FL_FUSION, Token, Member, SourceName, BatchID, NT}
       end
   end,
   ok;
-fuser_message(_GenWorkerEts, _Other) -> ok.
+fuser_active_message(_GenWorkerEts, _Other) -> ok.
 
 %% every streaming member ended: flush and end the virtual stream once every
 %% configured member was heard from, otherwise give the silent ones grace_ms

@@ -11,6 +11,23 @@ Oxytocin, Vasopressin, Endorphins, Neuropeptide, Dopamine). The release name is 
 - NerlWorld verified on real sweeps (variants across wire precision and FL strategy / Dirichlet α);
   sweeps no longer stall between runs, accuracy is the share of correctly classified samples,
   the Federated tab shows the global model, and new `--sweep` / `--quit-when-done` flags.
+- Prediction statistics checked against scikit-learn: `Stats.get_accuracy_per_worker()` gives the
+  share of correctly classified samples (the experiment summary's Min. / Avg. Accuracy use it instead
+  of the mean of the one-vs-rest class accuracies); balanced accuracy of a class absent from the labels
+  follows scikit-learn; all-NaN predictions count as wrong instead of failing the confusion matrices;
+  label rows without a class (all zeros) are no longer counted as class 0; `get_confusion_matrices`
+  takes a `threshold` for single-output models (0.0 for logits, e.g. `bce_logits`). Regression
+  experiments report their training loss and `get_predict_regression_stats()` (MSE, RMSE, MAE, R2).
+  Workers report `acc_time_training` / `average_time_training` (and the prediction pair), which were always 0.
+- **Image tiles**: a fusion collaboration takes a `tiles` section (`image`, `grid`, `overlap`,
+  `assignment`); the source sends every member its tile of each image (CSV and live sources, every
+  policy) and the fuser fuses the members' predictions, reported as a regular worker in the
+  statistics. Validated by the main server and the apiServer (`tiles.py`); new example
+  `examples/tiles_fusion_synthetic` and guide `docs/ImageTiles.md`. The legacy offline tile statistics
+  (`StatsTiles`) no longer count samples twice when a token has several streams, no longer depend on the
+  `s<tile>_<stream>` source naming (descriptive names crashed or were mis-grouped), keep the batches
+  after a missing one, and plot a single token. Fusion: a member prediction that arrived after the phase
+  ended no longer leaks into the next prediction phase.
 - **FedProx now works with libtorch workers**: the proximal term μ·(w − w_global) is applied per
   optimizer update (w_global = the model received at the start of the round). Before 1.7.2,
   `fedprox_mu` was ignored by libtorch workers and FedProx behaved exactly like FedAvg.

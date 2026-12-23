@@ -15,7 +15,7 @@ from collections import OrderedDict
 # json keys of a collaboration entry
 KEY_COLLABORATIONS = "collaborations"
 COLLABORATION_FIELDS = ["name", "paradigm", "token", "roles", "strategy", "round",
-                        "participation", "privacy", "compression", "topology", "evaluation"]
+                        "participation", "privacy", "compression", "topology", "evaluation", "tiles"]
 
 # enumerations: name -> ordered list of accepted values (first = default where a default applies)
 CollaborationEnums = OrderedDict([

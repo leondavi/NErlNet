@@ -14,7 +14,8 @@
 %%%     privacy => #{mode, clip_norm, noise_multiplier},
 %%%     compression => #{uplink, downlink, delta, ratio, error_feedback},
 %%%     topology => #{graph, degree, mix_every_steps, connections},
-%%%     evaluation => #{eval_model}, warnings => [string()]}
+%%%     evaluation => #{eval_model}, warnings => [string()],
+%%%     tiles => nerlTiles:spec()}     (fusion only, when the entry has "tiles")
 %%% roles per paradigm:
 %%%   federated    #{server => W, clients => [W]}
 %%%   hierarchical #{server => W, aggregators => #{Agg => [W]}}
@@ -101,11 +102,12 @@ parse_collaboration(Entry, WorkerInfo) when is_map(Entry) ->
             T -> non_empty_string(T, "token")
           end,
   Topology = parse_topology(sub(Entry, ?FL_KEY_TOPOLOGY), Name),
-  Collab = #{name => Name,
+  Roles = parse_roles(Paradigm, sub(Entry, ?FL_KEY_ROLES), Name),
+  Collab0 = #{name => Name,
              paradigm => Paradigm,
              token => Token,
              legacy => false,
-             roles => parse_roles(Paradigm, sub(Entry, ?FL_KEY_ROLES), Name),
+             roles => Roles,
              strategy => parse_strategy(Paradigm, sub(Entry, ?FL_KEY_STRATEGY), Name),
              round => parse_round(sub(Entry, ?FL_KEY_ROUND), Name),
              participation => parse_participation(sub(Entry, ?FL_KEY_PARTICIPATION), Name),
@@ -114,9 +116,20 @@ parse_collaboration(Entry, WorkerInfo) when is_map(Entry) ->
              topology => Topology,
              evaluation => parse_evaluation(sub(Entry, ?FL_KEY_EVALUATION), Name),
              warnings => []},
+  Collab = case parse_tiles(Paradigm, maps:get(?COLLAB_FIELD_TILES_BIN, Entry, undefined), Roles, Name) of
+             none -> Collab0;
+             Tiles -> Collab0#{tiles => Tiles}
+           end,
   validate(Collab, WorkerInfo);
 parse_collaboration(Entry, _WorkerInfo) ->
   config_error("a collaboration entry must be a json object, got ~p", [Entry]).
+
+%% image tiles of the members of a fusion collaboration (nerlTiles)
+parse_tiles(_Paradigm, undefined, _Roles, _Name) -> none;
+parse_tiles(_Paradigm, null, _Roles, _Name) -> none;
+parse_tiles(fusion, Json, #{members := Members}, Name) -> nerlTiles:parse(Json, Members, Name);
+parse_tiles(Paradigm, _Json, _Roles, Name) ->
+  config_error("collaboration ~s: tiles are supported by the fusion paradigm only (paradigm is ~p)", [Name, Paradigm]).
 
 %% @doc Parse legacy "distributedSystemArgs" (k=v,k=v). "none", "" and
 %% undefined mean defaults. Returns a map with string keys and values.

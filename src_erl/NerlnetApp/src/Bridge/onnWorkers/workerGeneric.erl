@@ -194,9 +194,19 @@ idle(cast, _Param, State = #workerGeneric_state{myName = _MyName}) ->
 
 %% ---------------------------------- wait ----------------------------------
 %% Waiting for receiving results or loss function
+%% only the result of the batch in the backend ends wait: a result of another
+%% batch (source, BatchID) is counted as late and discarded
+wait(cast, Result = {loss, _Loss, _TrainTime, BatchID, SourceName}, State = #workerGeneric_state{currentBatchID = CurrentID, currentSource = CurrentSource})
+  when BatchID =/= CurrentID; SourceName =/= CurrentSource ->
+  foreign_result(Result, State);
+wait(cast, Result = {predictRes, _Pred, _Type, _TimeNif, BatchID, SourceName}, State = #workerGeneric_state{currentBatchID = CurrentID, currentSource = CurrentSource})
+  when BatchID =/= CurrentID; SourceName =/= CurrentSource ->
+  foreign_result(Result, State);
+
 %% Got nan or inf from loss function - Error, loss function too big for double
 wait(cast, {loss, nan , TrainTime , BatchID , SourceName}, State = #workerGeneric_state{myName = MyName, distributedBehaviorFunc = DistributedBehaviorFunc}) ->
   stats:increment_by_value(get(worker_stats_ets), nan_loss_count, 1),
+  stats:add_worker_batch_time(get(worker_stats_ets), train, TrainTime),
   BatchTimeStamp = erlang:system_time(nanosecond),
   WorkerToken = ets:lookup_element(get(generic_worker_ets), distributed_system_token, ?ETS_KEYVAL_VAL_IDX),
   % same message shape as a regular loss (the client statem matches 8 elements)
@@ -206,6 +216,7 @@ wait(cast, {loss, nan , TrainTime , BatchID , SourceName}, State = #workerGeneri
   after_train(merge_next(NextStateBehavior, EndStreamRes), State);
 
 wait(cast, {loss, {LossTensor, LossTensorType} , TrainTime , BatchID , SourceName}, State = #workerGeneric_state{myName = MyName, distributedBehaviorFunc = DistributedBehaviorFunc}) ->
+  stats:add_worker_batch_time(get(worker_stats_ets), train, TrainTime),
   BatchTimeStamp = erlang:system_time(nanosecond),
   WorkerToken = ets:lookup_element(get(generic_worker_ets), distributed_system_token, ?ETS_KEYVAL_VAL_IDX),
   gen_statem:cast(get(client_pid),{loss, MyName, SourceName ,{LossTensor, LossTensorType} , TrainTime , WorkerToken, BatchID , BatchTimeStamp}),
@@ -215,14 +226,16 @@ wait(cast, {loss, {LossTensor, LossTensorType} , TrainTime , BatchID , SourceNam
   after_train(merge_next(NextStateBehavior, EndStreamRes), State);
 
 %% the backend failed to predict this batch: logged and counted, never forwarded as a result
-wait(cast, {predictRes, error, error, _TimeNif, BatchID , SourceName}, State = #workerGeneric_state{myName = MyName, nextState = NextState, distributedBehaviorFunc = DistributedBehaviorFunc}) ->
+wait(cast, {predictRes, error, error, TimeNif, BatchID , SourceName}, State = #workerGeneric_state{myName = MyName, nextState = NextState, distributedBehaviorFunc = DistributedBehaviorFunc}) ->
   ?LOG_ERROR("Worker ~p failed to predict batch ~p of source ~p", [MyName, BatchID, SourceName]),
+  stats:add_worker_batch_time(get(worker_stats_ets), predict, TimeNif),
   stats:increment_bad_messages(get(worker_stats_ets)),
   ets:update_counter(get(worker_stats_ets), batches_dropped_predict, 1),
   handle_end_stream_waiting_list(DistributedBehaviorFunc, predict),
   {next_state, NextState, State};
 
 wait(cast, {predictRes, PredNerlTensor, PredNerlTensorType, TimeNif, BatchID , SourceName}, State = #workerGeneric_state{myName = MyName, nextState = NextState, distributedBehaviorFunc = DistributedBehaviorFunc}) ->
+  stats:add_worker_batch_time(get(worker_stats_ets), predict, TimeNif),
   BatchTimeStamp = erlang:system_time(nanosecond),
   WorkerToken = ets:lookup_element(get(generic_worker_ets), distributed_system_token, ?ETS_KEYVAL_VAL_IDX),
   gen_statem:cast(get(client_pid),{predictRes,MyName, SourceName, {PredNerlTensor, PredNerlTensorType}, TimeNif , WorkerToken, BatchID , BatchTimeStamp}),
@@ -241,10 +254,10 @@ wait(cast, {end_stream , StreamName}, State = #workerGeneric_state{myName = _MyN
   % handled when the result of the current batch arrives
   {next_state, wait, State};
 
-wait(cast, {post_train_update, Data}, State = #workerGeneric_state{myName = _MyName, distributedBehaviorFunc = DistributedBehaviorFunc}) ->
-  NextStateBehavior = DistributedBehaviorFunc(post_train, {get(generic_worker_ets), {post_train_update, Data}}),
-  EndStreamRes = handle_end_stream_waiting_list(DistributedBehaviorFunc, train),
-  after_train(merge_next(NextStateBehavior, EndStreamRes), State);
+%% a post_train_update event (w2wCom, from another worker) is not the end of
+%% the batch in the backend: handled at the batch boundary
+wait(cast, {post_train_update, _Data}, _State) ->
+  {keep_state_and_data, [postpone]};
 
 % This state happens when worker is busy with sample that sent by source X but source Y just its stream
 wait(cast,  {start_stream , StreamName}, State = #workerGeneric_state{lastPhase = LastPhase, distributedBehaviorFunc = DistributedBehaviorFunc}) ->
@@ -319,8 +332,9 @@ fl_sync(cast, {training}, _State) ->
   keep_state_and_data;
 fl_sync(cast, {predict}, _State) ->
   {keep_state_and_data, [postpone]};
-fl_sync(cast, {post_train_update, Data}, State = #workerGeneric_state{distributedBehaviorFunc = DistributedBehaviorFunc}) ->
-  after_train(DistributedBehaviorFunc(post_train, {get(generic_worker_ets), {post_train_update, Data}}), State);
+%% (only the controller ends fl_sync: handled once training resumes)
+fl_sync(cast, {post_train_update, _Data}, _State) ->
+  {keep_state_and_data, [postpone]};
 
 fl_sync(cast, Result, State) when element(1, Result) =:= loss; element(1, Result) =:= predictRes ->
   late_result(Result, fl_sync, State);
@@ -334,7 +348,10 @@ fl_sync(cast, Data, State) ->
 %% --------------------------------- train ----------------------------------
 %% degraded: the backend is still busy with a batch that timed out
 train(cast, {sample, SourceName, BatchID, _Tensor}, State = #workerGeneric_state{degraded = true}) ->
-  drop_degraded(SourceName, BatchID, State);
+  drop_degraded(SourceName, BatchID, State),
+  % a dropped batch may be a buffered one: replay the next buffered event
+  % (e.g. a buffered end of stream), nothing else would
+  continue_train(State);
 
 train(cast, {sample, _SourceName, BatchID ,{<<>>, _Type}}, State) ->
   ?LOG_WARNING("Empty sample received , batch id: ~p~n",[BatchID]),
@@ -475,6 +492,14 @@ drop_degraded(SourceName, BatchID, #workerGeneric_state{myName = MyName, timedOu
                       [MyName, TimedOut, BatchID, SourceName, N]);
     _ -> ok
   end,
+  keep_state_and_data.
+
+%% a result in wait that is not the one of the batch in the backend
+foreign_result(Result, #workerGeneric_state{myName = MyName, currentBatchID = CurrentID, currentSource = CurrentSource}) ->
+  {BatchID, SourceName} = result_batch(Result),
+  count(?WORKER_STATS_LATE_NIF_RESULTS, 1),
+  ?LOG_WARNING("Worker ~p: result of batch ~p of source ~p discarded (waiting for batch ~p of source ~p)",
+               [MyName, BatchID, SourceName, CurrentID, CurrentSource]),
   keep_state_and_data.
 
 %% a train / predict result outside wait: the result of a batch that timed out

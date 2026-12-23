@@ -1,0 +1,37 @@
+{
+    "experimentName": "tiles_fusion_quadrants",
+    "experimentType": "classification",
+    "batchSize": 50,
+    "csvFilePath": "$NERLNET_DATA_DIR/tiles_fusion_synthetic/tiles_quadrants_1x16x16.csv",
+    "numOfFeatures": "256",
+    "numOfLabels": "4",
+    "headersNames": "q0,q1,q2,q3",
+    "Phases": [
+        {
+            "phaseName": "training_phase",
+            "phaseType": "training",
+            "sourcePieces": [
+                {
+                    "sourceName": "source_1",
+                    "startingSample": "0",
+                    "numOfBatches": "100",
+                    "workers": "tile_0,tile_1,tile_2,tile_3",
+                    "nerltensorType": "float"
+                }
+            ]
+        },
+        {
+            "phaseName": "prediction_phase",
+            "phaseType": "prediction",
+            "sourcePieces": [
+                {
+                    "sourceName": "source_1",
+                    "startingSample": "5000",
+                    "numOfBatches": "20",
+                    "workers": "tile_0,tile_1,tile_2,tile_3",
+                    "nerltensorType": "float"
+                }
+            ]
+        }
+    ]
+}

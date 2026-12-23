@@ -13,6 +13,7 @@
 -define(COLLAB_FIELD_COMPRESSION_BIN,<<"compression">>).
 -define(COLLAB_FIELD_TOPOLOGY_BIN,<<"topology">>).
 -define(COLLAB_FIELD_EVALUATION_BIN,<<"evaluation">>).
+-define(COLLAB_FIELD_TILES_BIN,<<"tiles">>).
 
 -define(COLLAB_PARADIGMS,[federated, hierarchical, gossip, fusion]).
 -define(COLLAB_STRATEGIES,[fedavg, fedavgm, fedprox, fedadam, fedyogi, fedadagrad, median, trimmed_mean, krum, multi_krum]).

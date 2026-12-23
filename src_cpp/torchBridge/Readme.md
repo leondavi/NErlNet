@@ -308,7 +308,7 @@ are separated by `,`.
 | `class_weights` | uniform | cross_entropy / nll per class weights, e.g. `1.0x2.0x1.0` (one per model output) |
 | `grad_clip` (`max_grad_norm`) | `0` (off) | max global L2 norm of the gradients |
 | `grad_accum_steps` | `1` | micro-batches whose gradients are accumulated per optimizer update (also across received batches) |
-| `batch_size` | `0` (whole batch) | mini-batch size inside a received Nerlnet batch |
+| `batch_size` | `0` (whole batch) | mini-batch size inside a received Nerlnet batch. The loss reported for a received batch is the loss of its last mini-batch in the last local epoch (the batch mean loss with the defaults `batch_size` 0 and `epochs` 1) |
 | `shuffle` | `false` | shuffle samples before mini-batching |
 | `input_tensor_shape` | | `[batch, d1, ...]` - every sample is reshaped to `[d1, ...]` (train and predict). Enables the shape check |
 | `labels_shape` | model output | `[batch, l1, ...]`; when missing it is inferred from the model output (one value per output) |

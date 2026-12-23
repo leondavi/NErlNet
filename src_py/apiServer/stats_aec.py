@@ -12,7 +12,12 @@ import numpy as np
 import seaborn as sns
 sns.set_theme()
 
-from stats import Stats
+from stats import Stats, _batch_order_key
+
+
+def _flat_floats(values) -> list:
+    """The elements of every value (decoded tensors are (X, Y, Z) arrays) as a flat list of floats"""
+    return [float(element) for value in values for element in np.asarray(value, dtype=float).reshape(-1)]
 
 class StatsAEC():
     
@@ -29,11 +34,12 @@ class StatsAEC():
         workers_model_db_list = self.stats.nerl_model_db.get_workers_model_db_list()
         for worker_db in workers_model_db_list:
             worker_name = worker_db.get_worker_name()
-            batches_ts_tensor_data_dict = worker_db.get_batches_ts_tensor_data_dict()
-            loss_dict[worker_name] = [batches_ts_tensor_data_dict[key][0] for key in sorted(batches_ts_tensor_data_dict)]
+            # every batch in timestamp order (a dict keyed by timestamp keeps one of the batches that share one)
+            batches = sorted(worker_db.get_batches_dict().values(), key=_batch_order_key)
+            loss_dict[worker_name] = [batch_db.get_tensor_data()[0] for batch_db in batches]
             
         for worker_name in loss_dict:
-            loss_dict[worker_name] = [float(arr) for sublist in loss_dict[worker_name] for arr in sublist]
+            loss_dict[worker_name] = _flat_floats(loss_dict[worker_name])
         max_batches = max((len(values) for values in loss_dict.values()), default=0)
         for worker_name in loss_dict: # pad with NaN (not None) to keep float columns
             loss_dict[worker_name] += [np.nan] * (max_batches - len(loss_dict[worker_name]))
@@ -61,8 +67,8 @@ class StatsAEC():
             lower_boundaries_dict[worker_name] = [batches_ts_tensor_data_dict[key][2] for key in sorted_keys]
             
         for worker_name in upper_boundaries_dict:
-            upper_boundaries_dict[worker_name] = [float(arr) for sublist in upper_boundaries_dict[worker_name] for arr in sublist]
-            lower_boundaries_dict[worker_name] = [float(arr) for sublist in lower_boundaries_dict[worker_name] for arr in sublist]
+            upper_boundaries_dict[worker_name] = _flat_floats(upper_boundaries_dict[worker_name])
+            lower_boundaries_dict[worker_name] = _flat_floats(lower_boundaries_dict[worker_name])
         max_batches = max((len(values) for values in upper_boundaries_dict.values()), default=0)
         for worker_name in upper_boundaries_dict: # pad with NaN (not None) to keep float columns
             upper_boundaries_dict[worker_name] += [np.nan] * (max_batches - len(upper_boundaries_dict[worker_name]))
@@ -120,7 +126,7 @@ class StatsAEC():
                 loss_batchid_list = []
                 for batchID, loss_tensor in loss_values_dict[worker][source_name]:
                     for i in range(self.batch_size):
-                        loss_batchid_list.append((batchID, (i + int(batchID) * self.batch_size) % source_piece_labels_df.shape[0], float(loss_tensor[i]))) # Modulo for epochs_num > 1
+                        loss_batchid_list.append((batchID, (i + int(batchID) * self.batch_size) % source_piece_labels_df.shape[0], float(np.asarray(loss_tensor[i]).item()))) # Modulo for epochs_num > 1
                 loss_labels_pairs = []
                 batchesIDs = np.unique([batchID for batchID, _, _ in loss_batchid_list])
                 batchesIDs_per_worker[worker] = batchesIDs

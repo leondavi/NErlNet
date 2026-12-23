@@ -4,6 +4,9 @@
 %% Source sending policies: casting (every batch to every worker), round robin
 %% and random (every batch to one worker). Used by CSV sources (batches known in
 %% advance, repeated per epoch) and by sourceStream (live sensor batches).
+%%
+%% Image tiles: a worker that is a member of a tiled fusion collaboration
+%% receives every batch cropped to its tile (nerlTiles), whatever the policy.
 
 -define(MICRO_TO_MILLI_FACTOR, 0.001).
 -define(CREDIT_POLL_MS, 5).            % a CSV source without credit checks again after this time
@@ -14,6 +17,7 @@
 % exports
 -export([send_method_casting/5, send_method_round_robin/5, send_method_random/5]).
 -export([prepare_and_send/5, stop_requested/0, take_credit/2, count_sent/3]).
+-export([tile_batch/2]).
 
 %% Sends batch of samples to a client
 % A batch is always {NerlTensor, Type}
@@ -67,13 +71,17 @@ prepare_and_send_multi(TransmitterEts, TimeInterval_ms, Batch, BatchIdx, Pairs) 
   Granted = [Pair || Pair = {ClientName, _W} <- Pairs, take_credit(TransmitterEts, ClientName)],
   Dropped = length(Pairs) - length(Granted),
   Dropped > 0 andalso ets:update_counter(TransmitterEts, batches_skipped, Dropped),
-  case Granted of
-    [] -> ok;
-    _ ->
-      Clients = lists:usort([C || {C, _} <- Granted]),
-      ToSend = {MyName, Granted, BatchIdx, Batch},
-      count_sent(TransmitterEts, nerl_tools:http_router_request(RouterHost, RouterPort, Clients, atom_to_list(batchMulti), ToSend), ToSend)
-  end,
+  %% workers that receive the same tensor share one message (tile members get their own crop)
+  lists:foreach(fun({_Tile, []}) -> ok;
+                   ({Tile, Group}) ->
+                     case crop_for_tile(Batch, Tile) of
+                       {ok, GroupBatch} ->
+                         Clients = lists:usort([C || {C, _} <- Group]),
+                         ToSend = {MyName, Group, BatchIdx, GroupBatch},
+                         count_sent(TransmitterEts, nerl_tools:http_router_request(RouterHost, RouterPort, Clients, atom_to_list(batchMulti), ToSend), ToSend);
+                       {error, _} -> ets:update_counter(TransmitterEts, batches_issue, length(Group))
+                     end
+                end, group_by_tile(Granted)),
   Toc_millisec = timer:now_diff(erlang:timestamp(), Tic) * ?MICRO_TO_MILLI_FACTOR,
   timer:sleep(erlang:max(0, round(TimeInterval_ms * length(Pairs) - Toc_millisec))).
 
@@ -92,7 +100,11 @@ prepare_and_send_each(TransmitterEts, TimeInterval_ms, Batch, BatchIdx, [ClientW
     {ClientName,WorkerName} = ClientWorkerPair,
     MyName = ets:lookup_element(TransmitterEts, my_name, ?DATA_IDX),
     case take_credit(TransmitterEts, ClientName) of
-      true -> sendBatch(TransmitterEts, MyName,{NerlTensor, Type}, BatchIdx, ClientName,WorkerName,RouterHost,RouterPort);
+      true ->
+        case tile_batch({NerlTensor, Type}, WorkerName) of
+          {ok, WorkerBatch} -> sendBatch(TransmitterEts, MyName, WorkerBatch, BatchIdx, ClientName,WorkerName,RouterHost,RouterPort);
+          {error, _} -> ets:update_counter(TransmitterEts, batches_issue, 1)
+        end;
       false -> ets:update_counter(TransmitterEts, batches_skipped, 1) % stream without credit
     end,
     Toc_millisec = timer:now_diff(erlang:timestamp(), Tic) * ?MICRO_TO_MILLI_FACTOR,
@@ -102,6 +114,47 @@ prepare_and_send_each(TransmitterEts, TimeInterval_ms, Batch, BatchIdx, [ClientW
     ets:update_counter(TransmitterEts, batches_issue, 1)
   end,
   prepare_and_send_each(TransmitterEts, TimeInterval_ms, Batch, BatchIdx, ClientWorkerPairsTail).
+
+%% ---- image tiles --------------------------------------------------------------
+
+%% The batch WorkerName receives: its tile when it is a member of a tiled fusion
+%% collaboration, the batch itself otherwise. {error, Reason} (logged) when the
+%% batch cannot be cropped (e.g. its rows are shorter than the configured image).
+tile_batch(Batch, WorkerName) ->
+  crop_for_tile(Batch, maps:get(to_atom(WorkerName), tile_crops(), none)).
+
+crop_for_tile(Batch, none) -> {ok, Batch};
+crop_for_tile(Batch, Crop) ->
+  case nerlTiles:crop(Batch, Crop) of
+    {ok, Tile} -> {ok, Tile};
+    {error, Reason} ->
+      ?LOG_ERROR("source cannot cut tile ~p of a batch (~p): batch not sent", [maps:get(index, Crop), Reason]),
+      {error, Reason}
+  end.
+
+%% [{Crop | none, [{Client, Worker}]}]: pairs that receive the same tensor
+group_by_tile(Pairs) ->
+  Crops = tile_crops(),
+  Keyed = [{maps:get(to_atom(W), Crops, none), Pair} || Pair = {_C, W} <- Pairs],
+  Tiles = lists:usort([Crop || {Crop, _} <- Keyed]),
+  [{Crop, [Pair || {K, Pair} <- Keyed, K =:= Crop]} || Crop <- Tiles].
+
+%% #{Worker => Crop} of the tiled collaborations, read once per transmitter process
+tile_crops() ->
+  case get(nerl_tile_crops) of
+    undefined ->
+      Crops = case catch ets:lookup_element(nerlnet_data, collaborations, ?DATA_IDX) of
+                {'EXIT', _} -> #{};
+                Collabs -> nerlTiles:crops_of_workers(Collabs)
+              end,
+      put(nerl_tile_crops, Crops),
+      Crops;
+    Crops -> Crops
+  end.
+
+to_atom(W) when is_atom(W) -> W;
+to_atom(W) when is_list(W) -> list_to_atom(W);
+to_atom(W) when is_binary(W) -> binary_to_atom(W).
 
 %% Flow control (K12): true when the batch may be sent to ClientName. CSV
 %% sources wait up to creditWaitMs for a credit (then send, credit_timeouts);

@@ -1,4 +1,4 @@
-from stats import Stats
+from stats import Stats, accuracy_per_worker
 from typing import List
 import pandas as pd
 import numpy as np
@@ -26,7 +26,7 @@ class ExperimentSummary:
         self.workers = self.stats_list[0].workers_list
         
     def summary_headers(self):
-        headers_ml_comm = ["Batch Size", "Frequency", "Num Of Sources", "Batches/Second", "Min. Accuracy", "Avg. Accuracy", "Min. Precision", "Avg. Precision", "Min. F1-Score", "Avg. F1-Score", "WX % Dropped Training", "WX % Dropped Prediction", "WX # Dropped Training", "WX # Dropped Prediction", "WX Total Batches Training", "WX Total Batches Prediction"]
+        headers_ml_comm = ["Batch Size", "Frequency", "Num Of Sources", "Samples/Second", "Min. Accuracy", "Avg. Accuracy", "Min. Precision", "Avg. Precision", "Min. F1-Score", "Avg. F1-Score", "WX % Dropped Training", "WX % Dropped Prediction", "WX # Dropped Training", "WX # Dropped Prediction", "WX Total Batches Training", "WX Total Batches Prediction"]
         headers_perf = ["WX Accumulated Time Train Active", "WX Accumulated Time Train Total", "WX Accumulated Time Predict Active", "WX Accumulated Time Predict Total", "WX Memory Train EMA Usage", "WX Memory Predict EMA Usage", "WX Memory Train Peak Usage", "WX Memory Predict Peak Usage", "WX Num Of Cores", "WX CPU Train Util Core X", "WX CPU Predict Util Core X"]
         all_headers = headers_ml_comm + headers_perf
         return all_headers
@@ -72,39 +72,29 @@ class ExperimentSummary:
 
     def get_model_performance_aggregates(self, stats_obj):
         """
-        Get min/avg accuracy, precision, and F1-score from model performance stats
+        Min / avg accuracy over the workers (accuracy = share of correctly classified samples,
+        Stats.get_accuracy_per_worker) and min / avg precision and F1-score over the
+        (worker, class) rows of the model performance table (macro averages).
+        The values are NaN when they cannot be computed (e.g. a training phase).
         """
+        keys = ('min_accuracy', 'avg_accuracy', 'min_precision', 'avg_precision', 'min_f1', 'avg_f1')
         try:
-            # First we need confusion matrices to get model performance
             confusion_matrices_source, confusion_matrices_worker = stats_obj.get_confusion_matrices()
             model_perf_df = stats_obj.get_model_performence_stats(confusion_matrices_worker)
-            
-            if not model_perf_df.empty:
-                accuracies = model_perf_df['Accuracy'].values
-                precisions = model_perf_df['Precision'].values
-                f1_scores = model_perf_df['F1'].values
-                
-                return {
-                    'min_accuracy': np.min(accuracies) if len(accuracies) > 0 else 0,
-                    'avg_accuracy': np.mean(accuracies) if len(accuracies) > 0 else 0,
-                    'min_precision': np.min(precisions) if len(precisions) > 0 else 0,
-                    'avg_precision': np.mean(precisions) if len(precisions) > 0 else 0,
-                    'min_f1': np.min(f1_scores) if len(f1_scores) > 0 else 0,
-                    'avg_f1': np.mean(f1_scores) if len(f1_scores) > 0 else 0,
-                }
-            else:
-                return {
-                    'min_accuracy': 0, 'avg_accuracy': 0,
-                    'min_precision': 0, 'avg_precision': 0,
-                    'min_f1': 0, 'avg_f1': 0,
-                }
-        except Exception as e:
-            # Return zeros if model performance can't be calculated (e.g., for training phase)
-            return {
-                'min_accuracy': 0, 'avg_accuracy': 0,
-                'min_precision': 0, 'avg_precision': 0,
-                'min_f1': 0, 'avg_f1': 0,
-            }
+            accuracies = np.array([value for value in accuracy_per_worker(confusion_matrices_worker).values() if not np.isnan(value)], dtype=float)
+            precisions = model_perf_df['Precision'].dropna().to_numpy(dtype=float) if 'Precision' in model_perf_df else np.array([])
+            f1_scores = model_perf_df['F1'].dropna().to_numpy(dtype=float) if 'F1' in model_perf_df else np.array([])
+        except Exception as error:
+            print(f"Warning: model performance of {getattr(stats_obj, 'name', 'phase')} is unavailable: {type(error).__name__}: {error}")
+            return {key: np.nan for key in keys}
+
+        def min_avg(values):
+            return (float(np.min(values)), float(np.mean(values))) if len(values) > 0 else (np.nan, np.nan)
+
+        aggregates = {}
+        for name, values in (('accuracy', accuracies), ('precision', precisions), ('f1', f1_scores)):
+            aggregates[f'min_{name}'], aggregates[f'avg_{name}'] = min_avg(values)
+        return aggregates
 
     def get_training_aggregates(self, prediction_stats_obj, debug=False):
         """

@@ -30,7 +30,7 @@ This guide is both the user manual and the design reference.
 | `federated` | `server`, `clients` | Clients train on their own data. Every `local_steps` batches each client sends its model; the server aggregates (FedAvg, FedAdam, median, …) and sends the new global model back. |
 | `hierarchical` | `server`, `aggregators: {agg: [clients]}` | Two tiers: clients report to an edge aggregator, the aggregator aggregates its children and reports the Σn‑weighted result to the global server, then forwards the global model down. |
 | `gossip` | `peers` | No server. Every `mix_every_steps` batches a peer sends its model to its neighbours and mixes with the latest neighbour models (Metropolis weights). Asynchronous decentralized SGD. |
-| `fusion` | `members`, `fuser` | Members train independently (a generalization of *tiles*). At prediction time the fuser combines the members' predictions of each batch online (soft voting or majority). |
+| `fusion` | `members`, `fuser` | Members train independently (a generalization of *tiles*). At prediction time the fuser combines the members' predictions of each batch online (soft voting or majority). With a `tiles` section every member learns from one tile of the image ([ImageTiles.md](ImageTiles.md)). |
 
 Any worker can take part in at most one collaboration. Workers that take part
 in collaborations may share one `model_sha` (with `distributedSystemType` `"0"`):
@@ -68,10 +68,14 @@ except `name` and `roles` is optional; the defaults are shown.
     "privacy": { "mode": "none", "clip_norm": 1.0, "noise_multiplier": 0.0 },
     "compression": { "uplink": "none", "downlink": "none", "delta": false },
     "topology": { "graph": "ring", "degree": 2, "mix_every_steps": 20 },
-    "evaluation": { "eval_model": "global" }
+    "evaluation": { "eval_model": "global" },
+    "tiles": { "image": "1x28x28", "grid": "2x2", "overlap": 0 }
   }
 ]
 ```
+
+`tiles` applies to the `fusion` paradigm only: the source sends every member its tile of each
+image (see [ImageTiles.md](ImageTiles.md)).
 
 Roles per paradigm:
 
@@ -149,7 +153,10 @@ voting); `majority` votes the per-sample argmax and reports one-hot rows (ties
 broken by the highest mean output). The fuser fuses the pending batches when
 every streaming member ended and every member was heard from in the phase; a
 member that sent nothing is waited for 30 s, then the batches are fused without
-it.
+it. The fuser's state is reset when a phase starts; a member prediction that
+arrives after the phase ended (while the fuser is idle) is dropped, so it never
+mixes with the next phase's batch of the same id. The fuser appears in the
+statistics as a regular worker (the fused prediction of every batch).
 
 ## Privacy and compression
 
@@ -373,7 +380,7 @@ Configurations without `collaborations` keep working: models with
 | 1 / 2 (FedClientAvg / FedServerAvg) | `fedavg`, `weighting: num_samples` |
 | 3 / 4 (weighted classification) | `fedavg`, `weighting: label_counts` |
 | 5 / 6 (autoencoder) | `fedavg`, `weighting: num_samples` (warning logged) |
-| 7 (tiles) | unchanged (no collaboration) — consider `fusion` |
+| 7 (tiles) | unchanged (no collaboration; offline voting with `generate_stats_tiles()`) — consider `fusion` with `tiles` ([ImageTiles.md](ImageTiles.md)) |
 | `SyncMaxCount=N` (or `local_steps=N`) | `round.local_steps` (default 100) |
 
 Changes compared to the original implementation: tokens may have any length;
