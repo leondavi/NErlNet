@@ -274,7 +274,9 @@ Worker statistics add `fl_bytes_sent`, `fl_bytes_received`,
 
 Collaboration messages travel in the transport class `fl`: their own queue on
 every link (weight 4 of 8/4/2/1 next to control, data and bulk), retried on
-failure and **never dropped** by queue limits or emulated loss. Updates are
+failure and **never dropped** by queue limits. Emulated loss only applies to
+the classes listed in a link's `lossClasses` (default: `data`), so updates are
+lost only if you add `fl` there on purpose. Updates are
 unicast from a client worker's Nerlnet client to the server's client; the
 global model is one multicast frame that routers split per next hop. Routing
 follows the router policies of the cluster ([Routing.md](Routing.md)):
