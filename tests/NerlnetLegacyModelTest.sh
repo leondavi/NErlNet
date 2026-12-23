@@ -11,7 +11,7 @@
 #                                model of the repository configuration files builds,
 #                                trains and predicts through nerlTorchNIF; needs
 #                                libnerlnet_torch.so)
-# Works from a git checkout (no /usr/local/lib/nerlnet-lib link needed).
+# Works from a git checkout (no system-wide link needed).
 # -----------------------------------------------------------------------------
 
 _nerl_src="${BASH_SOURCE[0]}"
@@ -27,7 +27,8 @@ NERLNET_COMPONENT="NERLNET-LEGACY-MODEL-TEST"
 # shellcheck source=../scripts/lib/testing.sh
 . "$NERLNET_REPO/scripts/lib/testing.sh"
 
-NERLNET_PATH="${NERLNET_PATH:-$NERLNET_REPO}"
+# This checkout, whatever NERLNET_PATH/NERLNET_HOME the shell inherited (no system link).
+export NERLNET_PATH="$NERLNET_REPO" NERLNET_HOME="$NERLNET_REPO"
 BUILD_DIR="${NERLNET_BUILD_DIR:-$NERLNET_PATH/build/release}"
 RUN_NIF=1
 FAILED_SUITES=""
@@ -63,6 +64,7 @@ while [ $# -gt 0 ]; do
 done
 
 nerl_strict
+case "$BUILD_DIR" in /*) ;; *) BUILD_DIR="$PWD/$BUILD_DIR" ;; esac  # NIFs load after cd: keep it absolute
 LOG_DIR="$NERLNET_PATH/build/test/logs"
 TEST_DIR="$NERLNET_PATH/build/test/legacyModelTest"
 GOLDEN="$NERLNET_PATH/src_erl/NerlnetApp/test/data/legacy_models_golden.json"
@@ -121,14 +123,14 @@ else
         "$NERLNET_PATH/tests/scripts/legacy_models_nif_check.erl" \
         "$NERLNET_PATH/tests/scripts/repo_models_nif_check.erl" || rc=$?
     if [ "$rc" -eq 0 ]; then
-        NERLNET_BUILD_DIR="$BUILD_DIR" NERLNET_PATH="$NERLNET_PATH" erl -noshell -pa "$TEST_DIR/ebin" \
+        NERLNET_BUILD_DIR="$BUILD_DIR" erl -noshell -pa "$TEST_DIR/ebin" \
             -eval "legacy_models_nif_check:run(\"$GOLDEN\")" -s init stop \
             > "$LOG_DIR/legacy_models_nif-$STAMP.log" 2>&1 || rc=$?
         grep -E "legacy models checked|FAIL" "$LOG_DIR/legacy_models_nif-$STAMP.log" || tail -n 30 "$LOG_DIR/legacy_models_nif-$STAMP.log"
     fi
     # the native torch entries of the repository configuration files (converted from the legacy ones)
     if [ "$rc" -eq 0 ]; then
-        NERLNET_BUILD_DIR="$BUILD_DIR" NERLNET_PATH="$NERLNET_PATH" erl -noshell -pa "$TEST_DIR/ebin" \
+        NERLNET_BUILD_DIR="$BUILD_DIR" erl -noshell -pa "$TEST_DIR/ebin" \
             -eval "repo_models_nif_check:run(\"$NERLNET_PATH\")" -s init stop \
             > "$LOG_DIR/repo_models_nif-$STAMP.log" 2>&1 || rc=$?
         grep -E "repository torch spec models checked|FAIL" "$LOG_DIR/repo_models_nif-$STAMP.log" || tail -n 30 "$LOG_DIR/repo_models_nif-$STAMP.log"

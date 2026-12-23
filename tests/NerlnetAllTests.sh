@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # -----------------------------------------------------------------------------
 # NerlnetAllTests.sh - run every Nerlnet test suite that applies to this build
-# and print one summary. Suites whose libraries are not built (or that need the
-# /usr/local/lib/nerlnet-lib link when it is missing) are skipped with a reason.
+# and print one summary. Suites whose libraries are not built are skipped with a
+# reason. Every suite runs from this checkout (no system-wide link needed).
 # -----------------------------------------------------------------------------
 
 _nerl_src="${BASH_SOURCE[0]}"
@@ -18,7 +18,7 @@ NERLNET_COMPONENT="NERLNET-ALL-TESTS"
 
 TESTS_DIR="$NERLNET_REPO/tests"
 BUILD_DIR="${NERLNET_BUILD_DIR:-$NERLNET_REPO/build/release}"
-ALL_SUITES="source legacy torchnif onnxnif fullflow torchfullflow"
+ALL_SUITES="runargs planner source legacy torchnif onnxnif fullflow torchfullflow"
 Only=""
 Skip=""
 FullFlow=0
@@ -36,6 +36,9 @@ ${C_BOLD}NerlnetAllTests.sh${C_RESET} - run all applicable Nerlnet test suites w
 ${C_BOLD}Usage:${C_RESET} ./tests/NerlnetAllTests.sh [options]
 
 Suites:
+  runargs         NerlnetRun.sh argument handling: --device-ip, --build-dir, daemon units
+                  (NerlnetRunArgsTest.sh, starts no node)
+  planner         NerlnetPlanner.sh deprecation launcher (NerlnetPlannerLauncherTest.sh)
   source          Source NIF / nerlTensorNIF / sensor SDK (NerlnetSourceNifTest.sh)
   legacy          legacy (OpenNN style) workers on libtorch (NerlnetLegacyModelTest.sh; the libtorch
                   check inside it needs libnerlnet_torch.so)
@@ -49,7 +52,7 @@ Options:
       --only <list>      Comma separated suites to run (e.g. --only source,legacy)
       --skip <list>      Comma separated suites to skip
       --full-flow        Also run the (slow) end-to-end experiments
-      --build-dir <dir>  Build directory for the source and legacy suites (default: $BUILD_DIR)
+      --build-dir <dir>  Native build directory passed to every suite (default: $BUILD_DIR)
       --fail-fast        Stop at the first failing suite
       --require-all      Treat skipped suites as failures (CI)
 $NERL_COMMON_FLAGS_HELP
@@ -81,6 +84,7 @@ for s in $(echo "$Only,$Skip" | tr ',' ' '); do
 done
 
 nerl_strict
+case "$BUILD_DIR" in /*) ;; *) BUILD_DIR="$PWD/$BUILD_DIR" ;; esac
 
 in_list() { case ",$2," in *",$1,"*) return 0 ;; *) return 1 ;; esac; }
 
@@ -105,10 +109,6 @@ skip_reason()
     case "$1" in
         fullflow|torchfullflow) [ "$FullFlow" = 1 ] || { echo "end-to-end suite (use --full-flow)"; return; } ;;
     esac
-    case "$1" in
-        torchnif|fullflow|torchfullflow)
-            [ "$(nerl_link_status)" = ok ] || echo "needs $NERLNET_LINK -> this checkout (./NerlnetInstall.sh)" ;;
-    esac
 }
 
 # Run one suite. Arguments stay quoted so checkouts / --build-dir paths with
@@ -116,12 +116,14 @@ skip_reason()
 run_suite()
 {
     case "$1" in
+        runargs) /bin/bash "$TESTS_DIR/NerlnetRunArgsTest.sh" --build-dir "$BUILD_DIR" ;;
+        planner) /bin/bash "$TESTS_DIR/NerlnetPlannerLauncherTest.sh" ;;
         source) /bin/bash "$TESTS_DIR/NerlnetSourceNifTest.sh" --build-dir "$BUILD_DIR" ;;
         legacy) /bin/bash "$TESTS_DIR/NerlnetLegacyModelTest.sh" --build-dir "$BUILD_DIR" ;;
-        torchnif) /bin/bash "$TESTS_DIR/NerlnetNIFTorchTest.sh" ;;
+        torchnif) /bin/bash "$TESTS_DIR/NerlnetNIFTorchTest.sh" --build-dir "$BUILD_DIR" ;;
         onnxnif) /bin/bash "$TESTS_DIR/NerlnetNIFOnnxTest.sh" --build-dir "$BUILD_DIR" ;;
-        fullflow) /bin/bash "$TESTS_DIR/NerlnetFullFlowTest.sh" ;;
-        torchfullflow) /bin/bash "$TESTS_DIR/NerlnetFullFlowTorchTest.sh" ;;
+        fullflow) /bin/bash "$TESTS_DIR/NerlnetFullFlowTest.sh" --build-dir "$BUILD_DIR" ;;
+        torchfullflow) /bin/bash "$TESTS_DIR/NerlnetFullFlowTorchTest.sh" --build-dir "$BUILD_DIR" ;;
     esac
 }
 

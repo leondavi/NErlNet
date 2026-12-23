@@ -42,3 +42,9 @@ tests/inputJsonsFiles/dc_test_synt_1d_2c_1s_4r_4w.json
 tests/inputJsonsFiles/arch_test_synt_1d_2c_1s_4r_4w.json
 /.nerldesigner_env
 src_erl/NerlnetApp/core
+/src_erl/NerlnetApp/_build/
+tests/inputTorchJsonsFiles/dc_torch_synt_1d_2c_1s_4r_4w.json
+# Test fixtures and lock files that must stay tracked despite the generic rules above
+!src_py/apiServer/tests/fixtures/*.bin
+!tests/**/baseline/*.csv
+!src_rs/Cargo.lock

@@ -10,9 +10,7 @@
 %% ---- native library ----
 -define(NERLTORCH_LIB, "libnerlnet_torch").
 -define(NERLTORCH_LIB_ENV, "NERLTORCH_LIB").                % overrides the library name
--define(NERLTORCH_PATH_ENV, "NERLNET_PATH").                % overrides ?NERLNET_PATH (e.g. a git checkout)
--define(NERLTORCH_BUILD_DIR_ENV, "NERLNET_BUILD_DIR").      % overrides <NERLNET_PATH>/build/release
--define(NERLTORCH_BUILD_TYPE_ENV, "NERL_BUILD_TYPE").       % overrides the "/build/release" suffix
+%% directory of the library: nerl_paths.hrl build_dir/0
 
 %% DC model entry field: torch layer-spec model (src_cpp/torchBridge/Readme.md), an
 %% alternative to a TorchScript file (pt_path). Passed to the NIF as train param "model_spec".

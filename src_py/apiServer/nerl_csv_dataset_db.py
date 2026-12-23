@@ -6,6 +6,7 @@ import pandas as pd
 from math import ceil
 import re
 import os
+import nerl_paths
 
 SOURCE_PIECE_FILE_TAG_SEP = '__'
 
@@ -367,9 +368,11 @@ class CsvDataSet():
         source_piece_file_path = self.get_source_piece_file_path(source_piece_ds_inst, phase_name, 'data')
         if phase_type == PHASE_TRAINING_STR:  
             df_train = df.iloc[:, :int(self.get_num_of_features()) + int(self.get_num_of_labels())]  # from 0 column to num_of_features + num_of_labels column (bun not including num_of_features + num_of_labels column)
-            df_train.to_csv(source_piece_file_path, index = False, header = False)
+            with nerl_paths.atomic_write(source_piece_file_path, 'w', newline='') as csv_file: # O_EXCL|O_NOFOLLOW temp + rename
+                df_train.to_csv(csv_file, index = False, header = False)
         elif phase_type == PHASE_PREDICTION_STR:
-            df_features.to_csv(source_piece_file_path, index = False, header = False)
+            with nerl_paths.atomic_write(source_piece_file_path, 'w', newline='') as csv_file:
+                df_features.to_csv(csv_file, index = False, header = False)
         return source_piece_file_path
     
     def genrate_source_piece_ds_csv_file_labels(self, source_piece_ds_inst: SourcePieceDS, phase: str):
@@ -378,7 +381,8 @@ class CsvDataSet():
             df_labels = df.iloc[:, int(self.get_num_of_features()):int(self.get_num_of_features()) + int(self.get_num_of_labels())] # from num_of_features column to the end of the dataframe
             df_labels.columns = self.headers_row
             source_piece_file_path_labels = self.get_source_piece_file_path(source_piece_ds_inst, source_piece_ds_inst.get_phase_name(), 'labels')
-            df_labels.to_csv(source_piece_file_path_labels, index = False)
+            with nerl_paths.atomic_write(source_piece_file_path_labels, 'w', newline='') as csv_file:
+                df_labels.to_csv(csv_file, index = False)
             return source_piece_file_path_labels
         return None
 

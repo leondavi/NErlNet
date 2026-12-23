@@ -165,8 +165,8 @@ def test_connection_refused_real_socket():
 def test_send_jsons_scales_read_timeout_with_payload(make_transmitter):
     transmitter, recorder = make_transmitter()
     big_model = io.BytesIO(b"\0" * (40 * 1024 * 1024))  # 40 MB -> 80 s
-    files = [("/tmp/nerlnet/jsons/dc.json", ("dc.json", io.BytesIO(b"{}"), "application/json")),
-             ("/tmp/nerlnet/torch/models/pt/x/m.pt", ("m.pt", big_model, "application/octet-stream"))]
+    files = [("jsons/dc.json", ("dc.json", io.BytesIO(b"{}"), "application/json")),
+             ("torch/models/pt/x/m.pt", ("m.pt", big_model, "application/octet-stream"))]
     transmitter.send_jsons_to_devices(files)
     _, url, kwargs = recorder.calls[0]
     assert url == "http://127.0.0.1:8484/sendJsons"
@@ -235,6 +235,28 @@ def test_update_csv_http_error_stops_the_upload(make_transmitter, tmp_path):
     with pytest.raises(NerlnetHttpError):
         transmitter.update_csv(csv_files, [FakeSourcePiece("s1"), FakeSourcePiece("s2")])
     assert len(recorder.calls) == 1
+
+
+def test_update_csv_v2_rejection_of_a_v2_main_server_is_raised_not_downgraded(make_transmitter, tmp_path):
+    """A v2 main server answers 400 for bad fields (initHandler:validate_fields): no v1 retry, no downgrade."""
+    transmitter, recorder = make_transmitter(result=make_response(400, "Bad request"), csv_wire=CSV_WIRE_V2)
+    with pytest.raises(NerlnetHttpError) as info:
+        transmitter.update_csv([write_csv(tmp_path, "a.csv", "1\n")], [FakeSourcePiece("no_such_source")])
+    assert info.value.status == 400
+    assert len(recorder.calls) == 1
+    assert transmitter.csv_wire == CSV_WIRE_V2
+
+
+@pytest.mark.parametrize("status", [500, 404, 405, 501])
+def test_update_csv_main_server_without_v2_falls_back_to_v1(make_transmitter, tmp_path, status):
+    """Main servers before protocol v2 crash on the v2 body (500); a missing route / method is 404 / 405 / 501."""
+    responses = iter([make_response(status, "v2 unsupported"), make_response(200), make_response(200)])
+    transmitter, recorder = make_transmitter(csv_wire=CSV_WIRE_V2)
+    recorder.on_call = lambda method, url, kwargs: setattr(recorder, "result", next(responses))
+    csv_files = [write_csv(tmp_path, "a.csv", "1\n"), write_csv(tmp_path, "b.csv", "2\n")]
+    transmitter.update_csv(csv_files, [FakeSourcePiece("s1"), FakeSourcePiece("s2")])
+    assert transmitter.csv_wire == CSV_WIRE_V1
+    assert [call[2]["params"] is not None for call in recorder.calls] == [True, False, False]
 
 
 # ---------------------------------------------------------------------------

@@ -5,7 +5,7 @@
 %%%
 %%% Called by nerlnetInitiator (inside its process, so nerlnet_data and the
 %%% communication digraph are owned by the initiator) once the dc/conn JSONs
-%%% were stored under ?JSON_ADDR:
+%%% were stored in the jsons dir of the runtime root (nerl_paths:json_dir/0):
 %%%   1. parse the JSONs (jsonParser -> nerlnet_data ETS) and the settings
 %%%   2. start every entity of this device under nerlnetEntitiesSup and its
 %%%      cowboy listener (dispatchers end with the 404 catch-all route)
@@ -22,6 +22,7 @@
 -module(nerlnetDeploy).
 -author("David Leon").
 
+-include("nerlTransport.hrl").
 -include("nerl_tools.hrl").
 -include("nerlnetApp.hrl").
 -include("nerlSettings.hrl").
@@ -30,12 +31,13 @@
 -export([deploy/1, device_listeners/0, cleanup_data/0]).
 -export([compile_dispatch/2, client_routes/1, source_routes/1, router_routes/1, main_server_routes/1]).
 -export([start_listener/3]).
+-export([local_json_files/0, torch_payloads/1]). % unit tests: test/nerlDeployPaths_tests.erl
 
 %%% ------------------------------------------------------------------
 %%% API
 %%% ------------------------------------------------------------------
 
-%% @doc Deploys the JSONs found under ?JSON_ADDR. Returns the cowboy listener
+%% @doc Deploys the JSONs found in nerl_paths:json_dir/0. Returns the cowboy listener
 %% names started on this device.
 -spec deploy(ThisDeviceIP :: string()) -> {ok, [atom()]} | {error, term()}.
 deploy(ThisDeviceIP) ->
@@ -156,10 +158,11 @@ main_server_action_routes(MainGenServerPid) ->
 %%% ------------------------------------------------------------------
 do_deploy(ThisDeviceIP) ->
   {ok, _} = application:ensure_all_started(inets), % httpc for the inter-device messages
-  ?LOG_INFO("DC file local path: ~p", [?JSON_ADDR ++ ?LOCAL_DC_FILE_NAME]),
-  ?LOG_INFO("Communication map file local path: ~p", [?JSON_ADDR ++ ?LOCAL_COMM_FILE_NAME]),
-  DCJsonFileBytes = read_json_file(?JSON_ADDR ++ ?LOCAL_DC_FILE_NAME),
-  CommunicationMapFileBytes = read_json_file(?JSON_ADDR ++ ?LOCAL_COMM_FILE_NAME),
+  {DCFile, CommFile} = local_json_files(),
+  ?LOG_INFO("DC file local path: ~p", [DCFile]),
+  ?LOG_INFO("Communication map file local path: ~p", [CommFile]),
+  DCJsonFileBytes = read_json_file(DCFile),
+  CommunicationMapFileBytes = read_json_file(CommFile),
   DCMap = decode_json(dc, DCJsonFileBytes),
   CommunicationMap = decode_json(conn, CommunicationMapFileBytes),
 
@@ -189,6 +192,12 @@ do_deploy(ThisDeviceIP) ->
   end,
   notify_json_received(ThisDeviceName, length(OtherDevices)),
   {ok, Listeners}.
+
+%% @doc Local dc/conn JSONs stored by jsonHandler (runtime root jsons/).
+-spec local_json_files() -> {DCFile :: string(), CommFile :: string()}.
+local_json_files() ->
+  JsonDir = nerl_paths:json_dir(),
+  {filename:join(JsonDir, ?LOCAL_DC_FILE_NAME), filename:join(JsonDir, ?LOCAL_COMM_FILE_NAME)}.
 
 read_json_file(Path) ->
   case file:read_file(Path) of
@@ -290,7 +299,11 @@ start_entity(Name, Module, Args) ->
 start_listener(Name, Port, Dispatch) ->
   Recorded = persistent_term:get(?DEPLOYED_LISTENERS_KEY, []),
   lists:member(Name, Recorded) orelse persistent_term:put(?DEPLOYED_LISTENERS_KEY, [Name | Recorded]),
-  case cowboy:start_clear(Name, [{port, Port}], #{env => #{dispatch => Dispatch}}) of
+  %% keep idle keep-alive connections open longer than link senders do (cowboy
+  %% closes an idle connection after request_timeout, 5 s by default)
+  ProtoOpts = #{env => #{dispatch => Dispatch}, idle_timeout => ?LISTENER_IDLE_TIMEOUT_MS,
+                request_timeout => ?LISTENER_IDLE_TIMEOUT_MS},
+  case cowboy:start_clear(Name, [{port, Port}], ProtoOpts) of
     {ok, _ListenerPid} ->
       nerlnetApp_app:start_log({listener_ready, Name}, Port),
       Name;
@@ -322,9 +335,10 @@ send_jsons_to_other_devices(_DCJsonFileBytes, _CommunicationMapFileBytes, []) ->
   ?LOG_INFO("This experiment is running on a single device!", []);
 send_jsons_to_other_devices(DCJsonFileBytes, CommunicationMapFileBytes, Devices) ->
   Boundary = nerlMultipart:new_boundary(?DEPLOY_MULTIPART_BOUNDARY_PREFIX),
-  %% Field name = destination path, file name = basename (receiver contract of jsonHandler)
-  BaseFiles = [{?JSON_ADDR ++ ?LOCAL_DC_FILE_NAME, ?LOCAL_DC_FILE_NAME, DCJsonFileBytes},
-               {?JSON_ADDR ++ ?LOCAL_COMM_FILE_NAME, ?LOCAL_COMM_FILE_NAME, CommunicationMapFileBytes}],
+  %% Field name = logical destination path (relative to the runtime root of the
+  %% receiver), file name = basename (receiver contract of jsonHandler)
+  BaseFiles = [{?LOGICAL_DC_FILE, ?LOCAL_DC_FILE_NAME, DCJsonFileBytes},
+               {?LOGICAL_COMM_FILE, ?LOCAL_COMM_FILE_NAME, CommunicationMapFileBytes}],
   Body = nerlMultipart:build(Boundary, [], BaseFiles ++ gather_torch_payloads()), % built once, shared
   ContentType = nerlMultipart:content_type(Boundary),
   nerlnetApp_app:start_log(deploy_send_jsons, {length(Devices), byte_size(Body)}),
@@ -349,7 +363,7 @@ gather_torch_payloads() ->
   case catch ets:lookup_element(?NERLNET_DATA_ETS, torch_models_map, ?DATA_IDX) of
     {'EXIT', _} -> [];
     TorchMap ->
-      Payloads = lists:flatmap(fun build_torch_payload/1, maps:to_list(TorchMap)),
+      Payloads = torch_payloads(TorchMap),
       case Payloads of
         [] -> [];
         _ ->
@@ -358,18 +372,26 @@ gather_torch_payloads() ->
       end
   end.
 
+%% @doc Multipart files replicating the staged Torch models of TorchMap
+%% (jsonParser torch_models_map): {LogicalFieldName, FileName, Bytes}.
+-spec torch_payloads(map()) -> [{string(), string(), binary()}].
+torch_payloads(TorchMap) ->
+  lists:flatmap(fun build_torch_payload/1, maps:to_list(TorchMap)).
+
 build_torch_payload({_Sha, TorchMeta}) ->
   case string:trim(maps:get(path, TorchMeta, "")) of
     "" -> [];
     <<>> -> [];
     Path ->
       %% the field name is the destination on the devices: only staged paths
-      %% (<staging dir>/<sha>/<file>, set by the apiServer) are accepted there
+      %% (<staging dir>/<sha>/<file>, set by the apiServer) are accepted there;
+      %% it is sent logical (relative to the runtime root), read from ours
       case nerl_tools:upload_destination(Path) of
         ok ->
-          AbsPath = filename:absname(Path),
+          {ok, Logical} = nerl_paths:logical_name(Path),
+          {ok, AbsPath} = nerl_paths:logical_to_path(Logical),
           case file:read_file(AbsPath) of
-            {ok, Bin} -> [{Path, filename:basename(Path), Bin}]; % binary content (no list expansion)
+            {ok, Bin} -> [{Logical, filename:basename(Logical), Bin}]; % binary content (no list expansion)
             {error, Reason} ->
               ?LOG_ERROR("Failed to read Torch model at ~p: ~p", [AbsPath, Reason]),
               []

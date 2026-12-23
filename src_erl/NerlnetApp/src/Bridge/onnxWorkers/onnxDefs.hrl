@@ -10,11 +10,7 @@
 %% ---- native library ----
 -define(NERLONNX_LIB, "libnerlnet_onnx").
 -define(NERLONNX_LIB_ENV, "NERLONNX_LIB").                  % overrides the library name
--define(NERLONNX_PATH_ENV, "NERLNET_PATH").                 % overrides ?NERLONNX_DEFAULT_PATH (e.g. a git checkout)
--define(NERLONNX_BUILD_DIR_ENV, "NERLNET_BUILD_DIR").       % overrides <NERLNET_PATH>/build/release
--define(NERLONNX_BUILD_TYPE_ENV, "NERL_BUILD_TYPE").        % overrides the "/build/release" suffix
--define(NERLONNX_DEFAULT_PATH, "/usr/local/lib/nerlnet-lib/NErlNet").
--define(NERLONNX_BUILD_SUFFIX, "/build/release").
+%% directory of the library: nerl_paths.hrl build_dir/0
 
 %% ---- DC model entry (infraType "onnx" | "3") ----
 -define(ONNX_INFRA_TYPE_STR, "onnx").

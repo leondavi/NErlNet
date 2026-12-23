@@ -22,6 +22,21 @@ from datetime import datetime
 
 from results import PhaseResultsCollector, live_fl_rounds, write_results
 
+
+def default_results_dir(experiment_name: str) -> str:
+    """
+    <runtime root>/results/nerlworld/<experiment> (private, see apiServer/nerl_paths.py);
+    a per-user directory under the temp dir when nerl_paths cannot be imported.
+    """
+    safe_name = "".join(ch if ch.isalnum() or ch in "._-" else "-" for ch in str(experiment_name)).strip(".-") or "experiment"
+    try:
+        import nerl_paths
+        base = nerl_paths.results_dir()
+    except ImportError:
+        uid = os.geteuid() if hasattr(os, "geteuid") else "user"
+        base = os.path.join(tempfile.gettempdir(), f"nerlnet-{uid}", "results")
+    return os.path.join(base, "nerlworld", safe_name)
+
 DEFAULT_SEND_JSONS_TIMEOUT_S = 60
 FL_POLL_INTERVAL_S = 1.0  # live FL round polling cadence while a phase runs
 
@@ -76,6 +91,7 @@ class FlRoundWatcher():
         self.flow = flow
         self.phase_index = phase_index
         self.sent = 0
+        self.poll_lock = threading.Lock()  # stop() flushes while the watcher thread may be polling
         self.stop_event = threading.Event()
         self.thread = threading.Thread(target=self._loop, name="nerlworld-fl-watcher", daemon=True)
 
@@ -87,10 +103,11 @@ class FlRoundWatcher():
         self.poll()  # flush the last rounds
 
     def poll(self):
-        rounds = live_fl_rounds(self.phase, self.flow)
-        for record in rounds[self.sent:]:
-            self.emitter.emit("fl_round", phase=self.phase_index, round=record)
-        self.sent = max(self.sent, len(rounds))
+        with self.poll_lock:
+            rounds = live_fl_rounds(self.phase, self.flow)
+            for record in rounds[self.sent:]:
+                self.emitter.emit("fl_round", phase=self.phase_index, round=record)
+            self.sent = max(self.sent, len(rounds))
 
     def _loop(self):
         while not self.stop_event.wait(FL_POLL_INTERVAL_S):
@@ -135,7 +152,7 @@ class ExperimentSession():
             dc_json = json.load(handle)
         self.args = dict(args)
         self.experiment_name = args.get("experiment_name") or exp_json.get("experimentName", "experiment")
-        self.results_dir = args.get("results_dir") or os.path.join(tempfile.gettempdir(), "nerlworld", self.experiment_name)
+        self.results_dir = args.get("results_dir") or default_results_dir(self.experiment_name)
         self.started_at = datetime.now().isoformat(timespec="seconds")
 
         receiver_ip, receiver_port = self._api_server_address(dc_json)
@@ -262,11 +279,17 @@ class ExperimentSession():
             raise SessionError("statistics can only be collected while a phase is pending",
                                "Use step mode and collect statistics between phases.")
         phase = self.flow.get_current_experiment_phase()
-        self.emitter.emit("step", step="statistics", state="started", phase=None)
-        self.api.communication_stats()
-        record = PhaseResultsCollector(self.flow.generate_stats(phase), self.flow.current_exp_phase_index,
-                                       phase.get_name(), "statistics", 0.0).collect()
-        self.emitter.emit("step", step="statistics", state="done", phase=None)
+        # through the tracker: the wrapped transmitter.statistics enters the same step (no second "started")
+        self.tracker.begin_phase(None)
+        self.tracker.enter("statistics")
+        try:
+            self.api.communication_stats()
+            record = PhaseResultsCollector(self.flow.generate_stats(phase), self.flow.current_exp_phase_index,
+                                           phase.get_name(), "statistics", 0.0).collect()
+        except BaseException:
+            self.tracker.finish("failed")
+            raise
+        self.tracker.finish()
         return {"comm": record["comm"], "perf_clients": record["perf_clients"], "frequencies": record["frequencies"]}
 
     def cancel(self, args: dict = None) -> dict:
@@ -414,6 +437,9 @@ class ExperimentSession():
                                "Add 'apiServer' to the entities of the device that runs NerlWorld.")
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
+            if os.name != 'nt':
+                # as the receiver binds (receiver._bind_listen_socket): TIME_WAIT sockets of a previous run are not "in use"
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             sock.bind((ip, int(port)))
         except OSError as err:
             if isinstance(err, socket.gaierror):
@@ -442,7 +468,7 @@ class ExperimentSession():
         import jsonDirParser
         import networkComponents
         import nerl_user_config
-        # Relative torch pt_path entries are resolved against NERLNET_PATH.
+        # Relative model paths are resolved against the dc folder, then NERLNET_PATH (this checkout).
         networkComponents.NERLNET_PATH = self.nerlnet_path
         from apiServer import ApiServer
         api = ApiServer()

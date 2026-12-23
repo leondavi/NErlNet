@@ -28,7 +28,7 @@ ____________API COMMANDS_____________
 -refresh_jsons():                                       rescans the JSON directories (e.g. after saving new files from NerlDesigner)
 -set_json_dir(path):                                    this session only: use just this directory (or a .nerlconfig file)
 -list_datasets():                                       reads `hf_repo_ids.json` and list of datasets and files of Nerlnet organizaion on https://huggingface.co/Nerlnet
--download_dataset(idx, dir):                            downloads dataset files from Huggingface to the specified directory (default is /tmp/nerlnet/data/NerlnetData-master/nerlnet)
+-download_dataset(idx, dir):                            downloads dataset files from Huggingface to the specified directory (default is <data dir>/NerlnetData-master/nerlnet, data dir: $NERLNET_DATA_DIR or ~/.cache/nerlnet/data)
 -add_repo_to_datasets_list(repo, name , description):   adds a repository to the datasets list in `hf_repo_ids.json`
 -printArchParams(Num)                                   print description of selected arch file
 

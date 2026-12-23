@@ -16,6 +16,15 @@
 %%%   workerBatchTimeoutMs                      120000 (0 disables)
 %%%   transport   #{wire legacy|frame, localFastPath, maxChunkBytes,
 %%%                 queueLimits #{control, fl, data, bulk}, pipelining, seed}
+%%%     pipelining  requests in flight on one link connection (default 2).
+%%%                 Only requests holding data/bulk messages are pipelined,
+%%%                 and only when the receiver cannot reorder them (other
+%%%                 destinations, or more chunks of the same message): a
+%%%                 request holding control or fl messages (which may be
+%%%                 retried) waits until nothing is in flight, and nothing
+%%%                 else is sent on the link until it completes, so a retry
+%%%                 never lets a later message overtake it. 1 = one request at
+%%%                 a time. Links to the apiServer send one request at a time.
 %%%   flowControl #{enabled, initialCredits, creditBatch, creditWaitMs}
 %%%   results     #{format auto|json|nres1, chunkBytes, flushIntervalMs}
 %%%

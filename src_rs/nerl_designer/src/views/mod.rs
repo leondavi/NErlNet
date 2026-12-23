@@ -1,5 +1,6 @@
 //! One module per page of the app.
 
+pub mod advanced_settings;
 pub mod cluster;
 pub mod config;
 pub mod diff;

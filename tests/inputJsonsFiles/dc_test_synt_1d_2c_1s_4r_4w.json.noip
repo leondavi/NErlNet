@@ -94,7 +94,8 @@
                 "loss": "mse",
                 "input_tensor_shape": "[50,5]",
                 "labels_shape": "[50,3]",
-                "labels_offset": "default"
+                "labels_offset": "default",
+                "seed": "42"
             }
         }
     }

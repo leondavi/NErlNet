@@ -1,10 +1,6 @@
 %% nerlTensorNIF definitions (libnerltensor_nif.so) - backend independent NerlTensor ops
 
--define(NERLTENSOR_NIF_LIB, "libnerltensor_nif").
--define(NERLTENSOR_NIF_DEFAULT_PATH, "/usr/local/lib/nerlnet-lib/NErlNet").
--define(NERLTENSOR_NIF_PATH_ENV, "NERLNET_PATH").
--define(NERLTENSOR_NIF_BUILD_DIR_ENV, "NERLNET_BUILD_DIR").
--define(NERLTENSOR_NIF_BUILD_SUFFIX, "/build/release").
+-define(NERLTENSOR_NIF_LIB, "libnerltensor_nif"). % in nerl_paths.hrl build_dir/0
 
 %% NerlTensor binary types.
 %% Legacy layout  (dims stored as the element type): float, double, int32, int16

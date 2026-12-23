@@ -7,5 +7,5 @@
 # relative paths are taken from the repository root.
 #
 # Example:
-# /usr/local/lib/nerlnet-lib/NErlNet/inputJsonsFiles
+# /home/me/experiments/jsons
 # examples/local_single_machine

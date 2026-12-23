@@ -5,7 +5,6 @@
 -define(NERLNET_APP_NAME, nerlnetApp).
 -define(NERLNET_APP_VERSION, "1.7.0").
 -define(NERLPLANNER_TESTED_VERSION, "1.7.0").
--define(START_LOG, "/tmp/nerlnet/logs/start/nerlnet_start.log").
 
 %% Worker infrastructure NIF modules (libtorch: nerlTorchNIF, ONNX Runtime:
 %% nerlOnnxNIF). Every module whose library was built is loaded; a module or
@@ -16,7 +15,8 @@
 %% 'skip' exists only for smoke tests of the lifecycle on machines without a
 %% worker infrastructure build; production keeps the default.
 -define(ENV_WORKER_NIFS, worker_nifs).
-%% Optional application env key overriding the device IP detection (string)
+%% Optional application env key overriding the device IP detection (string);
+%% the env variable NERLNET_DEVICE_IP takes precedence (nerl_tools:device_ip/0)
 -define(ENV_DEVICE_IP, device_ip).
 
 %% ---------------------------------------------------------------------------

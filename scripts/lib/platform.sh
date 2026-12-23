@@ -36,6 +36,43 @@ nerl_distro_id()
     fi
 }
 
+# Package-manager family from /etc/os-release ID / ID_LIKE:
+# apt (debian, ubuntu, raspbian...) | dnf (fedora, rhel, rocky, alma, centos) |
+# pacman (arch, manjaro, endeavouros) | zypper (opensuse, sles) | brew (macOS) | unknown
+nerl_distro_family()
+{
+    if nerl_is_macos; then echo "brew"; return; fi
+    local id="" like="" w osr="${NERLNET_OS_RELEASE:-/etc/os-release}"
+    if [ -r "$osr" ]; then
+        # shellcheck disable=SC1090
+        id="$( . "$osr" && echo "${ID:-}")"
+        # shellcheck disable=SC1090
+        like="$( . "$osr" && echo "${ID_LIKE:-}")"
+    fi
+    for w in $id $like; do
+        case "$(nerl_lower "$w")" in
+            debian|ubuntu|raspbian|linuxmint|pop|elementary|kali|neon) echo apt; return ;;
+            fedora|rhel|centos|rocky|almalinux|alma|ol|amzn) echo dnf; return ;;
+            arch|manjaro|endeavouros|garuda|artix) echo pacman; return ;;
+            opensuse*|suse|sles|sled) echo zypper; return ;;
+        esac
+    done
+    if nerl_have apt-get; then echo apt
+    elif nerl_have dnf; then echo dnf
+    elif nerl_have pacman; then echo pacman
+    elif nerl_have zypper; then echo zypper
+    else echo unknown; fi
+}
+
+# VERSION_ID from /etc/os-release (e.g. 22.04), empty when unknown.
+nerl_distro_version()
+{
+    local osr="${NERLNET_OS_RELEASE:-/etc/os-release}"
+    [ -r "$osr" ] || return 0
+    # shellcheck disable=SC1090
+    ( . "$osr" && echo "${VERSION_ID:-}" )
+}
+
 nerl_os_pretty()
 {
     if nerl_is_macos; then
@@ -253,17 +290,21 @@ nerl_port_owner()
 # ----------------------------------------------------------------------------
 # Package-manager hints
 # ----------------------------------------------------------------------------
-# nerl_pkg_hint "<apt packages>" "<brew packages>" ["<dnf packages>"]
+# nerl_pkg_hint "<apt packages>" "<brew packages>" ["<dnf/pacman/zypper packages>"]
+# Prints the command a user would run (the installer itself never runs sudo).
 nerl_pkg_hint()
 {
     local apt_pkgs="$1" brew_pkgs="${2:-$1}" dnf_pkgs="${3:-$1}"
-    if nerl_is_macos; then
-        if nerl_have brew; then echo "brew install $brew_pkgs"
-        else echo "Install Homebrew (https://brew.sh), then: brew install $brew_pkgs"; fi
-    elif nerl_have apt-get; then echo "sudo apt-get install -y $apt_pkgs"
-    elif nerl_have dnf; then echo "sudo dnf install -y $dnf_pkgs"
-    elif nerl_have pacman; then echo "sudo pacman -S $dnf_pkgs"
-    else echo "Install with your package manager: $apt_pkgs"; fi
+    case "$(nerl_distro_family)" in
+        brew)
+            if nerl_have brew; then echo "brew install $brew_pkgs"
+            else echo "Install Homebrew (https://brew.sh), then: brew install $brew_pkgs"; fi ;;
+        apt)    echo "sudo apt-get install -y $apt_pkgs" ;;
+        dnf)    echo "sudo dnf install -y $dnf_pkgs" ;;
+        pacman) echo "sudo pacman -S --needed $dnf_pkgs" ;;
+        zypper) echo "sudo zypper install -y $dnf_pkgs" ;;
+        *)      echo "Install with your package manager: $apt_pkgs" ;;
+    esac
 }
 
 # nerl_require CMD "<apt pkgs>" "<brew pkgs>" [WHY] - die with a hint if CMD missing.

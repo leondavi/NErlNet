@@ -34,7 +34,7 @@ strategies_test_() ->
   {setup, fun setup/0, fun(_) -> nerlFedTensor:set_backend(auto) end,
    [fun fedavg_weighted/0, fun fedavg_uniform_and_labels/0, fun median_byzantine/0, fun trimmed_mean_byzantine/0,
     fun krum_byzantine/0, fun multi_krum/0, fun krum_fallback/0, fun fedavgm_steps/0, fun fedadam_step/0,
-    fun fedyogi_adagrad_steps/0, fun central_dp_clips/0, fun sampling/0, fun update_norms/0]}.
+    fun fedyogi_adagrad_steps/0, fun central_dp_clips/0, fun central_dp_fixed_denominator/0, fun sampling/0, fun update_norms/0]}.
 
 fedavg_weighted() ->
   Us = [upd(a, [1.0, 2.0], 10), upd(b, [3.0, 4.0], 30), upd(c, [5.0, -6.0], 60)],
@@ -127,12 +127,31 @@ central_dp_clips() ->
   %% a is clipped to norm 1 and weighting becomes uniform
   close([0.5, 0.25], G),
   close([10.0], [maps:get(a, maps:get(update_norms, Info))]),
-  %% with noise the result is perturbed but deterministic for the same round/seed
+  %% with noise the result is perturbed; the noise is drawn from a secret random
+  %% seed, so the same round / collaboration seed (both public in the experiment
+  %% configuration) never reproduces it
   Noisy = Privacy#{noise_multiplier => 1.0},
   {N1, _, _} = run(fedavg, #{}, Us, t([0.0, 0.0]), #{privacy => Noisy, round => 3, seed => 1}),
   {N2, _, _} = run(fedavg, #{}, Us, t([0.0, 0.0]), #{privacy => Noisy, round => 3, seed => 1}),
-  ?assertEqual(N1, N2),
-  ?assertNotEqual(G, N1).
+  ?assertNotEqual(N1, N2),
+  ?assertNotEqual(G, N1),
+  Public = nerlFedTensor:gaussian_noise(t([0.0, 0.0]), 1.0 / 2, nerlFedPrivacy:seed(1, 3, server)),
+  ?assertNotEqual(N1, v(nerlFedTensor:add(t(G), Public))).
+
+%% the clipped deltas are averaged with a fixed denominator: the round cohort
+%% (expected_clients), not the number of updates that arrived
+central_dp_fixed_denominator() ->
+  Privacy = #{mode => central, clip_norm => 1.0, noise_multiplier => 0.0},
+  Us = [upd(a, [1.0, 0.0], 1), upd(b, [0.0, 1.0], 1)],
+  Ctx = #{privacy => Privacy, expected_clients => 4},
+  {G, _, _} = run(fedavg, #{}, Us, t([1.0, 1.0]), Ctx),
+  close([0.75, 0.75], G),                       % 1 + (0 - 1) / 4: deltas [0,-1] and [-1,0], denominator 4
+  %% linear server optimizers see the same (fixed denominator) mean
+  {GM, _, _} = run(fedavgm, #{server_lr => 1.0, momentum => 0.0}, Us, t([1.0, 1.0]), Ctx),
+  close(G, GM),
+  %% more updates than expected: the denominator is the number of updates
+  {G2, _, _} = run(fedavg, #{}, Us, t([0.0, 0.0]), #{privacy => Privacy, expected_clients => 1}),
+  close([0.5, 0.5], G2).
 
 sampling() ->
   All = [c1, c2, c3, c4, c5, c6, c7, c8, c9, c10],

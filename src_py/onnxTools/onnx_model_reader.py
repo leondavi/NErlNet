@@ -10,6 +10,7 @@ initializers (weights) layout.
 """
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from typing import List, Optional, Tuple, Union
 
@@ -52,6 +53,7 @@ class Initializer:
     dims: List[int]
     num_elements: int
     external: bool = False
+    external_location: str = ""  # external_data "location": the data file, relative to the model file
 
 
 @dataclass
@@ -186,7 +188,7 @@ def _value_info(r: _Reader) -> ValueInfo:
 
 
 def _initializer(r: _Reader) -> Initializer:
-    name, dtype, dims, external = "", 0, [], False
+    name, dtype, dims, external, location = "", 0, [], False, ""
     while (kw := r.key()) is not None:
         f, w = kw
         if f == 1:
@@ -202,6 +204,19 @@ def _initializer(r: _Reader) -> Initializer:
             dtype = r.varint()
         elif f == 8 and w == 2:
             name = r.string()
+        elif f == 13 and w == 2:  # external_data: StringStringEntryProto {key, value}
+            entry = r.sub()
+            key, value = "", ""
+            while (kwe := entry.key()) is not None:
+                fe, we = kwe
+                if fe == 1 and we == 2:
+                    key = entry.string()
+                elif fe == 2 and we == 2:
+                    value = entry.string()
+                else:
+                    entry.skip(we)
+            if key == "location":
+                location = value
         elif f == 14 and w == 0:
             external = r.varint() == 1
         else:
@@ -209,7 +224,8 @@ def _initializer(r: _Reader) -> Initializer:
     count = 1
     for d in dims:
         count *= d
-    return Initializer(name=name, data_type=ONNX_DTYPES.get(dtype, "undefined"), dims=dims, num_elements=count, external=external)
+    return Initializer(name=name, data_type=ONNX_DTYPES.get(dtype, "undefined"), dims=dims, num_elements=count,
+                       external=external, external_location=location if external else "")
 
 
 def parse_model(data: bytes) -> ModelInfo:
@@ -267,4 +283,25 @@ def parse_model(data: bytes) -> ModelInfo:
 def read_model(path: str) -> ModelInfo:
     with open(path, "rb") as f:
         return parse_model(f.read())
+
+
+def external_data_locations(path: str) -> List[str]:
+    """
+    The external data files of the initializers of an .onnx file (their "location", relative to
+    the model file), sorted. The file is memory mapped, not read. Raises OnnxFormatError.
+    """
+    import mmap
+    error = None
+    with open(path, "rb") as f:
+        if os.fstat(f.fileno()).st_size == 0:
+            raise OnnxFormatError("empty file")
+        with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mapped:
+            try:
+                info = parse_model(mapped)
+                locations = sorted({i.external_location for i in info.initializers if i.external and i.external_location})
+            except OnnxFormatError as exc:
+                error = str(exc)  # raised once the map is closed (the traceback keeps views of it alive)
+    if error is not None:
+        raise OnnxFormatError(error)
+    return locations
 

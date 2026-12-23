@@ -1,7 +1,8 @@
 # shellcheck shell=bash
 # -----------------------------------------------------------------------------
 # rust.sh - build (when needed) and launch the Rust applications in src_rs/
-# (NerlDesigner, NerlWorld). Used by NerlDesigner.sh and similar launchers.
+# (NerlDesigner, NerlWorld), or use the copy installed in P/lib/nerlnet/apps.
+# Used by NerlDesigner.sh / NerlWorld.sh.
 # Part of the Nerlnet script helpers; sourced by scripts/lib/nerlnet_common.sh.
 # bash 3.2 compatible (macOS /bin/bash).
 # -----------------------------------------------------------------------------
@@ -82,4 +83,43 @@ nerl_check_display()
         nerl_warn "no graphical display detected (DISPLAY/WAYLAND_DISPLAY unset)"
         nerl_hint "Run it on a desktop session, or over SSH with X forwarding: ssh -X <host>"
     fi
+}
+
+# nerl_installed_app_bin BIN - the binary installed by NerlnetInstall.sh
+# (P/lib/nerlnet/apps/BIN), if present.
+nerl_installed_app_bin()
+{
+    local b
+    b="$(nerl_libdir)/apps/$1"
+    if [ -x "$b" ]; then printf '%s\n' "$b"; return 0; fi
+    return 1
+}
+
+# nerl_rust_app_bin PACKAGE BIN PROFILE JOBS REBUILD - the binary to launch:
+# builds src_rs when cargo is available and the binary is missing/outdated
+# (or REBUILD=1); without cargo an existing checkout build or the installed copy
+# (P/lib/nerlnet/apps) is used. Prints the path.
+nerl_rust_app_bin()
+{
+    local package="$1" bin="$2" profile="$3" jobs="$4" rebuild="${5:-0}" target installed t0
+    target="$NERLNET_RUST_WS/target/$profile/$bin"
+    if [ "$rebuild" = 1 ] || nerl_rust_needs_build "$target"; then
+        if [ "$rebuild" != 1 ] && ! nerl_find_cargo >/dev/null; then
+            if [ -x "$target" ]; then
+                nerl_note "cargo not found - using the existing (possibly outdated) build $target" >&2
+                printf '%s\n' "$target"; return 0
+            fi
+            if installed="$(nerl_installed_app_bin "$bin")"; then
+                nerl_note "cargo not found - using the installed $installed" >&2
+                printf '%s\n' "$installed"; return 0
+            fi
+        fi
+        [ "$rebuild" = 1 ] || nerl_info "$bin is missing or older than its sources" >&2
+        t0=$SECONDS
+        nerl_rust_build "$package" "$bin" "$profile" "$jobs" >&2
+        nerl_ok "Built $target ($(nerl_fmt_duration $((SECONDS - t0))))" >&2
+    else
+        nerl_debug "up to date: $target"
+    fi
+    printf '%s\n' "$target"
 }

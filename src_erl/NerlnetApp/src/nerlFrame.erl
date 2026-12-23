@@ -29,7 +29,7 @@
 -export([new/6, encode/1, encode_header/1, frame_bytes/1]).
 -export([decode/1, decode_all/1, decode_parts/1, payload_len/1, payload_bin/1]).
 -export([chunk/2, chunk_count/2, is_chunk/1, is_last/1]).
--export([compress/1, maybe_inflate/2, maybe_inflate/3]).
+-export([compress/1, compress/2, maybe_inflate/2, maybe_inflate/3]).
 -export([legacy_unicast_body/3, legacy_broadcast_body/3]).
 
 -type frame() :: #nerl_frame{}.
@@ -261,10 +261,21 @@ is_last(#nerl_frame{flags = Flags}) -> Flags band ?FRAME_FLAG_LAST =/= 0.
 %%% ------------------------------------------------------------------
 %%% Compression (flag ZLIB: the whole message payload is zlib compressed)
 %%% ------------------------------------------------------------------
--spec compress(frame()) -> frame().
-compress(F = #nerl_frame{payload = P, flags = Flags}) ->
-  Z = zlib:compress(P),
-  F#nerl_frame{payload = Z, total_len = byte_size(Z), flags = Flags bor ?FRAME_FLAG_ZLIB}.
+%% @doc Compressed message (flag ZLIB). A payload above
+%% ?FRAME_MAX_INFLATED_BYTES is refused: receivers drop a message that
+%% inflates past it (see maybe_inflate/2).
+-spec compress(frame()) -> frame() | {error, {payload_too_large, non_neg_integer(), pos_integer()}}.
+compress(F) -> compress(F, ?FRAME_MAX_INFLATED_BYTES).
+
+%% @doc compress/1 with the largest payload MaxBytes.
+-spec compress(frame(), pos_integer()) -> frame() | {error, {payload_too_large, non_neg_integer(), pos_integer()}}.
+compress(F = #nerl_frame{payload = P, flags = Flags}, MaxBytes) ->
+  case iolist_size(P) of
+    Size when Size > MaxBytes -> {error, {payload_too_large, Size, MaxBytes}};
+    _ ->
+      Z = zlib:compress(P),
+      F#nerl_frame{payload = Z, total_len = byte_size(Z), flags = Flags bor ?FRAME_FLAG_ZLIB}
+  end.
 
 %% @doc Payload of a whole (reassembled) message, inflated when flagged ZLIB.
 %% The payload is remote input: the inflated size is bounded by

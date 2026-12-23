@@ -1,5 +1,6 @@
 
 import os
+import nerl_user_config
 from apiServer import *
 from logger import *
 from stats import *
@@ -12,7 +13,7 @@ def print_test(in_str : str):
     PREFIX = "[NERLNET-TEST] "
     LOG_INFO(f"{PREFIX} {in_str}")
 
-NERLNET_PATH = os.getenv('NERLNET_PATH')
+NERLNET_PATH = nerl_user_config.nerlnet_repo_dir() # $NERLNET_HOME / $NERLNET_PATH / this checkout / install.conf
 NERLNET_RUN_SCRIPT = ""
 NERLNET_RUN_STOP_SCRIPT = ""
 

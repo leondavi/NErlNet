@@ -1,6 +1,9 @@
 import json
 from collections import OrderedDict
-import PySimpleGUI as sg
+try:
+    import FreeSimpleGUI as sg  # maintained LGPL fork of PySimpleGUI 4 (no license key)
+except ImportError:
+    import PySimpleGUI as sg
 
 from JsonElements import *
 from JsonElementWorker import *
@@ -110,10 +113,13 @@ def workers_handler(window, event, values):
 
     if event == KEY_WORKERS_INPUT_LOAD_WORKER_PATH:
         workers_load_worker_path = values[KEY_WORKERS_INPUT_LOAD_WORKER_PATH]
-        with open(workers_load_worker_path) as jsonFile:
-                workers_new_worker_dict = json.load(jsonFile)
-        workers_new_worker = Worker.load_from_dict(workers_new_worker_dict)
-        window[KEY_WORKERS_INFO_BAR].update(f'Loaded from file: {workers_new_worker}')
+        workers_new_worker_dict, load_issue = load_legacy_worker_file(workers_load_worker_path)
+        workers_new_worker = Worker.load_from_dict(workers_new_worker_dict) if workers_new_worker_dict else None
+        if workers_new_worker is None:
+            window[KEY_WORKERS_INFO_BAR].update('No worker loaded')
+            sg.popup_ok(load_issue or f"Cannot load a worker from {workers_load_worker_path}", title="Load Worker Issue", keep_on_top=True)
+        else:
+            window[KEY_WORKERS_INFO_BAR].update(f'Loaded from file: {workers_new_worker}')
         window[KEY_WORKERS_LIST_BOX].update(json_dc_inst.get_workers_names_list())
 
     if event == KEY_WORKERS_NAME_INPUT:
@@ -694,12 +700,21 @@ def dc_json_handler(window, event, values):
     if event == KEY_DC_JSON_IMPORT_BUTTON:
         if dc_json_import_file: 
             json_dc_inst_tmp = JsonDistributedConfig()
-            res_code, error_str = json_dc_inst_tmp.import_dc_json(dc_json_import_file)
-            if (res_code, error_str) != json_dc_inst_tmp.IMPORT_DC_JSON_SUCCESS:
+            try:
+                res_code, error_str = json_dc_inst_tmp.import_dc_json(dc_json_import_file)
+            except Exception as err:  # import_dc_json reports issues by code; never let the GUI die on a file
+                res_code, error_str = -1, f"loading file! ({type(err).__name__}: {err})"
+            if res_code == JsonDistributedConfig.IMPORT_DC_JSON_ISSUE_UNSUPPORTED_CODE:
+                sg.popup_ok(error_str, keep_on_top=True, title="DC json not supported by NerlPlanner (classic)")
+            elif (res_code, error_str) != json_dc_inst_tmp.IMPORT_DC_JSON_SUCCESS:
                 sg.popup_ok(f"Issue of {error_str}", keep_on_top=True, title="DC json Import Issue")
             else:
-                json_dc_inst = json_dc_inst_tmp
-                sync_fields_with_json_dc_inst(window, values)
+                try:
+                    json_dc_inst = json_dc_inst_tmp
+                    sync_fields_with_json_dc_inst(window, values)
+                except Exception as err:
+                    sg.popup_ok(f"The file was imported but the window could not show it: {type(err).__name__}: {err}",
+                                keep_on_top=True, title="DC json Import Issue")
 
     if event == KEY_DC_JSON_CLEAR_BUTTON:
         json_dc_inst.clear_nerlplanner()

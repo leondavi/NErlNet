@@ -315,9 +315,20 @@ Same contract as `nerlTorchNIF`:
 | `inspect_model_nif(Path)` | `#{ir_version, opset, producer, inputs, outputs, initializers, weights_count}` |
 | `printTensor(Bin, Type)`, `get_active_models_ids_list()` | |
 
-The library is loaded from `$NERLNET_BUILD_DIR/libnerlnet_onnx.so`, else
-`($NERLNET_PATH | /usr/local/lib/nerlnet-lib/NErlNet)/build/release`. NerlTensor helpers
+The library is loaded from `$NERLNET_BUILD_DIR/libnerlnet_onnx.so`, else from
+`<home>/build/release`, where `<home>` is the first of `$NERLNET_HOME`, `$NERLNET_PATH`, the
+checkout that contains the loaded beam files, and `NERLNET_HOME` in `~/.nerlnet/install.conf`
+(see [docs/Install.md](../../docs/Install.md#path-resolution)). NerlTensor helpers
 (`encode_nif`, `decode_nif`, `nerltensor_conversion`, ...) delegate to `nerlTensorNIF`.
+
+### Temporary files
+
+Predicting after on-device training exports the trained inference model to a file and reloads it
+(ONNX Runtime has no in-memory export). These files are written only inside a private directory
+created once per process with `mkdtemp` (mode `0700`): `$NERLNET_RUNTIME_DIR/nerlnet-onnx-XXXXXX`
+when `NERLNET_RUNTIME_DIR` is a directory owned by the user with no group/other write permission,
+else `${TMPDIR:-/tmp}/nerlnet-onnx-XXXXXX`. Each file is deleted right after it is loaded, the
+directory is re-created if a tmp cleaner removes it, and it is removed at exit (`OnnxTempDir.h`).
 
 ## Testing
 

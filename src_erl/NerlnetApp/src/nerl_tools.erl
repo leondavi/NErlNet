@@ -8,7 +8,7 @@
 -export([string_to_list_int/1, deleteOldJson/1]).
 -export([multipart/2, read_all_data/2, read_full_body/1, safe_upload_path/1, upload_destination/1, symlink_free/1]).
 -export([bounded_inflate/2]).
--export([getdeviceIP/0, getNerlSubnets/0]).
+-export([device_ip/0, resolve_device_ip/4, getNerlSubnets/0, subnets_file/0]).
 -export([calculate_size/1]).
 -export([safe_binary_to_term/1, preload_protocol_modules/0]).
 -export([make_routing_table/4]).
@@ -124,11 +124,11 @@ multipart(Req0, Data) ->
 
 %% Writes a file part to Path through a temp file in the same directory
 %% (created exclusively, so a planted file or link is never opened) renamed
-%% over Path once complete. The directories are checked for symlinks again
-%% after they are created.
+%% over Path once complete. The directories are created private to this user
+%% (nerl_paths:ensure_private_dir/1) and checked for symlinks again.
 stream_to_file(Req0, Path) ->
   Tmp = Path ++ ".part-" ++ integer_to_list(erlang:unique_integer([positive])),
-  Open = case filelib:ensure_dir(Path) of
+  Open = case nerl_paths:ensure_private_dir(filename:dirname(Path)) of
            ok ->
              case symlink_free(filename:dirname(Path)) of
                ok -> file:open(Tmp, [write, exclusive, binary, raw]);
@@ -199,36 +199,57 @@ read_full_body(Req0, Acc) ->
     {ok, Data, Req} -> {Req, iolist_to_binary([Acc, Data])}
   end.
 
-%% @doc Destination of an uploaded file (/sendJsons field name), or the reason
-%% it is refused. Accepted: the dc/conn JSONs under ?JSON_ADDR, and
-%% <staging dir>/<sha>/<file> under ?UPLOAD_STAGING_DIRS (the apiServer and
-%% nerlnetDeploy stage model assets there, e.g. <onnx dir>/<sha>/model_fp16.onnx).
-%% Names are [A-Za-z0-9._-], at most ?UPLOAD_MAX_NAME_LEN long and not hidden; a
-%% file has an extension of ?UPLOAD_EXTENSIONS or a name of ?UPLOAD_BARE_NAMES.
-%% No existing component of the path (below /tmp, which may itself be a link)
-%% may be a symlink: /tmp is world writable.
+%% @doc Local destination of an uploaded file (/sendJsons field name), or the
+%% reason it is refused. The field name is a logical path, relative to the
+%% runtime root (the prefix "/tmp/nerlnet/" of earlier senders is accepted and
+%% mapped to it, nerl_paths:logical_name/1). Accepted: the dc/conn JSONs
+%% (jsons/dc.json, jsons/conn.json) and <staging dir>/<sha>/<file> under
+%% ?UPLOAD_STAGING_DIRS (the apiServer and nerlnetDeploy stage model assets
+%% there, e.g. onnx/models/<sha>/model_fp16.onnx). Names are [A-Za-z0-9._-],
+%% at most ?UPLOAD_MAX_NAME_LEN long and not hidden; a file has an extension of
+%% ?UPLOAD_EXTENSIONS or a name of ?UPLOAD_BARE_NAMES. No existing component of
+%% the local path below the runtime root may be a symlink.
 -spec safe_upload_path(binary() | string()) -> {ok, string()} | {error, {upload_path_rejected, string(), term()}}.
 safe_upload_path(FieldName) when is_binary(FieldName) -> safe_upload_path(binary_to_list(FieldName));
 safe_upload_path(FieldName) when is_list(FieldName) ->
   Check = case upload_destination(FieldName) of
-            ok -> symlink_free(FieldName);
+            ok ->
+              case local_upload_path(FieldName) of
+                {ok, Path} ->
+                  case symlink_free(Path) of
+                    ok -> {ok, Path};
+                    Error -> Error
+                  end;
+                Error -> Error
+              end;
             Error -> Error
           end,
   case Check of
-    ok -> {ok, FieldName};
+    {ok, LocalPath} -> {ok, LocalPath};
     {error, Why} -> {error, {upload_path_rejected, FieldName, Why}}
+  end.
+
+%% an unusable runtime root refuses the upload instead of crashing the handler
+local_upload_path(FieldName) ->
+  try nerl_paths:logical_to_path(FieldName)
+  catch error:{nerlnet_runtime_dir_unusable, _Root, _Why} = Unusable -> {error, Unusable}
   end.
 
 %% @doc The name checks of safe_upload_path/1 (no file system access).
 -spec upload_destination(binary() | string()) -> ok | {error, term()}.
 upload_destination(FieldName) when is_binary(FieldName) -> upload_destination(binary_to_list(FieldName));
 upload_destination(FieldName) ->
-  JsonFiles = [?JSON_ADDR ++ ?LOCAL_DC_FILE_NAME, ?JSON_ADDR ++ ?LOCAL_COMM_FILE_NAME],
-  case lists:member(FieldName, JsonFiles) of
+  case nerl_paths:logical_name(FieldName) of
+    {ok, Logical} -> logical_upload_destination(Logical);
+    {error, _} -> {error, not_an_upload_destination} % another absolute path, empty
+  end.
+
+logical_upload_destination(Logical) ->
+  case lists:member(Logical, [?LOGICAL_DC_FILE, ?LOGICAL_COMM_FILE]) of
     true -> ok;
     false ->
-      case [Rest || Dir <- ?UPLOAD_STAGING_DIRS, lists:prefix(Dir, FieldName),
-                    Rest <- [lists:nthtail(length(Dir), FieldName)]] of
+      case [Rest || Dir <- ?UPLOAD_STAGING_DIRS, lists:prefix(Dir, Logical),
+                    Rest <- [lists:nthtail(length(Dir), Logical)]] of
         [Rest] ->
           case string:split(Rest, "/", all) of
             [ShaDir, File] ->
@@ -259,12 +280,12 @@ upload_file_type(File) ->
     false -> {error, {extension_not_allowed, ?UPLOAD_EXTENSIONS}}
   end.
 
-%% @doc ok when no existing component of Path (a path inside ?NERLNET_UPLOAD_ROOT)
-%% is a symlink, the root itself included; components that do not exist yet
-%% end the check.
+%% @doc ok when no existing component of Path (a path inside the runtime root,
+%% nerl_paths:runtime_dir/0) is a symlink, the root itself included; components
+%% that do not exist yet end the check.
 -spec symlink_free(string()) -> ok | {error, {symlink | not_under, string()}}.
 symlink_free(Path) ->
-  Root = string:trim(?NERLNET_UPLOAD_ROOT, trailing, "/"),
+  Root = nerl_paths:runtime_dir(),
   case Path =:= Root orelse lists:prefix(Root ++ "/", Path) of
     true ->
       Below = string:split(string:trim(lists:nthtail(length(Root), Path), both, "/"), "/", all),
@@ -316,49 +337,119 @@ deleteOldJson(FilePath) ->
   catch {error, E} -> ?LOG_ERROR("couldn't delete file ~p, beacuse ~p~n",[FilePath, E])
   end.
 
-% get this host ip 
-getdeviceIP() ->
-    {ok, IFList} = inet:getifaddrs(),    % IFList format: [{IF_name, [{field, param},{},...]},...]
-    SubnetsList = getNerlSubnets(),
-    getdeviceIP(IFList, SubnetsList).
+%%% ------------------------------------------------------------------
+%%% Device IP
+%%% ------------------------------------------------------------------
 
-getdeviceIP([], SubnetsList) ->
-    ?LOG_ERROR(?LOG_HEADER++"No supported interface was found. Current supported interfaces list is: ~p.~nEdit subnets.nerlconfig file to include your network",[SubnetsList]), no_device_ip_in_subnet;
-getdeviceIP([IF|IFList], SubnetsList) ->
-    {_IF_name, Params} = IF,
-    try
-        {addr, IF_addr} = lists:keyfind(addr, 1, Params),   % address format: {num, num, num, num}
-        DeviceIP = isAddrInSubnets(IF_addr, SubnetsList),
-        case DeviceIP of
-            notFound -> getdeviceIP(IFList, SubnetsList);
-            IP -> IP
-        end
-    catch error:_E -> getdeviceIP(IFList, SubnetsList)
-    end.
+%% @doc IP of this device: $NERLNET_DEVICE_IP, else the nerlnetApp env
+%% device_ip, else the first local IPv4 address inside a subnet of the subnets
+%% file (subnets_file/0). Logs the result and its source.
+-spec device_ip() -> {ok, string(), env | app_env | subnets} | {error, term()}.
+device_ip() ->
+  IfAddrs = case inet:getifaddrs() of
+              {ok, List} -> List;
+              {error, IfError} -> ?LOG_WARNING("Listing the network interfaces failed: ~p", [IfError]), []
+            end,
+  case resolve_device_ip(os:getenv(?DEVICE_IP_ENV), application:get_env(nerlnetApp, device_ip),
+                         IfAddrs, fun getNerlSubnets/0) of
+    {ok, IP, Source} = Found ->
+      ?LOG_NOTICE("This device IP: ~s (source: ~p)", [IP, Source]),
+      Found;
+    {error, Reason} = Error ->
+      SubnetsFile = case subnets_file() of
+                      {ok, File} -> File;
+                      {error, Why} -> Why
+                    end,
+      ?LOG_ERROR("Device IP not resolved: ~p. Local IPv4 addresses: ~s. Subnets file: ~ts. "
+                 "Set NERLNET_DEVICE_IP (NerlnetRun.sh --device-ip IP) or add the subnet of this device to the subnets file.",
+                 [Reason, string:join(local_ipv4_strings(IfAddrs), ", "), SubnetsFile]),
+      Error
+  end.
 
+%% @doc Device IP from the override values and the interfaces (pure).
+%% EnvVal: os:getenv/1 result; AppEnvVal: application:get_env/2 result (or the
+%% value); IfAddrs: inet:getifaddrs/0 list; Subnets: subnet prefixes or a fun
+%% returning them (called only when no override is set). An override must be
+%% a strict IPv4 address of this device or 127.0.0.1. Subnet matching tries
+%% every IPv4 address of every interface, non-loopback addresses first.
+-spec resolve_device_ip(false | string(), undefined | {ok, term()} | term(), list(), [string()] | fun(() -> [string()])) ->
+        {ok, string(), env | app_env | subnets} | {error, term()}.
+resolve_device_ip(EnvVal, AppEnvVal, IfAddrs, Subnets) ->
+  Local = local_ipv4(IfAddrs),
+  case override_value(EnvVal) of
+    {ok, Env} -> validate_override(Env, env, Local);
+    none ->
+      case override_value(AppEnvVal) of
+        {ok, App} -> validate_override(App, app_env, Local);
+        none ->
+          SubnetList = case is_function(Subnets, 0) of true -> Subnets(); false -> Subnets end,
+          {Loopback, Others} = lists:partition(fun({127, _, _, _}) -> true; (_) -> false end, Local),
+          case [IP || Addr <- Others ++ Loopback, IP <- [inet:ntoa(Addr)],
+                      lists:any(fun(Subnet) -> lists:prefix(Subnet, IP) end, SubnetList)] of
+            [IP | _] -> {ok, IP, subnets};
+            [] -> {error, no_device_ip_in_subnet}
+          end
+      end
+  end.
+
+override_value({ok, Value}) -> override_value(Value);
+override_value(Value) when is_binary(Value) -> override_value(binary_to_list(Value));
+override_value(Value) when is_list(Value) ->
+  case io_lib:printable_list(Value) andalso string:trim(Value) of
+    false -> {ok, Value}; % refused by validate_override/3
+    "" -> none;
+    Trimmed -> {ok, Trimmed}
+  end;
+override_value(_) -> none. % false, undefined
+
+validate_override(Value, Source, Local) when is_list(Value) ->
+  case inet:parse_ipv4strict_address(Value) of
+    {ok, {127, 0, 0, 1}} -> {ok, Value, Source};
+    {ok, Addr} ->
+      case lists:member(Addr, Local) of
+        true -> {ok, inet:ntoa(Addr), Source};
+        false -> {error, {invalid_device_ip, Value, not_local}}
+      end;
+    {error, _} -> {error, {invalid_device_ip, Value, bad_format}}
+  end.
+
+%% every IPv4 address of every interface, in interface order
+local_ipv4(IfAddrs) ->
+  [Addr || {_IfName, Opts} <- IfAddrs, is_list(Opts), {addr, Addr} <- Opts, tuple_size(Addr) =:= 4].
+
+local_ipv4_strings(IfAddrs) ->
+  case [inet:ntoa(A) || A <- local_ipv4(IfAddrs)] of
+    [] -> ["none"];
+    List -> List
+  end.
+
+%% @doc Subnets file: $NERLNET_SUBNETS_FILE, else <home>/config/subnets.nerlconfig.
+-spec subnets_file() -> {ok, string()} | {error, string()}.
+subnets_file() ->
+  case os:getenv(?SUBNETS_FILE_ENV) of
+    File when is_list(File), File =/= "" -> {ok, File};
+    _ -> nerl_paths:config_file(?SUBNETS_CONFIG_FILE_NAME)
+  end.
+
+%% @doc Subnet prefixes of the subnets file (one per line, # comments); [] with
+%% a warning when the file is missing.
+-spec getNerlSubnets() -> [string()].
 getNerlSubnets() ->
-    {ok, Data} = file:read_file(?SUBNETS_CONFIG_ADDR),
-  Lines = string:split(binary_to_list(Data), "\n", all),
-  CleanLines = [string:trim(Line) || Line <- Lines],
-  Subnets = [Subnet || Subnet <- CleanLines, Subnet =/= [], hd(Subnet) /= $#],
-  lists:sort(Subnets).
-
-ip_list_to_str(IpList) ->
-  IpIntListAsStr = lists:flatten(io_lib:format("~p", [IpList])),
-  IpIntListAsStrRemovedParenthesis = lists:sublist(IpIntListAsStr,2,length(IpIntListAsStr)-2), % [IP] to IP
-  IpString = lists:flatten(string:replace(IpIntListAsStrRemovedParenthesis,",",".",all)), % x,x,x,x to x.x.x.x
-  IpString.
-
-isAddrInSubnets(_IF_addr, []) -> notFound;
-isAddrInSubnets(IF_addr, [Subnet|SubnetsList]) ->
-    %convert IF_addr to IP string
-    IpList = tuple_to_list(IF_addr),
-    IPString = ip_list_to_str(IpList),
-    IPMatch = lists:prefix(Subnet, IPString),
-    case IPMatch of
-        false -> isAddrInSubnets(IF_addr, SubnetsList);
-        true -> IPString
-    end.
+  case subnets_file() of
+    {ok, File} ->
+      case file:read_file(File) of
+        {ok, Data} ->
+          Lines = string:split(binary_to_list(Data), "\n", all),
+          CleanLines = [string:trim(Line) || Line <- Lines],
+          lists:sort([Subnet || Subnet <- CleanLines, Subnet =/= [], hd(Subnet) /= $#]);
+        {error, Reason} ->
+          ?LOG_WARNING("Subnets file ~ts not read (~p): no subnet to detect the device IP", [File, Reason]),
+          []
+      end;
+    {error, Why} ->
+      ?LOG_WARNING("No subnets file: ~ts", [Why]),
+      []
+  end.
 
 string_format(Pattern, Values) ->
     lists:flatten(io_lib:format(Pattern, Values)).

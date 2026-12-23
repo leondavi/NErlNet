@@ -3,7 +3,10 @@
    The object below mirrors /CITATION.cff field-for-field. When CITATION.cff
    changes (e.g. a new release), update CFF here; every format on the page is
    derived from it.
+   The release version and date come from js/version.js.
    ========================================================================== */
+
+import { NERLNET_VERSION, NERLNET_RELEASED } from './version.js';
 
 export const CFF = {
   cffVersion: '1.2.0',
@@ -13,8 +16,8 @@ export const CFF = {
     { familyNames: 'Ben-Shimol', givenNames: 'Yehuda', orcid: 'https://orcid.org/0000-0002-4905-2085' },
   ],
   title: 'NErlNet',
-  version: '1.7.0',
-  dateReleased: '2026-12-23',
+  version: NERLNET_VERSION,
+  dateReleased: NERLNET_RELEASED,
   url: 'https://github.com/leondavi/NErlNet',
 };
 

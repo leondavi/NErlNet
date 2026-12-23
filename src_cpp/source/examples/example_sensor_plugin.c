@@ -7,7 +7,8 @@
  *
  * Build : part of the Nerlnet CMake build (target nerl_sensor_example)
  * Use   : DC source  type "sensor", args
- *         "driver=plugin;path=/usr/local/lib/nerlnet-lib/NErlNet/build/release/libnerl_sensor_example.so;joints=6;rate_hz=50"
+ *         "driver=plugin;path=<NERLNET_HOME>/build/release/libnerl_sensor_example.so;joints=6;rate_hz=50"
+ *         (<NERLNET_HOME> = absolute path of the checkout on the device; dlopen does not expand ~)
  *
  * Copy this file as the starting point for a real device (camera SDK,
  * ROS bridge, CAN bus, serial IMU ...): fill create/start/read/stop.

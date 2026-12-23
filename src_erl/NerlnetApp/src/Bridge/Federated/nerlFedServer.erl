@@ -24,6 +24,8 @@
 %%%   * the round aggregates when every cohort member reported or left, or when
 %%%     the deadline fires with >= min_clients updates. Otherwise the round is
 %%%     skipped and the same global version is re-sent so nobody blocks.
+%%%   * malformed updates (other model dims, unknown payload, non numeric
+%%%     meta) are rejected like stale ones: the sender gets the current model.
 %%%   * idempotency key {Sid, Round, Client}: duplicates are ignored, stale
 %%%     updates (older round / other session) are dropped and the sender gets
 %%%     the current global model so it can continue.
@@ -85,6 +87,7 @@
   acc,                     % nerlFedTensor accumulator (double) | undefined
   acc_base_w = 0.0,        % total weight of the delta updates in acc (W * global added at the end)
   acc_total_w = 0.0,       % total weight of the updates in acc
+  round_base,              % global model the open round started from (base of the streamed deltas)
   parent_residual          % aggregator: error feedback residual of the uplink to the parent
 }).
 
@@ -146,6 +149,11 @@ handle_event({call, From}, status, State, D) ->
                                          reported => lists:sort(maps:keys(D#srv.updates))}}]};
 
 %% ---- phases -------------------------------------------------------------------
+handle_event(cast, phase_start, awaiting_parent, D = #srv{closing = true}) ->
+  %% the previous phase ended while waiting for the parent model and a new one
+  %% starts before it came: complete that phase end now (leave the parent,
+  %% reset the children); a late parent model is adopted in registering
+  {next_state, registering, reset_phase(maybe_leave_parent(D#srv{round = D#srv.round + 1}))};
 handle_event(cast, phase_start, _State, D) ->
   {keep_state, D#srv{closing = false}};
 
@@ -237,7 +245,7 @@ handle_event(cast, {fl, {?FL_LEAVE, _Sid, Client, Reason}}, State, D) ->
     _ -> {keep_state, D2}
   end;
 
-handle_event(cast, {fl, {?FL_UPDATE, Sid, Round, BaseVersion, Client, Payload, Meta}}, State, D) ->
+handle_event(cast, {fl, {?FL_UPDATE, Sid, Round, BaseVersion, Client, Payload, Meta}}, State, D) when is_map(Meta) ->
   handle_update(State, Sid, Round, BaseVersion, Client, Payload, Meta, D);
 
 handle_event(state_timeout, deadline, collecting, D) ->
@@ -248,7 +256,7 @@ handle_event(state_timeout, deadline, collecting, D) ->
   end;
 
 handle_event(cast, {fl, Msg}, _State, D) ->
-  ?LOG_WARNING("[nerlFedServer] ~p ignored message ~p", [D#srv.name, element(1, Msg)]),
+  ?LOG_WARNING("[nerlFedServer] ~p ignored message ~p", [D#srv.name, ?FL_MSG_TAG(Msg)]),
   keep_state_and_data;
 handle_event(EventType, Event, _State, D) ->
   ?LOG_WARNING("[nerlFedServer] ~p unexpected ~p event ~p", [D#srv.name, EventType, Event]),
@@ -315,18 +323,51 @@ rejoins(Client, D) ->
     _ -> false
   end.
 
-accept_update(Round, BaseVersion, Client, Payload, Meta, D0 = #srv{global = Global = {_, Type}}) ->
-  Bytes = nerlFedPayload:bytes(Payload),
+accept_update(Round, BaseVersion, Client, Payload, Meta, D0) ->
+  case valid_meta(Meta) of
+    false -> reject_update(Client, {bad_meta, Meta}, D0);
+    true ->
+      %% a payload that does not decode to the model dims must not take the
+      %% coordinator down (and with it the server worker and its client)
+      try decode_update(Round, BaseVersion, Client, Payload, Meta, D0) of
+        {U, D} -> add_update(Client, U, D)
+      catch
+        Class:Reason -> reject_update(Client, {Class, Reason}, D0)
+      end
+  end.
+
+decode_update(Round, BaseVersion, Client, Payload, Meta, D0 = #srv{global = Global = {_, Type}}) ->
   U0 = #fl_update{client = Client, round = Round, base_version = BaseVersion,
                   n = maps:get(n, Meta, 1), steps = maps:get(steps, Meta, 0), loss = maps:get(loss, Meta, undefined),
                   final = maps:get(final, Meta, false),
-                  label_counts = maps:get(label_counts, Meta, undefined), bytes = Bytes},
-  {U, D} = case D0#srv.streaming of
-             true ->
-               {D1, Norm} = stream_update(U0, Payload, D0),
-               {U0#fl_update{norm = Norm}, D1};
-             false -> {U0#fl_update{weights = nerlFedPayload:unpack(Payload, Global, Type)}, D0}
-           end,
+                  label_counts = maps:get(label_counts, Meta, undefined), bytes = nerlFedPayload:bytes(Payload)},
+  case D0#srv.streaming of
+    true ->
+      {D1, Norm} = stream_update(U0, Payload, D0),
+      {U0#fl_update{norm = Norm}, D1};
+    false ->
+      Weights = nerlFedPayload:unpack(Payload, Global, Type),
+      case nerlFedTensor:dims(Weights) =:= nerlFedTensor:dims(Global) of
+        true -> {U0#fl_update{weights = Weights}, D0};
+        false -> erlang:error({dims_mismatch, nerlFedTensor:dims(Weights), nerlFedTensor:dims(Global)})
+      end
+  end.
+
+%% update meta from the network: numbers where the aggregation computes with them
+valid_meta(Meta) ->
+  is_number(maps:get(n, Meta, 1)) andalso is_number(maps:get(steps, Meta, 0)) andalso
+    is_boolean(maps:get(final, Meta, false)) andalso
+    case maps:get(label_counts, Meta, undefined) of
+      undefined -> true;
+      Counts when is_list(Counts) -> lists:all(fun is_number/1, Counts);
+      _ -> false
+    end.
+
+reject_update(Client, Reason, D) ->
+  ?LOG_WARNING("[nerlFedServer] ~p: malformed update from ~p rejected: ~P", [D#srv.name, Client, Reason, 20]),
+  stale(Client, D).
+
+add_update(Client, U = #fl_update{bytes = Bytes}, D) ->
   Info = maps:get(Client, D#srv.clients),
   D2 = set_client(Client, #{bytes_up => maps:get(bytes_up, Info, 0) + Bytes,
                             samples => maps:get(samples, Info, 0) + U#fl_update.n,
@@ -370,17 +411,33 @@ stream_update(U, Payload, D = #srv{global = Global = {_, Type}, collab = Collab}
     end,
   {D#srv{acc = Acc, acc_base_w = D#srv.acc_base_w + BaseW, acc_total_w = D#srv.acc_total_w + W}, Norm}.
 
-%% weighted mean of the streamed client models (double)
-stream_mean(#srv{acc = Acc, acc_base_w = BaseW, acc_total_w = TotalW, global = Global}) ->
+%% weighted mean of the streamed client models (double). Central DP: every
+%% update has the same weight W and is a clipped delta, the sum is divided by
+%% the fixed denominator max(updates, cohort) (scale the totals by Den / K).
+%% The deltas are rebuilt on the model the round started from: an aggregator may
+%% adopt a newer parent model while its round is open (batch aggregation
+%% rebuilds every delta on arrival, before that).
+stream_mean(D = #srv{acc = Acc, acc_base_w = BaseW0, acc_total_w = TotalW0, collab = Collab}) ->
+  Base = case D#srv.round_base of
+           undefined -> D#srv.global;
+           RoundBase -> RoundBase
+         end,
+  K = map_size(D#srv.updates),
+  Factor = case maps:get(mode, maps:get(privacy, Collab, #{mode => none}), none) of
+             central when K > 0 -> max(K, length(D#srv.cohort)) / K;
+             _ -> 1.0
+           end,
+  BaseW = BaseW0 * Factor,
   Acc1 = case BaseW > 0 of
-           true -> element(1, nerlFedTensor:acc_add(Acc, Global, BaseW));
+           true -> element(1, nerlFedTensor:acc_add(Acc, Base, BaseW));
            false -> Acc
          end,
-  nerlFedTensor:acc_result(Acc1, 1.0 / TotalW).
+  nerlFedTensor:acc_result(Acc1, 1.0 / (TotalW0 * Factor)).
 
 %% empty accumulator for a new round (the native one keeps its memory)
-reset_stream(D = #srv{acc = undefined}) -> D#srv{acc_base_w = 0.0, acc_total_w = 0.0};
-reset_stream(D = #srv{acc = Acc}) -> D#srv{acc = nerlFedTensor:acc_reset(Acc), acc_base_w = 0.0, acc_total_w = 0.0}.
+reset_stream(D = #srv{acc = undefined}) -> D#srv{acc_base_w = 0.0, acc_total_w = 0.0, round_base = D#srv.global};
+reset_stream(D = #srv{acc = Acc}) ->
+  D#srv{acc = nerlFedTensor:acc_reset(Acc), acc_base_w = 0.0, acc_total_w = 0.0, round_base = D#srv.global}.
 
 %% aggregate when every cohort member reported or left
 check_complete(D = #srv{cohort = Cohort, updates = Updates}) ->

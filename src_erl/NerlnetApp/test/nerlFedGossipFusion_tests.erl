@@ -21,7 +21,8 @@ ring(Peers) ->
 gossip_fusion_test_() ->
   {setup, fun() -> nerlFedTensor:set_backend(erlang) end, fun(_) -> nerlFedTensor:set_backend(auto) end,
    [fun mix_weights/0, fun mix_silent_neighbour/0, fun ring_consensus/0, fun fusion_sum_prob/0, fun fusion_majority/0,
-    fun fuser_emits_each_batch_once/0]}.
+    fun fuser_emits_each_batch_once/0, fun fuser_waits_for_members_not_started/0,
+    fun fuser_grace_for_member_without_stream/0]}.
 
 mix_weights() ->
   W = nerlFedConfig:metropolis_weights(p1, ring([<<"p1">>, <<"p2">>, <<"p3">>, <<"p4">>])),
@@ -88,4 +89,56 @@ fused_batches() ->
     {'$gen_cast', {predictRes, fz, s1, _Fused, _T, "tok", BatchID, _Ts}} -> [BatchID | fused_batches()];
     {'$gen_cast', _VirtualStream} -> fused_batches()
   after 0 -> []
+  end.
+
+%% Fuser: m1 ends its stream before m2 sent anything. m1's eos must not flush
+%% the pending batches with m1 alone: every batch is fused from both members.
+fuser_waits_for_members_not_started() ->
+  Ets = ets:new(fuser_test, [set]),
+  ets:insert(Ets, [{client_pid, self()}, {worker_name, fz}]),
+  Collab = #{token => "tok", name => "fz", strategy => #{name => sum_prob}},
+  Fl = fun(Msg) -> nerlFedFusion:controller(fl, {Ets, Msg}) end,
+  ok = nerlFedFusion:controller(init, {Ets, {fuser, #{members => [m1, m2]}, Collab, fz}}),
+  [Fl({fl_fusion, "tok", m1, s1, B, t([1.0, 0.0])}) || B <- [0, 1]],
+  Fl({fl_fusion, "tok", m1, eos}),
+  ?assertEqual([], fused()),                       % m2 has not started: nothing fused yet
+  [Fl({fl_fusion, "tok", m2, s1, B, t([0.0, 1.0])}) || B <- [0, 1]],
+  Fl({fl_fusion, "tok", m2, eos}),
+  Fused = fused(),
+  ?assertEqual([0, 1], lists:sort([B || {B, _} <- Fused])),
+  [?assertEqual([0.5, 0.5], V) || {_, V} <- Fused],
+  ets:delete(Ets),
+  erase(nerl_fed_fusion).
+
+%% A configured member that never sends anything in the phase (no stream) does
+%% not block the fuser: after the grace period the batches are fused with the
+%% predictions available and the virtual stream ends.
+fuser_grace_for_member_without_stream() ->
+  Ets = ets:new(fuser_test, [set]),
+  ets:insert(Ets, [{client_pid, self()}, {worker_name, fz}]),
+  Collab = #{token => "tok", name => "fz", strategy => #{name => sum_prob}},
+  Fl = fun(Msg) -> nerlFedFusion:controller(fl, {Ets, Msg}) end,
+  ok = nerlFedFusion:controller(init, {Ets, {fuser, #{members => [m1, m2], member_grace_ms => 50}, Collab, fz}}),
+  Fl({fl_fusion, "tok", m1, s1, 0, t([1.0, 0.0])}),
+  Fl({fl_fusion, "tok", m1, eos}),
+  ?assertEqual([], fused()),
+  %% the grace timer arrives as an {fl, Msg} cast to the worker (this process)
+  Timer = receive {'$gen_cast', {fl, Msg}} -> Msg after 1000 -> error(no_grace_timer) end,
+  Fl(Timer),
+  ?assertMatch([{0, [1.0, 0.0]}], fused()),
+  ?assert(stream_ended()),
+  ets:delete(Ets),
+  erase(nerl_fed_fusion).
+
+fused() ->
+  receive
+    {'$gen_cast', {predictRes, fz, s1, F, _T, "tok", BatchID, _Ts}} -> [{BatchID, v(F)} | fused()]
+  after 0 -> []
+  end.
+
+stream_ended() ->
+  receive
+    {'$gen_cast', {stream_ended, _}} -> true;
+    {'$gen_cast', {start_stream, _}} -> stream_ended()
+  after 0 -> false
   end.

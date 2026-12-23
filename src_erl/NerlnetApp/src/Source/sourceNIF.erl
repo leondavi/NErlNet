@@ -25,25 +25,26 @@
 
 -on_load(init/0).
 
+%% home/0, build_dir/0, ... (local functions: usable inside -on_load)
+-include("../nerl_paths.hrl").
+
 init() ->
-    erlang:load_nif(nif_lib_path(), 0).
+    case build_dir() of
+        {ok, Dir} -> erlang:load_nif(filename:join(Dir, ?SOURCE_NIF_LIB), 0);
+        {error, Reason} -> {error, {source_nif_not_loaded, Reason}}
+    end.
 
 %% make sure nif can be loaded (activates on_load)
 nif_preload() -> done.
 
-%% Library path: $NERLNET_BUILD_DIR or ($NERLNET_PATH | default)/build/release
+%% Library path: build_dir() of nerl_paths.hrl ($NERLNET_BUILD_DIR, else
+%% <home>/build/release) ++ libsource_nif; {error, Message} when no home is found.
+-spec nif_lib_path() -> string() | {error, string()}.
 nif_lib_path() ->
-    BuildDir = case os:getenv(?NERLNET_BUILD_DIR_ENV) of
-        false ->
-            Base = case os:getenv(?NERLNET_PATH_ENV) of
-                       false -> ?NERLNET_PATH;
-                       ""    -> ?NERLNET_PATH;
-                       Path  -> Path
-                   end,
-            Base ++ ?BUILD_TYPE_RELEASE;
-        Dir -> Dir
-    end,
-    filename:join(BuildDir, ?SOURCE_NIF_LIB).
+    case build_dir() of
+        {ok, Dir} -> filename:join(Dir, ?SOURCE_NIF_LIB);
+        Error -> Error
+    end.
 
 %%% ------------------------------------------------------------------
 %%% Live sources

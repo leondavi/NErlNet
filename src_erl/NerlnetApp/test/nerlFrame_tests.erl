@@ -117,6 +117,13 @@ zlib_test() ->
   Whole = iolist_to_binary([C#nerl_frame.payload || C <- Chunks]),
   ?assertEqual({ok, Payload}, nerlFrame:maybe_inflate(C0#nerl_frame.flags, Whole)).
 
+%% a sender refuses to compress a payload that every receiver would refuse to
+%% inflate (above ?FRAME_MAX_INFLATED_BYTES, lowered here)
+zlib_sender_guard_test() ->
+  F = frame(binary:copy(<<"abc">>, 1000)),
+  ?assertEqual({error, {payload_too_large, 3000, 2999}}, nerlFrame:compress(F, 2999)),
+  ?assertMatch(#nerl_frame{}, nerlFrame:compress(F, 3000)).
+
 %% a ZLIB payload is remote input: its inflated size is bounded (zip bomb) and
 %% a corrupt or truncated stream is an error, not an exception
 zlib_bounded_test() ->

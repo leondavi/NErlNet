@@ -100,7 +100,7 @@ strings.
 | `participation.fraction` | (0, 1] | Fraction of the active clients sampled per round (deterministic per `seed` and round). Non-sampled clients keep training locally. |
 | `participation.min_clients` | ≥ 1 | Minimum number of updates to aggregate when the deadline fires. |
 | `participation.deadline_ms` | ≥ 0 | Round deadline. With ≥ `min_clients` updates the round aggregates without the stragglers; otherwise the round is skipped and the current model is re-sent so nobody blocks. `0` disables the deadline (rounds wait for every cohort member). |
-| `participation.seed` | int | Seed of client sampling and of privacy noise. |
+| `participation.seed` | int | Seed of client sampling (privacy noise is never derived from it, see [privacy](#privacy-and-compression)). |
 | `privacy.*` | see [privacy](#privacy-and-compression) | Differential privacy. |
 | `compression.uplink` | `none` `float16` `bfloat16` `int8` `int8_stochastic` `delta_int8` `topk` `randk` | Encoding of client → server updates (see [compression](#privacy-and-compression)). |
 | `compression.downlink` | `none` `float16` `bfloat16` | Encoding of server → client global models. |
@@ -145,7 +145,10 @@ N > 2f + 2 updates; otherwise the round falls back to the median (reported).
 
 Fusion methods: `sum_prob` averages the members' outputs element-wise (soft
 voting); `majority` votes the per-sample argmax and reports one-hot rows (ties
-broken by the highest mean output).
+broken by the highest mean output). The fuser fuses the pending batches when
+every streaming member ended and every member was heard from in the phase; a
+member that sent nothing is waited for 30 s, then the batches are fused without
+it.
 
 ## Privacy and compression
 
@@ -153,12 +156,20 @@ broken by the highest mean output).
 
 * `local` — each client clips its update (delta from the global model) to L2
   norm `clip_norm` (C) and adds N(0, (z·C)²) before sending (z = `noise_multiplier`).
-* `central` — the trusted server clips every client delta to C, averages the
-  clipped deltas uniformly with a fixed denominator (the round cohort size) and
-  adds N(0, (z·C/denominator)²) to the new global model (DP-FedAvg, McMahan et
-  al. 2018). `weighting` is ignored.
+* `central` — the trusted server clips every client delta to C, sums the
+  clipped deltas and divides by a fixed denominator, max(updates received,
+  round cohort size) — also when the deadline closes a round with fewer
+  updates — and adds N(0, (z·C/denominator)²) to the new global model
+  (DP-FedAvg, McMahan et al. 2018). `weighting` is ignored. Linear strategies
+  (`fedavg`, `fedprox`, `fedavgm`, `fedadam`, `fedyogi`, `fedadagrad`) use this
+  fixed-denominator mean; robust strategies receive the clipped updates.
 
-Noise is deterministic per (seed, round, worker) so runs are reproducible.
+The noise is drawn from a secret, cryptographically random seed on the worker
+that adds it; it is never derived from values another party knows (token,
+round, worker names, `participation.seed`), so neither the server (local DP)
+nor a reader of the experiment configuration (central DP) can regenerate and
+remove it. Runs with noise are therefore not bit-reproducible. Codec randomness
+(stochastic rounding, `randk`) stays seeded and reproducible.
 Nerlnet does not track a privacy budget (ε, δ); compute it offline from z, the
 sampling fraction and the number of rounds.
 
@@ -386,7 +397,8 @@ aggregator: registering ─first child join─▶ joining_parent ─ack─▶ re
 * Cohort = active clients (joined, with data) sampled with `fraction`/`seed`;
   with `fraction = 1` clients joining mid-round join the cohort.
 * Idempotency key `{Sid, Round, Client}`: duplicates are ignored; stale updates
-  (older round, another session, delta of an old base) are dropped and the
+  (older round, another session, delta of an old base) and malformed updates
+  (other model dims, unknown payload, non-numeric metadata) are dropped and the
   sender receives the current model. A cohort member missing 3 consecutive
   rounds is removed (any later update brings it back).
 * Final sync: a client whose last stream ended sends its last update with

@@ -334,6 +334,7 @@ impl NerlWorldApp {
                 .as_ref()
                 .and_then(Workspace::csv_override)
                 .as_deref(),
+            self.workspace.as_ref().map(|w| w.dir.as_path()),
         );
         if csv != self.csv_for {
             self.csv_for = csv.clone();
@@ -481,7 +482,11 @@ impl NerlWorldApp {
             set: &self.configs,
             results_root: &results_root,
             experiment_name: &options.experiment_name,
-            csv: ws.csv_override(),
+            // the resolved dataset: the run's config copies live elsewhere, so a
+            // relative csvFilePath would no longer resolve from there
+            csv: ws
+                .csv_override()
+                .or_else(|| self.csv_for.clone().filter(|p| p.is_file())),
             variant,
             sweep_id,
             python: &self.python,

@@ -110,7 +110,7 @@ end_stream({_GenWorkerEts, _Data}) -> ok.
 
 fl({GenWorkerEts, Msg}) ->
   {C1, Directive} = nerlFedClient:on_message(Msg, client(), env(GenWorkerEts)),
-  case element(1, Msg) of
+  case ?FL_MSG_TAG(Msg) of
     ?FL_JOIN_ACK -> cancel_timer(join_retry);
     _ -> ok
   end,

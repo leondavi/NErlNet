@@ -61,7 +61,10 @@
 -define(FRAME_READ_BYTES, 256 * 1024). % cowboy read_body length of /nerlFrame bodies
 %% max inflated size of a ZLIB message: what one uncompressed message may be
 %% (?DATA_LEN, the largest body an entity accepts), so compression does not let
-%% a sender exceed it (zip bomb); a larger result is dropped and counted
+%% a sender exceed it (zip bomb); a larger result is dropped and counted.
+%% Senders refuse to compress or send a larger message (frames_too_large): it
+%% is more than an entity accepts, and receivers would drop a ZLIB one only
+%% after taking all of its chunks.
 -define(FRAME_MAX_INFLATED_BYTES, 1000 * 1000 * 1000).
 -define(FRAME_DELIVERY_QUEUE_MAX, 16). % deliverer backlog before handlers wait
 
@@ -117,15 +120,23 @@
 -define(LINK_MAX_FRAMES_PER_POST, 512).
 -define(LINK_HTTP_CONNECT_TIMEOUT_MS, 5000).
 -define(LINK_HTTP_REQUEST_TIMEOUT_MS, 600000). % large weights on slow links
--define(LINK_KEEP_ALIVE_TIMEOUT_MS, 120000).
+%% A link sender closes its connection after LINK_KEEP_ALIVE_TIMEOUT_MS without
+%% requests, before any receiving listener does: cowboy closes an idle
+%% keep-alive connection after request_timeout (5 s by default, which older
+%% Nerlnet entities use); Nerlnet listeners wait LISTENER_IDLE_TIMEOUT_MS
+%% (idle_timeout and request_timeout, see nerlnetDeploy:start_listener/3).
+%% A request that still meets a connection closed by the peer is sent again
+%% (see nerlLinkSender, "Connection").
+-define(LINK_KEEP_ALIVE_TIMEOUT_MS, 4000).
+-define(LISTENER_IDLE_TIMEOUT_MS, 300000).
 -define(LINK_SOCKET_BUFFER_BYTES, 4 * 1024 * 1024). % large chunks in few syscalls
 -define(LINK_IDLE_EXPIRE_CHECK_MS, 50).    % expiry tick of parked senders
 -define(LINK_SHUTDOWN_MS, 2000).
 %% link emulation (K10)
 -define(LINK_EMU_MIN_BURST_BYTES, 65536).   % token bucket burst = max(message, 64 KB)
 -define(LINK_EMU_SEED_SALT, 16#4E524C).    % third word of the exsss seed
--define(LINK_EMU_MAX_BACKLOG, 4096).
--define(LINK_EMU_TIMER_SLACK_US, 500).      % release up to 0.5 ms early (timer resolution)       % messages in the delay line before the queues wait
+-define(LINK_EMU_MAX_BACKLOG, 4096).        % messages in the delay line before the queues wait
+-define(LINK_EMU_TIMER_SLACK_US, 500).      % release up to 0.5 ms early (timer resolution)
 
 %% ---------------------------------------------------------------------------
 %% Registry / reassembly
@@ -151,6 +162,7 @@
 -define(STAT_REASSEMBLY_TIMEOUTS, reassembly_timeouts).
 -define(STAT_FRAMES_MALFORMED, frames_malformed).
 -define(STAT_FRAMES_INFLATE_FAILED, frames_inflate_failed). % ZLIB payload corrupt or above ?FRAME_MAX_INFLATED_BYTES
+-define(STAT_FRAMES_TOO_LARGE, frames_too_large).  % not sent: message above ?FRAME_MAX_INFLATED_BYTES
 -define(STAT_LINK_DOWNGRADES, link_downgrades).
 -define(STAT_FAST_PATH, fast_path_deliveries).
 

@@ -52,7 +52,7 @@ client_test_() ->
   {setup, fun() -> nerlFedTensor:set_backend(erlang) end, fun(_) -> nerlFedTensor:set_backend(auto) end,
    [fun final_pending_does_not_leak_into_next_phase/0, fun join_ack_after_phase_end_is_ignored/0,
     fun duplicate_join_ack_keeps_pending_update/0, fun global_before_join_ack/0,
-    fun leave_with_unanswered_join/0]}.
+    fun leave_with_unanswered_join/0, fun local_dp_noise_is_secret/0]}.
 
 %% The stream ends while an update is unanswered (final update pending) and
 %% the server does not answer in time (sync timeout). The phase ends. In the
@@ -129,3 +129,30 @@ leave_with_unanswered_join() ->
   C4 = nerlFedClient:leave(nerlFedClient:new(a, collab(), ws, #{}), env(), phase_end),
   ?assertEqual([], sent()),
   ?assertEqual(none, C4#fl_client.awaiting).
+
+%% Local DP: the noise added by the client must not be reproducible by the
+%% server, which knows the token, the round and the client name. Two sends of
+%% the same weights get different noise, and the noise derived from those
+%% public values does not recover the true weights.
+local_dp_noise_is_secret() ->
+  Entry = #{<<"name">> => <<"fedC">>, <<"token">> => <<"tok">>,
+            <<"roles">> => #{<<"server">> => <<"ws">>, <<"clients">> => [<<"a">>]},
+            <<"round">> => #{<<"local_steps">> => 2},
+            <<"privacy">> => #{<<"mode">> => <<"local">>, <<"clip_norm">> => 1.0, <<"noise_multiplier">> => 5.0}},
+  [Collab] = nerlFedConfig:parse_collaborations([Entry], #{}),
+  Send = fun() ->
+           put(model, t([0.0, 0.0])),
+           C = joined(nerlFedClient:new(a, Collab, ws, #{}), 0),
+           put(model, t([0.1, -0.2])),
+           {_C1, continue} = nerlFedClient:on_batch(C, #{n => 1}, env()),
+           {_C2, sync} = nerlFedClient:on_batch(_C1, #{n => 1}, env()),
+           [{?FL_UPDATE, ?SID, Round, _, a, Payload, _}] = sent(),
+           {Round, nerlFedPayload:unpack(Payload, t([0.0, 0.0]), float)}
+         end,
+  {Round, Sent1} = Send(),
+  {Round, Sent2} = Send(),
+  ?assertNotEqual(nerlFedTensor:to_list(Sent1), nerlFedTensor:to_list(Sent2)),
+  PublicSeed = nerlFedPrivacy:seed(erlang:phash2("tok"), Round, a),
+  Noise = nerlFedTensor:gaussian_noise(t([0.0, 0.0]), 5.0, PublicSeed),
+  Recovered = nerlFedTensor:to_list(nerlFedTensor:sub(Sent1, Noise)),
+  ?assert(lists:any(fun({X, Y}) -> abs(X - Y) > 1.0e-3 end, lists:zip(Recovered, [0.1, -0.2]))).

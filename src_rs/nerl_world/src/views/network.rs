@@ -181,7 +181,7 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
                 &format!(
                     "linksProperties has {} problem(s): {}",
                     g.links.errors.len(),
-                    g.links.errors.join(" · ")
+                    crate::network::links_errors(&g.links).join(" · ")
                 ),
             );
         }

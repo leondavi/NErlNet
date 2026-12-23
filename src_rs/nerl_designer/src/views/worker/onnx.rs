@@ -4,8 +4,9 @@
 use super::torch::shape_value;
 use crate::widgets::form_grid;
 use egui::{RichText, Ui};
+use indexmap::IndexMap;
 use nerl_model::onnx_info::{self, OnnxInfo};
-use nerl_model::{defs, Worker};
+use nerl_model::{defs, OnnxArtifacts, Worker};
 use nerl_theme::{icons, palette, widgets as tw};
 use serde_json::Value;
 
@@ -39,6 +40,16 @@ impl OnnxEditor {
                     if ui.small_button(icons::FOLDER_OPEN).on_hover_text("Browse").clicked() {
                         if let Some(p) = rfd::FileDialog::new().add_filter("ONNX", &["onnx", "ort"]).pick_file() {
                             w.onnx_path = p.display().to_string();
+                        }
+                    }
+                });
+                ui.end_row();
+                crate::widgets::field_label(ui, "onnx_fp16_path");
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut w.onnx_fp16_path).desired_width(380.0).hint_text("optional"));
+                    if ui.small_button(icons::FOLDER_OPEN).on_hover_text("Browse").clicked() {
+                        if let Some(p) = rfd::FileDialog::new().add_filter("ONNX", &["onnx", "ort"]).pick_file() {
+                            w.onnx_fp16_path = p.display().to_string();
                         }
                     }
                 });
@@ -128,42 +139,121 @@ impl OnnxEditor {
             }
         });
         ui.add_space(10.0);
-        tw::card(ui, Some("Training artifacts (optional)"), |ui| {
-            let mut on = w.has_training_artifacts || !w.onnx_training_artifacts.is_empty();
-            if ui.checkbox(&mut on, "This worker trains with ONNX Runtime training artifacts").changed() {
-                w.has_training_artifacts = on;
-                if !on {
-                    w.onnx_training_artifacts.clear();
-                }
-            }
-            if !on {
-                ui.label(RichText::new(format!("{} Inference only: without training artifacts (and a training-enabled ONNX Runtime build) the worker skips training phases and only predicts.", icons::INFO)).small().color(palette::INFO));
-                return;
-            }
+        tw::card(ui, Some("Training artifacts (optional)"), |ui| artifacts_ui(ui, w));
+    }
+}
+
+/// Standard file names inside an artifacts folder (`onnx_artifact_params/2`).
+const DIR_FILES: &[(&str, &str)] = &[
+    ("training_model", "training_model.onnx"),
+    ("eval_model", "eval_model.onnx"),
+    ("optimizer_model", "optimizer_model.onnx"),
+    ("checkpoint", "checkpoint"),
+];
+
+/// The folder shared by every listed file (empty when they differ).
+fn common_folder(files: &IndexMap<String, String>) -> String {
+    let parents: Vec<&str> =
+        files.values().filter(|v| !v.trim().is_empty()).map(|v| v.trim().rsplit_once('/').map(|x| x.0).unwrap_or("")).collect();
+    match parents.first() {
+        Some(first) if parents.iter().all(|p| p == first) => first.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// The artifact files of a folder.
+fn files_in(dir: &str) -> IndexMap<String, String> {
+    let dir = dir.trim().trim_end_matches('/');
+    DIR_FILES.iter().map(|(k, f)| (k.to_string(), if dir.is_empty() { String::new() } else { format!("{dir}/{f}") })).collect()
+}
+
+/// Training artifacts: off, a folder, or the files one by one. Each form is
+/// written back as it is shown.
+fn artifacts_ui(ui: &mut Ui, w: &mut Worker) {
+    let mut on = w.onnx_training_artifacts.is_some();
+    if ui.checkbox(&mut on, "This worker trains with ONNX Runtime training artifacts").changed() {
+        w.onnx_training_artifacts = on.then(|| OnnxArtifacts::Directory(String::new()));
+    }
+    let Some(art) = w.onnx_training_artifacts.as_mut() else {
+        ui.label(
+            RichText::new(format!(
+                "{} Inference only: without training artifacts (and a training-enabled ONNX Runtime build) the worker skips training phases and only predicts.",
+                icons::INFO
+            ))
+            .small()
+            .color(palette::INFO),
+        );
+        return;
+    };
+    let is_dir = matches!(art, OnnxArtifacts::Directory(_));
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Given as").small().weak());
+        if ui
+            .selectable_label(is_dir, format!("{} Directory", icons::FOLDER_OPEN))
+            .on_hover_text("One folder with the four generated files")
+            .clicked()
+            && !is_dir
+        {
+            let dir = match art {
+                OnnxArtifacts::Files(f) => common_folder(f),
+                OnnxArtifacts::Directory(d) => d.clone(),
+            };
+            *art = OnnxArtifacts::Directory(dir);
+        }
+        if ui.selectable_label(!is_dir, "Explicit files").on_hover_text("Each artifact file on its own").clicked() && is_dir {
+            let files = match art {
+                OnnxArtifacts::Directory(d) => files_in(d),
+                OnnxArtifacts::Files(f) => f.clone(),
+            };
+            *art = OnnxArtifacts::Files(files);
+        }
+    });
+    ui.add_space(4.0);
+    match art {
+        OnnxArtifacts::Directory(dir) => {
+            form_grid(ui, "artifacts-dir", |ui| {
+                crate::widgets::field_label(ui, "onnx_training_artifacts.directory");
+                ui.horizontal(|ui| {
+                    let missing = dir.trim().is_empty();
+                    crate::widgets::text_field(ui, dir, 320.0, !missing, &crate::widgets::example("onnx_training_artifacts.directory"));
+                    if ui.small_button(icons::FOLDER_OPEN).on_hover_text("Browse").clicked() {
+                        if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                            *dir = p.display().to_string();
+                        }
+                    }
+                });
+                ui.end_row();
+            });
+            ui.label(
+                RichText::new(
+                    "The devices read training_model.onnx, eval_model.onnx, optimizer_model.onnx and checkpoint from this folder.",
+                )
+                .small()
+                .weak(),
+            );
+        }
+        OnnxArtifacts::Files(files) => {
             form_grid(ui, "artifacts", |ui| {
-                for (k, help) in defs::ONNX_TRAINING_ARTIFACTS {
-                    let _ = help;
+                for (k, _) in defs::ONNX_TRAINING_ARTIFACTS {
                     crate::widgets::field_label(ui, k);
                     ui.horizontal(|ui| {
-                        let mut v = w.onnx_training_artifacts.get(*k).cloned().unwrap_or_default();
-                        let missing = v.trim().is_empty();
-                        if crate::widgets::text_field(ui, &mut v, 320.0, !missing, "required").changed() {
-                            w.onnx_training_artifacts.insert(k.to_string(), v.clone());
+                        let mut v = files.get(*k).cloned().unwrap_or_default();
+                        let optional = *k == "eval_model";
+                        let missing = v.trim().is_empty() && !optional;
+                        let hint = if optional { "optional (needed to predict after training)" } else { "required" };
+                        if crate::widgets::text_field(ui, &mut v, 320.0, !missing, hint).changed() {
+                            files.insert(k.to_string(), v);
                         }
-                        if ui.small_button(icons::FOLDER_OPEN).clicked() {
+                        if ui.small_button(icons::FOLDER_OPEN).on_hover_text("Browse").clicked() {
                             if let Some(p) = rfd::FileDialog::new().pick_file() {
-                                w.onnx_training_artifacts.insert(k.to_string(), p.display().to_string());
+                                files.insert(k.to_string(), p.display().to_string());
                             }
                         }
                     });
                     ui.end_row();
                 }
             });
-            ui.label(
-                RichText::new("Generate them with onnxruntime.training.artifacts.generate_artifacts from the exported model.")
-                    .small()
-                    .weak(),
-            );
-        });
+        }
     }
+    ui.label(RichText::new("Generate them with onnxruntime.training.artifacts.generate_artifacts from the exported model.").small().weak());
 }

@@ -136,7 +136,7 @@ handle_cast({clientsPhaseUpdate , Phase}, State = #main_genserver_state{}) ->
 
 handle_cast({clientsPhaseUpdate , Phase, PhaseOpts}, State = #main_genserver_state{myName = MyName}) ->
   put(curr_phase_ack , update_phase_done),
-  new_results_phase(maps:get(results_format, PhaseOpts, json)),
+  new_results_phase(maps:get(results_format, PhaseOpts, json), maps:get(results_tag, PhaseOpts, 0)),
   ?LOG_INFO("Received clientsPhaseUpdate message with phase ~p",[Phase]),
   StatsEts = get_entity_stats_ets(?MAIN_SERVER_ATOM),
   case catch iolist_to_binary(Phase) of
@@ -441,13 +441,16 @@ start_api_notifier(NerlnetGraph, {RouterHost, RouterPort}) ->
 init_results_state() ->
   put(results_format, json),
   put(results_phase_seq, 0),
+  put(results_tag, 0),
   put(results_chunk_seq, 0),
   put(results_pending_bytes, 0),
   put(results_flush_timer, undefined),
   put(results_chunk_bytes, nerlSettings:get([results, chunkBytes])),
   put(results_flush_interval_ms, nerlSettings:get([results, flushIntervalMs])).
 
-new_results_phase(Format) ->
+%% Tag: results tag of the phase run (x-nerl-results-tag, 0 = none), written
+%% into every NRES chunk of the phase
+new_results_phase(Format, Tag) ->
   case ets:info(get(phase_res_data_ets), size) of
     0 -> ok;
     Stale ->
@@ -456,10 +459,11 @@ new_results_phase(Format) ->
   end,
   cancel_flush_timer(),
   put(results_format, Format),
+  put(results_tag, Tag),
   put(results_phase_seq, get(results_phase_seq) + 1),
   put(results_chunk_seq, 0),
   put(results_pending_bytes, 0),
-  ?LOG_INFO("Phase results format: ~p", [Format]).
+  ?LOG_INFO("Phase results format: ~p, tag: ~p", [Format, Tag]).
 
 %% statistics of one entity stored; all in: one report to the apiServer
 entity_statistics_received() ->
@@ -630,7 +634,8 @@ flush_results(Last) ->
   Records = ets:tab2list(get(phase_res_data_ets)),
   clean_phase_result_data_to_send_ets(),
   ChunkSeq = get(results_chunk_seq),
-  Header = #{phase => get(active_phase), last => Last, phase_seq => get(results_phase_seq), chunk_seq => ChunkSeq},
+  Header = #{phase => get(active_phase), last => Last, phase_seq => get(results_phase_seq), chunk_seq => ChunkSeq,
+             tag => get(results_tag)},
   mainApiNotifier:results_chunk(get(api_notifier), Header, Records),
   put(results_chunk_seq, ChunkSeq + 1),
   put(results_pending_bytes, 0).

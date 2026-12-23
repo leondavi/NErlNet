@@ -5,6 +5,7 @@ pub mod collab_panel;
 mod export;
 pub mod inspector;
 mod layout;
+mod link_props;
 mod model;
 mod wizard;
 

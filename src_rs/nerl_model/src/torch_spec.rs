@@ -396,30 +396,177 @@ impl std::fmt::Display for ParseError {
     }
 }
 
-/// Parse a spec string.
-pub fn parse(spec: &str) -> Result<Vec<TorchLayer>, ParseError> {
-    let mut out = Vec::new();
-    for (index, raw) in spec.split([';', '\n']).map(str::trim).filter(|s| !s.is_empty()).enumerate() {
-        let (name, args) = match raw.find('(') {
-            Some(i) => {
-                if !raw.ends_with(')') {
-                    return Err(ParseError { index, message: format!("missing ')' in '{raw}'") });
+/// Cursor over the spec text with line / column tracking (mirror of
+/// `SpecCursor` in `src_cpp/torchBridge/TorchModelSpec.cpp`).
+struct Cursor<'a> {
+    chars: std::iter::Peekable<std::str::Chars<'a>>,
+    line: usize,
+    column: usize,
+}
+
+impl<'a> Cursor<'a> {
+    fn new(text: &'a str) -> Cursor<'a> {
+        Cursor { chars: text.chars().peekable(), line: 1, column: 1 }
+    }
+
+    fn peek(&mut self) -> Option<char> {
+        self.chars.peek().copied()
+    }
+
+    fn get(&mut self) -> Option<char> {
+        let c = self.chars.next()?;
+        if c == '\n' {
+            self.line += 1;
+            self.column = 1;
+        } else {
+            self.column += 1;
+        }
+        Some(c)
+    }
+
+    /// Whitespace and `#` comments (to the end of the line).
+    fn skip_blank(&mut self) {
+        while let Some(c) = self.peek() {
+            if c.is_whitespace() {
+                self.get();
+            } else if c == '#' {
+                while self.peek().is_some_and(|c| c != '\n') {
+                    self.get();
                 }
-                (raw[..i].trim(), &raw[i + 1..raw.len() - 1])
+            } else {
+                break;
             }
-            None => (raw, ""),
-        };
-        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-            return Err(ParseError { index, message: format!("invalid layer name '{name}'") });
         }
-        let mut params = IndexMap::new();
-        for arg in args.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-            let Some((k, v)) = arg.split_once('=') else {
-                return Err(ParseError { index, message: format!("expected key=value, got '{arg}'") });
-            };
-            params.insert(k.trim().to_string(), v.trim().to_string());
+    }
+
+    fn read_ident(&mut self) -> String {
+        let mut s = String::new();
+        while let Some(c) = self.peek().filter(|c| c.is_ascii_alphanumeric() || *c == '_') {
+            s.push(c);
+            self.get();
         }
-        out.push(TorchLayer { name: name.to_ascii_lowercase(), params });
+        s
+    }
+
+    fn describe(&mut self) -> String {
+        match self.peek() {
+            None => "end of spec".into(),
+            Some(c) => format!("'{c}'"),
+        }
+    }
+
+    fn err(&mut self, index: usize, message: String) -> ParseError {
+        ParseError { index, message: format!("line {}, column {}: {message}", self.line, self.column) }
+    }
+}
+
+fn ident_start(c: Option<char>) -> bool {
+    c.is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+}
+
+/// `arg := key '=' value` (keys lower-cased, values end at `, ) ; ( = #` or a newline).
+fn parse_arg(cur: &mut Cursor, index: usize, layer: &mut TorchLayer) -> Result<(), ParseError> {
+    cur.skip_blank();
+    let (key_line, key_col) = (cur.line, cur.column);
+    if !ident_start(cur.peek()) {
+        let found = cur.describe();
+        return Err(cur.err(index, format!("expected a key (e.g. in=4) in {}(...), found {found}", layer.name)));
+    }
+    let key = cur.read_ident().to_ascii_lowercase();
+    cur.skip_blank();
+    if cur.peek() != Some('=') {
+        let found = cur.describe();
+        return Err(cur.err(index, format!("expected '=' after key '{key}' of layer '{}', found {found}", layer.name)));
+    }
+    cur.get();
+    cur.skip_blank();
+    let (value_line, value_col) = (cur.line, cur.column);
+    let mut value = String::new();
+    while let Some(c) = cur.peek().filter(|c| !matches!(c, ',' | ')' | ';' | '(' | '=' | '#' | '\n')) {
+        value.push(c);
+        cur.get();
+    }
+    let value = value.trim().to_string();
+    let at = |line: usize, col: usize, m: String| ParseError { index, message: format!("line {line}, column {col}: {m}") };
+    if value.is_empty() {
+        return Err(at(value_line, value_col, format!("missing value for key '{key}' of layer '{}'", layer.name)));
+    }
+    if layer.params.contains_key(&key) {
+        return Err(at(key_line, key_col, format!("duplicate key '{key}' in layer '{}'", layer.name)));
+    }
+    layer.params.insert(key, value);
+    Ok(())
+}
+
+/// `layer := name [ '(' args ')' ]`
+fn parse_layer(cur: &mut Cursor, index: usize) -> Result<TorchLayer, ParseError> {
+    if !ident_start(cur.peek()) {
+        let found = cur.describe();
+        return Err(cur.err(index, format!("expected a layer name (e.g. linear), found {found}")));
+    }
+    let mut layer = TorchLayer { name: cur.read_ident().to_ascii_lowercase(), params: IndexMap::new() };
+    cur.skip_blank();
+    if cur.peek() != Some('(') {
+        return Ok(layer);
+    }
+    cur.get();
+    cur.skip_blank();
+    if cur.peek() == Some(')') {
+        cur.get();
+        return Ok(layer);
+    }
+    loop {
+        parse_arg(cur, index, &mut layer)?;
+        cur.skip_blank();
+        match cur.peek() {
+            Some(',') => {
+                cur.get();
+            }
+            Some(')') => {
+                cur.get();
+                return Ok(layer);
+            }
+            _ => {
+                let found = cur.describe();
+                return Err(cur.err(index, format!("expected ',' or ')' in layer '{}', found {found}", layer.name)));
+            }
+        }
+    }
+}
+
+/// Parse a spec string with the grammar of the libtorch bridge
+/// (`parse_model_spec` in `TorchModelSpec.cpp`): `#` comments, layers
+/// separated by `;` or a newline, arguments may span lines, layer names and
+/// keys are case-insensitive (lower-cased), duplicate keys and empty values
+/// are errors. An empty (or comment-only) spec gives no layers; the bridge
+/// refuses it, which validation reports separately.
+pub fn parse(spec: &str) -> Result<Vec<TorchLayer>, ParseError> {
+    let mut out: Vec<TorchLayer> = Vec::new();
+    let mut cur = Cursor::new(spec);
+    cur.skip_blank();
+    while cur.peek().is_some() {
+        if cur.peek() == Some(';') {
+            cur.get();
+            cur.skip_blank();
+            continue;
+        }
+        let layer = parse_layer(&mut cur, out.len())?;
+        out.push(layer);
+        let end_line = cur.line;
+        cur.skip_blank();
+        if cur.peek().is_none() {
+            break;
+        }
+        if cur.peek() != Some(';') && cur.line > end_line && ident_start(cur.peek()) {
+            continue; // a newline also separates layers
+        }
+        if cur.peek() != Some(';') {
+            let found = cur.describe();
+            let name = out.last().map(|l| l.name.clone()).unwrap_or_default();
+            return Err(cur.err(out.len() - 1, format!("expected ';' between layers after '{name}', found {found}")));
+        }
+        cur.get();
+        cur.skip_blank();
     }
     Ok(out)
 }
@@ -781,9 +928,40 @@ mod tests {
         let l = parse(s).unwrap();
         assert_eq!(l.len(), 6);
         assert_eq!(format(&l), s);
-        assert_eq!(parse("relu\nlinear(in=2, out=3)").unwrap()[1].params["out"], "3");
+        assert_eq!(parse("relu()\nlinear(in=2, out=3)").unwrap()[1].params["out"], "3");
+        // like the C++ parser: a bare name swallows the following blank lines, so a
+        // newline after it does not separate layers
+        assert!(parse("relu\nlinear(in=2, out=3)").is_err());
         assert!(parse("linear(in=2").is_err());
         assert!(parse("linear(in)").is_err());
+    }
+
+    /// Specs the libtorch bridge accepts (src_cpp/torchBridge/tests/torch_bridge_tests.cpp)
+    /// parse here too, and specs it rejects are rejected.
+    #[test]
+    fn grammar_matches_the_cpp_parser() {
+        let l = parse("# mlp\nLinear(IN=4, out=2); # hidden\n ReLU;").unwrap();
+        assert_eq!(l.len(), 2);
+        assert_eq!((l[0].name.as_str(), l[0].params["in"].as_str(), l[0].params["out"].as_str()), ("linear", "4", "2"));
+        assert_eq!(l[1].name, "relu");
+        let l = parse("linear(in=5,\n       out=3); relu()").unwrap();
+        assert_eq!(l[0].params["out"], "3");
+        let l = parse("linear(in=5,out=3) # first layer\nrelu()").unwrap();
+        assert_eq!(l.len(), 2);
+        assert_eq!(parse("relu();;linear(in=1,out=1)").unwrap().len(), 2);
+        assert!(parse("  # only a comment\n").unwrap().is_empty());
+        for bad in [
+            "linear(in=5,in=7,out=3)",   // duplicate key
+            "linear(in=5,out=3) relu()", // missing ';' on the same line
+            "linear(in=,out=3)",         // empty value
+            "linear(in=5 out=3)",        // missing ','
+            "1linear(in=5)",             // bad name
+            "linear(in=5,out=(3))",
+        ] {
+            let e = parse(bad).unwrap_err();
+            assert!(e.message.starts_with("line "), "{bad}: {e}");
+        }
+        assert!(parse("linear(in=5,in=7,out=3)").unwrap_err().message.contains("duplicate key 'in'"));
     }
 
     #[test]

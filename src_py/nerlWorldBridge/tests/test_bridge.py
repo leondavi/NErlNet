@@ -376,6 +376,20 @@ class BridgeServerTest(unittest.TestCase):
         self.send(3, "statistics")
         self.assertIn("pending", self.response(3)["error"]["message"])
 
+    def test_statistics_command_closes_every_step_it_starts(self):
+        self.send(1, "init", self.files)
+        self.send(2, "run_phase")
+        self.send(3, "statistics")
+        self.assertTrue(self.response(3)["ok"])
+        open_steps = {}
+        for event in self.events():
+            if event["event"] == "step":
+                key = (event["step"], event["phase"])
+                open_steps[key] = open_steps.get(key, 0) + (1 if event["state"] == "started" else -1)
+        self.assertEqual({key: count for key, count in open_steps.items() if count}, {})
+        statistics_steps = [(e["state"], e["phase"]) for e in self.events() if e["event"] == "step" and e["step"] == "statistics"]
+        self.assertEqual(statistics_steps[-2:], [("started", None), ("done", None)])
+
     def test_error_context_attributes_are_forwarded(self):
         from protocol import describe_exception
 
@@ -428,6 +442,74 @@ class BridgeServerTest(unittest.TestCase):
         self.assertTrue(self.server.handle_line("garbage"))
         self.assertEqual(self.events()[-1]["kind"], "ProtocolError")
         self.assertFalse(self.send(9, "shutdown"))
+
+
+class FlRoundWatcherTest(unittest.TestCase):
+    def test_final_poll_of_stop_does_not_repeat_rounds_of_the_watcher_thread(self):
+        """stop() flushes while the watcher thread may be inside poll(): every round is emitted once."""
+        import threading
+        import session
+        both_emitting = threading.Barrier(2, timeout=1.0)   # the watcher thread waits inside poll() for stop()
+        watcher_emitting = threading.Event()
+
+        class Emitter():
+            def __init__(self):
+                self.events = []
+
+            def emit(self, event, **fields):
+                if event == "fl_round":
+                    if threading.current_thread().name == "nerlworld-fl-watcher":
+                        watcher_emitting.set()
+                    try:
+                        both_emitting.wait()
+                    except threading.BrokenBarrierError:
+                        pass
+                self.events.append((event, fields))
+
+        emitter = Emitter()
+        original = (session.live_fl_rounds, session.FL_POLL_INTERVAL_S)
+        session.live_fl_rounds = lambda phase, flow: [{"collaboration": "fl1", "round": 1}]
+        session.FL_POLL_INTERVAL_S = 0.01
+        try:
+            watcher = session.FlRoundWatcher(emitter, phase=None, phase_index=0)
+            watcher.start()
+            self.assertTrue(watcher_emitting.wait(2))
+            watcher.stop()
+            watcher.thread.join(3)
+        finally:
+            session.live_fl_rounds, session.FL_POLL_INTERVAL_S = original
+        self.assertEqual([fields["round"]["round"] for event, fields in emitter.events if event == "fl_round"], [1])
+
+
+class ReceiverPreflightTest(unittest.TestCase):
+    def test_port_in_time_wait_of_a_previous_receiver_is_bindable(self):
+        """The real receiver binds with SO_REUSEADDR: TIME_WAIT sockets of a previous run do not block it."""
+        import socket
+        from session import ExperimentSession
+        server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        server.bind(("127.0.0.1", 0))
+        port = server.getsockname()[1]
+        server.listen(1)
+        client = socket.create_connection(("127.0.0.1", port))
+        conn, _ = server.accept()
+        conn.close()            # the server side closes first: TIME_WAIT on (127.0.0.1, port)
+        client.recv(1)
+        client.close()
+        server.close()          # the previous receiver stopped
+        ExperimentSession._check_receiver_bindable("127.0.0.1", str(port))
+
+    def test_port_with_a_listener_is_reported(self):
+        import socket
+        from session import ExperimentSession, SessionError
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        try:
+            with self.assertRaises(SessionError):
+                ExperimentSession._check_receiver_bindable("127.0.0.1", str(listener.getsockname()[1]))
+        finally:
+            listener.close()
 
 
 if __name__ == "__main__":

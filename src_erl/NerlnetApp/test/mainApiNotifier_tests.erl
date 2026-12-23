@@ -147,7 +147,7 @@ results_are_delivered_before_the_ack_test() ->
   ?assertEqual("application/x-nerl-results", ResultsCT),
   ?assertEqual("2", header("x-nerl-proto", ResultsHeaders)),
   ?assertEqual(undefined, header("x-nerl-ack-seq", ResultsHeaders)),
-  ?assertEqual({ok, Header, Records}, nerlResultsCodec:decode_chunk(ResultsBody)),
+  ?assertEqual({ok, Header#{tag => 0}, Records}, nerlResultsCodec:decode_chunk(ResultsBody)),
   ?assertEqual(?API_URL ++ "ackPy", AckUrl),
   ?assertEqual(<<"start_casting_done">>, AckBody),
   ?assertEqual([{sent, results_chunk}, {sent, ack}], reports()),

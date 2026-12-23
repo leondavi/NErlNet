@@ -40,7 +40,6 @@
 -define(MIB, 1048576).
 -define(SAMPLE_INTERVAL_MS, 5).
 -define(SCENARIO_TIMEOUT_MS, 120000).
--define(DEFAULT_REBAR_BASE, "/usr/local/lib/nerlnet-lib/NErlNet/build/rebar").
 -define(BENCH_TAG, nerlBench).
 
 %% metrics compared against a baseline: {Key, Direction}
@@ -183,7 +182,7 @@ usage() ->
     "  --note TEXT               free text stored in the report (machine state etc.)~n"
     "  --flood                   no in-flight window: senders run ahead of the router~n"
     "                            (shows unbounded router queues; results are bistable)~n"
-    "  --verbose                 show Nerlnet logs~n", [?DEFAULT_REBAR_BASE]).
+    "  --verbose                 show Nerlnet logs~n", [default_rebar_base()]).
 
 setup_logger(Verbose) ->
   %% keep stdout clean for JSON: all logs go to stderr
@@ -201,11 +200,18 @@ set_schedulers(N) ->
   _ = erlang:system_flag(dirty_cpu_schedulers_online, min(Online, erlang:system_info(dirty_cpu_schedulers))),
   Online.
 
+%% <repo>/build/rebar, the build dir of NerlnetBuild.sh, from this script's
+%% location (<repo>/tests/bench/)
+default_rebar_base() ->
+  Script = filename:absname(escript:script_name()),
+  Repo = filename:dirname(filename:dirname(filename:dirname(Script))),
+  filename:join([Repo, "build", "rebar"]).
+
 setup_code_paths(Opt) ->
   Base = case Opt of
            undefined -> case os:getenv("REBAR_BASE_DIR") of
-                          false -> ?DEFAULT_REBAR_BASE;
-                          "" -> ?DEFAULT_REBAR_BASE;
+                          false -> default_rebar_base();
+                          "" -> default_rebar_base();
                           Env -> Env
                         end;
            Dir -> Dir

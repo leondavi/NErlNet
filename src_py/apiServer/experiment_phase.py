@@ -12,6 +12,11 @@ import pandas as pd
 RESULTS_FORMAT_JSON = "json"    # legacy: one json message per phase (/trainRes, /predRes)
 RESULTS_FORMAT_NRES1 = "nres1"  # NRES v1 chunks (/phaseResults), see decoderHttpMainServer.py
 
+# ExperimentPhase.store_results_chunk results
+RESULTS_CHUNK_STORED = "OK"
+RESULTS_CHUNK_DUPLICATE = "DUPLICATE"
+RESULTS_CHUNK_STALE = "STALE"
+
 class ExperimentPhase():
     def __init__(self, experiment_flow_name : str, experiment_flow_type: str, name : str, phase_type: str, network_components: NetworkComponents, num_of_features: str):
         self.experiment_flow_name = experiment_flow_name
@@ -26,11 +31,14 @@ class ExperimentPhase():
         self.num_of_features = num_of_features
         self.raw_data_buffer = []      # legacy json results messages (0..N per phase)
         self.results_lock = threading.Lock() # the receiver adds results from Flask threads
-        self.results_chunks = {}       # (phase_seq, chunk_seq) -> [(key, nerltensor bytes)] of NRES chunks
+        self.results_chunks = {}       # (tag, phase_seq, chunk_seq) -> [(key, nerltensor bytes)] of NRES chunks
         self.results_last_received = False
-        self.results_last_chunk_id = None  # (phase_seq, chunk_seq) of the LAST chunk
+        self.results_last_chunk_id = None  # (tag, phase_seq, chunk_seq) of the LAST chunk
         self.results_format = None     # negotiated by clients_set_phase (json / nres1), None = not negotiated
-        self.results_closed_phase_seq = None # highest NRES phase_seq processed by this phase (later copies are stale)
+        self.results_closed_phase_seq = None # highest NRES phase_seq (tag 0 chunks) processed by this phase (later copies are stale)
+        self.results_expected_tag = 0  # results tag of the current run of this phase (x-nerl-results-tag), 0 = none
+        self.results_closed_tags = set() # results tags whose chunks were processed (later copies are stale)
+        self.results_bad_records = 0   # malformed results records skipped by process_experiment_phase_data
         self.network_components = network_components
         self.nerl_fl_db = NerlFLDB(self.name) # federated learning rounds reported by FL servers (/flRound)
         self.partitioning_config = None # PartitioningConfig of this phase (None = contiguous)
@@ -58,29 +66,59 @@ class ExperimentPhase():
     def get_results_format(self):
         return self.results_format
 
+    def set_expected_results_tag(self, tag: int):
+        """Results tag of the run of this phase that starts now (NRES chunks carrying another non-zero tag are stale)."""
+        with self.results_lock:
+            self.results_expected_tag = int(tag or 0)
+
+    def get_expected_results_tag(self) -> int:
+        return getattr(self, 'results_expected_tag', 0) or 0
+
+    def reset_results_sequences(self):
+        """
+        Forget the closed NRES phase_seq (tag 0 chunks of older main servers): after the devices
+        are redeployed (send_jsons_to_devices) their main server numbers its phases from 1 again.
+        """
+        with self.results_lock:
+            self.results_closed_phase_seq = None
+
     def add_results_chunk(self, chunk) -> bool:
         """
         Stores an NresChunk (decoderHttpMainServer.decode_nres_chunk). Thread safe.
-        A chunk already received (same phase_seq / chunk_seq, e.g. a retransmission) is dropped.
+        A chunk already received (same tag / phase_seq / chunk_seq, e.g. a retransmission) is dropped.
         Returns True when the chunk was new.
         """
-        chunk_id = (chunk.phase_seq, chunk.chunk_seq)
+        return self._store_results_chunk(chunk, check_stale = False) == RESULTS_CHUNK_STORED
+
+    def store_results_chunk(self, chunk) -> str:
+        """
+        add_results_chunk() for the receiver: the stale check (is_stale_results_chunk) and the store
+        are one step under results_lock, so a chunk racing with process_experiment_phase_data is
+        either processed or stale - never left in a processed phase.
+        Returns RESULTS_CHUNK_STORED, RESULTS_CHUNK_DUPLICATE or RESULTS_CHUNK_STALE.
+        """
+        return self._store_results_chunk(chunk, check_stale = True)
+
+    def _store_results_chunk(self, chunk, check_stale: bool) -> str:
+        chunk_id = (getattr(chunk, 'tag', 0) or 0, chunk.phase_seq, chunk.chunk_seq)
         with self.results_lock:
+            if check_stale and self.is_stale_results_chunk(chunk):
+                return RESULTS_CHUNK_STALE
             if chunk_id in self.results_chunks:
-                return False
+                return RESULTS_CHUNK_DUPLICATE
             self.results_chunks[chunk_id] = chunk.records
             if chunk.last:
                 self.results_last_received = True
                 self.results_last_chunk_id = chunk_id
         if chunk.phase != self.phase_type:
             LOG_WARNING(f"Phase {self.name} ({self.phase_type}) received a results chunk of a {chunk.phase} phase")
-        return True
+        return RESULTS_CHUNK_STORED
 
     def results_complete(self) -> bool:
         """
         True once the LAST NRES chunk of the phase and every chunk before it arrived.
-        Chunks are numbered 0..N per phase_seq, so LAST (phase_seq, N) completes the
-        results only when (phase_seq, 0..N-1) are stored too: a chunk whose direct
+        Chunks are numbered 0..N per (tag, phase_seq), so LAST (tag, phase_seq, N) completes the
+        results only when (tag, phase_seq, 0..N-1) are stored too: a chunk whose direct
         delivery failed is re-sent through the router (queued asynchronously by the
         main server) and can arrive after the LAST chunk.
         """
@@ -90,8 +128,8 @@ class ExperimentPhase():
             last_chunk_id = getattr(self, 'results_last_chunk_id', None)
             if last_chunk_id is None:
                 return True
-            phase_seq, last_chunk_seq = last_chunk_id
-            return all((phase_seq, chunk_seq) in self.results_chunks for chunk_seq in range(last_chunk_seq))
+            tag, phase_seq, last_chunk_seq = last_chunk_id
+            return all((tag, phase_seq, chunk_seq) in self.results_chunks for chunk_seq in range(last_chunk_seq))
 
     def get_missing_results_chunks(self) -> list:
         """chunk_seqs (of the LAST chunk's phase_seq) not received yet; [] before the LAST chunk."""
@@ -99,15 +137,22 @@ class ExperimentPhase():
             last_chunk_id = getattr(self, 'results_last_chunk_id', None)
             if not self.results_last_received or last_chunk_id is None:
                 return []
-            phase_seq, last_chunk_seq = last_chunk_id
-            return [chunk_seq for chunk_seq in range(last_chunk_seq) if (phase_seq, chunk_seq) not in self.results_chunks]
+            tag, phase_seq, last_chunk_seq = last_chunk_id
+            return [chunk_seq for chunk_seq in range(last_chunk_seq) if (tag, phase_seq, chunk_seq) not in self.results_chunks]
 
     def get_num_of_results_chunks(self) -> int:
         with self.results_lock:
             return len(self.results_chunks)
 
     def is_stale_results_chunk(self, chunk) -> bool:
-        """True for a chunk of a main server phase (phase_seq) whose results this phase already processed."""
+        """
+        True for a chunk whose results this phase already processed: a tagged chunk of a
+        processed run (its tag), or a tag 0 chunk (older main server) of a processed phase_seq.
+        Does not take results_lock (store_results_chunk calls it with the lock held).
+        """
+        tag = getattr(chunk, 'tag', 0) or 0
+        if tag:
+            return tag in getattr(self, 'results_closed_tags', ())
         closed = getattr(self, 'results_closed_phase_seq', None)
         return closed is not None and chunk.phase_seq <= closed
 
@@ -117,30 +162,53 @@ class ExperimentPhase():
         legacy json messages and NRES chunks. A phase without results only logs a warning.
         The buffers are taken (and emptied) atomically, so results that arrive while the
         phase is processed are not lost by the cleanup; NRES chunks of the processed
-        phase_seq that arrive later are stale copies (see is_stale_results_chunk).
+        run (tag, or phase_seq for tag 0) that arrive later are stale copies (see is_stale_results_chunk).
         """
         with self.results_lock:
             json_buffers = list(self.raw_data_buffer)
             nres_records = [record for chunk_id in sorted(self.results_chunks) for record in self.results_chunks[chunk_id]]
-            if self.results_chunks:
+            untagged_seqs = [phase_seq for tag, phase_seq, _ in self.results_chunks if not tag]
+            if untagged_seqs:
                 closed = getattr(self, 'results_closed_phase_seq', None)
-                self.results_closed_phase_seq = max([phase_seq for phase_seq, _ in self.results_chunks] +
-                                                    ([closed] if closed is not None else []))
+                self.results_closed_phase_seq = max(untagged_seqs + ([closed] if closed is not None else []))
+            tagged = {tag for tag, _, _ in self.results_chunks if tag}
+            expected_tag = getattr(self, 'results_expected_tag', 0) or 0
+            if expected_tag: # this run is processed, also when none of its chunks arrived (partial results)
+                tagged.add(expected_tag)
+            if tagged:
+                if not hasattr(self, 'results_closed_tags'):
+                    self.results_closed_tags = set()
+                self.results_closed_tags |= tagged
             self.raw_data_buffer = []
             self.results_chunks = {}
             self.results_last_received = False
             self.results_last_chunk_id = None
         if not json_buffers and not nres_records:
             LOG_WARNING(f"Phase {self.name}: no results were received from the main server")
-        list_of_decoded_data = []
+        # record by record: one malformed record (bad key, tensor size, unknown worker) is logged
+        # and skipped, the other results of the phase are kept
+        records = []
         for json_buffer in json_buffers:
-            list_of_decoded_data.extend(decode_phase_result_data_json_from_main_server(json_buffer))
-        list_of_decoded_data.extend(decode_phase_result_records(nres_records))
-        for decoded_data in list_of_decoded_data:
-            worker_name, source_name, duration, batch_id, batch_ts, distributed_token, np_tensor = decoded_data
-            client_name = self.network_components.get_client_name_by_worker_name(worker_name)
-            self.nerl_model_db.get_client(client_name).get_worker(worker_name).create_batch(batch_id, source_name, np_tensor, duration, distributed_token, batch_ts)
-        return len(list_of_decoded_data)
+            if isinstance(json_buffer, dict):
+                records.extend(json_buffer.items())
+            else:
+                self._skip_bad_record("json results message", TypeError(f"expected a json object, got {type(json_buffer).__name__}"))
+        records.extend(nres_records)
+        num_of_stored = 0
+        for record in records:
+            try:
+                for decoded_data in decode_phase_result_records([record]):
+                    worker_name, source_name, duration, batch_id, batch_ts, distributed_token, np_tensor = decoded_data
+                    client_name = self.network_components.get_client_name_by_worker_name(worker_name)
+                    self.nerl_model_db.get_client(client_name).get_worker(worker_name).create_batch(batch_id, source_name, np_tensor, duration, distributed_token, batch_ts)
+                    num_of_stored += 1
+            except Exception as error:
+                self._skip_bad_record(record[0] if isinstance(record, tuple) and record else record, error)
+        return num_of_stored
+
+    def _skip_bad_record(self, key, error):
+        self.results_bad_records = getattr(self, 'results_bad_records', 0) + 1
+        LOG_ERROR(f"Phase {self.name}: malformed results record {key!r} skipped ({type(error).__name__}: {error})")
 
     def get_phase_type(self):
         return self.phase_type

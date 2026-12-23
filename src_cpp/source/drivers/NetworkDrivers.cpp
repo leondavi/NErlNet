@@ -167,12 +167,13 @@ public:
         _accept_thread = std::thread([this] { accept_loop(); });
     }
 
-    // Joins all threads and always releases the listening socket, also when the
-    // driver was opened but never started (the port must be free for the next source).
+    // Closes the inbox, joins all threads and always releases the listening socket, also
+    // when the driver was opened but never started (the port must be free for the next source).
     void stop() override
     {
         if (_running.exchange(false))
         {
+            _inbox->close(); // wakes client threads blocked on a full overflow=block inbox (start() reopens it)
             if (_accept_thread.joinable()) _accept_thread.join();
             std::lock_guard<std::mutex> lk(_clients_mtx);
             for (auto &c : _clients)
@@ -324,10 +325,15 @@ public:
         _thread = std::thread([this] { loop(); });
     }
 
-    // Always releases the socket, also when the driver was never started.
+    // Closes the inbox, joins the thread and always releases the socket, also when the
+    // driver was never started.
     void stop() override
     {
-        if (_running.exchange(false) && _thread.joinable()) _thread.join();
+        if (_running.exchange(false))
+        {
+            _inbox->close(); // wakes the socket thread blocked on a full overflow=block inbox (start() reopens it)
+            if (_thread.joinable()) _thread.join();
+        }
         if (_fd >= 0) { ::close(_fd); _fd = -1; }
     }
 

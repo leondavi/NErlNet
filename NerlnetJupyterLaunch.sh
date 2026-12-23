@@ -24,11 +24,22 @@ SRC_PY_DIR="$NERLNET_REPO/src_py"
 API_SERVER_DIR="$SRC_PY_DIR/apiServer"
 # apiServer imports nerlPlanner modules both as a package and top-level.
 NERL_PYTHONPATH="$API_SERVER_DIR:$SRC_PY_DIR:$SRC_PY_DIR/nerlPlanner"
-REQUIREMENTS_FILE="$SRC_PY_DIR/requirements.txt"
-MIN_PYTHON="3.8"
-TORCH_CPU_INDEX="https://download.pytorch.org/whl/cpu"
+MIN_PYTHON="$NERL_PYENV_MIN_PYTHON"
+TORCH_CPU_INDEX="$NERL_PYENV_TORCH_CPU_INDEX"
 
-VenvPath="${NERLNET_VENV_PATH:-$NERLNET_REPO/.venv}"
+# Default venv: NERLNET_VENV_PATH -> install.conf -> <prefix>/lib/nerlnet/venv, reusing a
+# legacy <checkout>/.venv only when the per-user venv does not exist yet.
+default_venv()
+{
+    local v
+    v="$(nerl_pyenv_default_venv)"
+    if [ -z "${NERLNET_VENV_PATH:-}" ] && [ ! -x "$v/bin/python" ] && [ -x "$NERLNET_REPO/.venv/bin/python" ] && \
+       ! nerl_install_conf_get NERLNET_VENV_PATH >/dev/null 2>&1; then
+        v="$NERLNET_REPO/.venv"
+    fi
+    printf '%s\n' "$v"
+}
+VenvPath="$(default_venv)"
 UseVenv=1
 RecreateVenv=0
 ForceInstall=0
@@ -47,7 +58,6 @@ Token="${NERLNET_JUPYTER_TOKEN:-}"
 ForceNew=0
 Action="launch"          # launch | list | stop
 JUPYTER_PID=""
-VenvStampDir=""
 PY=""                    # python used for everything after setup
 
 usage()
@@ -75,10 +85,12 @@ Environment:
       --venv             Use the Nerlnet virtualenv (default)
       --no-venv          Use the current python environment instead of a virtualenv
       --venv-path <dir>  Virtualenv location (default: $VenvPath; or NERLNET_VENV_PATH)
-      --python <exe>     Python used to create the venv (default: python3; needs >= $MIN_PYTHON)
+      --python <exe>     Python used to create the venv (default: python3; needs >= $MIN_PYTHON;
+                         uv is used to create and fill the venv when it is installed)
       --recreate-venv    Delete and re-create the virtualenv
       --upgrade          Re-install the requirements even if unchanged
-      --no-torch         Do not install torch/onnx into the notebook environment (faster, smaller)
+      --no-torch         Do not install torch/onnx into the notebook environment (faster, smaller;
+                         with torch, the version matches the configured libtorch)
       --torch-index <url>  Extra pip index for torch (Linux default: CPU wheels, $TORCH_CPU_INDEX)
       --with-graph       Also install networkx + pygraphviz (graph visualisation)
       --install-kernel   Register a "Python (Nerlnet)" kernel usable from other Jupyter installs
@@ -145,146 +157,47 @@ parse_args()
 }
 
 # ----------------------------------------------------------------------------
-# Python environment
+# Python environment (scripts/lib/pyenv.sh)
 # ----------------------------------------------------------------------------
 # Interpreter used to create the venv (validated against MIN_PYTHON).
 base_python()
 {
-    local py
-    if [ -n "$PythonArg" ]; then
-        py="$(command -v "$PythonArg" 2>/dev/null || true)"
-        [ -n "$py" ] || nerl_die "--python '$PythonArg' not found"
-    else
-        py="$(nerl_find_python)" || nerl_die "python3 not found" "$(nerl_pkg_hint "python3 python3-venv python3-pip" python)"
-    fi
-    nerl_python_at_least "$py" "$MIN_PYTHON" || \
-        nerl_die "$py is Python $(nerl_python_version "$py"); Nerlnet needs >= $MIN_PYTHON" \
-            "Install a newer python and pass it with --python <exe>"
-    echo "$py"
+    nerl__pyenv_base_python "$PythonArg" || exit 1
 }
 
-setup_venv()
+# Extras for nerl_pyenv_ensure.
+python_extras()
 {
-    nerl_step "Python virtualenv"
-    local base
-    base="$(base_python)"
-    # Never delete a directory that is not a virtualenv (e.g. a mistyped
-    # --venv-path pointing at a project or the home directory): a venv always
-    # has pyvenv.cfg; an empty directory is fine to create the venv in.
-    if [ -d "$VenvPath" ] && [ ! -f "$VenvPath/pyvenv.cfg" ] && [ -n "$(ls -A "$VenvPath" 2>/dev/null)" ]; then
-        nerl_die "$VenvPath exists and is not a Python virtualenv (no pyvenv.cfg) - refusing to delete or reuse it" \
-            "Pass a new or empty directory with --venv-path, or remove it yourself if it is disposable."
-    fi
-    if [ "$RecreateVenv" = 1 ] && [ -d "$VenvPath" ]; then
-        nerl_info "Removing $VenvPath (--recreate-venv)"
-        nerl_run rm -rf "$VenvPath"
-    fi
-    # Reuse only a healthy venv whose interpreter still runs (e.g. after a python upgrade).
-    if [ -d "$VenvPath" ] && ! "$VenvPath/bin/python" -c 'import sys' >/dev/null 2>&1; then
-        nerl_warn "virtualenv at $VenvPath is broken (its python no longer runs) - re-creating it"
-        nerl_run rm -rf "$VenvPath"
-    fi
-    if [ -x "$VenvPath/bin/python" ]; then
-        nerl_info "Reusing virtualenv $VenvPath (Python $(nerl_python_version "$VenvPath/bin/python"))"
-        local vmm bmm
-        vmm="$("$VenvPath/bin/python" -c 'import sys;print("%d.%d"%sys.version_info[:2])')"
-        bmm="$("$base" -c 'import sys;print("%d.%d"%sys.version_info[:2])')"
-        if [ "$vmm" != "$bmm" ]; then
-            nerl_note "the venv uses Python $vmm while $base is $bmm (use --recreate-venv to switch)"
-        fi
-    else
-        nerl_info "Creating virtualenv at $VenvPath with $base (Python $(nerl_python_version "$base"))"
-        nerl_run "$base" -m venv "$VenvPath" || nerl_die "could not create the virtualenv" \
-            "$(nerl_pkg_hint python3-venv python)" "Or use an existing environment with --no-venv"
-    fi
-    PY="$VenvPath/bin/python"
-    if [ "$NERLNET_DRY_RUN" != 1 ]; then
+    local e="base,jupyter"
+    if [ "$Frontend" = notebook ]; then e="$e,notebook"; fi
+    # torch is not part of src_py/requirements.txt (the apiServer does not need it);
+    # notebooks use it to build/export TorchScript and ONNX models.
+    if [ "$WithTorch" = 1 ]; then e="$e,torch,onnx"; fi
+    if [ "$WithGraph" = 1 ]; then e="$e,graph"; fi
+    printf '%s\n' "$e"
+}
+
+setup_python()
+{
+    nerl_step "Python environment"
+    local venv="-"
+    if [ "$UseVenv" = 1 ]; then venv="$VenvPath"; fi
+    if [ -n "$TorchIndex" ]; then NERLNET_TORCH_INDEX_URL="$TorchIndex"; export NERLNET_TORCH_INDEX_URL; fi
+    NERL_PYENV_RECREATE="$RecreateVenv" NERL_PYENV_FORCE="$ForceInstall" \
+        nerl_pyenv_ensure "$venv" "$(python_extras)" "$PythonArg" || \
+        nerl_die "could not prepare the Python environment" "Re-run with --verbose to see the exact commands; --no-torch skips torch."
+    PY="$NERL_PYENV_PY"
+    if [ "$UseVenv" = 1 ] && [ "$NERLNET_DRY_RUN" != 1 ]; then
         # shellcheck disable=SC1091
         . "$VenvPath/bin/activate"
     fi
     nerl_step_done ok
 }
 
-# Requirements file to install (optionally without torch/torchvision/torchaudio).
-effective_requirements()
-{
-    if [ "$WithTorch" = 1 ]; then echo "$REQUIREMENTS_FILE"; return; fi
-    local f="$VenvStampDir/requirements.notorch.txt"
-    grep -viE '^[[:space:]]*torch(vision|audio)?[[:space:]]*([<>=!~;].*)?$' "$REQUIREMENTS_FILE" > "$f" || true
-    echo "$f"
-}
-
-install_requirements()
-{
-    nerl_step "Python packages"
-    [ -f "$REQUIREMENTS_FILE" ] || nerl_die "requirements file missing: $REQUIREMENTS_FILE"
-    if [ "$UseVenv" = 1 ]; then VenvStampDir="$VenvPath"; else VenvStampDir="$NERLNET_REPO/build/jupyter"; fi
-    nerl_run mkdir -p "$VenvStampDir"
-
-    local extras="jupyterlab ipykernel ipywidgets"
-    if [ "$Frontend" = notebook ]; then extras="$extras notebook"; fi
-    # torch is not part of src_py/requirements.txt (the apiServer does not need it);
-    # notebooks use it to build/export TorchScript and ONNX models, so add it here.
-    if [ "$WithTorch" = 1 ]; then extras="$extras torch onnx"; fi
-    if [ "$WithGraph" = 1 ]; then extras="$extras networkx pygraphviz"; fi
-    local index_url=""
-    if [ "$WithTorch" = 1 ]; then
-        if [ -n "$TorchIndex" ]; then index_url="$TorchIndex"
-        elif nerl_is_linux; then index_url="$TORCH_CPU_INDEX"; fi   # macOS: default wheels (MPS)
-    fi
-
-    # Hash of everything that influences the install: re-install only on change.
-    local stamp_file="$VenvStampDir/.nerlnet-requirements.sha256" want have=""
-    want="$( { cat "$REQUIREMENTS_FILE"; echo "extras=$extras torch=$WithTorch index=$index_url";
-               "$PY" -c 'import sys;print(sys.version)' 2>/dev/null || true; } | \
-             "$(nerl_find_python)" -c 'import hashlib,sys;print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')"
-    if [ -f "$stamp_file" ]; then have="$(cat "$stamp_file")"; fi
-    if [ "$ForceInstall" = 0 ] && [ "$want" = "$have" ]; then
-        nerl_info "Requirements unchanged since the last install - skipping (use --upgrade to force)"
-        nerl_step_done ok
-        return 0
-    fi
-
-    local req pip_args=()
-    req="$(effective_requirements)"
-    if [ -n "$index_url" ]; then pip_args=(--extra-index-url "$index_url"); fi
-    nerl_info "Installing $(basename "$REQUIREMENTS_FILE")$( [ "$WithTorch" = 0 ] && printf ' (without torch)') + $extras"
-    if [ -n "$index_url" ]; then nerl_note "torch wheels from $index_url"; fi
-    nerl_run "$PY" -m pip install --quiet --upgrade pip
-    # shellcheck disable=SC2086
-    if ! nerl_run "$PY" -m pip install --quiet ${pip_args[@]+"${pip_args[@]}"} -r "$req" $extras; then
-        nerl_error "pip install failed"
-        if [ "$WithTorch" = 1 ]; then
-            nerl_hint "torch may have no wheel for Python $(nerl_python_version "$PY") on $NERL_OS/$NERL_ARCH - retry with --no-torch"
-        fi
-        if [ "$WithGraph" = 1 ]; then
-            nerl_hint "pygraphviz needs the Graphviz headers: $(nerl_pkg_hint "graphviz libgraphviz-dev" graphviz)"
-        fi
-        nerl_die "could not install the Python requirements" "Re-run with --verbose to see the exact pip command."
-    fi
-    if [ "$NERLNET_DRY_RUN" != 1 ]; then echo "$want" > "$stamp_file"; fi
-    nerl_step_done ok
-}
-
 install_kernel()
 {
     nerl_step "Register Jupyter kernel 'Python (Nerlnet)'"
-    nerl_run "$PY" -m ipykernel install --user --name nerlnet --display-name "Python (Nerlnet)"
-    if [ "$NERLNET_DRY_RUN" != 1 ]; then
-        # Add PYTHONPATH to the kernelspec so the apiServer is importable from any Jupyter.
-        "$PY" - "$NERL_PYTHONPATH" <<'PY'
-import json, os, sys
-from jupyter_client.kernelspec import KernelSpecManager
-spec_dir = KernelSpecManager().get_kernel_spec("nerlnet").resource_dir
-path = os.path.join(spec_dir, "kernel.json")
-with open(path) as f:
-    spec = json.load(f)
-spec.setdefault("env", {})["PYTHONPATH"] = sys.argv[1]
-with open(path, "w") as f:
-    json.dump(spec, f, indent=1)
-print("      kernelspec: " + path)
-PY
-    fi
+    nerl_pyenv_kernel_install "$PY" nerlnet "Python (Nerlnet)" "$NERL_PYTHONPATH" || nerl_die "kernel registration failed"
     nerl_step_done ok
 }
 
@@ -501,6 +414,7 @@ main()
 
     if [ "$Action" != launch ]; then
         if [ "$UseVenv" = 1 ] && [ -x "$VenvPath/bin/python" ]; then PY="$VenvPath/bin/python"; else PY="$(base_python)"; fi
+        [ -n "$PY" ] || exit 1
         case "$Action" in
             list) list_servers ;;
             stop) stop_server ;;
@@ -512,17 +426,10 @@ main()
     nerl_env_summary
     nerl_kv "Notebook dir" "$JupDir"
     nerl_kv "Venv" "$( [ "$UseVenv" = 1 ] && echo "$VenvPath" || echo "disabled (--no-venv)")"
-    nerl_check_link warn || nerl_hint "The apiServer reads its configuration from $NERLNET_LINK/config."
+    # The apiServer finds this checkout (config/, inputJsonsFiles) through NERLNET_HOME.
+    nerl_export_runtime_env
 
-    if [ "$UseVenv" = 1 ]; then
-        setup_venv
-    else
-        nerl_step "Python environment"
-        PY="$(base_python)"
-        nerl_info "Using $PY (--no-venv: packages from $REQUIREMENTS_FILE are installed into it)"
-        nerl_step_done ok
-    fi
-    install_requirements
+    setup_python
     if [ "$InstallKernel" = 1 ]; then install_kernel; fi
     prepare_notebook_dir
 

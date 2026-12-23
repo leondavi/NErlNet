@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # -----------------------------------------------------------------------------
-# NerlnetFullFlowTorchTestPost.sh - print the NerlnetApp log written during the libtorch full-flow
-# test (experiment_flow_test.py redirects NerlnetRun.sh output there).
+# NerlnetFullFlowTorchTestPost.sh - print the NerlnetApp log of the last
+# NerlnetFullFlowTorchTest.sh run (copied to build/test/logs/torchfullflow.log).
 # -----------------------------------------------------------------------------
 
-LOG_FILE="${NERLNET_RUN_LOG:-/tmp/nerlnet_run_log.txt}"
-TAG="[NERLNET-FULL-FLOW-TORCH-POST]"
+REPO="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+LOG_FILE="${NERLNET_RUN_LOG:-$REPO/build/test/logs/torchfullflow.log}"
+TAG="[NERLNET-FULL-FLOW-POST]"
 
 case "${1:-}" in
     -h|--help)
@@ -15,7 +16,7 @@ esac
 
 if [ ! -f "$LOG_FILE" ]; then
     echo "$TAG Log file not found: $LOG_FILE" >&2
-    echo "$TAG   it is created by the full-flow test when it starts NerlnetApp (not in --manual-start mode)" >&2
+    echo "$TAG   it is written by the full-flow test when it starts NerlnetApp (not in --manual-start mode)" >&2
     exit 1
 fi
 

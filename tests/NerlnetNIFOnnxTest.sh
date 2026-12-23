@@ -47,14 +47,15 @@ done
 
 nerl_strict
 nerl_banner "Nerlnet ONNX Runtime NIF test"
-# No /usr/local/lib/nerlnet-lib link needed: the NIFs and test assets are located
+# No system-wide link needed: the NIFs and test assets are located
 # through NERLNET_BUILD_DIR / NERLNET_PATH (this checkout).
-export NERLNET_PATH="${NERLNET_PATH:-$NERLNET_REPO}"
+export NERLNET_PATH="$NERLNET_REPO" NERLNET_HOME="$NERLNET_REPO"
 NERLNET_TEST_LOG_DIR="$NERLNET_PATH/build/test/logs"
 mkdir -p "$NERLNET_TEST_LOG_DIR"
 nerl_require erl "erlang-nox erlang-dev" erlang
 
 export NERLNET_BUILD_DIR="${BuildDir:-${NERLNET_BUILD_DIR:-$NERLNET_PATH/build/release}}"
+case "$NERLNET_BUILD_DIR" in /*) ;; *) NERLNET_BUILD_DIR="$PWD/$NERLNET_BUILD_DIR" ;; esac  # NIFs load after cd: keep it absolute
 export NERLNET_PATH
 for lib in libnerlnet_onnx.so libnerltensor_nif.so; do
     [ -f "$NERLNET_BUILD_DIR/$lib" ] || nerl_die "$NERLNET_BUILD_DIR/$lib is not built" \
@@ -66,28 +67,20 @@ ONNX_DIR="$BRIDGE_DIR/onnxWorkers"
 TEST_DIR="$NERLNET_PATH/build/test/onnxNifTest"
 LOG_FILE="$NERLNET_TEST_LOG_DIR/nerlnet_onnx_nif_test-$(date +%Y-%m-%d_%H_%M_%S).log"
 
-nerl_step "Prepare $TEST_DIR"
+nerl_step "Compile into $TEST_DIR/ebin"
 rm -rf "$TEST_DIR"
-mkdir -p "$TEST_DIR/onnxWorkers"
-for f in nerlOnnxNIF.erl onnxDefs.hrl onnxTests.erl; do
-    cp "$ONNX_DIR/$f" "$TEST_DIR/onnxWorkers/$f"
-done
-for f in nerlTensor.hrl nerlTensorNIF.erl nerlTensorNIF.hrl; do
-    cp "$BRIDGE_DIR/$f" "$TEST_DIR/$f"
-done
+mkdir -p "$TEST_DIR/ebin"
+# Compiled from the source tree so relative includes (e.g. ../../nerl_paths.hrl) resolve.
+ErlSources=("$BRIDGE_DIR/nerlTensorNIF.erl" "$ONNX_DIR/nerlOnnxNIF.erl" "$ONNX_DIR/onnxTests.erl")
 # torch NIF (when built) so the torch + ONNX in one VM / clean shutdown checks run too
-TorchCompile=""
 if [ -f "$NERLNET_BUILD_DIR/libnerlnet_torch.so" ]; then
-    mkdir -p "$TEST_DIR/torchWorkers"
-    cp "$BRIDGE_DIR/torchWorkers/nerlTorchNIF.erl" "$BRIDGE_DIR/torchWorkers/torchDefs.hrl" "$TEST_DIR/torchWorkers/"
-    TorchCompile='compile:file("torchWorkers/nerlTorchNIF.erl"), '
+    ErlSources[${#ErlSources[@]}]="$BRIDGE_DIR/torchWorkers/nerlTorchNIF.erl"
 fi
+erlc -o "$TEST_DIR/ebin" "${ErlSources[@]}" || nerl_die "compiling the ONNX NIF test modules failed"
 nerl_step_done ok
 
-nerl_step "Compile and run onnxTests"
+nerl_step "Run onnxTests"
 rc=0
-nerl_test_run_erl "$TEST_DIR" "$LOG_FILE" \
-    "compile:file(\"nerlTensorNIF.erl\"), ${TorchCompile}compile:file(\"onnxWorkers/nerlOnnxNIF.erl\"), compile:file(\"onnxWorkers/onnxTests.erl\"), onnxTests:run_tests()." \
-    || rc=$?
+nerl_test_run_erl "$TEST_DIR" "$LOG_FILE" 'code:add_patha("ebin"), onnxTests:run_tests().' || rc=$?
 if [ "$rc" -eq 0 ]; then nerl_step_done ok; else nerl_step_done failed; fi
 nerl_test_finish "$rc" "ONNX Runtime NIF test"

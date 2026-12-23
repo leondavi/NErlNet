@@ -11,6 +11,9 @@ import sys
 import os
 import json
 import tempfile
+import secrets
+import nerl_paths
+import posixpath
 from contextlib import ExitStack
 from singleton import Singleton
 from huggingface_hub import HfApi, utils , snapshot_download
@@ -28,6 +31,13 @@ from NerlComDB import *
 from events_sync import *
 from nerl_errors import *
 from apiServerHelp import API_SERVER_HELP_STR
+
+def new_results_tag() -> int:
+    """A random non-zero u32 identifying one run of a phase (header x-nerl-results-tag, NRES header)."""
+    tag = 0
+    while tag == 0:
+        tag = secrets.randbits(32)
+    return tag
 
 # The receiver thread of this process (receiver.start_receiver); reset() / terminate() stop it.
 _receiver_thread = None
@@ -62,8 +72,8 @@ class ApiServer(metaclass=Singleton):
         self._dc_path = None                          # dc / conn files given to initialization()
         self._conn_path = None
 
-        # Create a new folder for the results:
-        Path(EXPERIMENT_RESULTS_PATH).mkdir(parents=True, exist_ok=True)
+        # Create a new folder for the results (below the private runtime root, see nerl_paths.py):
+        nerl_paths.ensure_dir(EXPERIMENT_RESULTS_PATH)
 
     def get_experiment_flow(self, exp_name : str) -> ExperimentFlow:
         return self.experiments_dict[exp_name] if exp_name in self.experiments_dict else None
@@ -168,11 +178,12 @@ class ApiServer(metaclass=Singleton):
         batch_size = int(dcData["nerlnetSettings"]["batchSize"])
         self._dc_path = dc_json
         self._conn_path = conn_map_json
-        if self.apiserver_event_sync.is_aborted(): # after terminate()
+        if self.apiserver_event_sync.is_aborted() or self.apiserver_event_sync.get_error_status(): # after terminate() / a main server error
             self.apiserver_event_sync = EventSync()
             self.apiserver_event_sync.set_timeouts(self.event_timeouts)
 
-        globe.components = NetworkComponents(dcData) # move network component into experiment class
+        # relative model paths of the dc file are resolved against its folder first
+        globe.components = NetworkComponents(dcData, dc_dir=os.path.dirname(os.path.abspath(dc_json))) # move network component into experiment class
         # comDB = NerlComDB(globe.components)
         self.__new_experiment(experiment_name, experiment_flow_json, batch_size, globe.components, csv_path) # create new experiment
         self.experiment_focused_on(experiment_name)
@@ -212,7 +223,7 @@ class ApiServer(metaclass=Singleton):
             self.receiverThread = _receiver_thread
             return
 
-        if not is_port_free(int(globe.components.receiverPort)):
+        if not is_port_free(int(globe.components.receiverPort), globe.components.receiverIp):
             LOG_ERROR(f"===================Failed to initialize the receiver: the port is already in use:==========================\n\
                 ({receiver_address})\n\
                 Stop the other process (an old notebook kernel?) or change the 'port' of 'apiServer' in the distributed configuration JSON file.\n")
@@ -250,10 +261,24 @@ class ApiServer(metaclass=Singleton):
                 LOG_INFO(f"Attaching {len(torch_payloads)} Torch model artifact(s): {list(torch_assets.keys())}")
                 files.extend(torch_payloads)
 
+            # a main server error of an earlier request must not fail this one
+            clear_error = getattr(self.apiserver_event_sync, 'clear_error', None)
+            if callable(clear_error):
+                clear_error()
             _arm_event(self.apiserver_event_sync, EventSync.SEND_JSONS) # a second call must wait again
+            # the devices restart their entities: an older main server (results tag 0) numbers its
+            # results phases from 1 again, so the closed phase_seqs of the phases are forgotten
+            self._reset_results_sequences()
             self.transmitter.send_jsons_to_devices(files)
             self.apiserver_event_sync.sync_on_event(EventSync.SEND_JSONS)
             LOG_INFO("Sending distributed configurations to devices is completed")
+
+    def _reset_results_sequences(self):
+        """Forget the NRES phase_seqs closed by every phase of every experiment (tag 0 fallback, see receiver.py)."""
+        for experiment_flow in self.experiments_dict.values():
+            reset_sequences = getattr(experiment_flow, 'reset_results_sequences', None)
+            if callable(reset_sequences):
+                reset_sequences()
 
     def _get_torch_assets(self):
         components = getattr(globe, 'components', None)
@@ -273,7 +298,7 @@ class ApiServer(metaclass=Singleton):
         for asset_key, asset in torch_assets.items():
             model_sha = asset.get('sha', asset_key)    # ONNX training artifacts are keyed <sha>:training:<n>
             path_field = asset.get('path_field', 'pt_path')
-            if model_sha not in model_sha_section:
+            if model_sha not in model_sha_section or path_field is None: # None: staged only (ONNX external data)
                 continue
             model_entry = model_sha_section[model_sha]
             if '.' in path_field:
@@ -305,15 +330,21 @@ class ApiServer(metaclass=Singleton):
     def _remote_asset_field_value(model_entry: dict, path_field: str, asset: dict) -> str:
         """Value of a model_sha path field on the devices: the staged file, or its directory when the
         field names a directory of ONNX training artifacts (all its files are staged side by side)."""
+        if 'remote_field_value' in asset: # set by NetworkComponents (directory form, resolved like the files)
+            return asset['remote_field_value']
         if path_field == 'onnx_training_artifacts' and isinstance(model_entry.get(path_field), str):
             local_value = model_entry.get(path_field, '').strip()
             if local_value and os.path.isdir(os.path.abspath(local_value)):
-                return os.path.dirname(asset['remote_path'])
+                return posixpath.dirname(asset['remote_path'])
         return asset['remote_path']
 
     def _build_torch_file_payloads(self, stack: ExitStack, torch_assets: dict):
         payloads = []
+        shipped = set()
         for _, asset in torch_assets.items():
+            if asset['remote_path'] in shipped: # one file named by two fields (same content, checked by NetworkComponents)
+                continue
+            shipped.add(asset['remote_path'])
             artifact_handle = stack.enter_context(open(asset['local_path'], 'rb'))
             payloads.append(
                 (asset['remote_path'], (os.path.basename(asset['local_path']), artifact_handle, 'application/octet-stream'))
@@ -380,7 +411,12 @@ class ApiServer(metaclass=Singleton):
             self.send_data_to_sources(csv_dataset_inst, current_exp_phase, events_sync_inst)
 
             _arm_event(events_sync_inst, EventSync.UPDATE_PHASE)
-            results_format = self.transmitter.clients_set_phase(current_exp_phase.get_phase_type())
+            # a fresh results tag per phase run: the main server writes it into every NRES chunk of this
+            # phase, so chunks of another run (an earlier phase, a restarted main server) are recognised
+            results_tag = new_results_tag()
+            if hasattr(current_exp_phase, 'set_expected_results_tag'):
+                current_exp_phase.set_expected_results_tag(results_tag)
+            results_format = self.transmitter.clients_set_phase(current_exp_phase.get_phase_type(), results_tag)
             results_format = results_format if results_format in (RESULTS_FORMAT_NRES1, RESULTS_FORMAT_JSON) else RESULTS_FORMAT_JSON
             if not hasattr(current_exp_phase, 'results_complete'): # phase objects without NRES support
                 results_format = RESULTS_FORMAT_JSON
@@ -566,9 +602,14 @@ class ApiServer(metaclass=Singleton):
         LOG_INFO(f"Finished running all experiment phases. Total phases executed: {len(all_phases_stats)}")
         return all_phases_stats
     
+    @staticmethod
+    def _read_hf_repo_ids() -> dict:
+        """The HuggingFace dataset list: <user dir>/hf_repo_ids.json when it exists, else the packaged default."""
+        with open(hf_repo_ids_path()) as file:
+            return json.load(file)
+
     def list_datasets(self):
-        with open(HF_DATA_REPO_PATHS_JSON) as file:
-            repo_ids = json.load(file)
+        repo_ids = self._read_hf_repo_ids()
         api = HfApi()
         datasets = {}
         try:
@@ -579,40 +620,42 @@ class ApiServer(metaclass=Singleton):
             for i , (repo_name , files) in enumerate(datasets.items()):
                 print(f'{i}. {repo_name}: {files}')
         except utils._errors.RepositoryNotFoundError:
-            LOG_INFO(f"Failed to find the repository '{repo}'. Check your '{HF_DATA_REPO_PATHS_JSON}' file or network access.")
+            LOG_INFO(f"Failed to find the repository '{repo}'. Check your '{hf_repo_ids_path()}' file or network access.")
             
-    def download_dataset(self, repo_idx : int, download_dir_path : str = DEFAULT_NERLNET_TMP_DATA_DIR):
-        with open(HF_DATA_REPO_PATHS_JSON) as file:
-            repo_ids = json.load(file)
+    def download_dataset(self, repo_idx : int, download_dir_path : str = None):
+        """Download HuggingFace dataset repositories (by idx) to download_dir_path/<name>
+        (default: <data dir>/NerlnetData-master/nerlnet, see nerl_paths.data_dir())."""
+        download_dir_path = nerl_paths.resolve_data_path(download_dir_path) if download_dir_path else nerl_paths.default_dataset_dir()
+        repo_ids = self._read_hf_repo_ids()
         try:
             if isinstance(repo_idx, int):
                 repo_idx = [repo_idx]
             for repo in repo_ids["datasets"]:
                 if repo["idx"] in repo_idx:
                     repo_id = repo["id"]
-                    full_path_to_repo = f'{download_dir_path}/{repo["name"]}'
-                    if not os.path.exists(full_path_to_repo):
-                        os.makedirs(full_path_to_repo)
+                    full_path_to_repo = os.path.join(download_dir_path, repo["name"])
+                    os.makedirs(full_path_to_repo, exist_ok=True)
                     snapshot_download(repo_id=repo_id, local_dir=f'{full_path_to_repo}', repo_type="dataset")
-                    LOG_INFO(f"Files downloaded to {download_dir_path}/{repo['name']}")
+                    LOG_INFO(f"Files downloaded to {full_path_to_repo}")
         except utils._errors.RepositoryNotFoundError:
-            LOG_INFO(f"Failed to find the repository '{repo}'. Check your '{HF_DATA_REPO_PATHS_JSON}' file or network access.")
+            LOG_INFO(f"Failed to find the repository '{repo}'. Check your '{hf_repo_ids_path()}' file or network access.")
         
     
     def add_repo_to_datasets_list(self, repo_id , name : str = "" , description : str = ""):
+        """Add a HuggingFace dataset repository to the user's list (<user dir>/hf_repo_ids.json)."""
         try:
             api = HfApi()
             api.list_repo_files(repo_id=repo_id , repo_type="dataset")
         except utils._errors.RepositoryNotFoundError:
             print("Failed to find the repository. Check your 'repo_id' and network access.")
             return
-        with open(HF_DATA_REPO_PATHS_JSON) as file:
-            repo_ids = json.load(file)
+        repo_ids = self._read_hf_repo_ids()
         if repo_id not in [repo["id"] for repo in repo_ids["datasets"]]:
             repo_ids["datasets"].append({"id": repo_id , "idx": len(repo_ids["datasets"]) , "name": name , "description": description})
         else:
-            print(f"Repository {repo_id} already exists in the hf_repo_ids.json")
+            print(f"Repository {repo_id} already exists in {hf_repo_ids_path()}")
             return
-        with open(HF_DATA_REPO_PATHS_JSON, 'w') as file:
+        user_path = hf_repo_ids_user_path() # never the packaged file of the checkout
+        with nerl_paths.atomic_write(user_path, 'w') as file:
             json.dump(repo_ids, file, indent=4)
-            print(f"Repository {repo_id} added to the hf_repo_ids.json")
+        print(f"Repository {repo_id} added to {user_path}")

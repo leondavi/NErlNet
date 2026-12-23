@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # -----------------------------------------------------------------------------
-# NerlnetFullFlowTestPost.sh - print the NerlnetApp log written during the legacy-workers full-flow
-# test (experiment_flow_test.py redirects NerlnetRun.sh output there).
+# NerlnetFullFlowTestPost.sh - print the NerlnetApp log of the last
+# NerlnetFullFlowTest.sh run (copied to build/test/logs/fullflow.log).
 # -----------------------------------------------------------------------------
 
-LOG_FILE="${NERLNET_RUN_LOG:-/tmp/nerlnet_run_log.txt}"
+REPO="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+LOG_FILE="${NERLNET_RUN_LOG:-$REPO/build/test/logs/fullflow.log}"
 TAG="[NERLNET-FULL-FLOW-POST]"
 
 case "${1:-}" in
@@ -15,7 +16,7 @@ esac
 
 if [ ! -f "$LOG_FILE" ]; then
     echo "$TAG Log file not found: $LOG_FILE" >&2
-    echo "$TAG   it is created by the full-flow test when it starts NerlnetApp (not in --manual-start mode)" >&2
+    echo "$TAG   it is written by the full-flow test when it starts NerlnetApp (not in --manual-start mode)" >&2
     exit 1
 fi
 

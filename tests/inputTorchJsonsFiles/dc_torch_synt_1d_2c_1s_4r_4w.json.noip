@@ -66,7 +66,8 @@
                 "input_tensor_shape": [50, 5],
                 "labels_offset": "default",
                 "labels_shape": [50, 3],
-                "w_init_rand": "True"
+                "w_init_rand": "True",
+                "seed": "42"
             }
         }
     }

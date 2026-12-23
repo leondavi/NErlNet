@@ -26,8 +26,15 @@
 
 -on_load(init/0).
 
+%% home/0, build_dir/0, ... (local functions: usable inside -on_load)
+-include("../nerl_paths.hrl").
+
+%% Library: build_dir() of nerl_paths.hrl ($NERLNET_BUILD_DIR, else <home>/build/release)
 init() ->
-    erlang:load_nif(filename:join(build_dir(), ?NERLTENSOR_NIF_LIB), 0).
+    case build_dir() of
+        {ok, Dir} -> erlang:load_nif(filename:join(Dir, ?NERLTENSOR_NIF_LIB), 0);
+        {error, Reason} -> {error, {nerltensor_nif_not_loaded, Reason}}
+    end.
 
 nif_preload() -> done.
 
@@ -37,18 +44,6 @@ is_loaded() ->
         Types when is_list(Types) -> true
     catch
         _:_ -> false
-    end.
-
-build_dir() ->
-    case os:getenv(?NERLTENSOR_NIF_BUILD_DIR_ENV) of
-        false ->
-            Base = case os:getenv(?NERLTENSOR_NIF_PATH_ENV) of
-                       false -> ?NERLTENSOR_NIF_DEFAULT_PATH;
-                       ""    -> ?NERLTENSOR_NIF_DEFAULT_PATH;
-                       Path  -> Path
-                   end,
-            Base ++ ?NERLTENSOR_NIF_BUILD_SUFFIX;
-        Dir -> Dir
     end.
 
 %%% ------------------------------------------------------------------

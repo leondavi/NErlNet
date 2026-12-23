@@ -15,8 +15,7 @@ Contract (implemented the same way by every Nerlnet tool):
   have higher priority when two directories hold a file with the same name.
 * When the key (or the whole file) is missing, or the list is empty, the defaults are used:
   ``[<repo>/inputJsonsFiles, ~/.nerlnet/json]`` where ``<repo>`` is the Nerlnet
-  checkout (this module's location, else ``NERLNET_PATH`` / ``NERLNET_HOME``,
-  else ``/usr/local/lib/nerlnet-lib/NErlNet``).
+  checkout found by nerlnet_repo_dir() (see "Checkout resolution" below).
 * ``~/.nerlnet/json`` (``<NERLNET_USER_DIR>/json``) is created on first use.
 * Legacy: ``<repo>/config/jsonsDir.nerlconfig`` is still read.  Every directory
   it names (one per line, ``#`` starts a comment) that is not already in the
@@ -25,6 +24,19 @@ Contract (implemented the same way by every Nerlnet tool):
   ``conn_*.json``, ``exp_*.json`` and ``worker_*.json``.  Hidden directories,
   ``results/`` and ``target/`` are skipped; a file reached twice (same real
   path) is listed once.
+
+Checkout resolution (nerlnet_repo_dir(), same order as the other Nerlnet tools;
+there is no system-wide fallback):
+
+1. ``$NERLNET_HOME``  - only when it looks like a Nerlnet checkout
+2. ``$NERLNET_PATH``  - same value as NERLNET_HOME (older name), same check
+3. the checkout this module lives in (``<repo>/src_py/apiServer/..``)
+4. ``NERLNET_HOME`` of the install registry ``~/.nerlnet/install.conf``
+   (``<NERLNET_USER_DIR>/install.conf``), written by NerlnetInstall.sh
+5. otherwise NerlnetRepoNotFoundError explains how to fix it
+
+install.conf is ``KEY=value`` per line, ``#`` starts a comment line; it is
+parsed (read_install_conf()), never executed.
 
 Example::
 
@@ -39,6 +51,7 @@ The module only uses the standard library so any Nerlnet Python tool can import 
 
 import json
 import os
+import re
 import tempfile
 from dataclasses import dataclass
 
@@ -57,7 +70,9 @@ SETTINGS_FILE_NAME = "settings.json"
 JSON_DIRS_KEY = "json_dirs"
 USER_JSON_SUBDIR = "json"
 
-SYSTEM_NERLNET_PATH = "/usr/local/lib/nerlnet-lib/NErlNet"
+INSTALL_CONF_FILE_NAME = "install.conf"
+NERLNET_HOME_ENV = "NERLNET_HOME"
+NERLNET_PATH_ENV = "NERLNET_PATH"
 REPO_JSONS_SUBDIR = "inputJsonsFiles"
 LEGACY_JSONS_NERLCONFIG = os.path.join("config", "jsonsDir.nerlconfig")
 
@@ -118,23 +133,99 @@ def ensure_user_json_dir() -> str:
     return path
 
 
-def _looks_like_checkout(path: str) -> bool:
-    return bool(path) and os.path.isdir(os.path.join(path, REPO_JSONS_SUBDIR)) and os.path.isdir(os.path.join(path, "src_py"))
+class NerlnetRepoNotFoundError(RuntimeError):
+    """No Nerlnet checkout could be found (see nerlnet_repo_dir())."""
+
+
+_INSTALL_CONF_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def install_conf_path() -> str:
+    """The install registry written by NerlnetInstall.sh: <user dir>/install.conf."""
+    return os.path.join(user_dir(), INSTALL_CONF_FILE_NAME)
+
+
+def read_install_conf(path: str = None) -> dict:
+    """
+    {KEY: value} of install.conf (path defaults to install_conf_path()).
+    One KEY=value per line; lines starting with '#' and blank lines are ignored,
+    lines that are not KEY=value are skipped, the last occurrence of a key wins.
+    The file is only parsed - never sourced or executed.  {} when it is missing
+    or unreadable.
+    """
+    path = path or install_conf_path()
+    values = {}
+    try:
+        with open(path, encoding="utf-8") as handle:
+            lines = handle.read().splitlines()
+    except (OSError, UnicodeDecodeError):
+        return values
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            continue
+        key, value = stripped.split("=", 1)
+        key = key.strip()
+        if _INSTALL_CONF_KEY_RE.match(key):
+            values[key] = value.strip()
+    return values
+
+
+def looks_like_checkout(path: str) -> bool:
+    """True for a directory holding a Nerlnet checkout (src_py/apiServer and NerlnetRun.sh or inputJsonsFiles)."""
+    if not path or not os.path.isdir(os.path.join(path, "src_py", "apiServer")):
+        return False
+    return os.path.isfile(os.path.join(path, "NerlnetRun.sh")) or os.path.isdir(os.path.join(path, REPO_JSONS_SUBDIR))
+
+
+_looks_like_checkout = looks_like_checkout  # previous name
+_warned_env_values = set()
+
+
+def module_repo_dir() -> str:
+    """The checkout that holds this file (<repo>/src_py/apiServer/nerl_user_config.py), checked or not."""
+    return os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 
 
 def nerlnet_repo_dir() -> str:
     """
-    The Nerlnet checkout: the one this module lives in, else $NERLNET_PATH or
-    $NERLNET_HOME, else the system link /usr/local/lib/nerlnet-lib/NErlNet.
+    The Nerlnet checkout, resolved in this order (contract shared with the
+    shell scripts, Erlang and Rust tools):
+
+    1. $NERLNET_HOME, when it looks like a checkout
+    2. $NERLNET_PATH, when it looks like a checkout
+    3. the checkout this module lives in
+    4. NERLNET_HOME of <user dir>/install.conf, when it looks like a checkout
+
+    Raises NerlnetRepoNotFoundError when none of them is a checkout.  An
+    environment variable that is set but does not point at a checkout is
+    skipped with a warning.
     """
-    module_repo = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
-    if _looks_like_checkout(module_repo):
-        return module_repo
-    for env_name in ("NERLNET_PATH", "NERLNET_HOME"):
+    for env_name in (NERLNET_HOME_ENV, NERLNET_PATH_ENV):
         candidate = os.environ.get(env_name, "").strip()
-        if candidate and _looks_like_checkout(normalize_dir(candidate)):
-            return normalize_dir(candidate)
-    return SYSTEM_NERLNET_PATH
+        if not candidate:
+            continue
+        candidate = normalize_dir(candidate)
+        if looks_like_checkout(candidate):
+            return candidate
+        if (env_name, candidate) not in _warned_env_values:  # once per value, the function is called often
+            _warned_env_values.add((env_name, candidate))
+            LOG_WARNING(f"${env_name}={candidate} is not a Nerlnet checkout - ignored")
+    module_repo = module_repo_dir()
+    if looks_like_checkout(module_repo):
+        return module_repo
+    conf_path = install_conf_path()
+    registered = read_install_conf(conf_path).get(NERLNET_HOME_ENV, "")
+    if registered:
+        registered = normalize_dir(registered)
+        if looks_like_checkout(registered):
+            return registered
+        raise NerlnetRepoNotFoundError(
+            f"The Nerlnet checkout registered in {conf_path} ({registered}) does not exist any more or is not a "
+            f"Nerlnet checkout. Re-run NerlnetInstall.sh from the checkout, or set NERLNET_HOME to it.")
+    raise NerlnetRepoNotFoundError(
+        f"Cannot find the Nerlnet checkout: set NERLNET_HOME to it (e.g. export NERLNET_HOME=$HOME/NErlNet) "
+        f"or run NerlnetInstall.sh from the checkout (it writes {conf_path}).")
 
 
 def repo_json_dir() -> str:

@@ -218,6 +218,13 @@ impl ConfigView {
             self.anchor(ui, Section::Settings);
             // the three settings cards are compact: keep them on one row when they fit
             self.settings_row(ui, st, if width > 1150.0 { 3 } else { cols });
+            let reveal = std::mem::take(&mut st.reveal_advanced_settings);
+            if reveal {
+                ui.scroll_to_cursor(Some(egui::Align::TOP));
+            }
+            if let Some(dc) = st.project.dc.as_mut() {
+                tw::card_full(ui, None, |ui| super::advanced_settings::collapsible(ui, "config", &mut dc.settings, reveal));
+            }
             ui.add_space(12.0);
             let sections = [
                 Section::Devices,

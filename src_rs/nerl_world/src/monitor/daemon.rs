@@ -1,7 +1,7 @@
 //! The Nerlnet daemon (`./NerlnetRun.sh daemon …`): commands for local and
 //! SSH devices, and parsing of its log lines.
 
-use crate::cluster::manager::{shell_quote, ssh_args};
+use crate::cluster::manager::{remote_run, ssh_args};
 use crate::console::Level;
 use crate::workspace::DeviceLaunch;
 use std::path::Path;
@@ -55,9 +55,8 @@ pub fn local(repo: &Path, action: Action) -> Command {
 /// Command running the action on a remote device over SSH (no TTY).
 pub fn remote(ip: &str, cfg: &DeviceLaunch, action: Action) -> Command {
     let remote = format!(
-        "cd {} && NO_COLOR=1 ./NerlnetRun.sh {}",
-        shell_quote(&cfg.remote_path),
-        action.args().join(" ")
+        "NO_COLOR=1; export NO_COLOR; {}",
+        remote_run(cfg, &action.args().join(" "))
     );
     let mut c = Command::new("ssh");
     c.args(ssh_args(ip, cfg, &remote, false));
@@ -89,19 +88,24 @@ pub fn parse_line(line: &str) -> LogEntry {
         _ => (None, trimmed),
     };
     let lower = rest.to_ascii_lowercase();
-    let level_word = lower.split(':').next().unwrap_or("").trim();
-    let (level, text) = match level_word {
-        "debug" => (Level::Debug, rest[level_word.len() + 1..].trim_start()),
-        "info" | "notice" => (Level::Info, rest[level_word.len() + 1..].trim_start()),
-        "warning" | "warn" => (Level::Warn, rest[level_word.len() + 1..].trim_start()),
-        "error" | "critical" | "alert" | "emergency" => {
-            (Level::Error, rest[level_word.len() + 1..].trim_start())
-        }
-        _ if lower.starts_with("=error report") || lower.starts_with("=crash report") => {
+    // "level: text" – only when a ':' follows the level word
+    let leveled = rest.split_once(':').and_then(|(word, text)| {
+        let level = match word.trim().to_ascii_lowercase().as_str() {
+            "debug" => Level::Debug,
+            "info" | "notice" => Level::Info,
+            "warning" | "warn" => Level::Warn,
+            "error" | "critical" | "alert" | "emergency" => Level::Error,
+            _ => return None,
+        };
+        Some((level, text.trim_start()))
+    });
+    let (level, text) = match leveled {
+        Some(x) => x,
+        None if lower.starts_with("=error report") || lower.starts_with("=crash report") => {
             (Level::Error, rest)
         }
-        _ if lower.starts_with("=warning report") => (Level::Warn, rest),
-        _ => (Level::guess(rest), rest),
+        None if lower.starts_with("=warning report") => (Level::Warn, rest),
+        None => (Level::guess(rest), rest),
     };
     LogEntry {
         timestamp,
@@ -169,6 +173,29 @@ mod tests {
             Some("worker NIF timeout")
         );
         assert_eq!(classify_event("hello"), None);
+        // a bare level word or leading spaces never panic and keep the text
+        for line in [
+            "Error",
+            "error",
+            "  info: indented",
+            "warning",
+            "",
+            " ",
+            "info:",
+            "é: x",
+            "Error happened",
+        ] {
+            let e = parse_line(line);
+            assert!(!e.text.contains('\u{0}'), "{line:?}");
+        }
+        assert_eq!(parse_line("Error").text, "Error");
+        assert_eq!(parse_line("  info: indented").text, "indented");
+        assert_eq!(parse_line("  info: indented").level, Level::Info);
+        assert_eq!(parse_line("info:").text, "");
+        assert_eq!(
+            parse_line("2026-12-23T10:00:00.1+02:00 Error").text,
+            "Error"
+        );
         assert_eq!(
             Action::Logs(200).args(),
             vec!["daemon", "logs", "-n", "200"]
@@ -188,7 +215,20 @@ mod tests {
         assert!(args
             .last()
             .unwrap()
-            .ends_with("./NerlnetRun.sh daemon status"));
+            .ends_with("\"$HOME/.local/bin/nerlnet\" run daemon status"));
         assert!(args.contains(&"pi@10.0.0.2".to_string()));
+        let c = remote(
+            "10.0.0.2",
+            &DeviceLaunch {
+                remote_path: "/srv/nerlnet".into(),
+                ..Default::default()
+            },
+            Action::Status,
+        );
+        let last = c.get_args().last().unwrap().to_string_lossy().to_string();
+        assert!(
+            last.ends_with("cd /srv/nerlnet && ./NerlnetRun.sh daemon status"),
+            "{last}"
+        );
     }
 }

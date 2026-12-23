@@ -383,15 +383,21 @@ fn send(run: &mut ActiveRun, cmd: &str, args: Value) {
     }
 }
 
+/// A path as JSON text. `json!` on a `PathBuf` panics for non-UTF-8 paths;
+/// such a path is sent lossily and the bridge reports it as not found.
+fn path_text(p: &std::path::Path) -> String {
+    p.to_string_lossy().into_owned()
+}
+
 fn init_args(run: &ActiveRun) -> Value {
     let p = &run.prepared;
     json!({
         "experiment_name": p.experiment_name,
-        "dc": p.configs[0],
-        "conn": p.configs[1],
-        "exp": p.configs[2],
-        "csv_path": p.csv.as_ref().map(|c| c.display().to_string()).unwrap_or_default(),
-        "results_dir": p.dir,
+        "dc": path_text(&p.configs[0]),
+        "conn": path_text(&p.configs[1]),
+        "exp": path_text(&p.configs[2]),
+        "csv_path": p.csv.as_deref().map(path_text).unwrap_or_default(),
+        "results_dir": path_text(&p.dir),
         "send_jsons_timeout_s": run.options.send_jsons_timeout_s,
         "phase_timeout_s": run.options.phase_timeout_s,
         "precision": serde_json::to_value(&p.manifest.precision).unwrap_or(Value::Null),
@@ -702,6 +708,15 @@ fn fl_round_to_value(r: &FlRound) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn non_utf8_paths_do_not_panic() {
+        use std::os::unix::ffi::OsStrExt;
+        let p = std::path::Path::new(std::ffi::OsStr::from_bytes(b"/tmp/caf\xe9/dc.json"));
+        assert!(p.to_str().is_none());
+        let v = json!({ "dc": path_text(p) });
+        assert!(v["dc"].as_str().unwrap().starts_with("/tmp/caf"));
+    }
     use crate::buildinfo::BuildInfo;
     use crate::config::tests::example_set;
     use crate::run::prepare::{prepare, PrepareInput};

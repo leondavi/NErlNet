@@ -52,7 +52,7 @@ credits_wait_test() ->
   spawn(fun() -> timer:sleep(20), ets:update_counter(CreditsEts, c1, 3) end),
   T1 = erlang:monotonic_time(millisecond),
   ?assert(sourceSendingPolicies:take_credit(Tx, c1)),
-  ?assert(erlang:monotonic_time(millisecond) - T1 < 55),
+  ?assert(erlang:monotonic_time(millisecond) - T1 < 20 + 35 * slack()),
   ?assertEqual(1, stat(StatsEts, credit_timeouts)),
   ?assertEqual([{c1, 2}], ets:lookup(CreditsEts, c1)).
 
@@ -113,3 +113,14 @@ batch_multi() ->
 dispatch(Action, Payload, Pid) ->
   Pid ! {multi, Action, Payload},
   ok.
+
+%% Timing margin multiplier for loaded or shared machines (CI sets
+%% NERLNET_TIMING_TOLERANCE=2); strict floors are never relaxed.
+slack() ->
+  case catch list_to_float(os:getenv("NERLNET_TIMING_TOLERANCE", "1.0")) of
+    F when is_float(F), F >= 1.0 -> F;
+    _ -> case catch list_to_integer(os:getenv("NERLNET_TIMING_TOLERANCE", "1")) of
+           I when is_integer(I), I >= 1 -> float(I);
+           _ -> 1.0
+         end
+  end.

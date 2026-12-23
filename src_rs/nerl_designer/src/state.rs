@@ -103,6 +103,8 @@ pub struct State {
     /// Ask the experiment page to show a section (`dataset`, `split`,
     /// `phases`, `review`, `mapping`) or open Auto-plan (`autoplan`).
     pub experiment_request: Option<&'static str>,
+    /// Ask the Configuration page to open and scroll to the advanced settings.
+    pub reveal_advanced_settings: bool,
 }
 
 impl State {
@@ -124,6 +126,7 @@ impl State {
             request_worker_tab: None,
             open_templates: false,
             experiment_request: None,
+            reveal_advanced_settings: false,
         }
     }
 
@@ -134,7 +137,7 @@ impl State {
     /// Validation results, recomputed only when the project changed.
     pub fn issues(&mut self) -> &[Issue] {
         if self.issues_of.as_ref() != Some(&self.project) {
-            self.issues = self.project.validate();
+            self.issues = self.project.validate_in(self.dir.as_deref());
             self.issues_of = Some(self.project.clone());
         }
         &self.issues

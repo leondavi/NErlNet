@@ -175,7 +175,10 @@ impl ExperimentView {
             });
             return;
         };
-        let csv_path = e.csv_file_path.clone();
+        // a relative csvFilePath is relative to the project folder, not the working directory
+        let csv_path = nerl_model::data_path::resolve_csv(&e.csv_file_path, st.dir.as_deref(), None)
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
         self.scanner.poll(ui.ctx(), &csv_path);
         let total = self.scanner.scan().map(|s| s.data_rows).or((self.manual_rows > 0).then_some(self.manual_rows));
         let env = Env::new(e, dc, total, issues);

@@ -8,6 +8,7 @@
 
 -ifdef(TEST).
 -export([onnx_artifact_params/2, prepare_onnx_train_params/3]). %% unit tests: test/onnxIntegration_tests.erl
+-export([resolve_torch_model_path/2]). %% unit tests: test/nerlDeployPaths_tests.erl
 -endif.
 -export([create_workers/4]).
 -export([get_worker_pid/2 , get_worker_stats_ets/2 , get_workers_names/1]).
@@ -166,10 +167,10 @@ prepare_onnx_train_params(TrainParams, SHA, OnnxModelsMap) ->
   case maps:get(ShaKey, OnnxModelsMap, undefined) of
     undefined -> Normalized;
     Meta ->
-      ModelPath = staged_or_declared(ShaKey, maps:get(path, Meta, ""), ?ONNX_MODELS_BASE_DIR),
+      ModelPath = staged_or_declared(ShaKey, maps:get(path, Meta, ""), nerl_paths:onnx_dir()),
       Fp16Params = case maps:get(fp16_path, Meta, "") of
                      "" -> #{};
-                     Fp16Path -> #{"model_fp16_path" => staged_or_declared(ShaKey, Fp16Path, ?ONNX_MODELS_BASE_DIR)}
+                     Fp16Path -> #{"model_fp16_path" => staged_or_declared(ShaKey, Fp16Path, nerl_paths:onnx_dir())}
                    end,
       maps:merge(Normalized, maps:merge(#{"model_path" => ModelPath,
                                           "model_sha" => ShaKey,
@@ -177,12 +178,20 @@ prepare_onnx_train_params(TrainParams, SHA, OnnxModelsMap) ->
                                         maps:merge(Fp16Params, onnx_artifact_params(ShaKey, maps:get(training_artifacts, Meta, "")))))
   end.
 
-%% the apiServer stages shipped files under <Base>/<sha>/<file name>
+%% the apiServer stages shipped files under <Base>/<sha>/<file name>; else the
+%% declared path (logical and legacy "/tmp/nerlnet/..." paths are mapped into
+%% the runtime root, other absolute paths are files of this device)
 staged_or_declared(ShaKey, DeclaredPath, BaseDir) ->
-  Staged = filename:join([filename:absname(BaseDir), sanitize_sha(ShaKey), filename:basename(string:trim(DeclaredPath))]),
+  Staged = filename:join([BaseDir, sanitize_sha(ShaKey), filename:basename(string:trim(DeclaredPath))]),
   case filelib:is_file(Staged) orelse filelib:is_dir(Staged) of
     true -> Staged;
-    false -> DeclaredPath
+    false -> declared_path(DeclaredPath)
+  end.
+
+declared_path(DeclaredPath) ->
+  case nerl_paths:resolve_declared(DeclaredPath) of
+    undefined -> DeclaredPath;
+    Local -> Local
   end.
 
 get_worker_stats_ets(ClientEtsRef , WorkerName) ->
@@ -295,7 +304,7 @@ build_torch_model_candidate_paths(ShaKey, TorchMeta) ->
   ArtifactName = torch_artifact_name(TorchMeta, RawPath),
   Primary = maybe_abs_path(RawPath),
   Staged = build_staged_candidate(ShaKey, ArtifactName),
-  compact_candidates([Primary, Staged]).
+  compact_candidates([Staged, Primary]). % the staged copy (shipped with the DC) first
 
 build_staged_candidate(_ShaKey, undefined) -> undefined;
 build_staged_candidate(_ShaKey, "") -> undefined;
@@ -304,8 +313,7 @@ build_staged_candidate(ShaKey, ArtifactName) ->
   case SafeSha of
     "" -> undefined;
     _ ->
-      BaseDir = filename:absname(?TORCH_MODELS_BASE_DIR),
-      filename:join([BaseDir, SafeSha, ArtifactName])
+      filename:join([nerl_paths:torch_dir(), SafeSha, ArtifactName])
   end.
 
 torch_artifact_name(TorchMeta, RawPath) ->
@@ -329,7 +337,7 @@ maybe_abs_path(Value) when is_binary(Value) -> maybe_abs_path(binary_to_list(Val
 maybe_abs_path(Value) when is_list(Value) ->
   case normalize_and_trim(Value) of
     "" -> undefined;
-    Trimmed -> filename:absname(Trimmed)
+    Trimmed -> nerl_paths:resolve_declared(Trimmed) % logical / legacy -> runtime root
   end;
 maybe_abs_path(_) -> undefined.
 
@@ -367,10 +375,10 @@ is_alphanumeric(_) -> false.
 %% files are staged side by side with the standard ORT artifact names.
 onnx_artifact_params(_ShaKey, "") -> #{};
 onnx_artifact_params(ShaKey, Artifacts) when is_map(Artifacts) ->
-  maps:map(fun(_Key, Path) -> staged_or_declared(ShaKey, Path, ?ONNX_MODELS_BASE_DIR) end, Artifacts);
+  maps:map(fun(_Key, Path) -> staged_or_declared(ShaKey, Path, nerl_paths:onnx_dir()) end, Artifacts);
 onnx_artifact_params(ShaKey, ArtifactsDir) ->
-  Staged = filename:join(filename:absname(?ONNX_MODELS_BASE_DIR), sanitize_sha(ShaKey)),
-  Dir = case filelib:is_dir(Staged) of true -> Staged; false -> ArtifactsDir end,
+  Staged = filename:join(nerl_paths:onnx_dir(), sanitize_sha(ShaKey)),
+  Dir = case filelib:is_dir(Staged) of true -> Staged; false -> declared_path(ArtifactsDir) end,
   #{"training_artifacts" => Dir,
     "training_model" => filename:join(Dir, "training_model.onnx"),
     "eval_model" => filename:join(Dir, "eval_model.onnx"),

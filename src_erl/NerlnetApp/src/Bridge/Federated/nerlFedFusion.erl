@@ -16,6 +16,12 @@
 %%% Every {source, batch} is reported once per phase: a member whose
 %%% predictions arrive after the batch was fused (e.g. another member's eos
 %%% flushed it with the predictions available) is dropped, never re-emitted.
+%%% The pending batches are flushed when every streaming member ended and every
+%%% configured member was heard from in the phase (a fast member may end before
+%%% a slow member's first prediction arrives). A configured member that sent
+%%% nothing is waited for member_grace_ms (default ?FL_FUSION_MEMBER_GRACE_MS),
+%%% then the batches are fused without it, so a member without a stream never
+%%% blocks the phase.
 %%% @end
 %%%-------------------------------------------------------------------
 -module(nerlFedFusion).
@@ -36,7 +42,7 @@ controller(FuncName, {GenWorkerEts, WorkerData}) ->
     {post_predict, member}  -> member_prediction(GenWorkerEts, WorkerData);
     {end_stream, member}    -> member_stream_end(GenWorkerEts, WorkerData);
     {fl, fuser}             -> fuser_message(GenWorkerEts, WorkerData);
-    {pre_idle, fuser}       -> fuser_flush(GenWorkerEts), put(?FUSION_KEY, (get_state())#{emitted => #{}}), ok;
+    {pre_idle, fuser}       -> fuser_flush(GenWorkerEts), put(?FUSION_KEY, new_phase(get_state())), ok;
     {post_train, _}         -> train;
     _                       -> ok
   end.
@@ -49,7 +55,11 @@ init({Role, Info, Collab, WorkerName}) ->
                      method => maps:get(name, maps:get(strategy, Collab)),
                      fuser => maps:get(fuser, Info, undefined),
                      members => maps:get(members, Info, []),
+                     grace_ms => maps:get(member_grace_ms, Info, ?FL_FUSION_MEMBER_GRACE_MS),
                      active => [],       % fuser: members currently streaming
+                     seen => [],         % fuser: members heard from (prediction or eos) this phase
+                     streaming => false, % fuser: its virtual stream is open
+                     grace => undefined, % fuser: reference of the armed grace timer
                      pending => #{},     % fuser: {Source, BatchID} => #{Member => NT}
                      emitted => #{}}),   % fuser: {Source, BatchID} already reported this phase
   ?LOG_INFO("~p is a fusion ~p of ~s", [WorkerName, Role, maps:get(name, Collab)]),
@@ -79,31 +89,38 @@ member_stream_end(_GenWorkerEts, _Other) -> ok.
 %%%===================================================================
 
 fuser_message(GenWorkerEts, {?FL_FUSION, Token, Member, eos}) ->
-  S = #{token := MyToken, active := Active} = get_state(),
-  case Token =:= MyToken andalso lists:member(Member, Active) of
+  S = #{token := MyToken, members := Members, active := Active} = get_state(),
+  case Token =:= MyToken andalso lists:member(Member, Members) of
     false -> ok;
     true ->
-      Remaining = Active -- [Member],
-      put(?FUSION_KEY, S#{active => Remaining}),
-      case Remaining of
-        [] -> fuser_flush(GenWorkerEts),
-              virtual_stream(GenWorkerEts, stream_ended);
-        _ -> ok
-      end
+      S1 = S#{active => Active -- [Member], seen => lists:usort([Member | maps:get(seen, S, [])])},
+      put(?FUSION_KEY, S1),
+      maybe_finish(GenWorkerEts, S1)
+  end,
+  ok;
+fuser_message(GenWorkerEts, {?FL_FUSION, Token, grace_timeout, Ref}) ->
+  %% the members never heard from did not show up in time: fuse without them
+  case get_state() of
+    S = #{token := Token, grace := Ref, active := [], streaming := true} -> finish(GenWorkerEts, S);
+    _ -> ok
   end,
   ok;
 fuser_message(GenWorkerEts, {?FL_FUSION, Token, Member, SourceName, BatchID, NT}) ->
-  S = #{token := MyToken, members := Members, active := Active, pending := Pending} = get_state(),
-  case Token =:= MyToken andalso lists:member(Member, Members) of
-    false -> ?LOG_WARNING("fuser ~p ignored a prediction of ~p", [maps:get(name, S), Member]);
+  S0 = #{token := MyToken, members := Members, active := Active0} = get_state(),
+  Ended = lists:member(Member, maps:get(seen, S0, [])) andalso not lists:member(Member, Active0),
+  case Token =:= MyToken andalso lists:member(Member, Members) andalso not Ended of
+    false -> ?LOG_WARNING("fuser ~p ignored a prediction of ~p", [maps:get(name, S0), Member]);
     true ->
-      case Active of
-        [] -> virtual_stream(GenWorkerEts, start_stream);
-        _ -> ok
-      end,
+      S = #{active := Active, pending := Pending} =
+        case maps:get(streaming, S0, false) of
+          false -> virtual_stream(GenWorkerEts, start_stream), S0#{streaming => true};
+          true -> S0
+        end,
       Key = {SourceName, BatchID},
       Got = maps:put(Member, NT, maps:get(Key, Pending, #{})),
-      S1 = S#{active => lists:usort([Member | Active])},
+      %% a member that shows up cancels the grace timer (its message is ignored)
+      S1 = S#{active => lists:usort([Member | Active]), seen => lists:usort([Member | maps:get(seen, S, [])]),
+              grace => undefined},
       Emitted = maps:get(emitted, S1, #{}),
       case {maps:is_key(Key, Emitted), map_size(Got) =:= length(Members)} of
         {true, _} -> ?LOG_WARNING("fuser ~p: late prediction of ~p for batch ~p of ~p dropped (already fused)",
@@ -116,6 +133,28 @@ fuser_message(GenWorkerEts, {?FL_FUSION, Token, Member, SourceName, BatchID, NT}
   end,
   ok;
 fuser_message(_GenWorkerEts, _Other) -> ok.
+
+%% every streaming member ended: flush and end the virtual stream once every
+%% configured member was heard from, otherwise give the silent ones grace_ms
+maybe_finish(GenWorkerEts, S = #{active := [], streaming := true, members := Members, seen := Seen}) ->
+  case Members -- Seen of
+    [] -> finish(GenWorkerEts, S);
+    Silent ->
+      Ref = make_ref(),
+      GraceMs = maps:get(grace_ms, S, ?FL_FUSION_MEMBER_GRACE_MS),
+      ?LOG_INFO("fuser ~p: waiting up to ~p ms for members ~p before fusing without them", [maps:get(name, S), GraceMs, Silent]),
+      {ok, _} = timer:apply_after(GraceMs, gen_statem, cast, [self(), {fl, {?FL_FUSION, maps:get(token, S), grace_timeout, Ref}}]),
+      put(?FUSION_KEY, S#{grace => Ref})
+  end;
+maybe_finish(_GenWorkerEts, _S) -> ok.
+
+finish(GenWorkerEts, S) ->
+  put(?FUSION_KEY, S#{streaming => false, grace => undefined}),
+  fuser_flush(GenWorkerEts),
+  virtual_stream(GenWorkerEts, stream_ended).
+
+%% per phase state of the fuser (members heard from, open stream, reported batches)
+new_phase(S) -> S#{active => [], seen => [], streaming => false, grace => undefined, emitted => #{}}.
 
 %% batches some member never predicted are fused with the predictions available
 fuser_flush(GenWorkerEts) ->

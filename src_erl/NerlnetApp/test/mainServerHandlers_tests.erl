@@ -13,6 +13,7 @@
 -include_lib("eunit/include/eunit.hrl").
 
 %% entity names used below must exist as atoms (they do on a deployed device)
+-define(TAG_SINK, mainServerHandlersTagSink).
 -define(KNOWN_NAMES, [mainHandlersTestSource, mainHandlersTestClient, mainHandlersTestDevice]).
 
 %% casts left over by a failed test must not leak into the next one
@@ -56,12 +57,71 @@ phase_update_test() ->
   flush(),
   State = [clientsPhaseUpdate, self()],
   ok = actionHandler:dispatch(clientsPhaseUpdate, <<"training">>, State),
-  ?assertMatch({clientsPhaseUpdate, <<"training">>, #{results_format := json}}, got_cast()),
+  ?assertMatch({clientsPhaseUpdate, <<"training">>, #{results_format := json, results_tag := 0}}, got_cast()),
   ok = actionHandler:dispatch(clientsPhaseUpdate, <<"prediction">>, State),
   ?assertMatch({clientsPhaseUpdate, <<"prediction">>, _}, got_cast()),
   [?assertMatch({error, _}, actionHandler:dispatch(clientsPhaseUpdate, B, State))
    || B <- [<<>>, <<"bogus_phase_name_xyz">>, <<"Training">>]],
   no_cast().
+
+%% x-nerl-results-tag: absent = 0, else a decimal u32 != 0
+results_tag_test_() ->
+  Valid = [{undefined, 0}, {<<"1">>, 1}, {<<"4242">>, 4242}, {<<" 17 ">>, 17}, {<<"4294967295">>, 4294967295},
+           {<<"0007">>, 7}],
+  Invalid = [<<>>, <<"0">>, <<"4294967296">>, <<"99999999999">>, <<"-1">>, <<"+5">>, <<"12a">>, <<"0x10">>,
+             <<"1.5">>, <<"1 2">>],
+  [?_assertEqual({ok, Tag}, actionHandler:results_tag(V)) || {V, Tag} <- Valid] ++
+  [?_assertEqual({error, {bad_results_tag, V}}, actionHandler:results_tag(V)) || V <- Invalid].
+
+%% clientsPhaseUpdate through cowboy: the tag reaches mainGenserver in the
+%% phase options and is echoed in the reply; a bad tag is refused (400)
+phase_update_tag_http_test_() ->
+  {setup,
+   fun() ->
+       {ok, _} = application:ensure_all_started(cowboy),
+       {ok, _} = application:ensure_all_started(inets),
+       %% the handler casts to a registered name: each test registers itself
+       Routes = [{"/clientsPhaseUpdate", actionHandler, [clientsPhaseUpdate, ?TAG_SINK]}],
+       {ok, _} = cowboy:start_clear(?MODULE, [{port, 0}], #{env => #{dispatch => cowboy_router:compile([{'_', Routes}])}}),
+       ranch:get_port(?MODULE)
+   end,
+   fun(_Port) -> cowboy:stop_listener(?MODULE) end,
+   fun(Port) ->
+       {inorder,
+        [{"tag passed and echoed", sink(fun() ->
+            {200, Headers} = phase_update_post(Port, [{"x-nerl-results", "nres1"}, {"x-nerl-results-tag", "3735928559"}]),
+            ?assertEqual("3735928559", proplists:get_value("x-nerl-results-tag", Headers)),
+            ?assertEqual("nres1", proplists:get_value("x-nerl-results", Headers)),
+            ?assertMatch({clientsPhaseUpdate, <<"training">>, #{results_format := nres1, results_tag := 3735928559}},
+                         got_cast())
+          end)},
+         {"no tag: 0, nothing echoed", sink(fun() ->
+            {200, Headers} = phase_update_post(Port, [{"x-nerl-results", "nres1"}]),
+            ?assertEqual(undefined, proplists:get_value("x-nerl-results-tag", Headers)),
+            ?assertMatch({clientsPhaseUpdate, <<"training">>, #{results_tag := 0}}, got_cast())
+          end)},
+         {"bad tag refused", sink(fun() ->
+            [?assertMatch({400, _}, phase_update_post(Port, [{"x-nerl-results-tag", Bad}]))
+             || Bad <- ["0", "abc", "4294967296", "-3"]],
+            no_cast()
+          end)}]}
+   end}.
+
+%% runs Test registered as the cast destination of the handler
+sink(Test) ->
+  fun() ->
+      flush(),
+      true = register(?TAG_SINK, self()),
+      try Test()
+      after unregister(?TAG_SINK)
+      end
+  end.
+
+phase_update_post(Port, Headers) ->
+  URL = "http://127.0.0.1:" ++ integer_to_list(Port) ++ "/clientsPhaseUpdate",
+  {ok, {{_, Code, _}, RespHeaders, _Body}} =
+    httpc:request(post, {URL, Headers, "text/plain", <<"training">>}, [{timeout, 5000}], [{body_format, binary}]),
+  {Code, RespHeaders}.
 
 casting_source_names_test() ->
   flush(),

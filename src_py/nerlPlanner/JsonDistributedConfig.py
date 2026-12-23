@@ -1,9 +1,207 @@
+################################################
+# Nerlnet - 2026 GPL-3.0 license
+# Authors: David Leon
+################################################
+"""
+Distributed configuration (dc_*.json) model of NerlPlanner (classic).
+
+NerlPlanner (classic) is deprecated since 1.7.0: it edits legacy OpenNN-format
+files only. import_dc_json refuses (IMPORT_DC_JSON_ISSUE_UNSUPPORTED, code -7)
+every file it cannot export back without losing data - 1.7.0 native workers
+(torch / onnx), collaborations, keys it does not know, workers that no client
+hosts - and names every reason; such files are edited with NerlDesigner.
+"""
 from JsonElements import *
 from collections import OrderedDict
 from JsonElementWorker import *
 from JsonDistributedConfigDefs import *
 
 import json
+
+KEY_COLLABORATIONS = "collaborations"
+
+# the keys NerlPlanner (classic) reads and writes back; any other key would be dropped on export
+DC_KNOWN_TOP_LEVEL_KEYS = (KEY_NERLNET_SETTINGS, MainServer.NAME, ApiServer.NAME, KEY_DEVICES, KEY_ROUTERS,
+                           KEY_SOURCES, KEY_CLIENTS, KEY_WORKERS, KEY_MODEL_SHA)
+DC_KNOWN_KEYS = OrderedDict([
+    (KEY_NERLNET_SETTINGS, (KEY_FREQUENCY, KEY_BATCH_SIZE)),
+    (MainServer.NAME, (PORT_FIELD, ARGS_FIELD)),
+    (ApiServer.NAME, (PORT_FIELD, ARGS_FIELD)),
+    (KEY_DEVICES, (NAME_FIELD, IPV4_FIELD, ENTITIES_FIELD)),
+    (KEY_ROUTERS, (NAME_FIELD, PORT_FIELD, POLICY_FIELD)),
+    (KEY_SOURCES, (NAME_FIELD, PORT_FIELD, FREQUENCY_FIELD, POLICY_FIELD, EPOCHS_FIELD, TYPE_FIELD)),
+    (KEY_CLIENTS, (NAME_FIELD, PORT_FIELD, WORKERS_FIELD)),
+    (KEY_WORKERS, (NAME_FIELD, WORKER_MODEL_SHA_FIELD)),
+])
+
+
+def _comma_names(value) -> list:
+    return [x.strip() for x in str(value).split(",") if x.strip()] if value is not None else []
+
+
+def unsupported_reasons(loaded_dict) -> list:
+    """
+    Every reason why NerlPlanner (classic) cannot edit loaded_dict (a parsed dc_*.json) without losing data.
+    An empty list means the file is a legacy OpenNN-format distributed config the planner round-trips.
+    """
+    if not isinstance(loaded_dict, dict):
+        return ["the file is not a JSON object"]
+    reasons = []
+    if KEY_COLLABORATIONS in loaded_dict:
+        reasons.append(f"it has '{KEY_COLLABORATIONS}' (1.7.0 federated / collaboration groups)")
+    unknown_top = [k for k in loaded_dict if k not in DC_KNOWN_TOP_LEVEL_KEYS and k != KEY_COLLABORATIONS]
+    if unknown_top:
+        reasons.append(f"unknown top-level keys: {', '.join(map(str, unknown_top))}")
+    for section in (KEY_NERLNET_SETTINGS, MainServer.NAME, ApiServer.NAME):
+        value = loaded_dict.get(section)
+        if value is None:
+            reasons.append(f"'{section}' is missing")
+        elif not isinstance(value, dict):
+            reasons.append(f"'{section}' is not an object")
+        else:
+            unknown = [k for k in value if k not in DC_KNOWN_KEYS[section]]
+            if unknown:
+                reasons.append(f"unknown keys in {section}: {', '.join(map(str, unknown))}")
+    for section in (KEY_DEVICES, KEY_ROUTERS, KEY_SOURCES, KEY_CLIENTS, KEY_WORKERS):
+        entries = loaded_dict.get(section, [])
+        if not isinstance(entries, list):
+            reasons.append(f"'{section}' is not a list")
+            continue
+        names = []
+        for index, entry in enumerate(entries):
+            if not isinstance(entry, dict):
+                reasons.append(f"{section}[{index}] is not an object")
+                continue
+            label = entry.get(NAME_FIELD, index)
+            names.append(label)
+            unknown = [k for k in entry if k not in DC_KNOWN_KEYS[section]]
+            if unknown:
+                reasons.append(f"unknown keys in {section} '{label}': {', '.join(map(str, unknown))}")
+        duplicates = sorted({str(n) for n in names if names.count(n) > 1})
+        if duplicates:
+            reasons.append(f"duplicated {section} names: {', '.join(duplicates)}")
+    devices = [d for d in loaded_dict.get(KEY_DEVICES, []) if isinstance(d, dict)] if isinstance(loaded_dict.get(KEY_DEVICES), list) else []
+    ips = [d.get(IPV4_FIELD) for d in devices]
+    duplicated_ips = sorted({str(ip) for ip in ips if ips.count(ip) > 1})
+    if duplicated_ips:
+        reasons.append(f"devices share an ipv4 address: {', '.join(duplicated_ips)}")
+    entity_names = [e.get(NAME_FIELD) for section in (KEY_ROUTERS, KEY_SOURCES, KEY_CLIENTS)
+                    if isinstance(loaded_dict.get(section), list)
+                    for e in loaded_dict[section] if isinstance(e, dict)]
+    clashing = sorted({str(n) for n in entity_names if entity_names.count(n) > 1})
+    if clashing:
+        reasons.append(f"entity names used by more than one router / source / client: {', '.join(clashing)}")
+    known_entities = set(entity_names) | {MainServer.NAME, ApiServer.NAME}
+    for device in devices:
+        undefined = [n for n in _comma_names(device.get(ENTITIES_FIELD)) if n not in known_entities]
+        if undefined:
+            reasons.append(f"device '{device.get(NAME_FIELD)}' hosts entities that are not defined: {', '.join(undefined)}")
+
+    models = loaded_dict.get(KEY_MODEL_SHA, {})
+    if not isinstance(models, dict):
+        reasons.append(f"'{KEY_MODEL_SHA}' is not an object")
+        models = {}
+    workers = [w for w in loaded_dict.get(KEY_WORKERS, []) if isinstance(w, dict)] if isinstance(loaded_dict.get(KEY_WORKERS), list) else []
+    used_shas = []
+    for worker in workers:
+        sha = worker.get(WORKER_MODEL_SHA_FIELD)
+        used_shas.append(sha)
+        if sha not in models:
+            reasons.append(f"worker '{worker.get(NAME_FIELD)}' refers to a missing model_sha entry")
+    native_workers = []
+    for sha, model in models.items():
+        owners = [str(w.get(NAME_FIELD)) for w in workers if w.get(WORKER_MODEL_SHA_FIELD) == sha] or [str(sha)[:12]]
+        if not isinstance(model, dict):
+            reasons.append(f"model_sha entry {str(sha)[:12]} is not an object")
+            continue
+        if not is_legacy_worker_dict(model):
+            native_workers += owners
+            continue
+        unknown = unknown_legacy_worker_keys(model)
+        if unknown:
+            reasons.append(f"unknown keys in the model of worker(s) {', '.join(owners)}: {', '.join(map(str, unknown))}")
+    if native_workers:
+        reasons.append(f"workers that are not legacy OpenNN-format models (1.7.0 torch / onnx workers): {', '.join(native_workers)}")
+    unused = [str(sha)[:12] for sha in models if sha not in used_shas]
+    if unused:
+        reasons.append(f"model_sha entries that no worker uses: {', '.join(unused)}")
+    hosted = set()
+    for client in loaded_dict.get(KEY_CLIENTS, []) if isinstance(loaded_dict.get(KEY_CLIENTS), list) else []:
+        if isinstance(client, dict):
+            hosted.update(_comma_names(client.get(WORKERS_FIELD)))
+    orphans = [str(w.get(NAME_FIELD)) for w in workers if w.get(NAME_FIELD) not in hosted]
+    if orphans:
+        reasons.append(f"workers not attached to a client: {', '.join(orphans)}")
+    return reasons
+
+
+def unsupported_message(reasons : list) -> str:
+    lines = "\n".join(f"- {r}" for r in reasons)
+    return (f"NerlPlanner (classic) edits legacy OpenNN-format files only and cannot edit this file without losing data:\n"
+            f"{lines}\nPlease {USE_NERLDESIGNER_HINT}.")
+
+
+def _numeric(value):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def dc_key_paths(dc_dict : dict) -> dict:
+    """
+    Flat {key path: value} view of a distributed config, independent of the order of lists and of the
+    model sha strings: entities are keyed by name, the model of a worker is keyed by the worker's name,
+    "_doc_*" keys are ignored.
+    """
+    paths = {}
+    for key, value in dc_dict.items():
+        if key in (KEY_NERLNET_SETTINGS, MainServer.NAME, ApiServer.NAME) and isinstance(value, dict):
+            for k, v in value.items():
+                paths[f"{key}.{k}"] = v
+        elif key in (KEY_DEVICES, KEY_ROUTERS, KEY_SOURCES, KEY_CLIENTS, KEY_WORKERS) and isinstance(value, list):
+            for index, entry in enumerate(value):
+                if not isinstance(entry, dict):
+                    paths[f"{key}[{index}]"] = entry
+                    continue
+                name = entry.get(NAME_FIELD, index)
+                for k, v in entry.items():
+                    if key == KEY_WORKERS and k == WORKER_MODEL_SHA_FIELD:
+                        model = dc_dict.get(KEY_MODEL_SHA, {}).get(v) if isinstance(dc_dict.get(KEY_MODEL_SHA), dict) else None
+                        if isinstance(model, dict):
+                            for mk, mv in model.items():
+                                if not is_doc_key(mk):
+                                    paths[f"{key}[{name}].model.{mk}"] = mv
+                        else:
+                            paths[f"{key}[{name}].{k}"] = v
+                    elif k != NAME_FIELD:
+                        paths[f"{key}[{name}].{k}"] = v
+                    else:
+                        paths[f"{key}[{name}]"] = name
+        elif key == KEY_MODEL_SHA:
+            continue  # reached through the workers
+        else:
+            paths[key] = value
+    return paths
+
+
+def lost_key_paths(original : dict, exported : dict) -> list:
+    """Key paths of original that exported does not keep with the same value (numbers compared numerically)."""
+    before = dc_key_paths(original)
+    after = dc_key_paths(exported)
+    lost = []
+    for path, value in before.items():
+        if path not in after:
+            lost.append(path)
+            continue
+        new_value = after[path]
+        a, b = _numeric(value), _numeric(new_value)
+        if a is not None and b is not None:
+            if a != b:
+                lost.append(path)
+        elif str(value) != str(new_value):
+            lost.append(path)
+    return lost
 
 
 #   from collections import OrderedDict
@@ -319,6 +517,18 @@ class JsonDistributedConfig():
         if not self.main_server_device_validation():
             return self.EXPORT_DC_JSON_ISSUE_MAIN_SERVER_HAS_NO_DEVICE
 
+        json_obj = json.dumps(self.build_dc_dict(), indent=4)
+
+        # Writing to sample.json
+        with open(file_path, "w") as outfile:
+            outfile.write(json_obj)
+
+        return self.EXPORT_DC_JSON_SUCCESS
+
+    def build_dc_dict(self) -> OrderedDict:
+        '''
+        The distributed config as written by export_dc_json (requires export_ready()).
+        '''
         final_dc_dict = OrderedDict()
         frequency_tuple = self.main_dict[KEY_NERLNET_SETTINGS][KEY_FREQUENCY].get_as_tuple()
         batch_size_tuple = self.main_dict[KEY_NERLNET_SETTINGS][KEY_BATCH_SIZE].get_as_tuple()
@@ -354,13 +564,7 @@ class JsonDistributedConfig():
             if worker_sha not in final_dc_dict[KEY_MODEL_SHA]:
                 final_dc_dict[KEY_MODEL_SHA][worker_sha] = worker.get_as_dict()  
 
-        json_obj = json.dumps(final_dc_dict, indent=4)
-
-        # Writing to sample.json
-        with open(file_path, "w") as outfile:
-            outfile.write(json_obj)
-
-        return self.EXPORT_DC_JSON_SUCCESS
+        return final_dc_dict
 
     IMPORT_DC_JSON_SUCCESS  = (0, '')
     IMPORT_DC_JSON_ISSUE_LOADING_FILE = (-1, 'loading file!')
@@ -369,17 +573,45 @@ class JsonDistributedConfig():
     IMPORT_DC_JSON_ISSUE_MISSING_MODEL = (-4, 'missing mode')
     IMPORT_DC_JSON_ISSUE_CLIENT_WORKER_IS_MISSING = (-5, 'a client cannot import its worker')
     IMPORT_DC_JSON_ISSUE_DEVICE_MISSING_AN_ENTITY = (-6, 'a device cannot import its entity')
+    IMPORT_DC_JSON_ISSUE_UNSUPPORTED_CODE = -7  # message names every reason (unsupported_message)
+    IMPORT_DC_JSON_ISSUE_INVALID_VALUES_CODE = -8
     def import_dc_json(self, json_file_path : str) :
-        loaded_dc_dict = None
-        with open(json_file_path, 'r') as dc_loaded:
-            loaded_dc_dict = json.load(dc_loaded, object_pairs_hook=OrderedDict)
-        if not loaded_dc_dict:
-            return self.IMPORT_DC_JSON_ISSUE_LOAD
+        '''
+        Returns (code, message): IMPORT_DC_JSON_SUCCESS, or an issue. Never raises: a file NerlPlanner (classic)
+        cannot round-trip is refused with code IMPORT_DC_JSON_ISSUE_UNSUPPORTED_CODE (-7).
+        On an issue the instance may hold a partial import: callers import into a fresh instance.
+        '''
+        try:
+            with open(json_file_path, 'r') as dc_loaded:
+                loaded_dc_dict = json.load(dc_loaded, object_pairs_hook=OrderedDict)
+        except (OSError, UnicodeDecodeError, ValueError) as err:
+            return (self.IMPORT_DC_JSON_ISSUE_LOADING_FILE[0], f"{self.IMPORT_DC_JSON_ISSUE_LOADING_FILE[1]} {err}")
+        return self.import_dc_dict(loaded_dc_dict)
+
+    def import_dc_dict(self, loaded_dc_dict) :
+        if not loaded_dc_dict or not isinstance(loaded_dc_dict, dict):
+            return self.IMPORT_DC_JSON_ISSUE_LOADING_FILE
         if MainServer.NAME not in loaded_dc_dict:
             return self.IMPORT_DC_JSON_ISSUE_MAINSERVER
         if ApiServer.NAME not in loaded_dc_dict:
             return self.IMPORT_DC_JSON_ISSUE_APISERVER
-        #TODO add more checks
+        reasons = unsupported_reasons(loaded_dc_dict)
+        if reasons:
+            return (self.IMPORT_DC_JSON_ISSUE_UNSUPPORTED_CODE, unsupported_message(reasons))
+        try:
+            result = self._import_loaded_dc_dict(loaded_dc_dict)
+            if result != self.IMPORT_DC_JSON_SUCCESS:
+                return result
+            # safety net: refuse anything export would not write back as it was read
+            lost = lost_key_paths(loaded_dc_dict, self.build_dc_dict())
+        except Exception as err:  # malformed values (e.g. a port that is not a number)
+            return (self.IMPORT_DC_JSON_ISSUE_INVALID_VALUES_CODE, f"invalid values ({type(err).__name__}: {err})")
+        if lost:
+            return (self.IMPORT_DC_JSON_ISSUE_UNSUPPORTED_CODE,
+                    unsupported_message([f"values NerlPlanner (classic) cannot write back: {', '.join(lost)}"]))
+        return self.IMPORT_DC_JSON_SUCCESS
+
+    def _import_loaded_dc_dict(self, loaded_dc_dict) :
 
         # main server
         port = loaded_dc_dict[MainServer.NAME][GetFields.get_port_field_name()]
@@ -408,8 +640,11 @@ class JsonDistributedConfig():
             else:
                 model_dict = dict_of_models_by_sha[worker_model_sha]
                 new_loaded_worker = Worker.load_from_dict(model_dict)
+                if new_loaded_worker is None:  # unsupported_reasons refuses these first
+                    return (self.IMPORT_DC_JSON_ISSUE_UNSUPPORTED_CODE, unsupported_message([f"worker '{worker_name}' is not a legacy OpenNN-format model"]))
                 new_loaded_worker.set_name(worker_name)
-                self.add_worker(new_loaded_worker)
+                if not self.add_worker(new_loaded_worker):
+                    return (self.IMPORT_DC_JSON_ISSUE_UNSUPPORTED_CODE, unsupported_message([f"worker name '{worker_name}' is used twice"]))
 
         # clients
         list_of_clients_dicts = loaded_dc_dict[KEY_CLIENTS]
@@ -419,7 +654,7 @@ class JsonDistributedConfig():
             client_workers_str = client_dict[GetFields.get_workers_field_name()]
             new_loaded_client = Client(client_name, client_port)
             # add workers to new loaded client:
-            for worker_name in client_workers_str.split(","):
+            for worker_name in _comma_names(client_workers_str):
                 if worker_name not in self.main_dict[KEY_WORKERS]:
                     return self.IMPORT_DC_JSON_ISSUE_CLIENT_WORKER_IS_MISSING
                 else:
@@ -453,7 +688,7 @@ class JsonDistributedConfig():
             device_ipv4 = device_dict[GetFields.get_ipv4_field_name()]
             entities = device_dict[GetFields.get_entities_field_name()]
             new_device_loaded = Device(device_ipv4, device_name)
-            for entity_name in entities.split(','):
+            for entity_name in _comma_names(entities):
                 entity_inst = self.get_entity(entity_name)
                 if entity_inst is None:
                     return self.IMPORT_DC_JSON_ISSUE_DEVICE_MISSING_AN_ENTITY

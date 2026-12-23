@@ -46,8 +46,16 @@ mock_deploy(TestPid) ->
       end
   end.
 
+%% the initiator writes the start log: into a fresh runtime root
 lifecycle_test_() ->
-  {timeout, 60, fun lifecycle/0}.
+  {setup, fun nerl_test_runtime:setup/0, fun nerl_test_runtime:cleanup/1,
+   fun(Env) ->
+       {timeout, 60, fun() ->
+           lifecycle(),
+           Log = nerl_test_runtime:root(Env) ++ "/logs/start/nerlnet_start.log",
+           ?assertMatch({ok, <<_, _/binary>>}, file:read_file(Log))
+       end}
+   end}.
 
 lifecycle() ->
   {ok, _} = application:ensure_all_started(cowboy),
@@ -71,7 +79,7 @@ lifecycle() ->
     ?assertEqual(waiting_init, maps:get(state, nerlnetInitiator:status())),
 
     %% deploy (what jsonHandler sends after storing the multipart JSONs)
-    nerlnetInitiator ! {jsonAddress, {<<"/tmp/nerlnet/jsons/dc.json">>, <<"/tmp/nerlnet/jsons/conn.json">>}},
+    nerlnetInitiator ! {jsonAddress, {<<"jsons/dc.json">>, <<"jsons/conn.json">>}},
     receive {deployed, "127.0.0.1"} -> ok after 5000 -> erlang:error(no_deploy) end,
     wait_state(running),
     ?assertEqual(1, length(nerlnetEntitiesSup:which_entities())),

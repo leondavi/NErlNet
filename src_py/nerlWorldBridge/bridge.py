@@ -170,6 +170,15 @@ def default_nerlnet_path() -> str:
     return os.path.abspath(os.path.join(BRIDGE_DIR, "..", ".."))
 
 
+def default_nerlnet_path_from_env() -> str:
+    """$NERLNET_HOME, else $NERLNET_PATH (same value, older name), else the checkout of this file."""
+    for env_name in ("NERLNET_HOME", "NERLNET_PATH"):
+        value = os.environ.get(env_name, "").strip()
+        if value:
+            return value
+    return default_nerlnet_path()
+
+
 def configure_python_path(nerlnet_path: str):
     """Make `from apiServer import *` work exactly as in set_jupyter_env.py."""
     for sub in (("src_py", "apiServer"), ("src_py",), ("src_py", "nerlPlanner")):
@@ -192,8 +201,9 @@ def claim_stdout():
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="NerlWorld <-> ApiServer bridge (newline-delimited JSON on stdio)")
-    parser.add_argument("--nerlnet-path", default=os.environ.get("NERLNET_PATH") or default_nerlnet_path(),
-                        help="root of the NErlNet checkout (default: two levels above this file)")
+    parser.add_argument("--nerlnet-path", default=default_nerlnet_path_from_env(),
+                        help="root of the NErlNet checkout (default: $NERLNET_HOME, else $NERLNET_PATH, "
+                             "else two levels above this file)")
     args = parser.parse_args(argv)
     nerlnet_path = os.path.abspath(args.nerlnet_path)
 

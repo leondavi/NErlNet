@@ -86,7 +86,7 @@ main()
 {
     parse_args "$@"
     nerl_strict
-    local bin="$NERLNET_RUST_WS/target/$Profile/$RUST_BIN"
+    local bin
 
     if [ "$Clean" = 1 ]; then
         local cargo
@@ -96,14 +96,7 @@ main()
         return 0
     fi
 
-    if [ "$Rebuild" = 1 ] || nerl_rust_needs_build "$bin"; then
-        [ "$Rebuild" = 1 ] || nerl_info "NerlDesigner binary is missing or older than its sources"
-        local t0=$SECONDS
-        nerl_rust_build "$RUST_PACKAGE" "$RUST_BIN" "$Profile" "$JobsNum"
-        nerl_ok "Built $bin ($(nerl_fmt_duration $((SECONDS - t0))))"
-    else
-        nerl_debug "up to date: $bin"
-    fi
+    bin="$(nerl_rust_app_bin "$RUST_PACKAGE" "$RUST_BIN" "$Profile" "$JobsNum" "$Rebuild")"
 
     if [ "$BuildOnly" = 1 ]; then
         nerl_ok "NerlDesigner is ready: $bin"
@@ -112,7 +105,7 @@ main()
     nerl_check_display
     nerl_info "Launching NerlDesigner${AppArgs[0]+ with ${#AppArgs[@]} file(s)}"
     # Let the app find the repository (examples, inputJsonsFiles, ...).
-    export NERLNET_HOME="$NERLNET_REPO"
+    nerl_export_runtime_env
     if [ "$NERLNET_DRY_RUN" = 1 ]; then nerl_run "$bin" ${AppArgs[@]+"${AppArgs[@]}"}; return 0; fi
     exec "$bin" ${AppArgs[@]+"${AppArgs[@]}"}
 }

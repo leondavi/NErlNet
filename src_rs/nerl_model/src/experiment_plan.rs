@@ -571,7 +571,7 @@ pub fn mapping_findings(e: &Experiment, dc: Option<&DistributedConfig>) -> Vec<M
                 if let Some(d) = dc {
                     match d.workers.iter().find(|x| &x.name == w) {
                         None => add(Severity::Error, Some(si), Some(w), format!("{w} is not a worker of the cluster")),
-                        Some(dw) if training && dw.model.is_onnx() && dw.model.onnx_training_artifacts.is_empty() => add(
+                        Some(dw) if training && dw.model.is_onnx() && !dw.model.onnx_trainable() => add(
                             Severity::Warning,
                             Some(si),
                             Some(w),

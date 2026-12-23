@@ -108,6 +108,7 @@ class FakeMainServerTransmitter():
         self.ack = True
         self.fail_set_phase_of = set()
         self.error_on_update_csv = None
+        self.tags = []
 
     def send_jsons_to_devices(self, files):
         self.calls.append(("send_jsons", [field for field, _ in files]))
@@ -121,9 +122,10 @@ class FakeMainServerTransmitter():
         else:
             ack_later(self.flow.events_sync_inst, EventSync.UPDATE_CSV)
 
-    def clients_set_phase(self, phase_type):
+    def clients_set_phase(self, phase_type, tag=None):
         name = self.flow.get_current_experiment_phase().get_name()
         self.calls.append(("set_phase", name))
+        self.tags.append(tag)
         if name in self.fail_set_phase_of:
             raise NerlnetHttpError("phase update answered HTTP 500", "http://ms/clientsPhaseUpdate", 500, "boom")
         ack_later(self.flow.events_sync_inst, EventSync.UPDATE_PHASE)
@@ -223,6 +225,35 @@ def test_run_current_phase_protocol_order(api, monkeypatch):
     api.run_current_experiment_phase()
     assert api.transmitter.calls == [("update_csv", "p1"), ("set_phase", "p1"), ("casting", "p1"), ("statistics", "p1")]
     assert flow.exp_phase_list[0].processed
+
+
+def test_each_phase_run_sends_a_fresh_results_tag(api, monkeypatch):
+    flow = focus(api, monkeypatch, ["p1", "p2"])
+    expected = {}
+    for phase in flow.exp_phase_list:
+        phase.set_expected_results_tag = lambda tag, name=phase.name: expected.__setitem__(name, tag)
+    mark_jsons_sent(api)
+    api.run_all_experiment_phases()
+    tags = api.transmitter.tags
+    assert len(tags) == 2 and all(isinstance(t, int) and 0 < t <= 0xFFFFFFFF for t in tags)
+    assert tags[0] != tags[1]                       # fresh per run (random u32, collision 2^-32)
+    assert expected == {"p1": tags[0], "p2": tags[1]}  # the phase expects the tag it asked for
+
+
+def test_new_results_tag_is_never_zero(monkeypatch):
+    values = iter([0, 0, 7])
+    monkeypatch.setattr(api_module.secrets, "randbits", lambda bits: next(values))
+    assert api_module.new_results_tag() == 7
+
+
+def test_send_jsons_clears_closed_results_seqs_of_every_phase(api, monkeypatch, tmp_path):
+    flow = focus(api, monkeypatch, ["p1", "p2"])
+    for phase in flow.exp_phase_list:
+        phase.results_closed_phase_seq = 3
+    flow.reset_results_sequences = lambda: [setattr(p, "results_closed_phase_seq", None) for p in flow.exp_phase_list]
+    api._dc_path, api._conn_path = write_jsons(tmp_path)
+    api.send_jsons_to_devices()
+    assert [p.results_closed_phase_seq for p in flow.exp_phase_list] == [None, None]
 
 
 def test_main_server_error_interrupts_phase(api, monkeypatch):
@@ -327,7 +358,7 @@ def test_initialization_stores_paths_and_renews_transmitter(api, monkeypatch, tm
         mainServerIp = "127.0.0.1"
         mainServerPort = "8080"
 
-        def __init__(self, dc_data):
+        def __init__(self, dc_data, dc_dir=None):
             pass
 
         def printComponents(self):
@@ -382,6 +413,49 @@ def test_receiver_port_used_by_another_process_is_reported(api, monkeypatch):
     focus(api, monkeypatch, ["p1"])
     monkeypatch.setattr(globe, "components", FakeReceiverComponents())
     monkeypatch.setattr(api_module, "_receiver_thread", None)
-    monkeypatch.setattr(api_module, "is_port_free", lambda port: False)
+    monkeypatch.setattr(api_module, "is_port_free", lambda port, host="localhost": False)
     with pytest.raises(SystemExit):  # used to be silent and hang waiting for acks
         api._start_receiver()
+
+
+def _non_loopback_ipv4():
+    """An IPv4 address of this machine other than 127.0.0.1 (no packet is sent), None without one."""
+    import socket
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        probe.connect(("192.0.2.1", 9))  # TEST-NET-1: only selects the outgoing interface
+        address = probe.getsockname()[0]
+    except OSError:
+        return None
+    finally:
+        probe.close()
+    return None if address.startswith("127.") or address == "0.0.0.0" else address
+
+
+def test_receiver_port_probe_uses_the_receiver_address(api, monkeypatch):
+    """A listener on localhost:<port> does not block a receiver configured on a LAN address (and vice versa)."""
+    import socket
+    lan_ip = _non_loopback_ipv4()
+    if lan_ip is None:
+        pytest.skip("no non-loopback IPv4 address on this machine")
+    focus(api, monkeypatch, ["p1"])
+    other = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    other.bind(("127.0.0.1", 0))
+    other.listen(1)
+    port = other.getsockname()[1]
+
+    class LanComponents():
+        receiverIp = lan_ip
+        receiverPort = str(port)
+
+    started = []
+    monkeypatch.setattr(globe, "components", LanComponents())
+    monkeypatch.setattr(api_module, "_receiver_thread", None)
+    monkeypatch.setattr(api_module.receiver, "start_receiver", lambda *args, **kwargs: started.append(args) or AliveThread())
+    try:
+        api._start_receiver()  # used to sys.exit: the probe connected to localhost
+        assert len(started) == 1
+        assert api_module.is_port_free(port, lan_ip)
+        assert not api_module.is_port_free(port, "127.0.0.1")
+    finally:
+        other.close()

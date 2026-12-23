@@ -1,5 +1,8 @@
 from pathlib import Path
-import PySimpleGUI as sg
+try:
+    import FreeSimpleGUI as sg  # maintained LGPL fork of PySimpleGUI 4 (no license key)
+except ImportError:
+    import PySimpleGUI as sg
 from JsonElementWorker import *
 from WinWorkerDialogDefnitions import *
 from JsonElementWorker import Worker
@@ -250,9 +253,10 @@ def WinWorkerDialog():
             load_conditions = bool(FilePathLoad) and FilePathLoad.endswith(".json")
             if load_conditions:
                 # loading json
-                loaded_worker_dict = {}
-                with open(FilePathLoad) as jsonFile:
-                    loaded_worker_dict = json.load(jsonFile)
+                loaded_worker_dict, load_issue = load_legacy_worker_file(FilePathLoad)
+                if loaded_worker_dict is None:
+                    sg.popup_ok(load_issue, title="Load Worker Issue", keep_on_top=True)
+                    continue
                 (LayersSizesList, ModelTypeStr, ModelType, ModelArgsStr, OptimizationType, OptimizationArgs ,LossMethodStr, LossMethod, LossArgs, LearningRate, Epochs,
                 LayersFunctionsList, LayerTypesList, InfraType, DistributedSystemType, DistributedSystemArgs ,DistributedSystemToken) = Worker.load_from_dict(loaded_worker_dict, get_params=True)
                 ui_update_all_values(WorkerWindow)

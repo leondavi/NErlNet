@@ -85,7 +85,7 @@ send_group(_From, Key, Name, [Name], Action, Body, Cfg) -> % next hop is the des
            true -> final_legacy_item(Class, Name, Action, Body);
            false -> frame_item(Class, Action, src_name(element(1, Key)), [Name], Body)
          end,
-  enqueue(Key, Item, {wait, ?LINK_LOCAL_ADMISSION_MS});
+  enqueue_item(Key, Item);
 send_group(From, Key, _Router, Dests, Action, Body, Cfg) ->
   send_router(From, Key, Dests, Action, Body, Cfg).
 
@@ -102,13 +102,17 @@ send_router(Origin, Key, Dests, Action, Body, Cfg) ->
                     frame -> frame_item(Class, Action, src_name(Origin), Others, Body);
                     legacy -> legacy_item(Class, Others, Action, Body, undefined)
                   end,
-           enqueue(Key, Item, {wait, ?LINK_LOCAL_ADMISSION_MS})
+           enqueue_item(Key, Item)
        end,
   R2 = case Api of
          [] -> ok;
          _ -> enqueue(Key, legacy_item(Class, Api, Action, Body, undefined), {wait, ?LINK_LOCAL_ADMISSION_MS})
        end,
   first_error([R1, R2]).
+
+%% a message refused by frame_item/5 is not queued
+enqueue_item(_Key, {error, _} = Err) -> Err;
+enqueue_item(Key, Item) -> enqueue(Key, Item, {wait, ?LINK_LOCAL_ADMISSION_MS}).
 
 %% @doc Queues an item on the link Key = {Origin, Host, Port} (created on demand).
 -spec enqueue(term(), #link_item{}, nowait | force | {wait, non_neg_integer()}) -> ok | {error, term()}.
@@ -192,11 +196,26 @@ await_room(Self, Dest, Class, Ms) ->
 %%% ==================================================================
 
 %% @doc Frame item of a whole message; Payload = term_to_binary(Body).
--spec frame_item(0..3, action(), binary(), [dest()], term()) -> #link_item{}.
+%% A payload above ?FRAME_MAX_INFLATED_BYTES (more than an entity accepts) is
+%% refused: logged, counted as frames_too_large, {error, {message_too_large,
+%% Size, Max}}.
+-spec frame_item(0..3, action(), binary(), [dest()], term()) -> #link_item{} | {error, term()}.
 frame_item(Class, Action, Src, Dests, Body) ->
   Payload = term_to_binary(Body),
+  Cfg = config(),
+  Max = maps:get(max_message, Cfg, ?FRAME_MAX_INFLATED_BYTES),
+  case byte_size(Payload) of
+    Size when Size > Max ->
+      ?LOG_ERROR("~s message of ~p bytes to ~p not sent: above the frame limit of ~p bytes",
+                 [to_bin(Action), Size, Dests, Max]),
+      count(?STAT_FRAMES_TOO_LARGE),
+      {error, {message_too_large, Size, Max}};
+    _ -> frame_item(Class, Action, Src, Dests, Payload, maps:get(max_chunk, Cfg))
+  end.
+
+frame_item(Class, Action, Src, Dests, Payload, MaxChunk) ->
   F = nerlFrame:new(Class, next_msg_id(), Action, Src, Dests, Payload),
-  Header = case byte_size(Payload) =< max_chunk() of
+  Header = case byte_size(Payload) =< MaxChunk of
              true -> nerlFrame:encode_header(F);
              false -> undefined % chunked by the link sender
            end,
@@ -302,7 +321,8 @@ ensure_started() ->
 
 %% @doc New deployment: resets the transport and applies the transport
 %% settings (nerlSettings, K6). Opts: links_properties (nerlLinksProperties:
-%% parse/2 result), graph (communication digraph of the device).
+%% parse/2 result), graph (communication digraph of the device), max_message
+%% (tests only, see config/0).
 -spec configure(map()) -> ok.
 configure(Opts) when is_map(Opts) ->
   ensure_started(),
@@ -330,8 +350,9 @@ reset() ->
   end.
 
 %% @doc Transport configuration: #{wire, local_fast_path, max_chunk, limits,
-%% pipelining, links_properties, graph}. Built from the settings when not
-%% configured.
+%% pipelining, links_properties, graph, max_message}. Built from the settings
+%% when not configured. max_message (largest frame message sent) is
+%% ?FRAME_MAX_INFLATED_BYTES unless configure/1 gets another (tests).
 -spec config() -> map().
 config() ->
   case catch ets:lookup(?TRANSPORT_ETS, config) of
@@ -352,9 +373,9 @@ build_config(Opts) ->
     pipelining => maps:get(pipelining, T),
     seed => maps:get(seed, T),
     links_properties => maps:get(links_properties, Opts, #{}),
-    graph => maps:get(graph, Opts, undefined)}.
+    graph => maps:get(graph, Opts, undefined),
+    max_message => maps:get(max_message, Opts, ?FRAME_MAX_INFLATED_BYTES)}.
 
-max_chunk() -> maps:get(max_chunk, config()).
 
 %%% ==================================================================
 %%% Entities

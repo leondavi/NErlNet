@@ -11,11 +11,18 @@
 #
 # The helpers are grouped by concern:
 #   log.sh       colored [PREFIX] logging, step headers with timing, summaries
-#   exec.sh      strict mode + traps, dry-run aware execution, sudo, prompts
+#   exec.sh      strict mode + traps, dry-run aware execution, prompts
 #   platform.sh  OS/arch detection, GNU/BSD portable helpers, tool discovery
-#   nerlnet.sh   /usr/local/lib/nerlnet-lib link, worker backends, env summary
+#   paths.sh     per-user install layout (prefix, state, cache) + U/install.conf
+#   manifest.sh  P/share/nerlnet/manifest.tsv: what the installer wrote (uninstall)
+#   checksums.sh pinned SHA-256 table, verified resumable downloads
+#   sysdeps.sh   system package detection and per-distro install commands
+#   nerlnet.sh   runtime environment, worker backends, env summary
 #   torch.sh     libtorch discovery, download, torch_env.sh and self-test
 #   rust.sh      build-if-needed + launch of the Rust apps in src_rs/
+#   pyenv.sh, apps.sh, doctor.sh  (optional) Python env, desktop apps, doctor
+#
+# Nothing here needs root: Nerlnet installs per user (no /usr/local paths).
 #
 # Compatible with bash 3.2 (macOS /bin/bash) and newer: no associative arrays,
 # no mapfile, no ${var,,}, and array expansions are guarded for `set -u`.
@@ -38,13 +45,16 @@ NERLNET_COMMON_SH_LOADED=1
 NERLNET_SCRIPTS_LIB_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # ----------------------------------------------------------------------------
-# Global constants (the Erlang/Python code hard-codes these locations)
+# Legacy location (detection / migration only - never used as a fallback).
+# Nerlnet <= 1.6 linked the checkout to /usr/local/lib/nerlnet-lib/NErlNet with sudo.
 # ----------------------------------------------------------------------------
-NERLNET_LIB_DIR="${NERLNET_LIB_DIR:-/usr/local/lib/nerlnet-lib}"
-NERLNET_LINK="$NERLNET_LIB_DIR/NErlNet"
-NERLNET_LOG_DIR="${NERLNET_LOG_DIR:-$NERLNET_LIB_DIR/log}"
-# shellcheck disable=SC2034  # used by the sourcing scripts
-NERLNET_TMP_DIR="/tmp/nerlnet"
+NERLNET_LEGACY_LIB_DIR="${NERLNET_LEGACY_LIB_DIR:-/usr/local/lib/nerlnet-lib}"
+# shellcheck disable=SC2034  # used by NerlnetInstall.sh (migrate)
+NERLNET_LEGACY_LINK="$NERLNET_LEGACY_LIB_DIR/NErlNet"
+# shellcheck disable=SC2034
+NERLNET_LEGACY_LOG_DIR="$NERLNET_LEGACY_LIB_DIR/log"
+# shellcheck disable=SC2034  # used by NerlnetInstall.sh (migrate)
+NERLNET_LEGACY_REBAR3="${NERLNET_LEGACY_REBAR3:-/usr/local/bin/rebar3}"
 
 NERLNET_COMPONENT="${NERLNET_COMPONENT:-NERLNET}"
 NERLNET_VERBOSE="${NERLNET_VERBOSE:-0}"
@@ -63,9 +73,31 @@ fi
 . "$NERLNET_SCRIPTS_LIB_DIR/exec.sh"
 # shellcheck source=scripts/lib/platform.sh
 . "$NERLNET_SCRIPTS_LIB_DIR/platform.sh"
+# shellcheck source=scripts/lib/paths.sh
+. "$NERLNET_SCRIPTS_LIB_DIR/paths.sh"
+# shellcheck source=scripts/lib/manifest.sh
+. "$NERLNET_SCRIPTS_LIB_DIR/manifest.sh"
+# shellcheck source=scripts/lib/checksums.sh
+. "$NERLNET_SCRIPTS_LIB_DIR/checksums.sh"
+# shellcheck source=scripts/lib/sysdeps.sh
+. "$NERLNET_SCRIPTS_LIB_DIR/sysdeps.sh"
+
+# Runtime root for transient files (decided in paths.sh: nerl_runtime_dir).
+# shellcheck disable=SC2034  # used by the sourcing scripts
+NERLNET_TMP_DIR="$(nerl_runtime_dir)"
+
 # shellcheck source=scripts/lib/nerlnet.sh
 . "$NERLNET_SCRIPTS_LIB_DIR/nerlnet.sh"
 # shellcheck source=scripts/lib/torch.sh
 . "$NERLNET_SCRIPTS_LIB_DIR/torch.sh"
 # shellcheck source=scripts/lib/rust.sh
 . "$NERLNET_SCRIPTS_LIB_DIR/rust.sh"
+
+# Optional helpers provided by other parts of the tree (sourced when present).
+for _nerl_opt in pyenv.sh apps.sh doctor.sh; do
+    if [ -f "$NERLNET_SCRIPTS_LIB_DIR/$_nerl_opt" ]; then
+        # shellcheck disable=SC1090
+        . "$NERLNET_SCRIPTS_LIB_DIR/$_nerl_opt"
+    fi
+done
+unset _nerl_opt

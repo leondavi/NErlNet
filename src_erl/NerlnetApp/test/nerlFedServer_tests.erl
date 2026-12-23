@@ -36,10 +36,12 @@ env() ->
     commit => fun(G) -> Me ! {commit, G}, ok end}.
 
 start(Collab) -> start(Collab, [0.0, 0.0]).
-start(Collab, Init) ->
+start(Collab, Init) -> start(Collab, Init, #{}).
+start(Collab, Init, Extra) ->
   nerlFedTensor:set_backend(erlang),
-  {ok, Pid} = nerlFedServer:start_link(#{name => ws, collab => Collab, clients => [a, b, c],
-                                         initial_global => nerlFedTensor:from_list(Init, float), env => env()}),
+  {ok, Pid} = nerlFedServer:start_link(maps:merge(#{name => ws, collab => Collab, clients => [a, b, c],
+                                                    initial_global => nerlFedTensor:from_list(Init, float), env => env()},
+                                                  Extra)),
   Pid.
 
 t(L) -> nerlFedTensor:from_list(L, float).
@@ -87,7 +89,10 @@ server_test_() ->
     fun client_drop_mid_round/0, fun deadline_skip/0, fun deadline_partial/0, fun final_sync/0,
     fun phase_reset/0, fun token_and_membership/0, fun sampling_round_start/0, fun delta_and_compression/0,
     fun removed_straggler_reopens_round/0, fun aggregator_parent_timeout/0,
-    fun leave_before_join_ack/0]}.
+    fun leave_before_join_ack/0, fun bad_updates_do_not_kill_the_coordinator/0,
+    fun central_dp_fixed_denominator_streaming/0, fun central_dp_fixed_denominator_batch/0,
+    fun aggregator_phase_end_then_start_while_awaiting_parent/0,
+    fun aggregator_adopts_parent_model_mid_round/0]}.
 
 join_broadcasts_initial_model() ->
   Pid = start(collab(#{}), [1.0, 2.0]),
@@ -314,3 +319,99 @@ leave_before_join_ack() ->
   ?assertEqual([4.0, 4.0], values(recv(a, ?FL_GLOBAL))),
   ?assertMatch(#{active := [a]}, nerlFedServer:status(Pid)),
   nerlFedServer:stop(Pid).
+
+%% A malformed update (other model size, unknown payload, non-numeric meta,
+%% non-tuple message) is rejected: the sender gets the current model (stale)
+%% and the round coordinator stays alive and keeps aggregating the valid updates.
+bad_updates_do_not_kill_the_coordinator() ->
+  process_flag(trap_exit, true),
+  Pid = start(collab(#{})),
+  {_, _, _, Sid, _, _, _} = join(Pid, a),
+  join(Pid, b),
+  BadUpdates = [{full, t([1.0, 2.0, 3.0])},                          % 3 values, model has 2
+                {delta, t([1.0])},                                   % delta of another size
+                {unknown_codec, <<1, 2, 3>>},                         % not a payload
+                {quant, int8, {delta, {<<0:32>>, <<1, 2, 3>>, {1, 3, 1}, 8}}}],
+  lists:foreach(fun(Payload) ->
+                  nerlFedServer:deliver(Pid, {?FL_UPDATE, Sid, 0, 0, a, Payload, #{n => 1}}),
+                  {?FL_GLOBAL, Sid, _, 0, _} = recv(a, ?FL_GLOBAL)  % stale: current model re-sent
+                end, BadUpdates),
+  nerlFedServer:deliver(Pid, {?FL_UPDATE, Sid, 0, 0, a, {full, t([1.0, 1.0])}, #{n => not_a_number}}),
+  {?FL_GLOBAL, Sid, _, 0, _} = recv(a, ?FL_GLOBAL),
+  nerlFedServer:deliver(Pid, {?FL_UPDATE, Sid, 0, 0, a, {full, t([1.0, 1.0])}, not_a_map}),
+  nerlFedServer:deliver(Pid, {fl, not_a_tuple}),
+  gen_statem:cast(Pid, {fl, not_a_tuple}),
+  ?assertMatch(#{state := collecting, round := 0, reported := []}, nerlFedServer:status(Pid)),
+  %% the round still completes with valid updates
+  update(Pid, Sid, 0, 0, a, [1.0, 1.0], 1),
+  update(Pid, Sid, 0, 0, b, [3.0, 3.0], 1),
+  ?assertEqual([2.0, 2.0], values(recv(a, ?FL_GLOBAL))),
+  receive {'EXIT', Pid, Reason} -> error({coordinator_died, Reason}) after 0 -> ok end,
+  nerlFedServer:stop(Pid),
+  process_flag(trap_exit, false).
+
+%% Central DP (DP-FedAvg): clipped deltas are averaged with a fixed
+%% denominator, the round cohort size, also when the deadline closes the round
+%% with fewer updates (the noise is calibrated for that denominator).
+central_dp_fixed_denominator(Extra) ->
+  Collab = collab(#{<<"participation">> => #{<<"deadline_ms">> => 60, <<"min_clients">> => 1},
+                    <<"privacy">> => #{<<"mode">> => <<"central">>, <<"clip_norm">> => 1.0, <<"noise_multiplier">> => 0.0}}),
+  Pid = start(Collab, [0.0, 0.0], Extra),
+  {_, _, _, Sid, _, _, _} = join(Pid, a),
+  join(Pid, b),
+  join(Pid, c),
+  update(Pid, Sid, 0, 0, a, [2.0, 0.0], 5),    % clipped to [1, 0]
+  update(Pid, Sid, 0, 0, b, [0.0, 1.0], 50),   % norm 1: unchanged
+  %% c never reports: the deadline closes the round with 2 of the 3 cohort updates
+  G = values(recv(a, ?FL_GLOBAL)),
+  [?assert(abs(X - Y) < 1.0e-6) || {X, Y} <- lists:zip(G, [1.0 / 3, 1.0 / 3])],
+  nerlFedServer:stop(Pid).
+
+central_dp_fixed_denominator_streaming() -> central_dp_fixed_denominator(#{streaming => true}).
+central_dp_fixed_denominator_batch() -> central_dp_fixed_denominator(#{streaming => false}).
+
+%% Aggregator: the training phase ends while it waits for the parent model and
+%% the next training phase starts before that model arrives. The phase end
+%% must still happen (leave the parent, reset the children), not be cancelled
+%% by the phase start.
+aggregator_phase_end_then_start_while_awaiting_parent() ->
+  nerlFedTensor:set_backend(erlang),
+  {ok, Pid} = nerlFedServer:start_link(#{name => ag, collab => collab(#{}), clients => [a, b, c], parent => p,
+                                         initial_global => t([0.0, 0.0]), env => env()}),
+  nerlFedServer:deliver(Pid, {?FL_JOIN, "tok", a, #{}}),
+  {?FL_JOIN, "tok", ag, _} = recv(p, ?FL_JOIN),
+  nerlFedServer:deliver(Pid, {?FL_JOIN_ACK, "tok", p, 99, 0, {full, t([0.0, 0.0])}, #{round => 0, sync_timeout_ms => 5000}}),
+  {_, _, _, Sid, _, _, _} = recv(a, ?FL_JOIN_ACK),
+  update(Pid, Sid, 0, 1, a, [2.0, 2.0], 1),
+  {?FL_UPDATE, 99, 0, 0, ag, _, _} = recv(p, ?FL_UPDATE),
+  ?assertEqual(awaiting_parent, state(Pid)),
+  nerlFedServer:phase_end(Pid),
+  nerlFedServer:phase_start(Pid),
+  nerlFedServer:deliver(Pid, {?FL_GLOBAL, 99, 0, 1, {full, t([5.0, 5.0])}}),
+  ?assertMatch({?FL_LEAVE, 99, ag, phase_end}, recv(p, ?FL_LEAVE)),
+  ?assertMatch(#{state := registering, active := []}, nerlFedServer:status(Pid)),
+  ?assertEqual({2, t([5.0, 5.0])}, nerlFedServer:get_global(Pid)),   % the parent model is still adopted
+  nerlFedServer:stop(Pid).
+
+%% Aggregator: the parent moves on (newer fl_global) while the children round
+%% is open. The deltas already received refer to the model the round started
+%% with; streaming and batch aggregation must both rebuild them on that base.
+aggregator_adopts_parent_model_mid_round() ->
+  Run = fun(Streaming) ->
+          flush(),
+          {ok, Pid} = nerlFedServer:start_link(#{name => ag, collab => collab(#{}), clients => [a, b, c], parent => p,
+                                                 initial_global => t([0.0, 0.0]), env => env(), streaming => Streaming}),
+          nerlFedServer:deliver(Pid, {?FL_JOIN, "tok", a, #{}}),
+          {?FL_JOIN, "tok", ag, _} = recv(p, ?FL_JOIN),
+          nerlFedServer:deliver(Pid, {?FL_JOIN_ACK, "tok", p, 99, 0, {full, t([0.0, 0.0])}, #{round => 0, sync_timeout_ms => 5000}}),
+          {_, _, _, Sid, V, _, _} = recv(a, ?FL_JOIN_ACK),
+          {_, _, _, Sid, V, _, _} = join(Pid, b),
+          nerlFedServer:deliver(Pid, {?FL_UPDATE, Sid, 0, V, a, {delta, t([1.0, 1.0])}, #{n => 1}}),
+          nerlFedServer:deliver(Pid, {?FL_GLOBAL, 99, 0, 1, {full, t([5.0, 5.0])}}),   % parent moved on
+          update(Pid, Sid, 0, V, b, [3.0, 3.0], 1),                                     % full model: accepted
+          {?FL_UPDATE, 99, _, _, ag, Payload, _} = recv(p, ?FL_UPDATE),
+          nerlFedServer:stop(Pid),
+          nerlFedTensor:to_list(nerlFedPayload:unpack(Payload, t([5.0, 5.0]), float))
+        end,
+  ?assertEqual([2.0, 2.0], Run(false)),     % mean of 0 + [1, 1] and [3, 3]
+  ?assertEqual([2.0, 2.0], Run(true)).

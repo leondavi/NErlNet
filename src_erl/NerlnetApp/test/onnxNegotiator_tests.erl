@@ -21,9 +21,15 @@ recv_cast() ->
   after ?TIMEOUT -> error(no_result_from_negotiator)
   end.
 
+%% skipped when the ONNX bridge is not built (torch-only builds): the NIF
+%% module fails its on_load and is unloaded
 negotiator_test_() ->
-  {timeout, 10, [fun train_raise_is_answered/0, fun predict_raise_is_answered/0,
-                   fun negotiators_end_with_killed_worker/0]}.
+  case code:ensure_loaded(nerlOnnxNIF) of
+    {module, _} ->
+      {timeout, 10, [fun train_raise_is_answered/0, fun predict_raise_is_answered/0,
+                       fun negotiators_end_with_killed_worker/0]};
+    _ -> []
+  end.
 
 train_raise_is_answered() ->
   nerlOnnxNIF:start_train_negotiator(9001, self()),

@@ -9,7 +9,8 @@ use crate::widgets::{self, checked_field, enum_combo, form_grid, row_label, text
 use egui::{RichText, Ui};
 use nerl_model::validate::{valid_ipv4, valid_name, valid_port};
 use nerl_model::{defs, DcWorker, DistributedConfig, EntityKind, ServerCfg, Worker};
-use nerl_theme::{palette, widgets as tw};
+use nerl_theme::{icons, palette, widgets as tw};
+use std::net::Ipv4Addr;
 
 #[derive(Default)]
 pub struct Inspector {
@@ -17,7 +18,12 @@ pub struct Inspector {
     name_edit: Option<(String, String)>,
     scanner: Option<Scanner>,
     cidr: String,
+    /// A wide range waiting for confirmation: (cidr, hosts).
+    confirm_scan: Option<(String, usize)>,
+    /// This machine's LAN address, looked up once.
+    local_ip: Option<Ipv4Addr>,
     new_link: String,
+    links: super::link_props::LinkEditor,
 }
 
 /// What a name field renames.
@@ -33,6 +39,12 @@ pub fn dc_mut(st: &mut State) -> Option<&mut DistributedConfig> {
 
 /// Settings + special servers.
 pub fn settings_editor(ui: &mut Ui, dc: &mut DistributedConfig) {
+    settings_basic(ui, dc);
+    ui.add_space(6.0);
+    crate::views::advanced_settings::collapsible(ui, "inspector", &mut dc.settings, false);
+}
+
+fn settings_basic(ui: &mut Ui, dc: &mut DistributedConfig) {
     form_grid(ui, "settings", |ui| {
         crate::widgets::field_label(ui, "settings.frequency");
         checked_field(ui, &mut dc.settings.frequency, 120.0, widgets::positive_float, "e.g. 100");
@@ -161,13 +173,25 @@ impl Inspector {
         form_grid(ui, ("dev", i), |ui| {
             self.name_row(ui, st, &d.name, NameTarget::Device(i));
             row_label(ui, "IPv4", "Address other devices reach this host at");
-            if let Some(dc) = dc_mut(st) {
-                let ip = &mut dc.devices[i].ipv4;
-                let ok = valid_ipv4(ip);
-                text_field(ui, ip, 180.0, ok, "e.g. 192.168.1.10");
-            }
+            let host = self.this_host();
+            ui.horizontal(|ui| {
+                if let Some(dc) = dc_mut(st) {
+                    let ip = &mut dc.devices[i].ipv4;
+                    let ok = valid_ipv4(ip);
+                    text_field(ui, ip, 140.0, ok, "e.g. 192.168.1.10");
+                    let label = if host.is_loopback() { format!("This host ({host}, no network)") } else { format!("This host ({host})") };
+                    if ui
+                        .add_enabled(*ip != host.to_string(), egui::Button::new(format!("{} {label}", icons::DESKTOP)).small())
+                        .on_hover_text("Use the address of the machine running NerlDesigner")
+                        .clicked()
+                    {
+                        *ip = host.to_string();
+                    }
+                }
+            });
             ui.end_row();
         });
+        self.device_port_conflicts(ui, st, i);
         self.scanner_ui(ui, st, i);
         ui.add_space(6.0);
         tw::caption(ui, "Hosted entities");
@@ -230,12 +254,37 @@ impl Inspector {
                         }
                     }
                 } else if ui.button("Scan").clicked() {
-                    match Scanner::start(&self.cidr) {
-                        Ok(s) => self.scanner = Some(s),
+                    match scanner::host_count(&self.cidr) {
+                        Ok(n) if n > scanner::CONFIRM_HOSTS => self.confirm_scan = Some((self.cidr.clone(), n)),
+                        Ok(_) => self.start_scan(st),
                         Err(e) => st.toasts.error(e),
                     }
                 }
             });
+            if let Some((cidr, n)) = self.confirm_scan.clone() {
+                if cidr != self.cidr {
+                    self.confirm_scan = None;
+                } else {
+                    ui.label(
+                        RichText::new(format!(
+                            "{} {cidr} has {n} addresses; scanning them may take up to {:.0} minutes and pings every host of the range.",
+                            icons::WARNING,
+                            scanner::estimate_minutes(n).ceil()
+                        ))
+                        .small()
+                        .color(palette::WARNING),
+                    );
+                    ui.horizontal(|ui| {
+                        if ui.button("Scan anyway").clicked() {
+                            self.confirm_scan = None;
+                            self.start_scan(st);
+                        }
+                        if ui.button("Cancel").clicked() {
+                            self.confirm_scan = None;
+                        }
+                    });
+                }
+            }
             if let Some(s) = &self.scanner {
                 ui.add(egui::ProgressBar::new(s.progress()).show_percentage().desired_width(220.0));
                 if !s.finished() {
@@ -261,6 +310,74 @@ impl Inspector {
                 }
             }
         });
+    }
+
+    fn this_host(&mut self) -> Ipv4Addr {
+        *self.local_ip.get_or_insert_with(|| scanner::local_ip().unwrap_or(Ipv4Addr::LOCALHOST))
+    }
+
+    fn start_scan(&mut self, st: &mut State) {
+        match Scanner::start(&self.cidr) {
+            Ok(s) => self.scanner = Some(s),
+            Err(e) => st.toasts.error(e),
+        }
+    }
+
+    /// Port conflicts of a device, each with a quick fix.
+    fn device_port_conflicts(&mut self, ui: &mut Ui, st: &mut State, dev: usize) {
+        let Some(dc) = st.project.dc.as_ref() else { return };
+        let conflicts = dc.port_conflicts(dev);
+        if conflicts.is_empty() {
+            return;
+        }
+        ui.add_space(4.0);
+        let mut fix = None;
+        for c in &conflicts {
+            ui.label(
+                RichText::new(format!("{} Port {} is used by {}", icons::WARNING, c.port, c.entities.join(", ")))
+                    .small()
+                    .color(palette::ERROR),
+            );
+            ui.horizontal_wrapped(|ui| {
+                for e in c.entities.iter().skip(1) {
+                    if ui.small_button(format!("{} Use free port for {e}", icons::WRENCH)).clicked() {
+                        fix = Some(e.clone());
+                    }
+                }
+            });
+        }
+        if let Some(e) = fix {
+            Self::apply_free_port(st, &e);
+        }
+    }
+
+    fn apply_free_port(st: &mut State, entity: &str) {
+        if let Some(p) = dc_mut(st).and_then(|dc| dc.use_free_port(entity)) {
+            st.toasts.info(format!("{entity} now listens on port {p}"));
+        }
+    }
+
+    /// The conflict of one entity with a "Use free port" quick fix.
+    fn entity_port_conflict(ui: &mut Ui, st: &mut State, name: &str) {
+        let Some(dc) = st.project.dc.as_ref() else { return };
+        let Some(c) = dc.port_conflict_of(name) else { return };
+        let others: Vec<&str> = c.entities.iter().map(String::as_str).filter(|e| *e != name).collect();
+        let device = dc.device_of(name).map(|i| dc.devices[i].name.clone()).unwrap_or_default();
+        let next = dc.entity_port(name).and_then(|p| p.trim().parse::<u16>().ok()).and_then(|p| p.checked_add(1)).unwrap_or(8081);
+        let free = dc.next_free_port(next);
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(format!("{} Port {} is also used by {} on device {device}", icons::WARNING, c.port, others.join(", ")))
+                .small()
+                .color(palette::ERROR),
+        );
+        if ui
+            .button(format!("{} Use free port ({free})", icons::WRENCH))
+            .on_hover_text("Move this entity to the next port no other entity of the cluster uses")
+            .clicked()
+        {
+            Self::apply_free_port(st, name);
+        }
     }
 
     pub fn entity_panel(&mut self, ui: &mut Ui, st: &mut State, name: &str) {
@@ -334,6 +451,7 @@ impl Inspector {
             }
             ui.end_row();
         });
+        Self::entity_port_conflict(ui, st, name);
         if kind == EntityKind::Source {
             if let Some(dc) = dc_mut(st) {
                 if let Some(s) = dc.sources.iter_mut().find(|r| r.name == name) {
@@ -555,6 +673,8 @@ impl Inspector {
                 st.selection = Selection::Entity(b.to_string());
             }
         });
+        ui.add_space(8.0);
+        self.links.ui(ui, st, a, b);
         ui.add_space(8.0);
         if ui.button(RichText::new("\u{E4A6} Remove link").color(palette::ERROR)).clicked() {
             if let Some(c) = st.project.conn.as_mut() {

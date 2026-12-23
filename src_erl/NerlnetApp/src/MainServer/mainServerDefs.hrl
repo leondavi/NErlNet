@@ -24,6 +24,12 @@
 -define(NERL_RESULTS_HEADER, "x-nerl-results").          % clientsPhaseUpdate request / reply
 -define(NERL_RESULTS_HEADER_BIN, <<"x-nerl-results">>).
 -define(NERL_RESULTS_NRES1_BIN, <<"nres1">>).
+%% clientsPhaseUpdate request / reply (echo): results tag of the phase run, a
+%% decimal u32 != 0 chosen by the apiServer, written into every NRES chunk of
+%% the phase (tag u32 of the header) so the apiServer drops chunks of other
+%% runs (redeploy, restarted main server). No header: tag 0 (older apiServer).
+-define(NERL_RESULTS_TAG_HEADER_BIN, <<"x-nerl-results-tag">>).
+-define(NERL_RESULTS_TAG_MAX, 4294967295).
 -define(NERL_ACK_SEQ_MODULO, 4294967296).                % ack-seq is a u32
 %% clientsPhaseUpdate bodies accepted from the apiServer
 -define(PHASE_TRAINING_BIN, <<"training">>).
@@ -42,7 +48,7 @@
 
 %% ---------------------------------------------------------------------------
 %% NRES v1 - phase results chunk (nerlResultsCodec), all integers big endian:
-%%   "NRES" | ver u8 | phase u8 | flags u8 | rsv u8 | phase_seq u32 | chunk_seq u32 | count u32 | rsv u32
+%%   "NRES" | ver u8 | phase u8 | flags u8 | rsv u8 | phase_seq u32 | chunk_seq u32 | count u32 | tag u32
 %%   count x (key_len u16 | key | len u32 | NerlTensor binary)
 %% key = Worker#Source#BatchID#BatchTS#TimeNIF#Token#Type (same as the json results)
 %% ---------------------------------------------------------------------------

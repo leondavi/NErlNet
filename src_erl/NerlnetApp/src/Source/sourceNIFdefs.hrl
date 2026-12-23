@@ -1,10 +1,5 @@
 %% Source NIF definitions (libsource_nif.so)
--define(SOURCE_NIF_LIB,"libsource_nif").
--define(NERLNET_PATH,"/usr/local/lib/nerlnet-lib/NErlNet").
--define(NERLNET_PATH_ENV,"NERLNET_PATH").           % overrides ?NERLNET_PATH (e.g. running from a git checkout)
--define(NERLNET_BUILD_DIR_ENV,"NERLNET_BUILD_DIR"). % overrides <NERLNET_PATH>/build/release
--define(BUILD_TYPE_DEBUG,"debug").
--define(BUILD_TYPE_RELEASE,"/build/release").
+-define(SOURCE_NIF_LIB,"libsource_nif"). % in nerl_paths.hrl build_dir/0
 
 %% Source supported types and data types
 -define(SOURCE_TYPES,[csv, camDummy, sensor]).

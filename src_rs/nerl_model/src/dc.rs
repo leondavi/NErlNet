@@ -67,6 +67,30 @@ pub struct DcWorker {
     pub name: String,
     pub model: Worker,
     pub extras: Extras,
+    /// The `model_sha` key this worker named when its model was missing or
+    /// unreadable. While `model` is still the placeholder
+    /// ([`DcWorker::placeholder_model`]) the key is written back unchanged and
+    /// no model is invented; replacing the model clears the problem.
+    pub unresolved_model: Option<String>,
+}
+
+impl DcWorker {
+    /// Stand-in model shown for a worker whose model could not be loaded.
+    pub fn placeholder_model() -> Worker {
+        Worker::new_default()
+    }
+
+    /// The original key, while the model is still the placeholder.
+    pub fn unresolved_key(&self) -> Option<&str> {
+        self.unresolved_model.as_deref().filter(|_| self.model == Self::placeholder_model())
+    }
+}
+
+/// Entities of one device listening on the same port.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PortConflict {
+    pub port: String,
+    pub entities: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -104,6 +128,8 @@ pub struct DistributedConfig {
     pub unreferenced_models: IndexMap<String, Worker>,
     /// Federated / hierarchical / gossip / fusion groups (optional section).
     pub collaborations: Vec<Collaboration>,
+    /// `model_sha` entries that could not be read, kept verbatim on export.
+    pub invalid_models: IndexMap<String, Value>,
     pub extras: Extras,
 }
 
@@ -233,20 +259,21 @@ impl DistributedConfig {
             let name = field(w, "name");
             let sha = field(w, "model_sha");
             referenced.insert(sha.clone());
-            let model = match models.get(&sha) {
+            let (model, unresolved_model) = match models.get(&sha) {
                 Some(m) => match Worker::from_value_with_sha(m, Some(&sha)) {
-                    Ok(model) => model,
+                    Ok(model) => (model, None),
                     Err(e) => {
-                        warnings.push(format!("worker '{name}': model {sha} is invalid ({e}); using a default model"));
-                        Worker::new_default()
+                        warnings.push(format!("worker '{name}': model {sha} is invalid ({e}); it is kept as written"));
+                        dc.invalid_models.insert(sha.clone(), m.clone());
+                        (DcWorker::placeholder_model(), Some(sha.clone()))
                     }
                 },
                 None => {
-                    warnings.push(format!("worker '{name}': model_sha '{sha}' not found; using a default model"));
-                    Worker::new_default()
+                    warnings.push(format!("worker '{name}': model_sha '{sha}' not found; the reference is kept as written"));
+                    (DcWorker::placeholder_model(), Some(sha.clone()))
                 }
             };
-            dc.workers.push(DcWorker { name, model, extras: take_extras(w, &["name", "model_sha"]) });
+            dc.workers.push(DcWorker { name, model, extras: take_extras(w, &["name", "model_sha"]), unresolved_model });
         }
         for (sha, m) in &models {
             if !referenced.contains(sha) {
@@ -254,7 +281,10 @@ impl DistributedConfig {
                     Ok(model) => {
                         dc.unreferenced_models.insert(sha.clone(), model);
                     }
-                    Err(e) => warnings.push(format!("model_sha '{sha}' is invalid and was dropped ({e})")),
+                    Err(e) => {
+                        warnings.push(format!("model_sha '{sha}' is invalid ({e}); it is kept as written"));
+                        dc.invalid_models.insert(sha.clone(), m.clone());
+                    }
                 }
             }
         }
@@ -354,15 +384,20 @@ impl DistributedConfig {
         );
         let mut workers = Vec::new();
         let mut models = Map::new();
-        for w in &self.workers {
-            let sha = w.model.sha();
+        let keys = self.model_keys();
+        for (w, sha) in self.workers.iter().zip(keys) {
             let mut m = Map::new();
             m.insert("name".into(), s(&w.name));
             m.insert("model_sha".into(), s(&sha));
             extend(&mut m, &w.extras);
             workers.push(Value::Object(m));
-            if !models.contains_key(&sha) {
+            if w.unresolved_key().is_none() && !models.contains_key(&sha) {
                 models.insert(sha, w.model.to_value(documentation));
+            }
+        }
+        for (sha, raw) in &self.invalid_models {
+            if !models.contains_key(sha) {
+                models.insert(sha.clone(), raw.clone());
             }
         }
         for (sha, m) in &self.unreferenced_models {
@@ -381,6 +416,33 @@ impl DistributedConfig {
 
     pub fn to_json_string(&self, documentation: bool) -> String {
         pyjson::dumps(&self.to_value(documentation))
+    }
+
+    /// The `model_sha` key of every worker (same order as `workers`). A key
+    /// shared by workers whose models differ (e.g. one worker of a custom key
+    /// was edited alone) is never merged: unchanged models keep it, and each
+    /// other model is stored under its own content sha.
+    pub fn model_keys(&self) -> Vec<String> {
+        let mut keys: Vec<Option<String>> = vec![None; self.workers.len()];
+        let mut owner: IndexMap<String, &Worker> = IndexMap::new();
+        // unchanged models first, so they keep the key they were loaded with
+        let order = (0..self.workers.len())
+            .filter(|&i| self.workers[i].model.is_pristine())
+            .chain((0..self.workers.len()).filter(|&i| !self.workers[i].model.is_pristine()));
+        for i in order {
+            if let Some(k) = self.workers[i].unresolved_key() {
+                keys[i] = Some(k.to_string());
+                continue;
+            }
+            let model = &self.workers[i].model;
+            let mut key = model.sha();
+            if owner.get(&key).is_some_and(|m| *m != model) {
+                key = model.content_sha();
+            }
+            owner.entry(key.clone()).or_insert(model);
+            keys[i] = Some(key);
+        }
+        keys.into_iter().map(|k| k.unwrap_or_default()).collect()
     }
 
     // ----- queries & edits -----
@@ -454,6 +516,60 @@ impl DistributedConfig {
         used.extend(self.sources.iter().map(|x| x.port.clone()));
         used.extend(self.clients.iter().map(|x| x.port.clone()));
         (start..=u16::MAX).map(|p| p.to_string()).find(|p| !used.contains(p)).unwrap_or_else(|| start.to_string())
+    }
+
+    /// Groups of entities placed on device `device` that listen on the same
+    /// port (each group has at least two entities, in device order).
+    pub fn port_conflicts(&self, device: usize) -> Vec<PortConflict> {
+        let Some(d) = self.devices.get(device) else { return Vec::new() };
+        let mut by_port: IndexMap<String, Vec<String>> = IndexMap::new();
+        for e in &d.entities {
+            if let Some(p) = self.entity_port(e) {
+                let p = p.trim();
+                if !p.is_empty() {
+                    by_port.entry(p.to_string()).or_default().push(e.clone());
+                }
+            }
+        }
+        by_port.into_iter().filter(|(_, v)| v.len() > 1).map(|(port, entities)| PortConflict { port, entities }).collect()
+    }
+
+    /// The port conflict `entity` takes part in on its device, if any.
+    pub fn port_conflict_of(&self, entity: &str) -> Option<PortConflict> {
+        let d = self.device_of(entity)?;
+        self.port_conflicts(d).into_iter().find(|c| c.entities.iter().any(|e| e == entity))
+    }
+
+    /// Set the port of a communication entity; `false` when there is none.
+    pub fn set_entity_port(&mut self, name: &str, port: &str) -> bool {
+        let slot = match self.entity_kind(name) {
+            Some(EntityKind::MainServer) => &mut self.main_server.port,
+            Some(EntityKind::ApiServer) => &mut self.api_server.port,
+            Some(EntityKind::Router) => match self.routers.iter_mut().find(|x| x.name == name) {
+                Some(x) => &mut x.port,
+                None => return false,
+            },
+            Some(EntityKind::Source) => match self.sources.iter_mut().find(|x| x.name == name) {
+                Some(x) => &mut x.port,
+                None => return false,
+            },
+            Some(EntityKind::Client) => match self.clients.iter_mut().find(|x| x.name == name) {
+                Some(x) => &mut x.port,
+                None => return false,
+            },
+            None => return false,
+        };
+        *slot = port.to_string();
+        true
+    }
+
+    /// Quick fix for a port conflict: move `entity` to the first port above
+    /// its current one that no entity of the cluster uses. Returns the port.
+    pub fn use_free_port(&mut self, entity: &str) -> Option<String> {
+        let current = self.entity_port(entity)?;
+        let start = current.trim().parse::<u16>().ok().and_then(|p| p.checked_add(1)).unwrap_or(8081);
+        let port = self.next_free_port(start);
+        self.set_entity_port(entity, &port).then_some(port)
     }
 
     /// Rename an entity or worker everywhere inside the DC.
@@ -586,5 +702,26 @@ mod tests {
         assert_eq!(dc.devices[0].entities[0], "client_a");
         assert_eq!(dc.owner_client("w1"), Some(0));
         assert_eq!(dc.next_free_port(8081), "8084");
+    }
+
+    #[test]
+    fn port_conflicts_and_quick_fix() {
+        let mut dc = DistributedConfig::new_default();
+        assert!(dc.port_conflicts(0).is_empty());
+        dc.routers[0].port = dc.clients[0].port.clone(); // r1 and c1 on 8083
+        let c = dc.port_conflicts(0);
+        assert_eq!(c, vec![PortConflict { port: "8083".into(), entities: vec!["c1".into(), "r1".into()] }]);
+        assert_eq!(dc.port_conflict_of("r1").map(|c| c.port), Some("8083".into()));
+        assert!(dc.port_conflict_of("s1").is_none());
+        // the fix picks a port nobody uses (8084 is free, 8085 is s1)
+        assert_eq!(dc.use_free_port("r1").as_deref(), Some("8084"));
+        assert!(dc.port_conflicts(0).is_empty());
+        assert!(dc.port_conflicts(7).is_empty());
+        // the same port on two different devices is not a conflict
+        dc.devices.push(Device { name: "pc2".into(), ipv4: "10.0.0.2".into(), ..Default::default() });
+        dc.assign_entity("s1", 1);
+        dc.sources[0].port = dc.clients[0].port.clone();
+        assert!(dc.port_conflicts(0).is_empty() && dc.port_conflicts(1).is_empty());
+        assert!(!dc.set_entity_port("nope", "1"));
     }
 }

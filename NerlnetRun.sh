@@ -3,7 +3,8 @@
 # NerlnetRun.sh - run NerlnetApp on this device (foreground, shell or daemon)
 # and manage its lifecycle as a background service (start/stop/status/logs,
 # start at boot/login with systemd or launchd).
-# NerlnetInstall.sh and NerlnetBuild.sh must have been run first.
+# NerlnetInstall.sh and NerlnetBuild.sh must have been run first. Nothing here
+# needs root: Nerlnet runs from this checkout (no system-wide link).
 # Run ./NerlnetRun.sh --help for usage.
 # -----------------------------------------------------------------------------
 
@@ -19,20 +20,22 @@ NERLNET_COMPONENT="NERLNET RUN"
 . "$NERLNET_REPO/scripts/lib/nerlnet_common.sh"
 
 # ----------------------------------------------------------------------------
-# Paths (the Erlang code hard-codes the /tmp/nerlnet ones - see nerl_tools.hrl)
+# Paths
 # ----------------------------------------------------------------------------
 NERLNET_APP_DIR="$NERLNET_REPO/src_erl/NerlnetApp"
-# rebar.config writes the release under the linked path.
-NERLNET_APP_RELEASE_BIN="$NERLNET_LINK/build/rebar/nerlnetApp/bin/nerlnetApp"
+# Release start script under REBAR_BASE_DIR (resolved by nerl_release_bin after the build).
+NERLNET_APP_RELEASE_BIN=""
 NERLNET_INIT_PORT="${NERLNET_INIT_PORT:-8484}"
 INPUT_DATA_DIR="$NERLNET_REPO/inputDataDir"
-TMP_DIR_RUN="$NERLNET_TMP_DIR/run"
-REMOTE_JSONS_DIR="$NERLNET_TMP_DIR/jsons"
-TORCH_MODELS_DIR="$NERLNET_TMP_DIR/torch/models/pt"
-START_LOG_DIR="$NERLNET_TMP_DIR/logs/start"
+# Runtime root (private, per user) and its sub-directories: set by setup_paths.
+RUNTIME_ROOT=""
+TMP_DIR_RUN=""
+REMOTE_JSONS_DIR=""
+TORCH_MODELS_DIR=""
+START_LOG_DIR=""
 
 # Daemon state (per user, survives reboots for the log).
-NERLNET_STATE_DIR="${NERLNET_STATE_DIR:-${XDG_STATE_HOME:-${HOME:-/tmp}/.local/state}/nerlnet}"
+NERLNET_STATE_DIR="$(nerl_state_dir)"
 DAEMON_PID_FILE="$NERLNET_STATE_DIR/nerlnet.pid"
 DAEMON_LOG_FILE="$NERLNET_STATE_DIR/nerlnet.log"
 DAEMON_TIMEOUT="${NERLNET_DAEMON_TIMEOUT:-90}"
@@ -58,6 +61,8 @@ OptFollow=0
 OptLines=100
 OptSystem=0
 OptNow=0
+OptBuildDir=""
+OptDeviceIp=""
 
 usage()
 {
@@ -83,25 +88,36 @@ Daemon (background service) actions:
   daemon status          Running/stopped, PID, uptime, listening ports, log, autostart state
   daemon logs [-f] [-n N]   Show the last N log lines (default $OptLines); -f follows
   daemon enable [--now]  Start Nerlnet at login/boot: launchd LaunchAgent on macOS,
-                         systemd user unit on Linux (--system: system unit via sudo)
+                         systemd user unit on Linux (--system: system unit; prints the root
+                         commands to run unless already root)
   daemon disable         Remove the autostart unit (and stop it)
 
 Options:
-  -c, --clear            Remove build/rebar (rebar3 artefacts) before running
+  -c, --clear            Remove the rebar3 artefacts (\$REBAR_BASE_DIR, default build/rebar) before running
   -k, --beam-kill        Kill this user's running beam.smp processes before starting
   -b, --build            Run ./NerlnetBuild.sh (last backend choice) before starting
       --no-release-build Reuse the existing Erlang release instead of running 'rebar3 release'
   -f, --follow           daemon logs: follow the log
   -n, --lines <N>        daemon logs: number of lines (default $OptLines; -n alone = --dry-run)
-      --system           daemon enable/disable: system-wide systemd unit (Linux, needs sudo)
+      --system           daemon enable/disable: system-wide systemd unit (Linux, root)
       --now              daemon enable: also start the service immediately (Linux)
       --timeout <sec>    daemon start: readiness timeout (default $DAEMON_TIMEOUT)
+      --build-dir <dir>  Native build directory with the NIFs (default: \$NERLNET_BUILD_DIR or build/release)
+      --device-ip <ip>   This device's IP in the distributed config (overrides the subnet match;
+                         must be a local IPv4 address or 127.0.0.1). Exported as NERLNET_DEVICE_IP and
+                         written into the autostart unit by 'daemon enable'.
 $NERL_COMMON_FLAGS_HELP
 
 ${C_BOLD}Files:${C_RESET}
   PID file  $DAEMON_PID_FILE
   Log file  $DAEMON_LOG_FILE   (systemd-managed: journalctl --user -u $SERVICE_NAME)
   Override the directory with NERLNET_STATE_DIR.
+  Runtime files (jsons, models, logs) go to the private runtime root (NERLNET_RUNTIME_DIR).
+
+${C_BOLD}Environment exported to Nerlnet:${C_RESET} NERLNET_HOME, NERLNET_PATH (this checkout),
+  NERLNET_BUILD_DIR, REBAR_BASE_DIR (default build/rebar), NERLNET_STATE_DIR, NERLNET_RUNTIME_DIR,
+  NERLNET_DEVICE_IP (with --device-ip). NERLNET_DAEMON_IGNORE_AUTOSTART=1 makes 'daemon' ignore
+  launchd/systemd units (tests).
 
 ${C_BOLD}Examples:${C_RESET}
   ./NerlnetRun.sh                       # rebar3 shell (development)
@@ -110,6 +126,7 @@ ${C_BOLD}Examples:${C_RESET}
   ./NerlnetRun.sh daemon logs -f        # follow its log
   ./NerlnetRun.sh daemon status
   ./NerlnetRun.sh daemon enable         # start automatically at login/boot
+  ./NerlnetRun.sh daemon start --device-ip 127.0.0.1   # single machine, no subnet edit
   ./NerlnetRun.sh -k --clear release    # kill stale VMs, clean rebar3 build, run
 EOF
 }
@@ -137,6 +154,10 @@ parse_args()
             --system) OptSystem=1 ;;
             --now) OptNow=1 ;;
             --timeout) nerl_need_value "$1" $# "${2:-}"; DAEMON_TIMEOUT="$2"; shift ;;
+            --build-dir) nerl_need_value "$1" $# "${2:-}"; OptBuildDir="$2"; shift ;;
+            --build-dir=*) OptBuildDir="${1#*=}"; [ -n "$OptBuildDir" ] || nerl_need_value --build-dir 1 "" ;;
+            --device-ip) nerl_need_value "$1" $# "${2:-}"; OptDeviceIp="$2"; shift ;;
+            --device-ip=*) OptDeviceIp="${1#*=}"; [ -n "$OptDeviceIp" ] || nerl_need_value --device-ip 1 "" ;;
             -*) nerl_parse_common_flag "$1" || nerl_unknown_arg "$1" ;;
             *)
                 if [ "$RunMode" = daemon ] && [ -z "$DaemonAction" ]; then
@@ -165,19 +186,78 @@ parse_args()
     fi
     nerl_is_uint "$OptLines" || nerl_die "invalid --lines value '$OptLines'"
     nerl_is_uint "$DAEMON_TIMEOUT" || nerl_die "invalid --timeout value '$DAEMON_TIMEOUT'"
+    if [ -n "$OptDeviceIp" ]; then
+        local vrc=0
+        nerl_validate_device_ip "$OptDeviceIp" || vrc=$?
+        case "$vrc" in
+            0) ;;
+            1) nerl_die "invalid --device-ip '$OptDeviceIp': not an IPv4 address (expected e.g. 192.168.1.10 or 127.0.0.1)" ;;
+            *) nerl_die "--device-ip $OptDeviceIp is not an address of this machine" \
+                   "Local IPv4 addresses: $(nerl_local_ipv4s | tr '\n' ' ')" ;;
+        esac
+    fi
+    if [ -n "$OptBuildDir" ] && [ ! -d "$OptBuildDir" ] && [ "$NERLNET_DRY_RUN" != 1 ]; then
+        nerl_die "--build-dir '$OptBuildDir' does not exist" "Build first: ./NerlnetBuild.sh (or pass the CMake build directory)"
+    fi
+}
+
+# Export the runtime environment and compute the runtime paths.
+setup_paths()
+{
+    if [ -n "$OptBuildDir" ]; then nerl_set_build_dir "$OptBuildDir"; fi
+    nerl_export_runtime_env
+    if [ -n "$OptDeviceIp" ]; then
+        NERLNET_DEVICE_IP="$OptDeviceIp"
+        export NERLNET_DEVICE_IP
+    fi
+    # rebar3 bootstrapped by the installer lives in P/bin.
+    if ! nerl_have rebar3 && [ -x "$(nerl_prefix)/bin/rebar3" ]; then
+        PATH="$(nerl_prefix)/bin:$PATH"; export PATH
+    fi
+    RUNTIME_ROOT="$NERLNET_RUNTIME_DIR"
+    TMP_DIR_RUN="$RUNTIME_ROOT/run"
+    REMOTE_JSONS_DIR="$RUNTIME_ROOT/jsons"
+    TORCH_MODELS_DIR="$RUNTIME_ROOT/torch/models/pt"
+    START_LOG_DIR="$RUNTIME_ROOT/logs/start"
+    NERLNET_APP_RELEASE_BIN="$(nerl_release_bin)"
+}
+
+# One line about the device IP the node will use.
+report_device_ip()
+{
+    if [ -n "$OptDeviceIp" ]; then
+        nerl_info "Device IP: $OptDeviceIp (override)"
+    elif [ -n "${NERLNET_DEVICE_IP:-}" ]; then
+        nerl_info "Device IP: $NERLNET_DEVICE_IP (from NERLNET_DEVICE_IP)"
+        if ! nerl_validate_device_ip "$NERLNET_DEVICE_IP"; then
+            nerl_warn "NERLNET_DEVICE_IP=$NERLNET_DEVICE_IP is not a local IPv4 address - Nerlnet will refuse it"
+        fi
+    else
+        nerl_debug "Device IP: matched against config/subnets.nerlconfig at startup (override with --device-ip)"
+    fi
 }
 
 # ----------------------------------------------------------------------------
 # Preparation shared by every way of starting Nerlnet
 # ----------------------------------------------------------------------------
-# Empty a directory's content safely (never `cd dir && rm -rf *`).
-clear_dir()
+# Create DIR inside the private runtime root (every component verified: a real
+# directory owned by this user, no group/other write - see nerl_ensure_private_dir)
+# and empty it when CLEAR=1. rm -rf on the entries removes symlinks themselves,
+# never what they point to; the directory itself is never a symlink.
+runtime_dir()
 {
-    local d="$1"
-    if [ -d "$d" ]; then
-        nerl_run find "$d" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+    local d="$1" clear="${2:-0}" rel rc=0
+    if type nerl_runtime_dir_ensure >/dev/null 2>&1 && [ "$NERLNET_DRY_RUN" != 1 ]; then
+        rel="${d#"$RUNTIME_ROOT"}"; rel="${rel#/}"
+        if [ -n "$rel" ]; then nerl_runtime_dir_ensure "$rel" >/dev/null || rc=$?
+        else nerl_runtime_dir_ensure >/dev/null || rc=$?; fi
     else
-        nerl_run mkdir -p "$d"
+        nerl_ensure_private_dir "$d" "$RUNTIME_ROOT" || rc=$?
+    fi
+    [ "$rc" -eq 0 ] || nerl_die "refusing to use the runtime directory $d" \
+        "Use a private location: export NERLNET_RUNTIME_DIR=<dir owned by you, mode 700>"
+    if [ "$clear" = 1 ] && [ -d "$d" ] && [ ! -L "$d" ]; then
+        nerl_run find "$d" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
     fi
 }
 
@@ -185,17 +265,18 @@ preflight()
 {
     nerl_have erl || nerl_die "Erlang (erl) not found" "$(nerl_pkg_hint "erlang-nox erlang-dev" erlang)"
     nerl_have rebar3 || nerl_die "rebar3 not found in PATH" \
-        "./NerlnetInstall.sh sets it up, or: $(nerl_pkg_hint rebar3 rebar3)"
-    # rebar.config, the NIF loaders and apiServer all use $NERLNET_LINK.
-    nerl_check_link strict
+        "./NerlnetInstall.sh sets it up (no root), or: $(nerl_pkg_hint rebar3 rebar3)"
     if [ "$OptBuild" = 1 ]; then
         nerl_info "Building first (--build)"
         local bargs=()
         if [ "$NERLNET_ASSUME_YES" = 1 ]; then bargs[${#bargs[@]}]="--yes"; fi
-        nerl_run "$NERLNET_REPO/NerlnetBuild.sh" ${bargs[@]+"${bargs[@]}"}
+        nerl_run "$NERLNET_REPO/NerlnetBuild.sh" --build-dir "$NERLNET_BUILD_DIR" ${bargs[@]+"${bargs[@]}"}
     fi
     if [ "$NERLNET_DRY_RUN" != 1 ]; then nerl_require_built_libs; fi
-    nerl_info "Worker backends available: $(nerl_built_backends)"
+    nerl_info "Repository: $NERLNET_HOME"
+    nerl_info "Native libraries: $NERLNET_BUILD_DIR (worker backends: $(nerl_built_backends | sed 's/^$/none/'))"
+    nerl_debug "REBAR_BASE_DIR=$REBAR_BASE_DIR NERLNET_STATE_DIR=$NERLNET_STATE_DIR NERLNET_RUNTIME_DIR=$NERLNET_RUNTIME_DIR"
+    report_device_ip
 }
 
 prepare_runtime()
@@ -204,10 +285,12 @@ prepare_runtime()
         nerl_run mkdir -p "$INPUT_DATA_DIR"
         nerl_info "Created empty $INPUT_DATA_DIR - add input data there."
     fi
-    clear_dir "$TMP_DIR_RUN"
-    clear_dir "$REMOTE_JSONS_DIR"
-    nerl_run rm -rf "$TORCH_MODELS_DIR"
-    nerl_run mkdir -p "$TORCH_MODELS_DIR" "$START_LOG_DIR"
+    nerl_info "Runtime directory: $RUNTIME_ROOT"
+    runtime_dir "$RUNTIME_ROOT"
+    runtime_dir "$TMP_DIR_RUN" 1
+    runtime_dir "$REMOTE_JSONS_DIR" 1
+    runtime_dir "$TORCH_MODELS_DIR" 1
+    runtime_dir "$START_LOG_DIR"
 
     # libatomic workaround for Raspberry Pi OS (32-bit).
     if nerl_is_raspi && [ -f /usr/lib/arm-linux-gnueabihf/libatomic.so.1.2.0 ]; then
@@ -219,9 +302,20 @@ prepare_runtime()
         . "$NERLNET_TORCH_ENV_FILE"
         nerl_debug "loaded $NERLNET_TORCH_ENV_FILE"
     fi
+    # ... and for ONNX Runtime workers.
+    local onnx_env="${NERLNET_ONNX_ENV_FILE:-$NERLNET_REPO/build/onnx_env.sh}"
+    if nerl_built_lib nerlnet_onnx >/dev/null && [ -f "$onnx_env" ]; then
+        # shellcheck disable=SC1090
+        . "$onnx_env"
+        nerl_debug "loaded $onnx_env"
+    fi
     if [ "$OptClear" = 1 ]; then
-        nerl_info "Clearing rebar3 artefacts (build/rebar)"
-        nerl_run rm -rf "$NERLNET_REPO/build/rebar"
+        case "$REBAR_BASE_DIR" in
+            "$NERLNET_REPO"/build/*|*/rebar|*/rebar_*|*/rebar-*) ;;
+            *) nerl_die "--clear refuses to delete REBAR_BASE_DIR=$REBAR_BASE_DIR (not under build/ and not named rebar*)" ;;
+        esac
+        nerl_info "Clearing rebar3 artefacts ($REBAR_BASE_DIR)"
+        nerl_run rm -rf "$REBAR_BASE_DIR"
     fi
     if [ "$OptBeamKill" = 1 ]; then
         local procs
@@ -248,11 +342,13 @@ build_release()
         nerl_info "Reusing the existing release (--no-release-build)"
         return 0
     fi
-    nerl_info "Building the Erlang release (rebar3 release)"
+    nerl_info "Building the Erlang release (rebar3 release, REBAR_BASE_DIR=$REBAR_BASE_DIR)"
     nerl_run_in "$NERLNET_APP_DIR" rebar3 release
+    NERLNET_APP_RELEASE_BIN="$(nerl_release_bin)"
     if [ "$NERLNET_DRY_RUN" != 1 ] && [ ! -x "$NERLNET_APP_RELEASE_BIN" ]; then
         nerl_die "release binary not found at $NERLNET_APP_RELEASE_BIN" "Check the rebar3 output above."
     fi
+    nerl_debug "release: $NERLNET_APP_RELEASE_BIN"
 }
 
 # ----------------------------------------------------------------------------
@@ -308,8 +404,10 @@ clean_stale_pid()
 }
 
 # Autostart manager in use: systemd-user | systemd-system | launchd | none
+# (always none with NERLNET_DAEMON_IGNORE_AUTOSTART=1, so tests never touch a user's unit).
 autostart_kind()
 {
+    if [ "${NERLNET_DAEMON_IGNORE_AUTOSTART:-0}" = 1 ]; then echo none; return; fi
     if nerl_is_macos; then
         if [ -f "$LAUNCHD_PLIST" ]; then echo launchd; return; fi
     else
@@ -319,11 +417,15 @@ autostart_kind()
     echo none
 }
 
-systemctl_cmd()
+# Run systemctl for the installed unit. A system unit is managed only as root:
+# otherwise the exact command is printed (Nerlnet never runs sudo itself).
+service_ctl()
 {
     case "$(autostart_kind)" in
-        systemd-system) if [ "$(id -u)" -eq 0 ]; then echo "systemctl"; else echo "sudo systemctl"; fi ;;
-        *) echo "systemctl --user" ;;
+        systemd-system)
+            if [ "$(id -u)" -eq 0 ]; then nerl_run systemctl "$@"
+            else nerl_die "the system-wide unit '$SERVICE_NAME' is managed by root" "Run: sudo systemctl $*"; fi ;;
+        *) nerl_run systemctl --user "$@" ;;
     esac
 }
 
@@ -383,8 +485,7 @@ daemon_start()
     case "$(autostart_kind)" in
         systemd-user|systemd-system)
             nerl_info "Starting the $(autostart_kind) unit '$SERVICE_NAME'"
-            # shellcheck disable=SC2046
-            nerl_run $(systemctl_cmd) start "$SERVICE_NAME"
+            service_ctl start "$SERVICE_NAME"
             nerl_hint "Logs: ./NerlnetRun.sh daemon logs -f"
             return 0 ;;
         launchd)
@@ -402,7 +503,8 @@ daemon_start()
         nerl_run nohup "$NERLNET_APP_RELEASE_BIN" foreground ">>$DAEMON_LOG_FILE" "2>&1" "&"
         return 0
     fi
-    printf '\n===== Nerlnet daemon start %s (repo %s) =====\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$NERLNET_REPO" >> "$DAEMON_LOG_FILE"
+    printf '\n===== Nerlnet daemon start %s (repo %s, build %s%s) =====\n' "$(date '+%Y-%m-%d %H:%M:%S')" \
+        "$NERLNET_REPO" "$NERLNET_BUILD_DIR" "${NERLNET_DEVICE_IP:+, device ip $NERLNET_DEVICE_IP}" >> "$DAEMON_LOG_FILE"
     (
         cd "$NERLNET_APP_DIR" || exit 1
         # setsid detaches from the terminal session where available (Linux);
@@ -456,9 +558,7 @@ daemon_stop()
             launchd)
                 # SIGTERM -> clean exit; KeepAlive only restarts on failures.
                 nerl_run launchctl kill SIGTERM "gui/$(id -u)/$LAUNCHD_LABEL" ;;
-            *)
-                # shellcheck disable=SC2046
-                nerl_run $(systemctl_cmd) stop "$SERVICE_NAME" ;;
+            *) service_ctl stop "$SERVICE_NAME" ;;
         esac
         nerl_ok "Stopped the $(autostart_kind) service (it starts again at next login/boot; 'daemon disable' prevents that)"
         stopped=1
@@ -541,14 +641,21 @@ daemon_logs()
 # XML-escape a string for the launchd plist.
 xml_escape() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
 
-daemon_enable()
+# Extra environment for the autostart unit: the checkout, plus the build
+# directory / device IP when they were given explicitly. Lines "KEY=VALUE".
+unit_env_lines()
 {
-    nerl_check_link strict
-    if nerl_is_macos; then
-        nerl_info "Installing launchd agent $LAUNCHD_PLIST"
-        nerl_run mkdir -p "$(dirname "$LAUNCHD_PLIST")" "$NERLNET_STATE_DIR"
-        if [ "$NERLNET_DRY_RUN" != 1 ]; then
-            cat > "$LAUNCHD_PLIST" <<EOF
+    printf 'NERLNET_HOME=%s\n' "$NERLNET_REPO"
+    printf 'NERLNET_PATH=%s\n' "$NERLNET_REPO"
+    if [ -n "$OptBuildDir" ]; then printf 'NERLNET_BUILD_DIR=%s\n' "$NERLNET_BUILD_DIR"; fi
+    if [ -n "$OptDeviceIp" ]; then printf 'NERLNET_DEVICE_IP=%s\n' "$OptDeviceIp"; fi
+    if [ -n "${NERLNET_STATE_DIR:-}" ]; then printf 'NERLNET_STATE_DIR=%s\n' "$NERLNET_STATE_DIR"; fi
+}
+
+launchd_plist()
+{
+    local kv k v
+    cat <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- Generated by NerlnetRun.sh daemon enable. Remove with: ./NerlnetRun.sh daemon disable -->
@@ -567,6 +674,15 @@ daemon_enable()
     <dict>
         <key>PATH</key><string>$(xml_escape "$PATH")</string>
         <key>NO_COLOR</key><string>1</string>
+EOF
+    while IFS= read -r kv; do
+        [ -n "$kv" ] || continue
+        k="${kv%%=*}"; v="${kv#*=}"
+        printf '        <key>%s</key><string>%s</string>\n' "$k" "$(xml_escape "$v")"
+    done <<EOF
+$(unit_env_lines)
+EOF
+    cat <<EOF
     </dict>
     <key>RunAtLoad</key><true/>
     <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
@@ -576,27 +692,15 @@ daemon_enable()
 </dict>
 </plist>
 EOF
-            plutil -lint "$LAUNCHD_PLIST" >/dev/null || nerl_die "generated plist is invalid: $LAUNCHD_PLIST"
-        fi
-        launchctl bootout "gui/$(id -u)/$LAUNCHD_LABEL" >/dev/null 2>&1 || true
-        nerl_run launchctl bootstrap "gui/$(id -u)" "$LAUNCHD_PLIST"
-        nerl_ok "Autostart enabled - Nerlnet starts at every login (and was started now)."
-        nerl_hint "Status: ./NerlnetRun.sh daemon status   Logs: ./NerlnetRun.sh daemon logs -f"
-        return 0
-    fi
+}
 
-    nerl_have systemctl || nerl_die "systemd (systemctl) is not available on this system" \
-        "Start Nerlnet manually with ./NerlnetRun.sh daemon start (e.g. from your init system or cron @reboot)."
-    local unit_file="$SYSTEMD_USER_UNIT" sc="systemctl --user" wanted="default.target" user_line=""
-    if [ "$OptSystem" = 1 ]; then
-        unit_file="$SYSTEMD_SYSTEM_UNIT"; sc="systemctl"; wanted="multi-user.target"
-        user_line="User=$(id -un)"
-        [ "$(id -u)" -eq 0 ] || sc="sudo systemctl"
-    fi
-    local tmp
-    tmp="$(mktemp "${TMPDIR:-/tmp}/nerlnet-unit.XXXXXX")"
-    nerl_on_exit "rm -f '$tmp'"
-    cat > "$tmp" <<EOF
+# systemd quoting: Environment="KEY=VALUE" with \ and " escaped.
+systemd_quote() { printf '"%s"' "$(printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"; }
+
+systemd_unit()
+{
+    local user_line="$1" wanted="$2" kv
+    cat <<EOF
 # Generated by NerlnetRun.sh daemon enable. Remove with: ./NerlnetRun.sh daemon disable
 [Unit]
 Description=Nerlnet distributed machine learning runtime
@@ -608,7 +712,15 @@ Type=simple
 $user_line
 WorkingDirectory=$NERLNET_REPO
 Environment=NO_COLOR=1
-Environment=PATH=$PATH
+Environment=$(systemd_quote "PATH=$PATH")
+EOF
+    while IFS= read -r kv; do
+        [ -n "$kv" ] || continue
+        printf 'Environment=%s\n' "$(systemd_quote "$kv")"
+    done <<EOF
+$(unit_env_lines)
+EOF
+    cat <<EOF
 ExecStart=$NERLNET_REPO/NerlnetRun.sh release --yes
 Restart=on-failure
 RestartSec=10
@@ -617,19 +729,66 @@ TimeoutStopSec=$STOP_TIMEOUT
 [Install]
 WantedBy=$wanted
 EOF
-    nerl_info "Installing systemd unit $unit_file"
-    if [ "$OptSystem" = 1 ]; then
-        nerl_sudo install -m 644 "$tmp" "$unit_file"
-    else
-        nerl_run mkdir -p "$(dirname "$unit_file")"
-        nerl_run install -m 644 "$tmp" "$unit_file"
+}
+
+daemon_enable()
+{
+    if nerl_is_macos; then
+        nerl_info "Installing launchd agent $LAUNCHD_PLIST"
+        if [ "$NERLNET_DRY_RUN" = 1 ]; then
+            nerl_info "[dry-run] would write $LAUNCHD_PLIST:"
+            launchd_plist | sed 's/^/    /'
+            nerl_run launchctl bootstrap "gui/$(id -u)" "$LAUNCHD_PLIST"
+            return 0
+        fi
+        mkdir -p "$(dirname "$LAUNCHD_PLIST")" "$NERLNET_STATE_DIR"
+        launchd_plist > "$LAUNCHD_PLIST"
+        plutil -lint "$LAUNCHD_PLIST" >/dev/null || nerl_die "generated plist is invalid: $LAUNCHD_PLIST"
+        launchctl bootout "gui/$(id -u)/$LAUNCHD_LABEL" >/dev/null 2>&1 || true
+        nerl_run launchctl bootstrap "gui/$(id -u)" "$LAUNCHD_PLIST"
+        nerl_ok "Autostart enabled - Nerlnet starts at every login (and was started now)."
+        nerl_hint "Status: ./NerlnetRun.sh daemon status   Logs: ./NerlnetRun.sh daemon logs -f"
+        return 0
     fi
-    # shellcheck disable=SC2086
-    nerl_run $sc daemon-reload
+
+    local unit_file="$SYSTEMD_USER_UNIT" wanted="default.target" user_line="" content
+    if [ "$OptSystem" = 1 ]; then
+        unit_file="$SYSTEMD_SYSTEM_UNIT"; wanted="multi-user.target"
+        user_line="User=$(id -un)"
+    fi
+    content="$(systemd_unit "$user_line" "$wanted")"
+    if [ "$NERLNET_DRY_RUN" = 1 ]; then
+        nerl_info "[dry-run] would write $unit_file:"
+        printf '%s\n' "$content" | sed 's/^/    /'
+        return 0
+    fi
+    nerl_have systemctl || nerl_die "systemd (systemctl) is not available on this system" \
+        "Start Nerlnet manually with ./NerlnetRun.sh daemon start (e.g. from your init system or cron @reboot)."
     local now=()
     if [ "$OptNow" = 1 ]; then now=(--now); fi
-    # shellcheck disable=SC2086
-    nerl_run $sc enable ${now[@]+"${now[@]}"} "$SERVICE_NAME"
+    if [ "$OptSystem" = 1 ] && [ "$(id -u)" -ne 0 ]; then
+        # Nerlnet never runs sudo: write the unit next to the state and print the root commands.
+        local staged="$NERLNET_STATE_DIR/$SERVICE_NAME.service"
+        mkdir -p "$NERLNET_STATE_DIR"
+        printf '%s\n' "$content" > "$staged"
+        nerl_ok "System unit written to $staged"
+        nerl_info "Install it as root (Nerlnet does not use sudo itself):"
+        nerl_note "sudo install -m 644 $staged $unit_file && sudo systemctl daemon-reload && sudo systemctl enable $( [ "$OptNow" = 1 ] && printf -- '--now ')$SERVICE_NAME"
+        nerl_hint "A user unit needs no root: ./NerlnetRun.sh daemon enable (without --system)"
+        return 0
+    fi
+    nerl_info "Installing systemd unit $unit_file"
+    mkdir -p "$(dirname "$unit_file")"
+    printf '%s\n' "$content" > "$unit_file.tmp.$$"
+    chmod 644 "$unit_file.tmp.$$"
+    mv -f "$unit_file.tmp.$$" "$unit_file"
+    if [ "$OptSystem" = 1 ]; then
+        nerl_run systemctl daemon-reload
+        nerl_run systemctl enable ${now[@]+"${now[@]}"} "$SERVICE_NAME"
+    else
+        nerl_run systemctl --user daemon-reload
+        nerl_run systemctl --user enable ${now[@]+"${now[@]}"} "$SERVICE_NAME"
+    fi
     nerl_ok "Autostart enabled ($unit_file)."
     if [ "$OptSystem" = 0 ]; then
         nerl_hint "User units start at login. To start at boot without logging in: sudo loginctl enable-linger $(id -un)"
@@ -641,7 +800,7 @@ daemon_disable()
 {
     case "$(autostart_kind)" in
         launchd)
-            launchctl bootout "gui/$(id -u)/$LAUNCHD_LABEL" >/dev/null 2>&1 || true
+            if [ "$NERLNET_DRY_RUN" != 1 ]; then launchctl bootout "gui/$(id -u)/$LAUNCHD_LABEL" >/dev/null 2>&1 || true; fi
             nerl_run rm -f "$LAUNCHD_PLIST"
             nerl_ok "launchd agent removed" ;;
         systemd-user)
@@ -650,12 +809,13 @@ daemon_disable()
             nerl_run systemctl --user daemon-reload
             nerl_ok "systemd user unit removed" ;;
         systemd-system)
-            local sc="systemctl"; [ "$(id -u)" -eq 0 ] || sc="sudo systemctl"
-            # shellcheck disable=SC2086
-            nerl_run $sc disable --now "$SERVICE_NAME" || true
-            nerl_sudo rm -f "$SYSTEMD_SYSTEM_UNIT"
-            # shellcheck disable=SC2086
-            nerl_run $sc daemon-reload
+            if [ "$(id -u)" -ne 0 ]; then
+                nerl_die "the system-wide unit $SYSTEMD_SYSTEM_UNIT belongs to root" \
+                    "Remove it with: sudo systemctl disable --now $SERVICE_NAME && sudo rm -f $SYSTEMD_SYSTEM_UNIT && sudo systemctl daemon-reload"
+            fi
+            nerl_run systemctl disable --now "$SERVICE_NAME" || true
+            nerl_run rm -f "$SYSTEMD_SYSTEM_UNIT"
+            nerl_run systemctl daemon-reload
             nerl_ok "systemd system unit removed" ;;
         *) nerl_info "Autostart is not enabled." ;;
     esac
@@ -668,6 +828,7 @@ main()
 {
     parse_args "$@"
     nerl_strict
+    setup_paths
     case "$RunMode" in
         shell) run_shell ;;
         release) run_release ;;

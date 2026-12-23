@@ -1,5 +1,6 @@
 //! Round-trips every Nerlnet JSON document shipped in the repository
-//! (`inputJsonsFiles/` and `examples/`) through the data model, plus the frozen
+//! (`inputJsonsFiles/`, `examples/`, `tests/` and the API server test
+//! fixtures) through the data model, plus the frozen
 //! legacy (OpenNN style) configuration files kept as fixtures in
 //! `src_erl/NerlnetApp/test/data/legacy_models/` (NerlPlanner generated, so they
 //! also cover the legacy import and NerlPlanner's `model_sha` keys).
@@ -17,7 +18,7 @@ fn repo_root() -> PathBuf {
 const LEGACY_FIXTURES: &str = "src_erl/NerlnetApp/test/data/legacy_models";
 
 fn json_files() -> Vec<PathBuf> {
-    json_files_in(&["inputJsonsFiles", "examples"])
+    json_files_in(&["inputJsonsFiles", "examples", "tests", "src_py/apiServer/tests/fixtures"])
 }
 
 fn json_files_in(dirs: &[&str]) -> Vec<PathBuf> {
@@ -256,4 +257,71 @@ fn repository_documents_validate() {
         "unexpected validation errors:\n{}",
         unexpected.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("\n")
     );
+}
+
+/// 1.7.0 keys NerlPlanner could not keep (advanced settings, ONNX artifact
+/// directory and FP16 model, link emulation) survive load → export, both for
+/// pristine and regenerated workers, and validate cleanly.
+#[test]
+fn new_format_keys_roundtrip() {
+    use nerl_model::validate::{validate_conn, validate_dc, Severity};
+    let dc_json = serde_json::json!({
+        "nerlnetSettings": {
+            "frequency": "100", "batchSize": "50", "workerBatchTimeoutMs": 60000,
+            "transport": {"wire": "frame", "localFastPath": true, "queueLimits": {"fl": "32", "bulk": 4}, "seed": "7"},
+            "flowControl": {"enabled": "true", "initialCredits": 16},
+            "results": {"format": "nres1", "flushIntervalMs": "500"}
+        },
+        "mainServer": {"port": "8081", "args": ""},
+        "apiServer": {"port": "8082", "args": ""},
+        "devices": [{"name": "pc1", "ipv4": "127.0.0.1", "entities": "c1,r1,s1,apiServer,mainServer"}],
+        "routers": [{"name": "r1", "port": "8086", "policy": "0"}],
+        "sources": [{"name": "s1", "port": "8085", "frequency": "100", "policy": "0", "epochs": "1", "type": "0"}],
+        "clients": [{"name": "c1", "port": "8083", "workers": "w1,w2"}],
+        "workers": [{"name": "w1", "model_sha": "onnx_dir"}, {"name": "w2", "model_sha": "onnx_files"}],
+        "model_sha": {
+            "onnx_dir": {
+                "infraType": "onnx", "distributedSystemType": "0", "distributedSystemArgs": "", "distributedSystemToken": "none",
+                "onnx_path": "models/m.onnx", "onnx_fp16_path": "models/m_fp16.onnx", "onnx_training_artifacts": "models/artifacts",
+                "train_params": {"model_dtype": "match_input", "input_tensor_shape": [50, 5], "labels_shape": [50, 3], "batch_size": "50"}
+            },
+            "onnx_files": {
+                "infraType": "onnx", "distributedSystemType": "0", "distributedSystemArgs": "", "distributedSystemToken": "none",
+                "onnx_path": "models/m.onnx",
+                "onnx_training_artifacts": {"training_model": "a/training_model.onnx", "eval_model": "a/eval_model.onnx",
+                                            "optimizer_model": "a/optimizer_model.onnx", "checkpoint": "a/checkpoint"},
+                "train_params": {"input_tensor_shape": [50, 5], "labels_shape": [50, 3], "batch_size": "50"}
+            }
+        }
+    });
+    for detach in [false, true] {
+        let mut out = export(DocKind::Dc, &dc_json, detach);
+        // regenerated workers gain documentation keys only
+        for m in out["model_sha"].as_object_mut().unwrap().values_mut() {
+            m.as_object_mut().unwrap().retain(|k, _| !k.starts_with("_doc_"));
+        }
+        assert_eq!(out, dc_json, "detach={detach}");
+    }
+    let (dc, warnings) = DistributedConfig::from_value(&dc_json).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(dc.workers.iter().all(|w| w.model.onnx_trainable()));
+    let errors: Vec<String> = validate_dc(&dc).into_iter().filter(|i| i.severity == Severity::Error).map(|i| i.message).collect();
+    assert!(errors.is_empty(), "{errors:?}");
+
+    let conn_json = serde_json::json!({
+        "connectionsMap": {"r1": ["mainServer", "c1", "s1"]},
+        "linksProperties": {
+            "default": {"latencyMs": 0, "jitterMs": 0, "bandwidthKbps": 0, "lossPct": 0, "queuePkts": 0, "lossClasses": ["data"]},
+            "r1->c1": {"latencyMs": 20, "jitterMs": "5"},
+            "r1<->s1": {"bandwidthKbps": 1000, "lossPct": 1.5, "lossClasses": ["data", "bulk"]},
+            "apiServer->r1": {"queuePkts": 10}
+        }
+    });
+    assert_eq!(export(DocKind::Conn, &conn_json, false), conn_json);
+    let cm = ConnectionMap::from_value(&conn_json).unwrap();
+    let errors: Vec<String> = validate_conn(&cm, &dc).into_iter().filter(|i| i.severity == Severity::Error).map(|i| i.message).collect();
+    assert!(errors.is_empty(), "{errors:?}");
+    let parsed = nerl_model::links::parse(&cm, &[]);
+    assert_eq!(parsed.links.len(), 4);
+    assert_eq!(parsed.lookup("s1", "r1").loss_pct, 1.5);
 }

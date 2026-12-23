@@ -73,8 +73,8 @@ impl BridgeClient {
             ManagedProcess::spawn_with_stdout("bridge", spec.command(), proc_tx, waker.clone())
                 .map_err(|e| format!("cannot start {}: {e}", spec.python.display()))?;
         let (tx, rx) = channel::<BridgeMsg>();
-        spawn_stdout_reader(stdout, tx.clone(), waker.clone());
-        spawn_proc_forwarder(proc_rx, tx);
+        let stdout_done = spawn_stdout_reader(stdout, tx.clone(), waker.clone());
+        spawn_proc_forwarder(proc_rx, stdout_done, tx);
         Ok(BridgeClient {
             process,
             next_id: 1,
@@ -113,10 +113,12 @@ impl BridgeClient {
         self.process.pid()
     }
 
-    /// Polite shutdown, then terminate the process group after `grace`.
+    /// Polite shutdown: the `shutdown` command, then up to `grace` for the
+    /// bridge to exit on its own before the process group gets SIGTERM (and
+    /// SIGKILL after another `grace`). Returns immediately.
     pub fn shutdown(&mut self, grace: Duration) {
         let _ = self.send("shutdown", Value::Null);
-        self.process.terminate(grace);
+        self.process.stop(grace, grace);
     }
 
     /// Kill immediately (used when a cancel did not unblock the bridge).
@@ -125,8 +127,15 @@ impl BridgeClient {
     }
 }
 
-fn spawn_stdout_reader(stdout: std::process::ChildStdout, tx: Sender<BridgeMsg>, waker: Waker) {
+/// Read protocol lines; the returned receiver disconnects at end of stream.
+fn spawn_stdout_reader(
+    stdout: std::process::ChildStdout,
+    tx: Sender<BridgeMsg>,
+    waker: Waker,
+) -> Receiver<()> {
+    let (done_tx, done_rx) = channel::<()>();
     thread::spawn(move || {
+        let _done = done_tx; // dropped when this thread ends
         let reader = BufReader::new(stdout);
         for line in reader.lines() {
             let Ok(line) = line else { break };
@@ -143,16 +152,25 @@ fn spawn_stdout_reader(stdout: std::process::ChildStdout, tx: Sender<BridgeMsg>,
             waker();
         }
     });
+    done_rx
 }
 
-fn spawn_proc_forwarder(rx: Receiver<ProcEvent>, tx: Sender<BridgeMsg>) {
+/// Forward stderr lines and the exit; `Exited` waits for the protocol
+/// stream to be fully read, so the last events (e.g. a final error) come first.
+fn spawn_proc_forwarder(rx: Receiver<ProcEvent>, stdout_done: Receiver<()>, tx: Sender<BridgeMsg>) {
     thread::spawn(move || {
         for ev in rx {
             let msg = match ev {
                 ProcEvent::Line(Stream::Stderr, l) | ProcEvent::Line(Stream::Stdout, l) => {
                     BridgeMsg::Stderr(l)
                 }
-                ProcEvent::Exited(code) => BridgeMsg::Exited(code),
+                ProcEvent::Exited(code) => {
+                    crate::proc::wait_drained(
+                        std::slice::from_ref(&stdout_done),
+                        Duration::from_secs(2),
+                    );
+                    BridgeMsg::Exited(code)
+                }
             };
             if tx.send(msg).is_err() {
                 break;
@@ -201,6 +219,12 @@ mod tests {
     #[test]
     fn talks_to_the_real_bridge() {
         let (Some(repo), Some(python)) = (repo(), crate::paths::which("python3")) else {
+            // never pass silently in CI: there python3 and the checkout must exist
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "talks_to_the_real_bridge needs python3 and the bridge script in CI"
+            );
+            eprintln!("SKIPPED talks_to_the_real_bridge: python3 or the bridge script is missing");
             return;
         };
         let mut client =

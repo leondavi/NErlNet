@@ -68,7 +68,22 @@ impl TorchEditor {
             self.pt_ui(ui, w);
             return;
         }
-        let mut layers = torch_spec::parse(&w.torch_model_spec).unwrap_or_default();
+        let original = match torch_spec::parse(&w.torch_model_spec) {
+            Ok(l) => l,
+            Err(e) => {
+                // never rebuild a spec this editor cannot read: show it as text with the error
+                ui.label(
+                    RichText::new(format!(
+                        "{} The model layers cannot be read: {e}. Fix the text below; nothing is changed until it parses.",
+                        icons::WARNING
+                    ))
+                    .color(palette::ERROR),
+                );
+                ui.add(egui::TextEdit::multiline(&mut w.torch_model_spec).code_editor().desired_rows(10).desired_width(f32::INFINITY));
+                return;
+            }
+        };
+        let mut layers = original.clone();
         // input shape (train_params.input_tensor_shape, incl. batch)
         let mut input_text = shape_to_string(w.train_params.get("input_tensor_shape"));
         let mut autofill = false;
@@ -164,9 +179,9 @@ impl TorchEditor {
                 self.layer_list(&mut cols[1], &mut layers, &shapes);
             });
         }
-        let spec = torch_spec::format(&layers);
-        if spec != w.torch_model_spec && (self.code_error.is_none() || !self.code_view) {
-            w.torch_model_spec = spec;
+        // write back only real edits: an untouched spec keeps its comments and layout
+        if layers != original && (self.code_error.is_none() || !self.code_view) {
+            w.torch_model_spec = torch_spec::format(&layers);
         }
     }
 

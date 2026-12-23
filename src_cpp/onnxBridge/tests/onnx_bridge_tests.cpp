@@ -22,12 +22,14 @@
 #include <string>
 #include <vector>
 
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include "NerlWorkerOnnx.h"
 #include "OnnxModelProto.h"
 #include "OnnxRuntimeEnv.h"
+#include "OnnxTempDir.h"
 #include "OnnxTensorCodec.h"
 
 using namespace nerlnet::onnxbridge;
@@ -358,7 +360,7 @@ void test_execution_provider_fallback()
 void test_error_paths()
 {
     CHECK(throws([] { NerlWorkerOnnx w(0, "", {{"model_path", "/nonexistent/model.onnx"}}); }, "cannot open"));
-    const std::string bad = "/tmp/nerlnet_onnx_bad_model.onnx";
+    const std::string bad = private_temp_file("_bad_model.onnx");
     {
         std::ofstream f(bad, std::ios::binary);
         f << "this is not an onnx model";
@@ -428,7 +430,7 @@ void test_weights_exchange()
     for (float &v : doubled) v *= 2.0F;
     w.set_weights(doubled);
     const std::vector<float> doubled_pred = predict(w, ref.input, 4).values;
-    const std::string saved = "/tmp/nerlnet_onnx_saved_model.onnx";
+    const std::string saved = private_temp_file("_saved_model.onnx");
     w.save_model(saved);
     NerlWorkerOnnx reloaded(0, "", {{"model_path", saved}, {"execution_provider", "cpu"}});
     CHECK(reloaded.get_weights() == doubled);
@@ -548,7 +550,7 @@ void test_training()
     CHECK(throws([&] { b.set_weights(std::vector<float>(10, 0.0F)); }, "set_weights"));
 
     // Export the trained model and reload it as an inference-only worker.
-    const std::string saved = "/tmp/nerlnet_onnx_trained.onnx";
+    const std::string saved = private_temp_file("_trained.onnx");
     a.save_model(saved);
     NerlWorkerOnnx inf(0, "", {{"model_path", saved}, {"input_tensor_shape", "[30, 5]"}, {"labels_shape", "[30, 3]"}, {"execution_provider", "cpu"}});
     CHECK(max_abs_diff(predict(inf, test_rows, 30).values, std::vector<double>(pred.values.begin(), pred.values.end())) < 1e-5);
@@ -558,6 +560,69 @@ void test_training()
     a.update_train_params({{"lr", "0.01"}});
     const std::vector<unsigned char> half = nerltensor_of(make_batch(7, classes), 30, NerlTensorType::Float16);
     CHECK(a.train_batch(view_nerltensor(half.data(), half.size(), NerlTensorType::Float16)).finite);
+}
+
+bool starts_with(const std::string &s, const std::string &prefix) { return s.compare(0, prefix.size(), prefix) == 0; }
+
+bool is_private_0700_dir(const std::string &path)
+{
+    struct stat st{};
+    return ::lstat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == ::geteuid() && (st.st_mode & 0777) == 0700;
+}
+
+std::string parent_dir(const std::string &path) { return path.substr(0, path.find_last_of('/')); }
+
+/// Temporary model files live in a private mkdtemp directory, never at a predictable shared path.
+void test_private_temp_dir()
+{
+    char base_buf[] = "/tmp/nerlnet-onnx-test-XXXXXX";
+    CHECK(::mkdtemp(base_buf) != nullptr);
+    const std::string base = base_buf;
+    const std::string runtime = base + "/run";
+    const std::string tmp = base + "/tmp";
+    CHECK(::mkdir(runtime.c_str(), 0700) == 0);
+    CHECK(::mkdir(tmp.c_str(), 0700) == 0);
+
+    // A private runtime root is preferred over TMPDIR.
+    const std::string a = create_private_temp_dir(runtime, tmp);
+    const std::string b = create_private_temp_dir(runtime + "/", tmp);
+    CHECK(starts_with(a, runtime + "/nerlnet-onnx-") && is_private_0700_dir(a));
+    CHECK(starts_with(b, runtime + "/nerlnet-onnx-") && a != b);
+
+    // Unset, missing, group/other-writable or symlinked runtime roots fall back to TMPDIR.
+    const std::string c = create_private_temp_dir("", tmp);
+    CHECK(parent_dir(c) == tmp && is_private_0700_dir(c));
+    CHECK(parent_dir(create_private_temp_dir(base + "/missing", tmp)) == tmp);
+    const std::string shared = base + "/shared";
+    CHECK(::mkdir(shared.c_str(), 0700) == 0 && ::chmod(shared.c_str(), 0777) == 0);
+    CHECK(!is_private_dir_candidate(shared));
+    CHECK(parent_dir(create_private_temp_dir(shared, tmp)) == tmp);
+    const std::string link = base + "/link";
+    CHECK(::symlink(runtime.c_str(), link.c_str()) == 0);
+    CHECK(!is_private_dir_candidate(link));
+    CHECK(parent_dir(create_private_temp_dir(link, tmp)) == tmp);
+    CHECK(throws([&] { create_private_temp_dir("", base + "/no/such/dir"); }, "private temporary directory"));
+
+    // Process directory: created once, re-created (from $NERLNET_RUNTIME_DIR) when removed; files are unique.
+    const std::string earlier = private_temp_dir(); // earlier tests already created it (from TMPDIR)
+    CHECK(is_private_0700_dir(earlier) && private_temp_dir() == earlier);
+    CHECK(::rmdir(earlier.c_str()) == 0);            // empty: every test removed its files
+    const char *old_runtime = std::getenv("NERLNET_RUNTIME_DIR");
+    const std::string saved = old_runtime ? old_runtime : "";
+    ::setenv("NERLNET_RUNTIME_DIR", runtime.c_str(), 1);
+    const std::string dir = private_temp_dir();
+    CHECK(parent_dir(dir) == runtime && is_private_0700_dir(dir));
+    CHECK(private_temp_dir() == dir);
+    const std::string f1 = private_temp_file(".onnx");
+    const std::string f2 = private_temp_file(".onnx");
+    CHECK(parent_dir(f1) == dir && parent_dir(f2) == dir && f1 != f2);
+    CHECK(f1.size() > 5 && f1.compare(f1.size() - 5, 5, ".onnx") == 0);
+    CHECK(::rmdir(dir.c_str()) == 0);
+    const std::string recreated = private_temp_dir();
+    CHECK(recreated != dir && is_private_0700_dir(recreated));
+    if (old_runtime) ::setenv("NERLNET_RUNTIME_DIR", saved.c_str(), 1); else ::unsetenv("NERLNET_RUNTIME_DIR");
+
+    CHECK(std::system(("rm -rf '" + base + "'").c_str()) == 0);
 }
 
 /// Exit status of a child process that runs body() and then exit(0)s with ONNX Runtime alive.
@@ -629,6 +694,7 @@ int main(int argc, char **argv)
     run("weights exchange (federated)", test_weights_exchange);
     run("train params update / label counts", test_update_params_and_labels_count);
     run("on-device training (training builds)", test_training);
+    run("private temporary model directory", test_private_temp_dir);
     std::cout << g_checks << " checks, " << g_failures << " failures" << std::endl;
     return g_failures == 0 ? 0 : 1;
 }

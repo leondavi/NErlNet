@@ -26,17 +26,27 @@
 -export([start/2, stop/1]).
 -export([start_log/2]).
 
+%% Start log: logs/start/nerlnet_start.log in the private runtime root
+%% (nerl_paths:start_log/0). Logging never fails: a log that cannot be written
+%% is reported on stdout.
 start_log(Tag, Data) ->
-    ok = ensure_start_log_dir(),
-    file:write_file(?START_LOG, io_lib:format("~p: ~p~n", [Tag, Data]), [append]).
+    try
+        Log = nerl_paths:start_log(),
+        case nerl_paths:ensure_private_dir(filename:dirname(Log)) of
+            ok -> file:write_file(Log, io_lib:format("~p: ~p~n", [Tag, Data]), [append]);
+            {error, Reason} ->
+                io:format("Start log ~ts not written: ~p~n", [Log, Reason]),
+                ok
+        end
+    catch Class:Exception ->
+        io:format("Start log not written: ~p:~p~n", [Class, Exception]),
+        ok
+    end.
 
-ensure_start_log_dir() ->
-    case filelib:ensure_dir(?START_LOG) of
-        ok -> ok;
-        {error, Reason} ->
-            %% Logging must never fail; fall back to stdout if we cannot create directories.
-            io:format("Failed creating start log dir (~p): ~p~n", [?START_LOG, Reason]),
-            ok
+%% a new start log for every start of the application
+reset_start_log() ->
+    try file:delete(nerl_paths:start_log())
+    catch _:_ -> ok
     end.
 
 
@@ -88,7 +98,7 @@ legal_print() ->
     io:format("You must cite Nerlnet if you use any of its tools for academic/commercial/any purpose.~n~n").
 
 start(_StartType, _StartArgs) ->
-    _ = file:delete(?START_LOG),
+    _ = reset_start_log(),
     start_log(starting, ok),
     safe_call(fun legal_print/0, after_legal_print),
     safe_call(fun welcome_print/0, after_welcome_print),
@@ -101,8 +111,38 @@ start(_StartType, _StartArgs) ->
     ensure_nif_loaded(nerlTensorNIF),
     ensure_nif_loaded(sourceNIF),
     start_log(nifs_ready, ok),
-    ThisDeviceIP = device_ip(),
-    start_log(device_ip, ThisDeviceIP),
+    case runtime_dir_check() of
+        ok -> start_with_device_ip();
+        {error, _} = RuntimeError -> RuntimeError
+    end.
+
+%% the private runtime root (uploads, staged models, logs) must be usable
+runtime_dir_check() ->
+    try nerl_paths:runtime_dir() of
+        Root ->
+            start_log(runtime_dir, Root),
+            ?LOG_INFO("Runtime directory: ~ts", [Root]),
+            ok
+    catch error:{nerlnet_runtime_dir_unusable, Root, Reason} ->
+        ?LOG_ERROR("Nerlnet cannot start: runtime directory ~ts is not private to this user (~p). "
+                   "Fix its owner/mode or set NERLNET_RUNTIME_DIR", [Root, Reason]),
+        {error, {runtime_dir_unusable, Root, Reason}}
+    end.
+
+start_with_device_ip() ->
+    case nerl_tools:device_ip() of
+        {ok, ThisDeviceIP, Source} ->
+            start_log(device_ip, {ThisDeviceIP, Source}),
+            start_device(ThisDeviceIP);
+        {error, Reason} ->
+            start_log(device_ip_failed, Reason),
+            ?LOG_ERROR("Nerlnet cannot start: the IP of this device is unknown (~p). "
+                       "Pass it with NerlnetRun.sh --device-ip IP (env NERLNET_DEVICE_IP) "
+                       "or add its subnet to the subnets file", [Reason]),
+            {error, {device_ip, Reason}}
+    end.
+
+start_device(ThisDeviceIP) ->
     ?LOG_INFO("Nerlnet version ~s",[?NERLNET_APP_VERSION]),
     ?LOG_INFO("Nerlplanner tested version ~s",[?NERLPLANNER_TESTED_VERSION]),
     ?LOG_INFO("Installed Erlang OTP: ~s (Supported from 25)",[erlang:system_info(otp_release)]),
@@ -135,14 +175,6 @@ port_available(Port) ->
         {error, Reason} ->
             ?LOG_ERROR("Port ~p availability probe failed: ~p", [Port, Reason]),
             false
-    end.
-
-%% Device IP: nerlnetApp env {device_ip, "a.b.c.d"} when set (several interfaces,
-%% tests), otherwise the first interface inside a subnet of subnets.nerlconfig.
-device_ip() ->
-    case application:get_env(?NERLNET_APP_NAME, ?ENV_DEVICE_IP) of
-        {ok, IP} when is_list(IP) -> IP;
-        undefined -> nerl_tools:getdeviceIP()
     end.
 
 %% Fails fast with {error, {port_in_use, Port}} instead of hanging when

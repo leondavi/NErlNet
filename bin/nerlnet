@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# -----------------------------------------------------------------------------
+# nerlnet - the Nerlnet command line (dispatcher of the checkout's scripts).
+#
+#   nerlnet install|uninstall|doctor|status|upgrade|prune|env|migrate ...  -> NerlnetInstall.sh
+#   nerlnet run ...      -> NerlnetRun.sh             nerlnet build ...   -> NerlnetBuild.sh
+#   nerlnet test ...     -> tests/NerlnetAllTests.sh  nerlnet jupyter ... -> NerlnetJupyterLaunch.sh
+#   nerlnet designer ... -> NerlDesigner.sh           nerlnet world ...   -> NerlWorld.sh
+#   nerlnet planner ...  -> NerlnetPlanner.sh         nerlnet --version
+#
+# The checkout (NERLNET_HOME) is the directory this file lives in (bin/..),
+# found through any chain of symlinks. The P/bin/nerlnet wrapper written by the
+# installer execs this file. bash 3.2 compatible (macOS /bin/bash).
+# -----------------------------------------------------------------------------
+
+_src="${BASH_SOURCE[0]}"
+_n=0
+while [ -L "$_src" ] && [ "$_n" -lt 40 ]; do
+    _dir="$(cd -P "$(dirname "$_src")" && pwd)"
+    _src="$(readlink "$_src")"
+    case "$_src" in /*) ;; *) _src="$_dir/$_src" ;; esac
+    _n=$((_n + 1))
+done
+_home="$(cd -P "$(dirname "$_src")/.." 2>/dev/null && pwd)"
+if [ -z "$_home" ] || [ ! -f "$_home/NerlnetInstall.sh" ]; then
+    echo "nerlnet: cannot locate the Nerlnet checkout (expected NerlnetInstall.sh next to bin/ in ${_home:-?})." >&2
+    exit 1
+fi
+
+if [ -n "${NERLNET_HOME:-}" ] && [ "$(cd -P "$NERLNET_HOME" 2>/dev/null && pwd)" != "$_home" ]; then
+    echo "nerlnet: note: NERLNET_HOME=$NERLNET_HOME is ignored; using the checkout of this command: $_home" >&2
+fi
+NERLNET_HOME="$_home"
+NERLNET_PATH="$_home"
+export NERLNET_HOME NERLNET_PATH
+
+nerlnet_version() { head -n 1 "$NERLNET_HOME/VERSION" 2>/dev/null | tr -d '[:space:]'; }
+
+usage()
+{
+    cat <<EOF
+nerlnet $(nerlnet_version) - Nerlnet distributed machine learning on Erlang/OTP
+checkout: $NERLNET_HOME
+
+Usage: nerlnet <command> [options]      (nerlnet <command> --help for the options of a command)
+
+Setup and maintenance (no root needed):
+  install      Install or update Nerlnet for your user (idempotent)
+  uninstall    Remove what the installer created (keeps your data unless --purge)
+  doctor       Check the installation and print a fix for every problem
+  status       Show what is installed and where
+  upgrade      Update this checkout (git) and re-run the installation
+  prune        Free disk space (unused libtorch / ONNX Runtime versions, Rust build cache)
+  env          Print shell commands that set PATH (eval "\$(nerlnet env)")
+  migrate      Clean up the pre-1.7 /usr/local/lib/nerlnet-lib link
+
+Daily use:
+  build        Build the native libraries (NerlnetBuild.sh)
+  run          Run Nerlnet on this device (NerlnetRun.sh; 'nerlnet run daemon start')
+  test         Run the test suite (tests/NerlnetAllTests.sh)
+  jupyter      Launch JupyterLab with the Nerlnet API (NerlnetJupyterLaunch.sh)
+  designer     Open NerlDesigner          world      Open NerlWorld
+  planner      Open the legacy NerlPlanner
+
+  --version    Print the Nerlnet version     -h, --help   Show this help
+EOF
+}
+
+run_script()
+{
+    local script="$1"; shift
+    if [ ! -f "$NERLNET_HOME/$script" ]; then
+        echo "nerlnet: $script is missing from $NERLNET_HOME" >&2
+        exit 1
+    fi
+    exec bash "$NERLNET_HOME/$script" "$@"
+}
+
+cmd="${1:-}"
+[ $# -gt 0 ] && shift
+case "$cmd" in
+    install|uninstall|doctor|status|upgrade|prune|env|migrate)
+        run_script NerlnetInstall.sh "$cmd" "$@" ;;
+    run)              run_script NerlnetRun.sh "$@" ;;
+    build)            run_script NerlnetBuild.sh "$@" ;;
+    test|tests)       run_script tests/NerlnetAllTests.sh "$@" ;;
+    designer)         run_script NerlDesigner.sh "$@" ;;
+    world)            run_script NerlWorld.sh "$@" ;;
+    jupyter)          run_script NerlnetJupyterLaunch.sh "$@" ;;
+    planner)          run_script NerlnetPlanner.sh "$@" ;;
+    --version|-V|version)
+        echo "nerlnet $(nerlnet_version)" ;;
+    ""|-h|--help|help)
+        usage ;;
+    *)
+        echo "nerlnet: unknown command '$cmd'" >&2
+        echo "Run 'nerlnet --help' for the list of commands." >&2
+        exit 1 ;;
+esac

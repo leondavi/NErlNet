@@ -108,7 +108,7 @@ on_message({?FL_GLOBAL, Sid, Round, Version, Payload}, C = #fl_client{version = 
 on_message({?FL_ROUND_START, Sid, Round, _Version, RoundCfg}, C, _Env) ->
   {C#fl_client{sid = Sid, round = Round, selected = maps:get(selected, RoundCfg, true)}, continue};
 on_message(Msg, C, _Env) ->
-  ?LOG_WARNING("[nerlFedClient] ~p ignored message ~p", [C#fl_client.name, element(1, Msg)]),
+  ?LOG_WARNING("[nerlFedClient] ~p ignored message ~p", [C#fl_client.name, ?FL_MSG_TAG(Msg)]),
   {C, continue}.
 
 %% @doc A local training step finished. Meta = #{n => samples, loss => Loss}.
@@ -168,10 +168,10 @@ count(C = #fl_client{steps = S, samples = N}, Meta) ->
 
 send_update(C = #fl_client{name = Name, server = Server, cfg = Cfg, base = Base}, Env, Final) ->
   Weights = (maps:get(get, Env))(),
-  Seed = nerlFedPrivacy:seed(erlang:phash2(C#fl_client.token), C#fl_client.round, Name),
-  Private = nerlFedPrivacy:local_update(Weights, Base, maps:get(privacy, Cfg, #{mode => none}), Seed),
-  %% codec seed (stochastic rounding / rand-k): distinct per client and round, independent of the noise seed
-  CodecSeed = Seed bxor ?FL_CODEC_SEED_SALT,
+  %% local DP noise from a secret seed: the server knows token, round and name
+  Private = nerlFedPrivacy:local_update(Weights, Base, maps:get(privacy, Cfg, #{mode => none}), nerlFedPrivacy:noise_seed()),
+  %% codec seed (stochastic rounding / rand-k): deterministic, distinct per client and round
+  CodecSeed = nerlFedPrivacy:seed(erlang:phash2(C#fl_client.token), C#fl_client.round, Name) bxor ?FL_CODEC_SEED_SALT,
   {Payload, Residual} = nerlFedPayload:pack(Private, Base, maps:get(uplink, Cfg, none), maps:get(delta, Cfg, false),
                                             nerlFedPayload:opts(Cfg, CodecSeed, C#fl_client.residual)),
   Meta0 = #{n => C#fl_client.samples, steps => C#fl_client.steps, loss => C#fl_client.last_loss, final => Final},

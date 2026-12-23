@@ -10,12 +10,8 @@
 -define(PREDICT_TIMEOUT,6000000). % 600 seconds limit for prediction results
 -define(TRAIN_TIMEOUT,6000000). % 600 seconds limit for training results
 
-%% Nerlnet installation / build directory (native libraries: nerlTorchNIF, nerlTensorNIF, ...)
--define(NERLNET_PATH,"/usr/local/lib/nerlnet-lib/NErlNet").
--define(NERLNET_PATH_ENV,"NERLNET_PATH").           % overrides ?NERLNET_PATH (e.g. a git checkout)
--define(NERLNET_BUILD_DIR_ENV,"NERLNET_BUILD_DIR").  % overrides the whole build directory
--define(BUILD_TYPE_DEBUG,"debug").
--define(BUILD_TYPE_RELEASE,"/build/release").
+%% Native libraries (nerlTorchNIF, nerlTensorNIF, ...) are loaded from
+%% nerl_paths.hrl build_dir/0 ($NERLNET_BUILD_DIR, else <home>/build/release).
 
 
 % -define(LOG_HEADER, atom_to_list(?MODULE) ++ "/" ++ atom_to_list(?FUNCTION_NAME) ++ "@" ++ integer_to_list(?LINE) ++ ": " ).

@@ -26,7 +26,10 @@
 
 -type record() :: {Key :: binary(), NerlTensor :: binary()}.
 -type phase() :: training | prediction.
--type chunk_header() :: #{phase := phase(), last := boolean(), phase_seq := non_neg_integer(), chunk_seq := non_neg_integer()}.
+%% tag: results tag of the phase run (x-nerl-results-tag of clientsPhaseUpdate),
+%% 0 when the apiServer sent none; optional when encoding (0), always decoded
+-type chunk_header() :: #{phase := phase(), last := boolean(), phase_seq := non_neg_integer(),
+                          chunk_seq := non_neg_integer(), tag => non_neg_integer()}.
 -export_type([record/0, chunk_header/0]).
 
 %%% ------------------------------------------------------------------
@@ -61,10 +64,11 @@ to_iodata(Value) when is_list(Value) -> Value.
 
 %% @doc NRES v1 chunk of Records (iodata; the tensors are not copied).
 -spec encode_chunk(chunk_header(), [record()]) -> iodata().
-encode_chunk(#{phase := Phase, last := Last, phase_seq := PhaseSeq, chunk_seq := ChunkSeq}, Records) ->
+encode_chunk(#{phase := Phase, last := Last, phase_seq := PhaseSeq, chunk_seq := ChunkSeq} = ChunkHeader, Records) ->
   Flags = case Last of true -> ?NRES_FLAG_LAST; false -> 0 end,
+  Tag = maps:get(tag, ChunkHeader, 0),
   Header = <<(?NRES_MAGIC)/binary, ?NRES_VERSION:8, (phase_code(Phase)):8, Flags:8, 0:8,
-             (u32(PhaseSeq)):32, (u32(ChunkSeq)):32, (length(Records)):32, 0:32>>,
+             (u32(PhaseSeq)):32, (u32(ChunkSeq)):32, (length(Records)):32, (u32(Tag)):32>>,
   [Header | [encode_record(Key, Tensor) || {Key, Tensor} <- Records]].
 
 encode_record(Key, Tensor) when byte_size(Key) =< ?NRES_MAX_KEY_BYTES ->
@@ -73,13 +77,13 @@ encode_record(Key, Tensor) when byte_size(Key) =< ?NRES_MAX_KEY_BYTES ->
 %% @doc Decodes an NRES v1 chunk (used by the tests and for debugging).
 -spec decode_chunk(binary()) -> {ok, chunk_header(), [record()]} | {error, term()}.
 decode_chunk(<<"NRES", ?NRES_VERSION:8, PhaseCode:8, Flags:8, _Rsv:8,
-               PhaseSeq:32, ChunkSeq:32, Count:32, _Rsv2:32, Rest/binary>>) ->
+               PhaseSeq:32, ChunkSeq:32, Count:32, Tag:32, Rest/binary>>) ->
   case decode_records(Rest, Count, []) of
     {ok, Records} ->
       case code_phase(PhaseCode) of
         {ok, Phase} ->
           {ok, #{phase => Phase, last => (Flags band ?NRES_FLAG_LAST) =/= 0,
-                 phase_seq => PhaseSeq, chunk_seq => ChunkSeq}, Records};
+                 phase_seq => PhaseSeq, chunk_seq => ChunkSeq, tag => Tag}, Records};
         error -> {error, {bad_phase, PhaseCode}}
       end;
     Error -> Error

@@ -11,7 +11,7 @@ pub mod exec_checks;
 pub mod federated;
 pub mod precision;
 
-use nerl_model::validate::{validate_conn, validate_dc, validate_exp};
+use nerl_model::validate::{validate_conn, validate_dc, validate_exp_in};
 use nerl_model::{ConnectionMap, DistributedConfig, Experiment, Severity};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -304,7 +304,7 @@ impl ConfigSet {
         }
         if let Some(e) = &self.exp {
             out.extend(
-                validate_exp(&e.value, dc)
+                validate_exp_in(&e.value, dc, e.path.parent())
                     .into_iter()
                     .map(|i| Finding::new(i.severity, "EXP", i.message, "")),
             );

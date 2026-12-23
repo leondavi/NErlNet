@@ -100,8 +100,12 @@ export `nerl_sensor_entry()`. Start from
 robot arm, built as `libnerl_sensor_example.so`):
 
 ```json
-"args": "driver=plugin;path=/usr/local/lib/nerlnet-lib/NErlNet/build/release/libnerl_sensor_example.so;joints=6;rate_hz=50"
+"args": "driver=plugin;path=/home/me/NErlNet/build/release/libnerl_sensor_example.so;joints=6;rate_hz=50"
 ```
+
+`path` is passed to `dlopen` as is: give the absolute path of the library on the device that
+runs the source (`<NERLNET_HOME>/build/release/...` for the example plugin, where `NERLNET_HOME`
+is that device's checkout; `~` and environment variables are not expanded).
 
 ### Any language: the NRLS frame
 

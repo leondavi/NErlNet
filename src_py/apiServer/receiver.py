@@ -19,6 +19,9 @@ Routes:
                  Answers 200 (known or duplicate event) or 400 (unknown event).
   /phaseResults  NRES v1 results chunks (see decoderHttpMainServer.py); the
                  LAST chunk completes the RESULTS event of the experiment.
+                 A chunk carrying a results tag other than the one sent for the
+                 current phase run (x-nerl-results-tag) is answered STALE; tag 0
+                 (older main servers) falls back to the phase_seq checks.
   /trainRes /predRes  legacy json results (one message per phase).
   /statistics    statistics of all entities (COMMUNICATION_STATS event).
   /flRound       federated learning round records (nerlFLDB.py).
@@ -243,6 +246,17 @@ class ack(Resource):
             LOG_ERROR(f"/ackPy failed: {error}")
             return "ERROR", 500
 
+def _current_phase_or_none(experiment_flow):
+    """
+    The current phase of the experiment, or None when next_experiment_phase() moved past the
+    last phase (get_current_experiment_phase() would raise: a 500 that the main server retries).
+    """
+    phases = experiment_flow.get_exp_phase_list() if hasattr(experiment_flow, 'get_exp_phase_list') else None
+    index = getattr(experiment_flow, 'current_exp_phase_index', None)
+    if phases is not None and isinstance(index, int) and not 0 <= index < len(phases):
+        return None
+    return experiment_flow.get_current_experiment_phase()
+
 def _add_legacy_results():
     results_dict = request.get_json(force=True, silent=True)
     if not isinstance(results_dict, dict):
@@ -252,7 +266,10 @@ def _add_legacy_results():
     if experiment_flow is None:
         LOG_ERROR(f"{request.path}: results arrived while no experiment is focused - dropped")
         return "NO_EXPERIMENT", 400
-    current_experiment_phase = experiment_flow.get_current_experiment_phase()
+    current_experiment_phase = _current_phase_or_none(experiment_flow)
+    if current_experiment_phase is None:
+        LOG_WARNING(f"{request.path}: results arrived after the last phase of the experiment - dropped")
+        return "NO_PHASE", 400
     if hasattr(current_experiment_phase, 'add_raw_data'):
         current_experiment_phase.add_raw_data(results_dict)
     else:
@@ -289,16 +306,43 @@ def handle_phase_results(body: bytes, experiment_flow):
     if experiment_flow is None:
         LOG_ERROR("/phaseResults: results arrived while no experiment is focused - dropped")
         return 400, "NO_EXPERIMENT"
-    current_experiment_phase = experiment_flow.get_current_experiment_phase()
+    phases = experiment_flow.get_exp_phase_list() if hasattr(experiment_flow, 'get_exp_phase_list') else None
+    current_experiment_phase = _current_phase_or_none(experiment_flow)
+    if current_experiment_phase is None:
+        # next_experiment_phase() moved past the last phase: a late chunk of a processed phase
+        LOG_WARNING(f"/phaseResults: chunk {chunk.chunk_seq} of phase seq {chunk.phase_seq} arrived after the last phase "
+                    f"of the experiment - dropped")
+        return 200, "STALE"
+    # results tag (x-nerl-results-tag, fresh per phase run): only chunks of the current run are
+    # results of the current phase - a late chunk of an earlier run, or of a main server that was
+    # restarted (its phase_seq starts again at 1), carries another tag. Tag 0 = an older main server
+    # without tags: the phase_seq checks below are the fallback.
+    chunk_tag = getattr(chunk, 'tag', 0) or 0
+    if chunk_tag:
+        expected_tag = getattr(current_experiment_phase, 'results_expected_tag', 0) or 0
+        if chunk_tag != expected_tag:
+            LOG_WARNING(f"/phaseResults: chunk {chunk.chunk_seq} of phase seq {chunk.phase_seq} has results tag {chunk_tag}, "
+                        f"the current phase expects {expected_tag} - dropped")
+            return 200, "STALE"
     # a late copy (e.g. re-sent through the router) of a chunk of a phase that was already
-    # processed must not become results of the current phase (phase_seq grows per phase)
-    phases = experiment_flow.get_exp_phase_list() if hasattr(experiment_flow, 'get_exp_phase_list') else [current_experiment_phase]
-    if any(getattr(phase, 'is_stale_results_chunk', lambda _chunk: False)(chunk) for phase in phases):
+    # processed must not become results of the current phase (phase_seq grows per phase).
+    # The current phase is checked by store_results_chunk together with the store (under its
+    # results_lock), so a chunk racing with process_experiment_phase_data is processed or stale.
+    other_phases = [phase for phase in (phases or []) if phase is not current_experiment_phase]
+    store_results_chunk = getattr(current_experiment_phase, 'store_results_chunk', None)
+    if not callable(store_results_chunk): # phase objects without the atomic store
+        other_phases.append(current_experiment_phase)
+    if any(getattr(phase, 'is_stale_results_chunk', lambda _chunk: False)(chunk) for phase in other_phases):
+        status = "STALE"
+    elif callable(store_results_chunk):
+        status = store_results_chunk(chunk)
+    else:
+        status = "OK" if current_experiment_phase.add_results_chunk(chunk) else "DUPLICATE"
+    if status == "STALE":
         LOG_WARNING(f"/phaseResults: chunk {chunk.chunk_seq} of phase seq {chunk.phase_seq} arrived after the results "
                     f"of that phase were processed - dropped")
         return 200, "STALE"
-    is_new = current_experiment_phase.add_results_chunk(chunk)
-    if not is_new:
+    if status == "DUPLICATE":
         LOG_INFO(f"/phaseResults: duplicate chunk {chunk.chunk_seq} of phase seq {chunk.phase_seq} ignored")
         return 200, "DUPLICATE"
     # RESULTS completes with the LAST chunk once no earlier chunk is missing: a chunk re-sent
@@ -325,9 +369,12 @@ class phaseResults(Resource):
 class statistics(Resource):
     def post(self):
         try:
+            current_experiment_flow = globe.experiment_focused_on
+            if current_experiment_flow is not None and _current_phase_or_none(current_experiment_flow) is None:
+                LOG_WARNING("/statistics: statistics arrived after the last phase of the experiment - dropped")
+                return "NO_PHASE", 400
             resData = request.get_data().decode('utf-8')
             entity_com_dicts, entity_perf_dicts = decode_main_server_ets_str(resData) # dict of dicts
-            current_experiment_flow = globe.experiment_focused_on
             event_sync_inst = current_experiment_flow.get_events_sync()
             current_experiment_phase = current_experiment_flow.get_current_experiment_phase()
             current_experiment_phase.get_nerl_comm_db().update_entities_stats(entity_com_dicts)

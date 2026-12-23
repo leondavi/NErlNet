@@ -230,3 +230,22 @@ def test_stats_get_link_stats(tmp_path, single_class_csv, results_dir):
     assert df[["entity", "peer", "msgs_sent"]].values.tolist() == [["r1", "c1", 2]]
     phase.get_nerl_comm_db().raw_entities_stats = {"r2": {"link.r1.failed": 5}}
     assert stats.get_link_stats()["failed"].tolist() == [5]
+
+
+def test_stats_aec_labels_of_csv_with_header_row(tmp_path):
+    """The labels of a piece are its data rows: the header row is not counted as row 0."""
+    nerl_csv_dataset_db = import_or_skip("nerl_csv_dataset_db")
+    stats_aec = import_or_skip("stats_aec")
+    csv_path = tmp_path / "data.csv"
+    rows = ["f1,f2,label"] + [f"{i}.0,{i}.5,{i % 2}" for i in range(8)]
+    csv_path.write_text("\n".join(rows) + "\n")
+    dataset = nerl_csv_dataset_db.CsvDataSet(str(csv_path), str(tmp_path), 2, 2, 1, ["label"], "autoencoder")
+    assert dataset.get_has_header_row()
+    piece = dataset.generate_source_piece_ds("s1", 2, "training", 2, 2, "float")  # data rows 2..5
+    expected = [float(i % 2) for i in range(2, 6)]
+    aec = stats_aec.StatsAEC.__new__(stats_aec.StatsAEC)
+    aec.csv_path = str(csv_path)
+    aec.source_pieces = [piece]
+    labels = aec.get_labels()["s1"]
+    assert labels["Label"].astype(float).tolist() == expected
+    assert list(labels.index) == [0, 1, 2, 3]  # positional (plot_errors uses .iloc)

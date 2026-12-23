@@ -110,6 +110,7 @@ impl ConnectionMap {
         Ok(())
     }
 
+    /// Remove the link (and its emulation properties, see [`crate::links`]).
     pub fn disconnect(&mut self, a: &str, b: &str) {
         if let Some(l) = self.routers.get_mut(a) {
             l.retain(|x| x != b);
@@ -117,6 +118,7 @@ impl ConnectionMap {
         if let Some(l) = self.routers.get_mut(b) {
             l.retain(|x| x != a);
         }
+        crate::links::remove_link(self, a, b);
     }
 
     pub fn rename(&mut self, old: &str, new: &str) {
@@ -126,12 +128,22 @@ impl ConnectionMap {
             let list = list.into_iter().map(|e| if e == old { new.to_string() } else { e }).collect();
             self.routers.insert(r, list);
         }
+        crate::links::rename(self, old, new);
     }
 
     pub fn remove_entity(&mut self, name: &str) {
         self.routers.shift_remove(name);
         for l in self.routers.values_mut() {
             l.retain(|x| x != name);
+        }
+        let stale: Vec<String> = match crate::links::section(self) {
+            Some(Value::Object(m)) => {
+                m.keys().filter(|k| crate::links::split_key(k).is_some_and(|(a, b, _)| a == name || b == name)).cloned().collect()
+            }
+            _ => Vec::new(),
+        };
+        for k in stale {
+            crate::links::remove_entry(self, &k);
         }
     }
 

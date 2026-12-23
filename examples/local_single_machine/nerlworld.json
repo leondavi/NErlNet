@@ -11,7 +11,7 @@
       "ssh_host": "",
       "ssh_port": 22,
       "ssh_key": "",
-      "remote_path": "/usr/local/lib/nerlnet-lib/NErlNet",
+      "remote_path": "",
       "run_args": "--run-mode release"
     }
   },

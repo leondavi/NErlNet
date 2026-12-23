@@ -12,6 +12,7 @@
 
 %% API
 -export([init/2]).
+-export([cleanup_model_staging/0, purge_directory_contents/1]). % tests
 % This handler waits for an http request from python. the syntax should be as follow:
 %From python:
 % response = requests.post('http://localhost:8484/updateJsonPath', data='../../../jsonPath')
@@ -26,9 +27,10 @@ init(Req0, [ApplicationPid]) ->
   {Code, Reply, Req1} =
     case cowboy_req:parse_header(<<"content-type">>, Req0) of
       {<<"multipart">>, <<"form-data">>, _} ->
-        nerl_tools:deleteOldJson(?JSON_ADDR++?LOCAL_DC_FILE_NAME),
-        nerl_tools:deleteOldJson(?JSON_ADDR++?LOCAL_COMM_FILE_NAME),
-        cleanup_torch_payloads(),
+        JsonDir = nerl_paths:json_dir(),
+        nerl_tools:deleteOldJson(filename:join(JsonDir, ?LOCAL_DC_FILE_NAME)),
+        nerl_tools:deleteOldJson(filename:join(JsonDir, ?LOCAL_COMM_FILE_NAME)),
+        cleanup_model_staging(),
         %% get files from Req
         case nerl_tools:multipart(Req0, []) of % multipart also save data to file      %% Data = [FileName1, FileName2]
           {error, Reason, Req} ->
@@ -50,40 +52,60 @@ init(Req0, [ApplicationPid]) ->
   Req2 = cowboy_req:reply(Code, #{<<"content-type">> => <<"text/plain">>}, Reply, Req1),
   {ok, Req2, ApplicationPid}.
 
-%% model artifacts of the previous experiment (libtorch and ONNX Runtime).
-%% A staging dir reached through a symlink is left alone (the uploads into it
-%% are refused as well): /tmp is world writable.
-cleanup_torch_payloads() ->
+%% @doc Removes the model artifacts of the previous experiment (libtorch and
+%% ONNX Runtime staging dirs). A staging dir that is not private to this user
+%% (a link, another owner, group/other writable; nerl_paths:ensure_private_dir/1)
+%% is left alone, and the uploads into it are refused as well.
+-spec cleanup_model_staging() -> ok.
+cleanup_model_staging() ->
   lists:foreach(fun(BaseDir) ->
-                  case nerl_tools:symlink_free(BaseDir) of
-                    ok ->
-                      ensure_directory(BaseDir),
-                      purge_directory_contents(BaseDir);
+                  case nerl_paths:ensure_private_dir(BaseDir) of
+                    ok -> purge_directory_contents(BaseDir);
                     {error, Reason} ->
                       ?LOG_ERROR("Model staging dir ~s not purged: ~p", [BaseDir, Reason])
                   end
-                end, [?TORCH_MODELS_BASE_DIR, ?ONNX_MODELS_BASE_DIR]).
+                end, [nerl_paths:torch_dir(), nerl_paths:onnx_dir()]).
 
-ensure_directory(Dir) ->
-  ok = filelib:ensure_dir(filename:join(Dir, "dummy")),
-  ok.
-
+%% @doc Deletes the contents of Dir (not Dir itself). Links are deleted, never
+%% followed. A sub directory is entered only while it is still the directory
+%% that was inspected (same inode, not replaced by a link meanwhile); one
+%% that changed is skipped with a warning.
+-spec purge_directory_contents(string()) -> ok.
 purge_directory_contents(Dir) ->
+  case file:read_link_info(Dir) of
+    {ok, #file_info{type = directory} = Info} -> purge_dir(Dir, Info);
+    {ok, _} -> ?LOG_WARNING("Model staging path ~p is not a directory: not purged", [Dir]);
+    {error, enoent} -> ok;
+    {error, Reason} -> ?LOG_WARNING("Failed to inspect model artifact dir ~p: ~p", [Dir, Reason])
+  end.
+
+purge_dir(Dir, Expected) ->
   case file:list_dir(Dir) of
     {ok, Entries} ->
-      lists:foreach(fun(Name) ->
-        Path = filename:join(Dir, Name),
-        %% read_link_info: a symlink is deleted itself, never followed
-        case file:read_link_info(Path) of
-          {ok, #file_info{type = directory}} ->
-            purge_directory_contents(Path),
-            delete_dir_safely(Path);
-          _ ->
-            delete_file_safely(Path)
-        end
-      end, Entries);
+      case same_directory(Dir, Expected) of
+        true ->
+          lists:foreach(fun(Name) ->
+            Path = filename:join(Dir, Name),
+            %% read_link_info: a symlink is deleted itself, never followed
+            case file:read_link_info(Path) of
+              {ok, #file_info{type = directory} = Info} ->
+                purge_dir(Path, Info),
+                delete_dir_safely(Path);
+              _ ->
+                delete_file_safely(Path)
+            end
+          end, Entries);
+        false ->
+          ?LOG_WARNING("Model artifact dir ~p changed while purging (replaced by a link?): skipped", [Dir])
+      end;
     {error, enoent} -> ok;
-    {error, Reason} -> ?LOG_WARNING("Failed to list Torch artifact dir ~p: ~p", [Dir, Reason])
+    {error, Reason} -> ?LOG_WARNING("Failed to list model artifact dir ~p: ~p", [Dir, Reason])
+  end.
+
+same_directory(Dir, #file_info{inode = Inode, major_device = Dev}) ->
+  case file:read_link_info(Dir) of
+    {ok, #file_info{type = directory, inode = Inode, major_device = Dev}} -> true;
+    _ -> false
   end.
 
 delete_file_safely(File) ->

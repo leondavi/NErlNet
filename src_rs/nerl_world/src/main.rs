@@ -35,8 +35,9 @@ fn print_help() {
          --run              start a run of the workspace right away\n\
          --size WxH         initial window size (default 1440x900)\n\
          --screenshot FILE  render the start page, save a PNG and exit (docs / CI)\n\n\
-         Environment:\n  NERLNET_PATH       NErlNet checkout (auto-detected otherwise)\n  \
-         NERLNET_VENV_PATH  virtualenv used for the Python bridge\n  NERLNET_PYTHON     explicit interpreter",
+         Environment:\n  NERLNET_HOME       NErlNet checkout (auto-detected otherwise; NERLNET_PATH is accepted too)\n  \
+         NERLNET_VENV_PATH  virtualenv used for the Python bridge\n  NERLNET_PYTHON     explicit interpreter\n  \
+         NERLNET_USER_DIR   folder of install.conf (default ~/.nerlnet)",
         buildinfo::NERLWORLD_VERSION
     );
 }

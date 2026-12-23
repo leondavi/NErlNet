@@ -31,6 +31,73 @@ const FIELDS: &[(&str, Label)] = &[
     ("settings.frequency", l("frequency", "Sending rate", "Default number of batches each source sends per second", "batches/s", "100")),
     ("settings.batchSize", l("batchSize", "Batch size", "Samples per batch for every source and worker", "samples", "50")),
     ("batchSize", l("batchSize", "Batch size", "Samples per batch", "samples", "50")),
+    // ---- advanced cluster settings (nerlnetSettings, see nerl_settings)
+    (
+        "settings.workerBatchTimeoutMs",
+        l(
+            "workerBatchTimeoutMs",
+            "Worker batch timeout",
+            "How long a client waits for a worker's result before reporting it (0 disables)",
+            "ms",
+            "120000",
+        ),
+    ),
+    (
+        "settings.transport.wire",
+        l(
+            "wire",
+            "Wire format",
+            "Legacy: one HTTP request per message. Frame: binary frames with chunking and traffic classes",
+            "",
+            "legacy",
+        ),
+    ),
+    (
+        "settings.transport.localFastPath",
+        l("localFastPath", "Local fast path", "Deliver messages between entities of the same device without HTTP", "", ""),
+    ),
+    (
+        "settings.transport.maxChunkBytes",
+        l("maxChunkBytes", "Largest chunk", "Messages above this size are split into chunks", "bytes", "1048576"),
+    ),
+    (
+        "settings.transport.pipelining",
+        l("pipelining", "Requests in flight", "Concurrent requests per link (only data and bulk traffic is pipelined)", "", "2"),
+    ),
+    ("settings.transport.seed", l("seed", "Random seed", "Seed of the link emulation (loss, jitter); 0 picks one", "", "0")),
+    (
+        "settings.transport.queueLimits.control",
+        l("control", "Control messages", "Queue limit of control traffic (0 = unbounded)", "messages", "0"),
+    ),
+    (
+        "settings.transport.queueLimits.fl",
+        l("fl", "Federated updates", "Queue limit of federated learning traffic (0 = unbounded)", "messages", "64"),
+    ),
+    ("settings.transport.queueLimits.data", l("data", "Data batches", "Queue limit of data traffic (0 = unbounded)", "messages", "256")),
+    (
+        "settings.transport.queueLimits.bulk",
+        l("bulk", "Bulk transfers", "Queue limit of bulk traffic such as results (0 = unbounded)", "messages", "16"),
+    ),
+    ("settings.flowControl.enabled", l("enabled", "Credit-based flow control", "Senders wait for credits from receivers", "", "")),
+    (
+        "settings.flowControl.initialCredits",
+        l("initialCredits", "Initial credits", "Messages a sender may send before the first credit", "", "8"),
+    ),
+    ("settings.flowControl.creditBatch", l("creditBatch", "Credit batch", "Credits a receiver returns at once", "", "4")),
+    ("settings.flowControl.creditWaitMs", l("creditWaitMs", "Credit wait", "How long a sender waits for credits", "ms", "5000")),
+    ("settings.results.format", l("format", "Results format", "Encoding of the results sent to the API server", "", "auto")),
+    ("settings.results.chunkBytes", l("chunkBytes", "Results chunk size", "Largest results message", "bytes", "4194304")),
+    (
+        "settings.results.flushIntervalMs",
+        l("flushIntervalMs", "Results flush interval", "How often buffered results are sent", "ms", "2000"),
+    ),
+    // ---- link emulation (linksProperties of a connection map, see links)
+    ("link.latencyMs", l("latencyMs", "Latency", "One-way delay added to every message", "ms", "20")),
+    ("link.jitterMs", l("jitterMs", "Jitter", "Random variation of the delay", "ms", "5")),
+    ("link.bandwidthKbps", l("bandwidthKbps", "Bandwidth", "Link capacity (0 = unlimited)", "kbit/s", "1000")),
+    ("link.lossPct", l("lossPct", "Packet loss", "Share of messages dropped (0–100)", "%", "1")),
+    ("link.queuePkts", l("queuePkts", "Queue length", "Messages buffered on the link (0 = unlimited)", "messages", "100")),
+    ("link.lossClasses", l("lossClasses", "Lossy traffic", "Traffic classes subject to the emulated loss", "", "data")),
     ("port", l("port", "Port", "HTTP port the entity listens on (1–65535)", "", "8081")),
     ("server.args", l("args", "Extra arguments", "Additional start-up arguments", "", "")),
     ("mainServer", l("mainServer", "Main Server", "The cluster controller (exactly one)", "", "")),
@@ -77,6 +144,16 @@ const FIELDS: &[(&str, Label)] = &[
     (
         "onnx_training_artifacts",
         l("onnx_training_artifacts", "On-device training artifacts", "ONNX Runtime training graphs and checkpoint", "", ""),
+    ),
+    (
+        "onnx_training_artifacts.directory",
+        l(
+            "onnx_training_artifacts",
+            "Artifacts folder",
+            "Folder holding training_model.onnx, eval_model.onnx, optimizer_model.onnx and checkpoint",
+            "",
+            "models/artifacts",
+        ),
     ),
     ("training_model", l("training_model", "Training graph", "training_model.onnx", "", "")),
     ("eval_model", l("eval_model", "Evaluation graph", "eval_model.onnx", "", "")),
@@ -529,6 +606,15 @@ const VALUES: &[(&str, &str, &str)] = &[
     ("pt_format", "torchscript", "TorchScript"),
     ("pt_format", "state_dict", "State dict"),
     ("pt_format", "onnx", "ONNX"),
+    ("settings.transport.wire", "legacy", "Legacy (HTTP per message)"),
+    ("settings.transport.wire", "frame", "Frames (chunked, traffic classes)"),
+    ("settings.results.format", "auto", "Automatic"),
+    ("settings.results.format", "json", "JSON"),
+    ("settings.results.format", "nres1", "Binary (NRES v1)"),
+    ("link.lossClasses", "control", "Control"),
+    ("link.lossClasses", "fl", "Federated updates"),
+    ("link.lossClasses", "data", "Data batches"),
+    ("link.lossClasses", "bulk", "Bulk transfers"),
 ];
 
 /// Friendly label of an enum value (`raw` unchanged when unknown).
@@ -628,6 +714,14 @@ mod tests {
         for (k, _) in defs::ONNX_TRAINING_ARTIFACTS {
             check(k);
         }
+        for s in crate::nerl_settings::SPECS {
+            check(&s.label_key());
+        }
+        for p in crate::links::LINK_PROPS {
+            check(&format!("link.{p}"));
+        }
+        check("onnx_fp16_path");
+        check("onnx_training_artifacts.directory");
         for (_, fields) in collab::SECTIONS {
             for f in *fields {
                 check(f.key);

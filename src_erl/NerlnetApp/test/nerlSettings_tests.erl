@@ -19,7 +19,7 @@ defaults_test() ->
   ?assertEqual(120000, maps:get(workerBatchTimeoutMs, S)),
   ?assertEqual(#{wire => legacy, localFastPath => false, maxChunkBytes => 1048576,
                  queueLimits => #{control => 0, fl => 64, data => 256, bulk => 16},
-                 pipelining => 1, seed => 0}, maps:get(transport, S)),
+                 pipelining => 2, seed => 0}, maps:get(transport, S)),
   ?assertEqual(#{enabled => false, initialCredits => 8, creditBatch => 4, creditWaitMs => 5000},
                maps:get(flowControl, S)),
   ?assertEqual(#{format => auto, chunkBytes => 4194304, flushIntervalMs => 2000}, maps:get(results, S)),

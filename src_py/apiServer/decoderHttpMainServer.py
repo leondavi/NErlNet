@@ -135,8 +135,10 @@ def decode_phase_result_data_json_from_main_server(input_json_dict : dict) -> li
 # Mirrors src_erl/NerlnetApp/src/MainServer/nerlResultsCodec.erl - keep both in sync.
 # Big endian:
 #   "NRES" | ver u8 = 1 | phase u8 (0 training, 1 prediction) | flags u8 (bit0 LAST) | rsv u8
-#   | phase_seq u32 | chunk_seq u32 | count u32 | rsv u32
+#   | phase_seq u32 | chunk_seq u32 | count u32 | tag u32
 #   count x (key_len u16 | key utf-8 | len u32 | NerlTensor binary)
+# tag: results tag of the phase run, sent by the apiServer in x-nerl-results-tag on
+# /clientsPhaseUpdate (random, != 0); 0 = main server without results tags (reserved before).
 # ---------------------------------------------------------------------------
 NRES_CONTENT_TYPE = "application/x-nerl-results"
 NRES_MAGIC = b"NRES"
@@ -150,7 +152,7 @@ NRES_PHASE_PREDICTION = 1
 NRES_PHASE_NAMES = {NRES_PHASE_TRAINING: "training", NRES_PHASE_PREDICTION: "prediction"}
 NRES_PHASE_CODES = {name: code for code, name in NRES_PHASE_NAMES.items()}
 
-NresChunk = namedtuple("NresChunk", ["phase", "last", "phase_seq", "chunk_seq", "records"])
+NresChunk = namedtuple("NresChunk", ["phase", "last", "phase_seq", "chunk_seq", "records", "tag"], defaults=(0,))
 
 
 class NresDecodeError(ValueError):
@@ -163,12 +165,12 @@ def is_nres_chunk(buf) -> bool:
 def decode_nres_chunk(buf) -> NresChunk:
     """
     NRES v1 chunk -> NresChunk(phase 'training'|'prediction', last, phase_seq, chunk_seq,
-    records [(key_string, nerltensor_bytes)]). Raises NresDecodeError.
+    records [(key_string, nerltensor_bytes)], tag). Raises NresDecodeError.
     """
     view = memoryview(buf)
     if len(view) < NRES_HEADER.size:
         raise NresDecodeError(f"NRES chunk too short: {len(view)} bytes")
-    magic, version, phase_code, flags, _rsv, phase_seq, chunk_seq, count, _rsv2 = NRES_HEADER.unpack_from(view, 0)
+    magic, version, phase_code, flags, _rsv, phase_seq, chunk_seq, count, tag = NRES_HEADER.unpack_from(view, 0)
     if magic != NRES_MAGIC:
         raise NresDecodeError("not an NRES chunk (bad magic)")
     if version != NRES_VERSION:
@@ -197,12 +199,12 @@ def decode_nres_chunk(buf) -> NresChunk:
         offset += tensor_len
     if offset != len(view):
         raise NresDecodeError(f"NRES chunk has {len(view) - offset} trailing bytes")
-    return NresChunk(NRES_PHASE_NAMES[phase_code], bool(flags & NRES_FLAG_LAST), phase_seq, chunk_seq, records)
+    return NresChunk(NRES_PHASE_NAMES[phase_code], bool(flags & NRES_FLAG_LAST), phase_seq, chunk_seq, records, tag)
 
-def encode_nres_chunk(phase: str, last: bool, phase_seq: int, chunk_seq: int, records) -> bytes:
+def encode_nres_chunk(phase: str, last: bool, phase_seq: int, chunk_seq: int, records, tag: int = 0) -> bytes:
     """Inverse of decode_nres_chunk (tests and tools); records: [(key_string, nerltensor_bytes)]."""
     parts = [NRES_HEADER.pack(NRES_MAGIC, NRES_VERSION, NRES_PHASE_CODES[phase], NRES_FLAG_LAST if last else 0, 0,
-                              phase_seq & 0xFFFFFFFF, chunk_seq & 0xFFFFFFFF, len(records), 0)]
+                              phase_seq & 0xFFFFFFFF, chunk_seq & 0xFFFFFFFF, len(records), tag & 0xFFFFFFFF)]
     for key, tensor in records:
         key_bytes = key.encode('utf-8')
         parts += [NRES_KEY_LEN.pack(len(key_bytes)), key_bytes, NRES_TENSOR_LEN.pack(len(tensor)), bytes(tensor)]

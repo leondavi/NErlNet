@@ -8,7 +8,10 @@
 %%% (200 on success, 400 for an unknown action or a malformed body).
 %%% clientsPhaseUpdate negotiates the results format of the phase: the
 %%% apiServer asks with the header x-nerl-results: nres1, the reply carries
-%%% the format that will be used (x-nerl-results: nres1 | json).
+%%% the format that will be used (x-nerl-results: nres1 | json). The header
+%%% x-nerl-results-tag (decimal u32, not 0) names the phase run: it is written
+%%% into every NRES chunk of the phase and echoed in the reply; absent means
+%%% tag 0 (older apiServer), any other value is refused (400).
 %%% @end
 %%% Created : 31. Dec 2020 4:41 AM
 %%%-------------------------------------------------------------------
@@ -19,16 +22,28 @@
 -include("../nerl_tools.hrl").
 -include("mainServerDefs.hrl").
 
--export([init/2, dispatch/3, start/2, stop/1]).
+-export([init/2, dispatch/3, results_tag/1, start/2, stop/1]).
 
 init(Req0, State = [clientsPhaseUpdate, MainGenserverPid]) ->
   {Req1, Body} = nerl_tools:read_full_body(Req0),
   Requested = nerlResultsCodec:requested_format(cowboy_req:header(?NERL_RESULTS_HEADER_BIN, Req1)),
   Format = nerlResultsCodec:resolve_format(Requested, nerlSettings:get([results, format], auto)),
-  Req = case phase_update(Body, Format, State) of
-          ok ->
-            cowboy_req:reply(200, #{<<"content-type">> => <<"text/plain">>,
-                                    ?NERL_RESULTS_HEADER_BIN => atom_to_binary(Format)}, <<"OK">>, Req1);
+  Update = case results_tag(cowboy_req:header(?NERL_RESULTS_TAG_HEADER_BIN, Req1)) of
+             {ok, Tag} ->
+               case phase_update(Body, #{results_format => Format, results_tag => Tag}, State) of
+                 ok -> {ok, Tag};
+                 Error -> Error
+               end;
+             Error -> Error
+           end,
+  Req = case Update of
+          {ok, Tag2} ->
+            TagHeader = case Tag2 of
+                          0 -> #{};
+                          _ -> #{?NERL_RESULTS_TAG_HEADER_BIN => integer_to_binary(Tag2)}
+                        end,
+            cowboy_req:reply(200, TagHeader#{<<"content-type">> => <<"text/plain">>,
+                                             ?NERL_RESULTS_HEADER_BIN => atom_to_binary(Format)}, <<"OK">>, Req1);
           {error, Reason} ->
             ?LOG_WARNING("Main server action clientsPhaseUpdate rejected: ~p", [Reason]),
             cowboy_req:reply(400, #{<<"content-type">> => <<"text/plain">>}, reply_body(400), Req1)
@@ -47,7 +62,8 @@ init(Req0, State = [Action, MainGenserverPid]) ->
   {ok, Req, MainGenserverPid}.
 
 -spec dispatch(atom(), binary(), list()) -> ok | {error, term()}.
-dispatch(clientsPhaseUpdate, Body, State) -> phase_update(Body, json, State); % no negotiation: legacy json results
+dispatch(clientsPhaseUpdate, Body, State) -> % no negotiation: legacy json results, no tag
+  phase_update(Body, #{results_format => json, results_tag => 0}, State);
 dispatch(Action, Body, [_Action, Pid]) ->
   case lists:member(Action, [clientsTraining, clientsPredict, lossFunction, lossFunctionBatch, predictRes, statistics,
                              startCasting, stopCasting, restart]) of
@@ -62,10 +78,26 @@ dispatch(Action, Body, [_Action, Pid]) ->
 %% The phase is turned into an atom by mainGenserver: only the two phases pass
 %% (a remote request must not create atoms nor leave the apiServer waiting for
 %% an update_phase_done that never comes).
-phase_update(Body, Format, [_Action, Pid]) when Body =:= ?PHASE_TRAINING_BIN; Body =:= ?PHASE_PREDICTION_BIN ->
-  gen_server:cast(Pid, {clientsPhaseUpdate, Body, #{results_format => Format}});
-phase_update(_Body, _Format, _State) ->
+phase_update(Body, PhaseOpts, [_Action, Pid]) when Body =:= ?PHASE_TRAINING_BIN; Body =:= ?PHASE_PREDICTION_BIN ->
+  gen_server:cast(Pid, {clientsPhaseUpdate, Body, PhaseOpts});
+phase_update(_Body, _PhaseOpts, _State) ->
   {error, {bad_body, clientsPhaseUpdate}}.
+
+%% @doc Value of the x-nerl-results-tag header: undefined (no header) is tag 0,
+%% otherwise a decimal integer in 1..2^32-1.
+-spec results_tag(binary() | undefined) -> {ok, non_neg_integer()} | {error, {bad_results_tag, binary()}}.
+results_tag(undefined) -> {ok, 0};
+results_tag(Value) when is_binary(Value) ->
+  Trimmed = string:trim(Value),
+  case byte_size(Trimmed) =< 10 andalso Trimmed =/= <<>>
+       andalso lists:all(fun(C) -> C >= $0 andalso C =< $9 end, binary_to_list(Trimmed)) of
+    true ->
+      case binary_to_integer(Trimmed) of
+        Tag when Tag >= 1, Tag =< ?NERL_RESULTS_TAG_MAX -> {ok, Tag};
+        _ -> {error, {bad_results_tag, Value}}
+      end;
+    false -> {error, {bad_results_tag, Value}}
+  end.
 
 %% Bodies that mainGenserver turns into atoms (list_to_atom / binary_to_atom)
 %% or decodes with binary_to_term must name existing entities / decode safely;

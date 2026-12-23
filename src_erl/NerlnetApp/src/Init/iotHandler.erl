@@ -54,10 +54,14 @@ handle(reset, Req) ->
 handle(status, Req) ->
   cowboy_req:reply(200, ?JSON_HEADERS, nerlnetInitiator:status_json(), Req).
 
-%% The initiator knows the device IP; fall back to probing the interfaces.
+%% The initiator knows the device IP; fall back to resolving it.
 device_ip() ->
   case nerlnetInitiator:device_ip() of
-    undefined -> nerl_tools:getdeviceIP();
+    undefined ->
+      case nerl_tools:device_ip() of
+        {ok, IP, _Source} -> IP;
+        {error, _Reason} -> undefined
+      end;
     IP -> IP
   end.
 

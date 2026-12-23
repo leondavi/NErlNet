@@ -52,14 +52,15 @@ impl ManagedProcess {
         let mut child = cmd.spawn()?;
         let pid = child.id();
         let stdin = child.stdin.take();
+        let mut pumps = Vec::new();
         if let Some(out) = child.stdout.take() {
-            pump_lines(out, Stream::Stdout, tx.clone(), waker.clone());
+            pumps.push(pump_lines(out, Stream::Stdout, tx.clone(), waker.clone()));
         }
         if let Some(err) = child.stderr.take() {
-            pump_lines(err, Stream::Stderr, tx.clone(), waker.clone());
+            pumps.push(pump_lines(err, Stream::Stderr, tx.clone(), waker.clone()));
         }
         let child = Arc::new(Mutex::new(child));
-        watch_exit(child.clone(), tx, waker);
+        watch_exit(child.clone(), pumps, tx, waker);
         Ok(ManagedProcess { child, pid, stdin })
     }
 
@@ -79,11 +80,12 @@ impl ManagedProcess {
             .stdout
             .take()
             .ok_or_else(|| std::io::Error::other("stdout was not piped"))?;
+        let mut pumps = Vec::new();
         if let Some(err) = child.stderr.take() {
-            pump_lines(err, Stream::Stderr, tx.clone(), waker.clone());
+            pumps.push(pump_lines(err, Stream::Stderr, tx.clone(), waker.clone()));
         }
         let child = Arc::new(Mutex::new(child));
-        watch_exit(child.clone(), tx, waker);
+        watch_exit(child.clone(), pumps, tx, waker);
         Ok((ManagedProcess { child, pid, stdin }, stdout))
     }
 
@@ -107,21 +109,36 @@ impl ManagedProcess {
     /// Send SIGTERM to the process group; escalate to SIGKILL after `grace`.
     /// Returns immediately; escalation happens on a helper thread.
     pub fn terminate(&mut self, grace: Duration) {
+        self.stop(Duration::ZERO, grace);
+    }
+
+    /// Give the process `polite` to exit on its own (stdin is closed), then
+    /// SIGTERM the process group and SIGKILL it after `grace`. The group is
+    /// watched, not only the leader: children of a leader that already exited
+    /// (bash → rebar3 → beam) are still killed. Returns immediately.
+    pub fn stop(&mut self, polite: Duration, grace: Duration) {
         self.stdin = None; // closing stdin lets well-behaved children exit on their own
-        signal_group(self.pid, libc::SIGTERM);
         let child = self.child.clone();
         let pid = self.pid;
-        thread::spawn(move || {
-            let deadline = Instant::now() + grace;
-            while Instant::now() < deadline {
-                if let Ok(mut c) = child.lock() {
-                    if !matches!(c.try_wait(), Ok(None)) {
-                        return;
-                    }
-                }
-                thread::sleep(Duration::from_millis(100));
+        let gone = move || {
+            if let Ok(mut c) = child.lock() {
+                let _ = c.try_wait(); // reap the leader so it does not count as alive
             }
-            signal_group(pid, libc::SIGKILL);
+            !group_alive(pid)
+        };
+        if polite.is_zero() {
+            signal_group(pid, libc::SIGTERM);
+        }
+        thread::spawn(move || {
+            if !polite.is_zero() {
+                if wait_until(polite, &gone) {
+                    return;
+                }
+                signal_group(pid, libc::SIGTERM);
+            }
+            if !wait_until(grace, &gone) {
+                signal_group(pid, libc::SIGKILL);
+            }
         });
     }
 
@@ -137,14 +154,37 @@ impl ManagedProcess {
 
 impl Drop for ManagedProcess {
     fn drop(&mut self) {
-        if self.is_running() {
+        if self.is_running() || group_alive(self.pid) {
             signal_group(self.pid, libc::SIGTERM);
             thread::sleep(Duration::from_millis(150));
-            if self.is_running() {
+            if self.is_running() || group_alive(self.pid) {
                 self.kill();
             }
         }
     }
+}
+
+/// Poll `done` every 50 ms until it holds (true) or `limit` passes (false).
+fn wait_until(limit: Duration, done: &dyn Fn() -> bool) -> bool {
+    let deadline = Instant::now() + limit;
+    loop {
+        if done() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Whether any process of the group led by `pid` is still alive.
+fn group_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    // SAFETY: signal 0 only checks for existence; a negative pid addresses the group.
+    unsafe { libc::kill(-(pid as i32), 0) == 0 }
 }
 
 /// Common spawn settings: own process group, piped stdio, unbuffered Python.
@@ -167,13 +207,17 @@ fn signal_group(pid: u32, signal: i32) {
     }
 }
 
+/// Forward the lines of `reader`; the returned receiver disconnects when
+/// the stream is fully read.
 fn pump_lines<R: Read + Send + 'static>(
     reader: R,
     stream: Stream,
     tx: Sender<ProcEvent>,
     waker: Waker,
-) {
+) -> Receiver<()> {
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
     thread::spawn(move || {
+        let _done = done_tx; // dropped when this thread ends
         let mut reader = BufReader::new(reader);
         let mut buf = Vec::new();
         loop {
@@ -192,27 +236,45 @@ fn pump_lines<R: Read + Send + 'static>(
             }
         }
     });
+    done_rx
 }
 
-fn watch_exit(child: Arc<Mutex<Child>>, tx: Sender<ProcEvent>, waker: Waker) {
+/// How long the exit notification waits for the output still in the pipes.
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Wait until every pump finished (or `limit` passed; a grandchild may keep a
+/// pipe open), so `Exited` comes after the last output line.
+pub(crate) fn wait_drained(pumps: &[Receiver<()>], limit: Duration) {
+    let deadline = Instant::now() + limit;
+    for p in pumps {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let _ = p.recv_timeout(left);
+    }
+}
+
+fn watch_exit(
+    child: Arc<Mutex<Child>>,
+    pumps: Vec<Receiver<()>>,
+    tx: Sender<ProcEvent>,
+    waker: Waker,
+) {
     thread::spawn(move || loop {
         let status = match child.lock() {
             Ok(mut c) => c.try_wait(),
             Err(_) => return,
         };
-        match status {
-            Ok(Some(s)) => {
-                let _ = tx.send(ProcEvent::Exited(s.code()));
-                waker();
-                return;
+        let code = match status {
+            Ok(Some(s)) => s.code(),
+            Ok(None) => {
+                thread::sleep(Duration::from_millis(200));
+                continue;
             }
-            Ok(None) => thread::sleep(Duration::from_millis(200)),
-            Err(_) => {
-                let _ = tx.send(ProcEvent::Exited(None));
-                waker();
-                return;
-            }
-        }
+            Err(_) => None,
+        };
+        wait_drained(&pumps, DRAIN_TIMEOUT);
+        let _ = tx.send(ProcEvent::Exited(code));
+        waker();
+        return;
     });
 }
 
@@ -338,6 +400,70 @@ mod tests {
         assert_eq!(code, Some(Some(3)));
         assert!(lines.contains(&(Stream::Stdout, "hello".into())));
         assert!(lines.contains(&(Stream::Stderr, "oops".into())));
+    }
+
+    /// The exit notification comes after the last output line.
+    #[test]
+    fn exit_comes_after_the_last_line() {
+        for _ in 0..5 {
+            let (tx, rx) = channel();
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", "i=0; while [ $i -lt 200 ]; do echo line$i; i=$((i+1)); done; echo last 1>&2; exit 2"]);
+            let _p = ManagedProcess::spawn("t", cmd, tx, Arc::new(|| {})).unwrap();
+            let mut seen_last = false;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                match rx.recv_timeout(Duration::from_millis(100)) {
+                    Ok(ProcEvent::Line(_, l)) if l == "last" => seen_last = true,
+                    Ok(ProcEvent::Exited(c)) => {
+                        assert_eq!(c, Some(2));
+                        break;
+                    }
+                    _ => {}
+                }
+                assert!(Instant::now() < deadline, "no exit event");
+            }
+            assert!(seen_last, "Exited arrived before the last line");
+        }
+    }
+
+    /// A grandchild that ignores SIGTERM is killed even after the leader exited.
+    #[test]
+    fn terminate_kills_children_of_an_exited_leader() {
+        let (tx, _rx) = channel();
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "sh -c 'trap \"\" TERM; sleep 30' & sleep 0.2"]);
+        let mut p = ManagedProcess::spawn("t", cmd, tx, Arc::new(|| {})).unwrap();
+        let pid = p.pid();
+        thread::sleep(Duration::from_millis(500)); // the leader has exited, the child lives on
+        assert!(group_alive(pid));
+        p.terminate(Duration::from_millis(300));
+        assert!(
+            wait_until(Duration::from_secs(5), &|| !group_alive(pid)),
+            "process group leaked"
+        );
+    }
+
+    #[test]
+    fn stop_waits_politely_first() {
+        let (tx, rx) = channel();
+        let mut cmd = Command::new("sh");
+        // exits by itself once stdin is closed; SIGTERM would give status 143
+        cmd.args(["-c", "trap 'exit 143' TERM; cat >/dev/null; exit 0"]);
+        let mut p = ManagedProcess::spawn("t", cmd, tx, Arc::new(|| {})).unwrap();
+        p.stop(Duration::from_secs(3), Duration::from_secs(1));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut code = None;
+        while code.is_none() && Instant::now() < deadline {
+            if let Ok(ProcEvent::Exited(c)) = rx.recv_timeout(Duration::from_millis(100)) {
+                code = Some(c);
+            }
+        }
+        assert_eq!(
+            code,
+            Some(Some(0)),
+            "the process was signalled instead of exiting on its own"
+        );
     }
 
     #[test]

@@ -129,9 +129,25 @@ impl Project {
             .filter(|p| !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')))
             .collect();
         entries.sort();
+        let mut first: Vec<(DocKind, String)> = Vec::new();
         for path in entries {
+            let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            // one dc / conn / exp per project: the first (by name) is kept, never silently replaced
+            let kind = std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+                .and_then(|v| detect_kind(&name, &v));
+            if let Some(k) = kind.filter(|k| *k != DocKind::Worker) {
+                if let Some((_, kept)) = first.iter().find(|(fk, _)| *fk == k) {
+                    warnings.push(format!("{name}: ignored, the folder has several {} files and {kept} is used", k.prefix()));
+                    continue;
+                }
+            }
             match p.import_file(&path) {
-                Ok((_, w)) => warnings.extend(w),
+                Ok((k, w)) => {
+                    warnings.extend(w);
+                    first.push((k, name));
+                }
                 Err(e) => warnings.push(format!("{}: {e}", path.display())),
             }
         }
@@ -231,6 +247,12 @@ impl Project {
 
     /// Validate all documents together.
     pub fn validate(&self) -> Vec<Issue> {
+        self.validate_in(None)
+    }
+
+    /// [`Project::validate`] for a project stored in `dir` (relative dataset
+    /// paths are resolved against it).
+    pub fn validate_in(&self, dir: Option<&Path>) -> Vec<Issue> {
         let mut out = Vec::new();
         if let Some(dc) = &self.dc {
             out.extend(validate::validate_dc(dc));
@@ -245,7 +267,7 @@ impl Project {
             out.push(Issue { severity: Severity::Warning, doc: Doc::Dc, loc: Loc::Document, message: "no distributed config".into() });
         }
         if let Some(e) = &self.exp {
-            out.extend(validate::validate_exp(e, self.dc.as_ref()));
+            out.extend(validate::validate_exp_in(e, self.dc.as_ref(), dir));
         }
         for (i, w) in self.workers.iter().enumerate() {
             for wi in validate::validate_worker(&w.worker) {
@@ -265,6 +287,21 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_dir_keeps_the_first_of_each_kind() {
+        let dir = std::env::temp_dir().join(format!("nerl_open_dir_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let p = Project::new_default("x");
+        p.save_to_dir(&dir, false).unwrap();
+        let dc = p.dc.as_ref().unwrap().to_json_string(false);
+        std::fs::write(dir.join("dc_a.json"), &dc).unwrap();
+        std::fs::write(dir.join("dc_z.json"), &dc).unwrap();
+        let (q, warnings) = Project::open_dir(&dir).unwrap();
+        assert_eq!(q.dc_file, "dc_a.json");
+        assert_eq!(warnings.iter().filter(|w| w.contains("several dc_ files")).count(), 2, "{warnings:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn detect() {

@@ -1,5 +1,6 @@
 
 import os
+import nerl_paths
 from experiment_flow_defs import *
 from logger import *
 from definitions import *
@@ -52,9 +53,9 @@ class ExperimentFlow():
         self.batch_size_dc = parse_int_field(batch_size_dc, "DC nerlnetSettings batchSize", 1) if batch_size_dc is not None else None
         self.batch_size = None  # batch size from parsed exp_flow_json
         self.network_componenets = network_componenets
-        self.temp_data_path = f"{temp_data_path}/{self.exp_name}"
-        if not os.path.exists(self.temp_data_path):
-            os.makedirs(self.temp_data_path)
+        self.temp_data_path = os.path.join(temp_data_path, sanitize_file_tag(self.exp_name))
+        # below the runtime root the directories are private (0700) and validated - see nerl_paths.py
+        nerl_paths.ensure_dir(self.temp_data_path)
         self.csv_dataset = None
         self.exp_phase_list = []
         self.current_exp_phase_index = 0
@@ -73,6 +74,15 @@ class ExperimentFlow():
     
     def get_events_sync(self):
         return self.events_sync_inst
+
+    def reset_results_sequences(self):
+        """Forget the closed NRES phase_seqs of every phase (the devices were redeployed, see ExperimentPhase)."""
+        for exp_phase in self.exp_phase_list:
+            reset_sequences = getattr(exp_phase, 'reset_results_sequences', None)
+            if callable(reset_sequences):
+                reset_sequences()
+            elif hasattr(exp_phase, 'results_closed_phase_seq'):
+                exp_phase.results_closed_phase_seq = None
     
     def get_csv_dataset(self):
         return self.csv_dataset
@@ -113,6 +123,9 @@ class ExperimentFlow():
         if self.batch_size_dc is not None and self.batch_size != self.batch_size_dc:
             raise ValueError(f"Make sure the batch size field in the DC json ({self.batch_size_dc}) and the Exp_flow json ({self.batch_size}) are the same")
         csv_file_path = self.exp_flow_json[EXPFLOW_CSV_FILE_PATH_FIELD] if override_csv_path == "" else override_csv_path
+        # '~', $VARS ($NERLNET_DATA_DIR) and the legacy /tmp/nerlnet/data/ prefix (-> the data directory);
+        # a relative path is taken from the folder of the experiment file
+        csv_file_path = nerl_paths.resolve_data_path(csv_file_path, base_dir=os.path.dirname(os.path.abspath(json_path)))
         headers_row = [name.strip() for name in str(self.exp_flow_json[EXPFLOW_HEADERS_NAMES_FIELD]).split(",")]
         num_of_features = parse_int_field(self.exp_flow_json[EXPFLOW_NUM_OF_FEATURES_FIELD], f"experiment flow {EXPFLOW_NUM_OF_FEATURES_FIELD}", 1)
         num_of_labels = parse_int_field(self.exp_flow_json[EXPFLOW_NUM_OF_LABELS_FIELD], f"experiment flow {EXPFLOW_NUM_OF_LABELS_FIELD}", 0)

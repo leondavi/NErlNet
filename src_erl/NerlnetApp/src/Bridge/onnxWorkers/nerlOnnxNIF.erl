@@ -48,11 +48,21 @@
 %%% Loading
 %%% ------------------------------------------------------------------
 
-%% Library: $NERLNET_BUILD_DIR/libnerlnet_onnx.so, or
-%%          ($NERLNET_PATH | ?NERLONNX_DEFAULT_PATH) ++ ($NERL_BUILD_TYPE | "/build/release")
+%% home/0, build_dir/0, ... (local functions: usable inside -on_load)
+-include("../../nerl_paths.hrl").
+
+%% Library: build_dir() of nerl_paths.hrl ($NERLNET_BUILD_DIR, else
+%% <home> ++ ($NERL_BUILD_TYPE | "/build/release")) ++ libnerlnet_onnx.so
 init() ->
       LibName = get_env_or_default(?NERLONNX_LIB_ENV, ?NERLONNX_LIB),
-      NerlLibPath = filename:join(build_dir(), LibName),
+      case build_dir() of
+            {ok, Dir} -> load_library(filename:join(Dir, LibName));
+            {error, Reason} ->
+                  ?LOG_ERROR("[nerlOnnxNIF] ONNX Runtime NIF not loaded: ~ts", [Reason]),
+                  erlang:error({failed_to_load_onnx_nif, nerlnet_home_not_found, Reason})
+      end.
+
+load_library(NerlLibPath) ->
       % No io:format during -on_load (IO may not be ready in releases); logger queues safely.
       case catch erlang:load_nif(NerlLibPath, 0) of
             ok ->
@@ -64,15 +74,6 @@ init() ->
             {'EXIT', Reason} ->
                   ?LOG_ERROR("[nerlOnnxNIF] ONNX Runtime NIF loader crashed for ~ts reason: ~p", [NerlLibPath, Reason]),
                   erlang:error({failed_to_load_onnx_nif, NerlLibPath, Reason})
-      end.
-
-build_dir() ->
-      case get_env_or_default(?NERLONNX_BUILD_DIR_ENV, "") of
-            "" ->
-                  BasePath = get_env_or_default(?NERLONNX_PATH_ENV, ?NERLONNX_DEFAULT_PATH),
-                  BuildSuffix = get_env_or_default(?NERLONNX_BUILD_TYPE_ENV, ?NERLONNX_BUILD_SUFFIX),
-                  BasePath ++ BuildSuffix;
-            BuildDir -> BuildDir
       end.
 
 get_env_or_default(Key, Default) ->

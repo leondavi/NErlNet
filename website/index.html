@@ -417,7 +417,7 @@
   "experimentName": "synthetic_3_gaussians_torch_example",
   "experimentType": "classification",
   "batchSize": 50,
-  "csvFilePath": "/tmp/nerlnet/data/NerlnetData-master/nerlnet/synthetic_norm/synthetic_full.csv",
+  "csvFilePath": "$NERLNET_DATA_DIR/NerlnetData-master/nerlnet/synthetic_norm/synthetic_full.csv",
   "numOfFeatures": "5",
   "numOfLabels": "3",
   "headersNames": "Norm(0:1),Norm(4:1),Norm(10:3)",
@@ -459,7 +459,7 @@
           <div class="steps" role="tablist" aria-label="Workflow steps" aria-orientation="vertical">
             <button class="step" role="tab" id="step-1" aria-controls="flow-1" aria-selected="true">
               <span class="step__num">01</span>
-              <span class="step__body"><span class="step__title">Design</span><span class="step__desc">Describe devices, entities, workers, the connection map and experiment phases — by hand, with NerlPlanner, or with the new NerlDesigner app.</span></span>
+              <span class="step__body"><span class="step__title">Design</span><span class="step__desc">Describe devices, entities, workers, the connection map and experiment phases — with the NerlDesigner app or by hand.</span></span>
             </button>
             <button class="step" role="tab" id="step-2" aria-controls="flow-2" aria-selected="false" tabindex="-1">
               <span class="step__num">02</span>
@@ -687,7 +687,7 @@ performance = stats_predict.get_model_performence_stats(by_worker)</code></pre>
             <div class="panel__body">
               <div style="display:flex;gap:8px;flex-wrap:wrap"><span class="tag tag--new">New · in development</span><span class="tag">Rust · native desktop</span><span class="tag">src_rs/</span></div>
               <h3>NerlDesigner</h3>
-              <p>A native Rust desktop app for <em>designing</em> Nerlnet experiments — configurations, workers and clusters — succeeding the Python NerlPlanner and NerlDesigner tools. It produces the same <code class="inline">dc_</code>, <code class="inline">conn_</code> and <code class="inline">exp_</code> JSON files the rest of the platform consumes.</p>
+              <p>A native Rust desktop app for <em>designing</em> Nerlnet experiments — configurations, workers and clusters — succeeding the deprecated Python NerlPlanner (<code class="inline">./NerlnetPlanner.sh</code> now opens NerlDesigner; <code class="inline">--classic</code> keeps the old planner for legacy OpenNN-format files). It produces the same <code class="inline">dc_</code>, <code class="inline">conn_</code> and <code class="inline">exp_</code> JSON files the rest of the platform consumes.</p>
               <ul class="checks">
                 <li>Distributed configurations: devices, routers, sources, clients and workers</li>
                 <li>Worker and model definitions, including infrastructure and federated settings</li>
@@ -816,22 +816,21 @@ performance = stats_predict.get_model_performence_stats(by_worker)</code></pre>
 git clone --recurse-submodules https://github.com/leondavi/NErlNet.git NErlNet
 cd NErlNet
 
-# 2. install toolchain + LibTorch (sudo only for system locations)
-#    --erlang / --cmake build from source · --infra torch|onnx|all
-./NerlnetInstall.sh --deps --torch
+# 2. per-user install into ~/.local — no sudo (LibTorch, Python venv,
+#    the nerlnet command, desktop apps) — then it builds Nerlnet.
+#    --infra torch|onnx|all · missing system packages: it prints the command
+./NerlnetInstall.sh
+nerlnet doctor
 
-# 3. build the LibTorch workers (default), or: --infra onnx | all
-./NerlnetBuild.sh
+# 3. run the test suites (--full-flow adds end-to-end experiments)
+nerlnet test
 
-# 4. run the test suites (--full-flow adds end-to-end experiments)
-./tests/NerlnetAllTests.sh
+# 4. run NerlnetApp on each device (single machine: --device-ip 127.0.0.1)
+nerlnet run daemon start
 
-# 5. run NerlnetApp on each device (or as a service: daemon start)
-./NerlnetRun.sh
-
-# 6. design with NerlDesigner, run and monitor with NerlWorld
-./NerlDesigner.sh
-./NerlWorld.sh</code></pre>
+# 5. design with NerlDesigner, run and monitor with NerlWorld
+nerldesigner
+nerlworld</code></pre>
             </div>
             <div role="tabpanel" id="panel-mac" aria-labelledby="tab-mac" hidden data-label="Terminal · macOS">
 <pre class="hl" data-lang="bash" tabindex="0"><code># Apple Silicon or Intel; Xcode Command Line Tools required
@@ -841,16 +840,16 @@ xcode-select --install
 git clone --recurse-submodules https://github.com/leondavi/NErlNet.git NErlNet
 cd NErlNet
 
-# Homebrew toolchain + LibTorch with Apple MPS — same scripts as on Linux
-./NerlnetInstall.sh --deps --torch
-./NerlnetBuild.sh
-./tests/NerlnetAllTests.sh
+# per-user install (Homebrew packages, LibTorch with Apple MPS) — no sudo
+./NerlnetInstall.sh --system-deps install
+nerlnet doctor
+nerlnet test
 
 # run NerlnetApp, then design / run with the desktop apps (or Jupyter)
-./NerlnetRun.sh daemon start
-./NerlWorld.sh</code></pre>
+nerlnet run daemon start --device-ip 127.0.0.1
+nerlworld</code></pre>
             </div>
-            <p class="os-note" id="os-note">After installation the repository is also available at <code class="inline">/usr/local/lib/nerlnet-lib/NErlNet</code>. LibTorch is installed without sudo by <code class="inline">./NerlnetInstall.sh --torch</code> (CPU, CUDA or Apple MPS is detected automatically). Jupyter users can still run <code class="inline">./NerlnetJupyterLaunch.sh --dir &lt;experiment_directory&gt;</code>.</p>
+            <p class="os-note" id="os-note">Everything is installed per user under <code class="inline">~/.local</code> — Nerlnet never runs sudo; if system packages are missing the installer prints the one command to install them. LibTorch (CPU, CUDA or Apple MPS) is detected automatically; <code class="inline">nerlnet uninstall</code> removes it all again. Jupyter users can run <code class="inline">nerlnet jupyter</code>. See <a href="https://github.com/leondavi/NErlNet/blob/master/docs/Install.md" rel="noopener">docs/Install.md</a>.</p>
           </div>
 
           <aside class="reqs">
@@ -945,7 +944,7 @@ cd NErlNet
           </a>
           <a class="comm" href="https://github.com/leondavi/NErlNet/wiki" rel="noopener">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 5a2 2 0 012-2h12v16H6a2 2 0 00-2 2zM4 5v16M8 7h6"/></svg>
-            <b>Wiki</b><span>Guides, including NerlPlanner.</span><span class="arrow">GitHub wiki ↗</span>
+            <b>Wiki</b><span>Guides and background articles.</span><span class="arrow">GitHub wiki ↗</span>
           </a>
           <a class="comm" href="https://discord.gg/xwBTbzER" rel="noopener">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 6a3 3 0 013-3h10a3 3 0 013 3v8a3 3 0 01-3 3h-6l-5 4v-4H7a3 3 0 01-3-3z"/><path d="M9 10h.01M15 10h.01"/></svg>

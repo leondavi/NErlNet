@@ -49,9 +49,47 @@
 %%% Connection: Nerlnet entities (cowboy) are reached through a minimal
 %%% HTTP/1.1 client running in a linked connection process (conn_loop/1):
 %%% persistent socket, request bodies written as iolists (no copy), up to
-%%% `pipelining` requests in flight, replies delivered as httpc-style
-%%% {http, {Ref, Result}} messages. The apiServer (Python) is reached through a
-%%% private httpc profile, which handles any HTTP server behaviour.
+%%% `pipelining` requests in flight. The results of one step of the connection
+%%% process (a response, plus the requests a failure leaves unanswered) reach
+%%% the link in one {http_batch, Epoch, [{Ref, Result}]} message, in request
+%%% order. The apiServer (Python) is reached through a private httpc profile
+%%% (one request at a time), which handles any HTTP server behaviour.
+%%%   * Idle close: the connection is closed after ?LINK_KEEP_ALIVE_TIMEOUT_MS
+%%%     (4 s) without requests, before a peer closes it (cowboy closes an idle
+%%%     keep-alive connection after request_timeout, 5 s by default).
+%%%   * Reused connection: a request written to a connection that had nothing
+%%%     in flight and that fails before any byte of its response (closed,
+%%%     econnreset, enotconn, epipe, also when writing it, or a 408 answer)
+%%%     met a connection the peer had already closed. It is answered
+%%%     not_processed, like every request after it, and the link sends them
+%%%     again at once, on a fresh connection, whatever their class. The
+%%%     re-sent requests are not on a reused connection, so this happens once
+%%%     per request. Duplicate risk: a peer that processed such a request and
+%%%     then lost the connection before writing a byte of its answer (a crash
+%%%     in that window) receives it twice.
+%%%   * Epoch: every failure of the socket increments the epoch of the
+%%%     connection process; a request the link issued before it learned of the
+%%%     failure carries an older epoch and is answered not_processed without
+%%%     being written, so nothing overtakes the requests that are sent again.
+%%% Ordering of requests on the link (every class, every peer):
+%%%   * failed requests are re-queued in issue order (key {PostSeq, Index},
+%%%     kept across re-sends) and go out before anything else;
+%%%   * while a retry waits for its backoff, nothing else is issued;
+%%%   * pipelining: up to `pipelining` (default 2) requests in flight. Cowboy
+%%%     runs the handlers of pipelined requests concurrently, so a request
+%%%     joins requests in flight only when the receiver cannot reorder it with
+%%%     them: it holds only data/bulk items, and its destinations are not
+%%%     those of a request in flight, or it only carries chunks of a message
+%%%     that has a chunk in the last request in flight (pipelinable/2). A
+%%%     request holding control or fl items (they may be retried) goes out
+%%%     when nothing is in flight, and nothing else is issued until it
+%%%     completes. A failed request never lets a later one overtake it.
+%%%   * "connection: close" on a response: the requests pipelined after it
+%%%     are answered not_processed and sent again. Cowboy discards requests
+%%%     after its last one (max_keepalive) without processing them; Nerlnet
+%%%     handlers never close the connection themselves.
+%%% A frame message above ?FRAME_MAX_INFLATED_BYTES is refused by
+%%% nerlTransport:frame_item/5 before it reaches the link (frames_too_large).
 %%% @end
 %%%-------------------------------------------------------------------
 -module(nerlLinkSender).
@@ -61,6 +99,10 @@
 
 -include("nerl_tools.hrl").
 -include("nerlTransport.hrl").
+-include("nerlSettings.hrl").
+
+%% socket errors of a connection the peer closed while it was idle
+-define(IS_STALE_CONN(R), (R =:= closed orelse R =:= econnreset orelse R =:= enotconn orelse R =:= epipe)).
 
 %% sender side API (runs in the enqueuing process)
 -export([enqueue/3, enqueue_many/3, await_room/3, queue_depth/2]).
@@ -79,8 +121,13 @@
              lens = {0, 0, 0, 0}, deq = {0, 0, 0, 0}, wrr = {0, 0, 0, 0},
              pending = #{} :: #{binary() => {integer(), integer(), integer(), integer()}},
              cursor = undefined :: undefined | #cursor{},
-             retry = [] :: [#link_item{}], retry_at = 0 :: integer(), retry_timer = undefined,
+             %% re-queued items in issue order: {Key, Item}, Key = {PostSeq, Index}
+             retry = [] :: [{{pos_integer(), pos_integer()}, #link_item{}}],
+             retry_at = 0 :: integer(), retry_timer = undefined,
              inflight = #{} :: map(), window = 1 :: pos_integer(),
+             post_seq = 0 :: non_neg_integer(), conn_epoch = 0 :: non_neg_integer(),
+             held = undefined :: undefined | map(), % built, waits until it may be pipelined
+             downgrade_seen = [] :: [{binary(), non_neg_integer()}],
              waiters = {queue:new(), queue:new(), queue:new(), queue:new()}, expire_timer = undefined,
              counters, limits, stats_ets, stat_keys = #{} :: map(),
              max_chunk :: pos_integer(), queue_max = 0 :: non_neg_integer(),
@@ -200,17 +247,18 @@ stop(Pid) -> gen_server:stop(Pid, shutdown, ?LINK_SHUTDOWN_MS).
 
 init(Opts = #{key := Key, host := Host, port := Port, peer := Peer, counters := Ref, limits := Limits}) ->
   process_flag(trap_exit, true),
-  Pipelining = max(1, maps:get(pipelining, Opts, 1)),
-  Conn = case Peer of
-           <<?API_SERVER_STR>> -> {httpc, start_profile(Key, Pipelining)};
-           _ -> {raw, start_conn(Host, Port, Pipelining)}
-         end,
+  %% the apiServer gets one request at a time (its HTTP server may not pipeline)
+  {Conn, Window} = case Peer of
+                     <<?API_SERVER_STR>> -> {{httpc, start_profile(Key, 1)}, 1};
+                     _ ->
+                       Pipelining = max(1, maps:get(pipelining, Opts, ?NS_DEFAULT_TRANSPORT_PIPELINING)),
+                       {{raw, start_conn(Host, Port, Pipelining)}, Pipelining}
+                   end,
   StatsEts = maps:get(stats_ets, Opts, undefined),
   Emu = emu_init(maps:get(link_props, Opts, undefined), maps:get(seed, Opts, 0), Key, Peer),
   {ok, #st{key = Key, peer = Peer, host = Host, port = Port,
            url_base = "http://" ++ Host ++ ":" ++ integer_to_list(Port) ++ "/",
-           conn = Conn, wire = maps:get(wire, Opts, legacy),
-           window = max(1, maps:get(pipelining, Opts, 1)),
+           conn = Conn, wire = maps:get(wire, Opts, legacy), window = Window,
            counters = Ref, limits = Limits, stats_ets = StatsEts,
            stat_keys = maps:from_list([{S, stat_key(Peer, S)} || S <- ?LINK_STATS]),
            max_chunk = maps:get(max_chunk, Opts, 1048576), emu = Emu,
@@ -241,11 +289,14 @@ handle_call(info, _From, St) ->
 handle_call(_Req, _From, St) ->
   {reply, {error, unknown_call}, St}.
 
-handle_info({http, {ReqId, Result}}, St = #st{inflight = Inflight}) ->
-  case maps:take(ReqId, Inflight) of
-    {Post, Inflight2} -> {noreply, maybe_send(complete(Post, Result, St#st{inflight = Inflight2}))};
-    error -> {noreply, St}
-  end;
+handle_info({http_batch, Epoch, Results}, St) ->
+  %% every result of the batch first: a failure re-queues the requests after it
+  %% before anything new is issued
+  St2 = lists:foldl(fun({ReqId, Result}, S) -> complete_req(ReqId, Result, S) end,
+                    St#st{conn_epoch = Epoch}, Results),
+  {noreply, maybe_send(St2)};
+handle_info({http, {ReqId, Result}}, St) ->
+  {noreply, maybe_send(complete_req(ReqId, Result, St))};
 handle_info(emu_tokens, St = #st{emu = Emu = #{hold := Post}}) ->
   %% the token bucket holds the bytes of the held message now
   {noreply, maybe_send(emu_depart(Post, St#st{emu = Emu#{hold => undefined, hold_timer => undefined}}))};
@@ -258,11 +309,12 @@ handle_info(expire_waiters, St) ->
 handle_info({'EXIT', Pid, Reason}, St = #st{conn = {raw, Pid}, host = Host, port = Port, window = W}) ->
   %% connection process died: its requests failed, start a new one
   ?LOG_WARNING("link ~p: connection process exited: ~p", [St#st.key, Reason]),
-  St2 = St#st{conn = {raw, start_conn(Host, Port, W)}},
-  {noreply, maybe_send(maps:fold(fun(ReqId, Post, S) when is_reference(ReqId) ->
-                                       complete(Post, {error, {connection_down, Reason}}, S#st{inflight = maps:remove(ReqId, S#st.inflight)});
-                                      (_, _, S) -> S
-                                   end, St2, St2#st.inflight))};
+  {Lost, Others} = lists:partition(fun({ReqId, _}) -> is_reference(ReqId) end, maps:to_list(St#st.inflight)),
+  St2 = St#st{conn = {raw, start_conn(Host, Port, W)}, conn_epoch = 0, inflight = maps:from_list(Others)},
+  %% in issue order, so that re-queued items keep their order
+  Posts = lists:sort([{maps:get(seq, Post), Post} || {_, Post} <- Lost]),
+  {noreply, maybe_send(lists:foldl(fun({_, Post}, S) -> complete(Post, {error, {connection_down, Reason}}, S) end,
+                                   St2, Posts))};
 handle_info({'EXIT', _Pid, _Reason}, St) ->
   {noreply, St};
 handle_info(_Info, St) ->
@@ -463,30 +515,96 @@ force_reserve_ref(Ref, C, B) ->
 %%% ------------------------------------------------------------------
 %%% Sending
 %%% ------------------------------------------------------------------
-maybe_send(St = #st{emu = undefined, inflight = Inflight, window = Window}) when map_size(Inflight) >= Window -> St;
 maybe_send(St = #st{emu = undefined}) ->
-  case next_post(St) of
-    {none, St2} -> St2;
-    {Post, St2} -> maybe_send(issue(Post, St2))
+  case can_issue(St) of
+    false -> St;
+    true ->
+      case next_post(St) of
+        {none, St2} -> St2;
+        {Post, St2} ->
+          case pipelinable(Post, St2) of
+            true -> maybe_send(issue(Post, St2));
+            false -> St2#st{held = Post}
+          end
+      end
   end;
 maybe_send(St) -> emu_pump(St).
 
-%% Builds the next request: due retries first, then the queues (WRR).
+%% A request may join requests in flight only when the receiver cannot
+%% reorder it with them (cowboy runs the handlers of pipelined requests
+%% concurrently). It must hold only data/bulk items (control/fl requests go
+%% out when nothing is in flight), and the requests in flight that reach its
+%% destinations (overlapping) must allow it:
+%%   * none overlaps; or
+%%   * it carries only chunks of one message K and the last overlapping entry
+%%     of every overlapping request is a chunk of K: K is complete only after
+%%     that chunk, which the receiver delivers after everything before it in
+%%     its request; or
+%%   * it carries only chunks of K, not the last one, and the last overlapping
+%%     entry of every overlapping request is a chunk of one other message M:
+%%     the rest of K follows by the rule above, after M is complete.
+pipelinable(_Post, #st{inflight = Inflight}) when map_size(Inflight) =:= 0 -> true;
+pipelinable(#{entries := Entries}, #st{inflight = Inflight}) ->
+  not retryable(Entries) andalso
+    begin
+      Dests = lists:usort(lists:append([D || {#link_item{dests = D}, _, _} <- Entries])),
+      case [L || P <- maps:values(Inflight), (L = last_overlap(maps:get(entries, P), Dests)) =/= none] of
+        [] -> true;
+        Lasts ->
+          case {lists:usort([chunk_key(F) || {_, F, _} <- Entries]), lists:usort(Lasts)} of
+            {[{chunk, K}], [{chunk, K}]} -> true;
+            {[{chunk, _}], [{chunk, _}]} -> not lists:any(fun({_, F, _}) -> nerlFrame:is_last(F) end, Entries);
+            _ -> false
+          end
+      end
+    end.
+
+%% message key of the last entry of a request in flight reaching Dests
+last_overlap(Entries, Dests) ->
+  lists:foldl(fun({#link_item{dests = D}, F, _}, Acc) ->
+                  case lists:any(fun(X) -> lists:member(X, Dests) end, D) of
+                    true -> chunk_key(F);
+                    false -> Acc
+                  end
+              end, none, Entries).
+
+chunk_key(F = #nerl_frame{src = Src, msg_id = Id}) ->
+  case nerlFrame:is_chunk(F) of
+    true -> {chunk, {Src, Id}};
+    false -> whole
+  end;
+chunk_key(undefined) -> whole.
+
+%% Room in the window, no request in flight that holds items which may be
+%% retried (control/fl), and none issued before the last failure of the
+%% connection (it comes back not_processed): a later request must not
+%% overtake a request that is sent again.
+can_issue(#st{inflight = Inflight, window = Window, conn_epoch = Epoch}) ->
+  map_size(Inflight) < Window andalso
+    not lists:any(fun(#{retryable := R, epoch := E}) -> R orelse E < Epoch; (_) -> false end, maps:values(Inflight)).
+
+%% Builds the next request: due retries first, then the queues (WRR). While a
+%% retry waits for its backoff nothing is issued (order per destination).
 %% Post = #{kind => frame | legacy, ...}
 next_post(St = #st{retry = [_ | _], retry_at = At}) ->
   case now_ms() >= At of
     true -> retry_post(St);
-    false -> queue_post(arm_retry(St))
+    false -> {none, arm_retry(St)}
   end;
+next_post(St = #st{held = Post}) when Post =/= undefined -> {Post, St#st{held = undefined}};
 next_post(St) -> queue_post(St).
 
-retry_post(St = #st{retry = [Item | Rest]}) ->
+%% a re-queued item keeps its key: it stays ahead of everything issued after it
+retry_post(St = #st{retry = [{Key, Item} | Rest]}) ->
   St1 = St#st{retry = Rest},
   case Item of
-    #link_item{kind = legacy} -> {legacy_post(Item), St1};
-    #link_item{kind = frame} when St#st.wire =:= legacy -> convert_and_post(Item, St1);
-    #link_item{kind = frame, frame = F} -> {frame_post([{Item, F, true}]), St1}
+    #link_item{kind = legacy} -> {with_keys(legacy_post(Item), Key), St1};
+    #link_item{kind = frame} when St#st.wire =:= legacy -> convert_and_post(Item, St1, Key);
+    #link_item{kind = frame, frame = F} -> {with_keys(frame_post([{Item, F, true}]), Key), St1}
   end.
+
+with_keys(Post, undefined) -> Post;
+with_keys(Post, Key) -> Post#{keys => [Key]}.
 
 arm_retry(St = #st{retry_timer = undefined, retry_at = At}) ->
   St#st{retry_timer = erlang:send_after(max(0, At - now_ms()), self(), retry_due)};
@@ -529,7 +647,7 @@ take(Q, St = #st{queues = Queues, wire = Wire, max_chunk = Max}, Acc, Bytes, Bud
     #link_item{kind = legacy} -> finish(Acc, St);
     #link_item{kind = frame} when Wire =:= legacy, Acc =:= [] ->
       {_, St2} = pop(Q, St),
-      convert_and_post(Item, St2);
+      convert_and_post(Item, St2, undefined);
     #link_item{kind = frame} when Wire =:= legacy -> finish(Acc, St);
     #link_item{kind = frame, frame = F, header = Header} ->
       PLen = iolist_size(F#nerl_frame.payload),
@@ -568,11 +686,14 @@ frame_post(Entries) ->
 
 legacy_post(Item) -> #{kind => legacy, entries => [{Item, undefined, true}], item => Item}.
 
+%% a request holding items that may be retried (control/fl)
+retryable(Entries) -> lists:any(fun({#link_item{class = C}, _, _}) -> element(C + 1, ?CLASS_RETRIES) > 0 end, Entries).
+
 %% frame item on a legacy link: whole frames are converted, forwarded chunks
 %% are reassembled first (nothing to send until the message is complete)
-convert_and_post(Item = #link_item{frame = F}, St = #st{peer = Peer, key = Key}) ->
+convert_and_post(Item = #link_item{frame = F}, St = #st{peer = Peer, key = Key}, PostKey) ->
   case nerlFrame:is_chunk(F) of
-    false -> legacy_or_next(nerlTransport:frame_to_legacy(Peer, Item, F), F, St);
+    false -> legacy_or_next(nerlTransport:frame_to_legacy(Peer, Item, F), F, St, PostKey);
     true ->
       RKey = {link, Key, F#nerl_frame.src, F#nerl_frame.msg_id},
       case nerlFrameReassembler:add(RKey, F) of
@@ -580,19 +701,19 @@ convert_and_post(Item = #link_item{frame = F}, St = #st{peer = Peer, key = Key})
           %% the reassembled payload is already inflated
           Whole = F#nerl_frame{flags = F#nerl_frame.flags band (bnot (?FRAME_FLAG_CHUNK bor ?FRAME_FLAG_ZLIB)),
                                chunk_idx = 0, chunk_cnt = 1, total_len = byte_size(Payload), payload = Payload},
-          legacy_or_next(nerlTransport:frame_to_legacy(Peer, Item, Whole), F, St);
-        {error, {inflate_failed, Reason}} -> legacy_or_next({error, Reason}, F, St);
+          legacy_or_next(nerlTransport:frame_to_legacy(Peer, Item, Whole), F, St, PostKey);
+        {error, {inflate_failed, Reason}} -> legacy_or_next({error, Reason}, F, St, PostKey);
         _ -> next_post(St)
       end
   end.
 
 %% a message whose ZLIB payload cannot be inflated is dropped and counted
-legacy_or_next({error, Reason}, F, St) ->
+legacy_or_next({error, Reason}, F, St, _PostKey) ->
   ?LOG_ERROR("message ~p/~p not converted for a legacy peer, payload not inflated: ~p",
              [F#nerl_frame.src, F#nerl_frame.msg_id, Reason]),
   nerlTransport:count(?STAT_FRAMES_INFLATE_FAILED),
   next_post(St);
-legacy_or_next(LegacyItem, _F, St) -> {legacy_post(LegacyItem), St}.
+legacy_or_next(LegacyItem, _F, St, PostKey) -> {with_keys(legacy_post(LegacyItem), PostKey), St}.
 
 %%% ------------------------------------------------------------------
 %%% Link emulation (stage C)
@@ -643,9 +764,13 @@ emu_pump(St0) ->
     _ -> St % waiting for tokens, or the connection is behind the emulated link
   end.
 
-issue_released(St = #st{released = R, inflight = Inflight, window = Window}) ->
-  case map_size(Inflight) < Window andalso queue:out(R) of
-    {{value, Post}, R2} -> issue_released(issue(Post, St#st{released = R2}));
+issue_released(St = #st{released = R}) ->
+  case can_issue(St) andalso queue:peek(R) of
+    {value, Post} ->
+      case pipelinable(Post, St) of
+        true -> issue_released(issue(Post, St#st{released = queue:drop(R)}));
+        false -> St
+      end;
     _ -> St
   end.
 
@@ -742,7 +867,11 @@ arm_delay(St) -> St.
 post_bytes(#{kind := frame, body := IoData}) -> iolist_size(IoData);
 post_bytes(#{kind := legacy, item := #link_item{body = Body}}) -> iolist_size(to_iodata(Body)).
 
-issue(Post = #{kind := Kind}, St = #st{url_base = Base, conn = Conn}) ->
+issue(Post0 = #{kind := Kind, entries := Entries}, St0 = #st{url_base = Base, conn = Conn, post_seq = Seq0}) ->
+  Seq = Seq0 + 1,
+  St = St0#st{post_seq = Seq},
+  Post = Post0#{seq => Seq, retryable => retryable(Entries), epoch => St#st.conn_epoch,
+                keys => maps:get(keys, Post0, [{Seq, I} || I <- lists:seq(1, length(Entries))])},
   {Path, CType, Body} =
     case Kind of
       frame -> {?FRAME_PATH, ?FRAME_CONTENT_TYPE, maps:get(body, Post)}; % iolist: httpc sends it without a copy
@@ -753,7 +882,7 @@ issue(Post = #{kind := Kind}, St = #st{url_base = Base, conn = Conn}) ->
   Sent = case Conn of
            {raw, ConnPid} ->
              ReqRef = make_ref(),
-             ConnPid ! {request, ReqRef, Path, CType, Body},
+             ConnPid ! {request, ReqRef, St#st.conn_epoch, Path, CType, Body},
              {ok, ReqRef};
            {httpc, Profile} ->
              Request = {Base ++ Path, [], CType, Body},
@@ -784,7 +913,13 @@ to_body(A) when is_atom(A) -> atom_to_binary(A).
 %%% ------------------------------------------------------------------
 %%% Completion
 %%% ------------------------------------------------------------------
-complete(Post = #{entries := Entries, bytes := Bytes, t0 := T0}, Result, St) ->
+complete_req(ReqId, Result, St = #st{inflight = Inflight}) ->
+  case maps:take(ReqId, Inflight) of
+    {Post, Inflight2} -> complete(Post, Result, St#st{inflight = Inflight2});
+    error -> St
+  end.
+
+complete(Post = #{entries := Entries, keys := Keys, bytes := Bytes, t0 := T0}, Result, St) ->
   Code = case Result of
            {{_, C, _}, _Headers, _Body} -> C;
            {error, _} -> error
@@ -797,25 +932,30 @@ complete(Post = #{entries := Entries, bytes := Bytes, t0 := T0}, Result, St) ->
       bump_stat(St, send_us_total, erlang:monotonic_time(microsecond) - T0),
       St;
     error when Result =:= {error, not_processed} ->
-      %% the peer closed the connection before reading these requests: send again
+      %% never processed by the peer (closed before reading it): send again
+      %% now, ahead of everything issued after it
       Items = [case F of
                  undefined -> Item;
                  _ -> Item#link_item{frame = F, header = undefined}
                end || {Item, F, _Last} <- Entries],
-      St#st{retry = Items ++ St#st.retry, retry_at = now_ms()};
+      bump_stat(St, retries, length(Items)),
+      St#st{retry = requeue(lists:zip(Keys, Items), St#st.retry), retry_at = min(St#st.retry_at, now_ms())};
     404 when map_get(kind, Post) =:= frame ->
-      downgrade(Entries, St);
+      downgrade(Post, St);
     C4 when is_integer(C4), C4 >= 400, C4 < 500 ->
       ?LOG_WARNING("link ~p -> ~s: HTTP ~p, ~p message(s) dropped", [St#st.key, St#st.peer, C4, length(Entries)]),
       bump_stat(St, failed, length(Entries)),
       St;
     _ -> % 5xx or transport error: retry what may be retried
-      retry_or_fail(Entries, Result, St)
+      retry_or_fail(lists:zip(Keys, Entries), Result, St)
   end.
 
-retry_or_fail(Entries, Result, St) ->
+%% merges re-queued {Key, Item} (ascending keys) into the retry list: issue order
+requeue(Keyed, Retry) -> lists:keymerge(1, Retry, Keyed).
+
+retry_or_fail(KeyedEntries, Result, St) ->
   {Retry, Failed} =
-    lists:foldr(fun({Item = #link_item{class = C, retries = R}, F, _Last}, {RAcc, FAcc}) ->
+    lists:foldr(fun({Key, {Item = #link_item{class = C, retries = R}, F, _Last}}, {RAcc, FAcc}) ->
                     case R < element(C + 1, ?CLASS_RETRIES) of
                       true ->
                         Retried = case F of
@@ -823,10 +963,10 @@ retry_or_fail(Entries, Result, St) ->
                                     _ -> Item#link_item{retries = R + 1, frame = F, header = undefined,
                                                         bytes = iolist_size(F#nerl_frame.payload)}
                                   end,
-                        {[Retried | RAcc], FAcc};
+                        {[{Key, Retried} | RAcc], FAcc};
                       false -> {RAcc, FAcc + 1}
                     end
-                end, {[], 0}, Entries),
+                end, {[], 0}, KeyedEntries),
   Failed > 0 andalso
     ?LOG_WARNING("link ~p -> ~s failed (~p): ~p message(s) dropped", [St#st.key, St#st.peer, Result, Failed]),
   bump_stat(St, failed, Failed),
@@ -834,8 +974,8 @@ retry_or_fail(Entries, Result, St) ->
   case Retry of
     [] -> St;
     _ ->
-      Attempt = lists:max([R || #link_item{retries = R} <- Retry]),
-      arm_retry(St#st{retry = Retry ++ St#st.retry, retry_at = now_ms() + Attempt * ?RETRY_BACKOFF_MS,
+      Attempt = lists:max([R || {_, #link_item{retries = R}} <- Retry]),
+      arm_retry(St#st{retry = requeue(Retry, St#st.retry), retry_at = now_ms() + Attempt * ?RETRY_BACKOFF_MS,
                       retry_timer = cancel_timer(St#st.retry_timer)})
   end.
 
@@ -844,70 +984,93 @@ cancel_timer(T) -> erlang:cancel_timer(T), undefined.
 
 %% 404 on /nerlFrame: the peer has no frame route. Legacy for good; the
 %% messages of the failed post (and a message being chunked) are re-sent as
-%% legacy requests ahead of the queues.
-downgrade(Entries, St = #st{key = Key, peer = Peer}) ->
-  ?LOG_NOTICE("link ~p -> ~s: peer has no /~s route, using legacy requests", [Key, Peer, ?FRAME_PATH]),
-  nerlTransport:count(?STAT_LINK_DOWNGRADES),
-  {Items, _Seen} =
-    lists:foldl(fun({Item = #link_item{frame = Whole}, F, _Last}, {Acc, Seen}) ->
-                    MsgId = F#nerl_frame.msg_id,
+%% legacy requests ahead of the queues. Frame posts pipelined behind the first
+%% one fail the same way: a message chunked here is re-sent once (seen).
+downgrade(#{entries := Entries, keys := Keys, seq := Seq}, St = #st{key = Key, peer = Peer}) ->
+  St#st.downgraded orelse
+    begin
+      ?LOG_NOTICE("link ~p -> ~s: peer has no /~s route, using legacy requests", [Key, Peer, ?FRAME_PATH]),
+      nerlTransport:count(?STAT_LINK_DOWNGRADES)
+    end,
+  {Items, Seen} =
+    lists:foldl(fun({K, {Item = #link_item{frame = Whole}, F, _Last}}, {Acc, SeenAcc}) ->
+                    MsgKey = {F#nerl_frame.src, F#nerl_frame.msg_id},
                     case nerlFrame:is_chunk(Whole) of
-                      true -> {[Item#link_item{frame = F} | Acc], Seen}; % forwarded chunk: reassembled later
+                      true -> {[{K, Item#link_item{frame = F}} | Acc], SeenAcc}; % forwarded chunk: reassembled later
                       false ->
-                        case lists:member(MsgId, Seen) of
-                          true -> {Acc, Seen};
-                          false -> {[Item | Acc], [MsgId | Seen]} % whole message (chunked here or not)
+                        case lists:member(MsgKey, SeenAcc) of
+                          true -> {Acc, SeenAcc};
+                          false -> {[{K, Item} | Acc], [MsgKey | SeenAcc]} % whole message (chunked here or not)
                         end
                     end
-                end, {[], []}, Entries),
+                end, {[], St#st.downgrade_seen}, lists:zip(Keys, Entries)),
   %% a message whose chunking started is re-sent whole: drop its cursor
-  {Items2, St2} =
+  {Items2, Seen2, St2} =
     case St#st.cursor of
       #cursor{queue = Q, item = CItem = #link_item{frame = CF}} ->
         {_, S} = pop(Q, St#st{cursor = undefined}),
-        case lists:any(fun(#link_item{frame = IF}) -> IF#nerl_frame.msg_id =:= CF#nerl_frame.msg_id end, Items) of
-          true -> {Items, S};
-          false -> {[CItem | Items], S}
+        CKey = {CF#nerl_frame.src, CF#nerl_frame.msg_id},
+        case lists:member(CKey, Seen) of
+          true -> {Items, Seen, S};
+          false -> {[{{Seq, length(Entries) + 1}, CItem} | Items], [CKey | Seen], S}
         end;
-      undefined -> {Items, St}
+      undefined -> {Items, Seen, St}
     end,
-  St2#st{wire = legacy, downgraded = true, retry = lists:reverse(Items2) ++ St2#st.retry, retry_at = now_ms()}.
+  St2#st{wire = legacy, downgraded = true, downgrade_seen = Seen2,
+         retry = requeue(lists:reverse(Items2), St2#st.retry), retry_at = min(St2#st.retry_at, now_ms())}.
 
 %%% ------------------------------------------------------------------
 %%% Minimal HTTP/1.1 client (connection process of a link to an entity)
-%%% {request, Ref, Path, ContentType, Body} -> owner ! {http, {Ref, Result}}
+%%% {request, Ref, Epoch, Path, ContentType, Body}
+%%%   -> owner ! {http_batch, Epoch, [{Ref, Result}]}
 %%% Result = {{"HTTP/1.1", Code, Reason}, Headers, Body} | {error, Reason}
+%%% sent: requests written and not answered yet, oldest first: {Ref, Reused}
 %%% ------------------------------------------------------------------
 start_conn(Host, Port, Window) ->
   Owner = self(),
   spawn_link(fun() -> conn_loop(#{owner => Owner, host => Host, port => Port, window => Window,
-                                  sock => undefined, sent => queue:new()}) end).
+                                  sock => undefined, sent => queue:new(), epoch => 0, replies => []}) end).
 
-conn_loop(C = #{sent := Sent, window := Window}) ->
+conn_loop(C = #{sent := Sent, window := Window, sock := Sock}) ->
   Outstanding = queue:len(Sent),
-  if
-    Outstanding >= Window -> conn_loop(conn_read(C));
-    Outstanding > 0 ->
-      %% more requests may be pipelined; otherwise read the oldest response
-      receive
-        {request, Ref, Path, CType, Body} -> conn_loop(conn_send(C, Ref, Path, CType, Body))
-      after 0 -> conn_loop(conn_read(C))
-      end;
-    true ->
-      receive
-        {request, Ref, Path, CType, Body} -> conn_loop(conn_send(C, Ref, Path, CType, Body))
-      after ?LINK_KEEP_ALIVE_TIMEOUT_MS -> conn_loop(conn_close(C))
-      end
-  end.
+  C2 = if
+         Outstanding >= Window -> conn_read(C);
+         Outstanding > 0 ->
+           %% more requests may be pipelined while the oldest response is awaited
+           receive
+             {request, Ref, Epoch, Path, CType, Body} -> conn_send(C, Ref, Epoch, Path, CType, Body)
+           after 0 -> conn_await(C)
+           end;
+         true ->
+           %% idle: close the connection before the peer does
+           Idle = case Sock of
+                    undefined -> infinity;
+                    _ -> ?LINK_KEEP_ALIVE_TIMEOUT_MS
+                  end,
+           receive
+             {request, Ref, Epoch, Path, CType, Body} -> conn_send(C, Ref, Epoch, Path, CType, Body)
+           after Idle -> conn_close(C)
+           end
+       end,
+  conn_loop(conn_flush(C2)).
 
-conn_send(C, Ref, Path, CType, Body) ->
+%% A request the link issued before it learned of the last failure of the
+%% socket (older epoch) is not written: requests failed before it are sent
+%% again first. Reused: the socket was open with nothing in flight, so the
+%% peer may have closed it while it was idle.
+conn_send(C = #{epoch := Current}, Ref, Epoch, _Path, _CType, _Body) when Epoch < Current ->
+  conn_reply(C, Ref, {error, not_processed});
+conn_send(C = #{sock := Sock0, sent := Sent0}, Ref, _Epoch, Path, CType, Body) ->
+  Reused = Sock0 =/= undefined andalso queue:is_empty(Sent0),
   case conn_connect(C) of
     {ok, C1 = #{sock := Sock, host := Host, port := Port}} ->
       Request = [<<"POST /">>, Path, <<" HTTP/1.1\r\nhost: ">>, Host, $:, integer_to_list(Port),
                  <<"\r\ncontent-type: ">>, CType, <<"\r\ncontent-length: ">>, integer_to_list(iolist_size(Body)),
                  <<"\r\n\r\n">>, Body],
       case gen_tcp:send(Sock, Request) of
-        ok -> C1#{sent => queue:in(Ref, maps:get(sent, C1))};
+        ok -> C1#{sent => queue:in({Ref, Reused}, Sent0)};
+        {error, Reason} when Reused, ?IS_STALE_CONN(Reason) ->
+          conn_fail(conn_reply(C1, Ref, {error, not_processed}), not_processed);
         {error, Reason} -> conn_fail(conn_reply(C1, Ref, {error, {send_failed, Reason}}), Reason)
       end;
     {error, Reason, C1} -> conn_reply(C1, Ref, {error, {connect_failed, Reason}})
@@ -923,23 +1086,74 @@ conn_connect(C = #{sock := undefined, host := Host, port := Port}) ->
   end;
 conn_connect(C) -> {ok, C}.
 
+%% Waits for the status line of the oldest response, or for a request to
+%% pipeline meanwhile. The status line comes as one message in active mode
+%% ({active, once}); if a request comes first, it may still arrive and waits
+%% in the mailbox for conn_read/1 (the socket is never re-armed meanwhile, so
+%% the header lines are read with recv).
+conn_await(C = #{sock := Sock}) ->
+  receive
+    {http, Sock, _} = Pending -> conn_read(C, Pending);
+    {tcp_closed, Sock} = Pending -> conn_read(C, Pending);
+    {tcp_error, Sock, _} = Pending -> conn_read(C, Pending)
+  after 0 ->
+    case inet:setopts(Sock, [{packet, http_bin}, {active, once}]) of
+      ok ->
+        receive
+          {request, Ref, Epoch, Path, CType, Body} ->
+            _ = inet:setopts(Sock, [{active, false}]),
+            conn_send(C, Ref, Epoch, Path, CType, Body);
+          {http, Sock, _} = First -> conn_read(C, First);
+          {tcp_closed, Sock} = First -> conn_read(C, First);
+          {tcp_error, Sock, _} = First -> conn_read(C, First)
+        after ?LINK_HTTP_REQUEST_TIMEOUT_MS -> conn_read(C, {tcp_error, Sock, timeout})
+        end;
+      {error, Reason} -> conn_read(C, {tcp_error, Sock, Reason})
+    end
+  end.
+
 %% reads the response of the oldest request in flight
-conn_read(C = #{sock := Sock, sent := Sent}) ->
-  {{value, Ref}, Rest} = queue:out(Sent),
+conn_read(C = #{sock := Sock}) ->
+  First = receive
+            {http, Sock, _} = M -> M;
+            {tcp_closed, Sock} = M -> M;
+            {tcp_error, Sock, _} = M -> M
+          after 0 -> none
+          end,
+  conn_read(C, First).
+
+conn_read(C = #{sock := Sock, sent := Sent}, First) ->
+  {{value, {Ref, Reused}}, Rest} = queue:out(Sent),
   C1 = C#{sent => Rest},
-  case conn_response(Sock) of
+  case conn_response(Sock, First) of
+    {ok, {_, 408, _}, _Headers, _Body, _KeepAlive} when Reused ->
+      %% cowboy closing the idle connection as the request arrived
+      conn_fail(conn_reply(C1, Ref, {error, not_processed}), not_processed);
     {ok, Status, Headers, Body, KeepAlive} ->
       C2 = conn_reply(C1, Ref, {Status, Headers, Body}),
       case KeepAlive of
         true -> C2;
         false -> conn_fail(C2, not_processed) % pipelined requests after "connection: close"
       end;
+    {error, {no_response, Reason}} when Reused, ?IS_STALE_CONN(Reason) ->
+      %% the peer had closed the idle connection: neither this request nor
+      %% any pipelined after it reached it
+      conn_fail(conn_reply(C1, Ref, {error, not_processed}), not_processed);
+    {error, {no_response, Reason}} -> conn_fail(conn_reply(C1, Ref, {error, Reason}), Reason);
     {error, Reason} -> conn_fail(conn_reply(C1, Ref, {error, Reason}), Reason)
   end.
 
-conn_response(Sock) ->
-  ok = inet:setopts(Sock, [{packet, http_bin}]),
-  case gen_tcp:recv(Sock, 0, ?LINK_HTTP_REQUEST_TIMEOUT_MS) of
+%% First: the status line already received in active mode, or none
+conn_response(Sock, First) ->
+  StatusLine = case First of
+                 none ->
+                   ok = inet:setopts(Sock, [{packet, http_bin}]),
+                   gen_tcp:recv(Sock, 0, ?LINK_HTTP_REQUEST_TIMEOUT_MS);
+                 {http, Sock, Packet} -> {ok, Packet}; % the socket is passive again
+                 {tcp_closed, Sock} -> {error, closed}; % (socket closed: no setopts)
+                 {tcp_error, Sock, Reason0} -> {error, Reason0}
+               end,
+  case StatusLine of
     {ok, {http_response, {VMaj, VMin}, Code, Reason}} ->
       case conn_headers(Sock, []) of
         {ok, Headers} ->
@@ -954,7 +1168,7 @@ conn_response(Sock) ->
         {error, _} = Err -> Err
       end;
     {ok, Other} -> {error, {bad_response, Other}};
-    {error, _} = Err -> Err
+    {error, Reason} -> {error, {no_response, Reason}} % not a byte of the response
   end.
 
 conn_headers(Sock, Acc) ->
@@ -1024,24 +1238,40 @@ conn_until_close(Sock, Acc) ->
     {error, _} = Err -> Err
   end.
 
-conn_reply(C = #{owner := Owner}, Ref, Result) ->
-  Owner ! {http, {Ref, Result}},
-  C.
+%% results are collected during one step of conn_loop/1 and sent together
+conn_reply(C = #{replies := Replies}, Ref, Result) ->
+  C#{replies => [{Ref, Result} | Replies]}.
 
-%% socket unusable: requests still in flight fail, reconnect on the next request
-conn_fail(C = #{sent := Sent}, not_processed) ->
-  C1 = lists:foldl(fun(Ref, Acc) -> conn_reply(Acc, Ref, {error, not_processed}) end,
-                   C#{sent => queue:new()}, queue:to_list(Sent)),
-  conn_close(C1);
-conn_fail(C = #{sent := Sent}, Reason) ->
-  C1 = lists:foldl(fun(Ref, Acc) -> conn_reply(Acc, Ref, {error, {connection_lost, Reason}}) end,
-                   C#{sent => queue:new()}, queue:to_list(Sent)),
+conn_flush(C = #{replies := []}) -> C;
+conn_flush(C = #{owner := Owner, replies := Replies, epoch := Epoch}) ->
+  Owner ! {http_batch, Epoch, lists:reverse(Replies)},
+  C#{replies => []}.
+
+%% socket unusable: requests still in flight fail, reconnect on the next
+%% request; requests issued before the link learns of it are not written
+conn_fail(C = #{sent := Sent, epoch := Epoch}, Reason) ->
+  Result = case Reason of
+             not_processed -> {error, not_processed};
+             _ -> {error, {connection_lost, Reason}}
+           end,
+  C1 = lists:foldl(fun({Ref, _}, Acc) -> conn_reply(Acc, Ref, Result) end,
+                   C#{sent => queue:new(), epoch => Epoch + 1}, queue:to_list(Sent)),
   conn_close(C1).
 
 conn_close(C = #{sock := undefined}) -> C;
 conn_close(C = #{sock := Sock}) ->
   catch gen_tcp:close(Sock),
+  conn_flush_socket(Sock),
   C#{sock => undefined}.
+
+%% socket messages of active mode left for a closed socket
+conn_flush_socket(Sock) ->
+  receive
+    {http, Sock, _} -> conn_flush_socket(Sock);
+    {tcp_closed, Sock} -> conn_flush_socket(Sock);
+    {tcp_error, Sock, _} -> conn_flush_socket(Sock)
+  after 0 -> ok
+  end.
 
 %%% ------------------------------------------------------------------
 %%% Statistics (K11): 'link.<peer>.<stat>' in the sending entity's stats ETS
@@ -1068,6 +1298,7 @@ bump(Ets, Key, N) ->
 info_map(St = #st{lens = Lens, inflight = Inflight}) ->
   #{key => St#st.key, peer => St#st.peer, wire => St#st.wire, downgraded => St#st.downgraded,
     queue_lens => tuple_to_list(Lens), inflight => map_size(Inflight), retry => length(St#st.retry),
+    held => St#st.held =/= undefined,
     waiters => length(all_waiters(St)), queue_max => St#st.queue_max,
     reserved => [counters:get(St#st.counters, I) || I <- lists:seq(1, ?NUM_CLASSES)],
     emulated => St#st.emu =/= undefined,

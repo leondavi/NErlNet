@@ -13,6 +13,7 @@
 -include("../Bridge/torchWorkers/torchDefs.hrl").
 -ifdef(TEST).
 -export([onnx_training_artifacts/1, get_onnx_models/1]). %% unit tests: test/onnxIntegration_tests.erl
+-export([get_models/1]). %% unit tests: test/nerlDeployPaths_tests.erl
 -endif.
 -export([parseJsons/3, json_to_ets/2]).
 %% numeric DC fields (JSON numbers or numeric strings), exported for the unit tests
@@ -32,7 +33,7 @@
 -define(ONNX_TRAINING_ARTIFACTS_FIELD_BIN, <<"onnx_training_artifacts">>). %% apiServer alone + all network 
 -define(ETS_DATA_IDX, 2).
 -define(PORT_IDX, 1). % port is always at the first index of any entity that has a port!
--define(NERLNET_DATA_ETS_LOG_DST, "/usr/local/lib/nerlnet-lib/log/nerlnet_data_ets.log").
+-define(NERLNET_DATA_ETS_LOG_NAME, "nerlnet_data_ets.log"). % in nerl_paths:logs_dir/0
 
 is_special_entity(EntityName) ->  lists:member(EntityName, ?LIST_OF_SPECIAL_SERVERS).
 
@@ -402,8 +403,30 @@ parseJsons(DCMap,CommunicationMap, ThisDeviceIP)->
   % add graph to ets
   % save log of data extracted from json
 
-  ?LOG_NOTICE("Save nerlnet_data to log file: ~p", [?NERLNET_DATA_ETS_LOG_DST]),
-  ets:tab2file(nerlnet_data, ?NERLNET_DATA_ETS_LOG_DST). % TODO consider adding a timestamp
+  save_nerlnet_data_log().
+
+%% Dump of nerlnet_data for debugging: logs/nerlnet_data_ets.log in the
+%% private runtime root (temp file + rename). A failure is logged, never fatal.
+save_nerlnet_data_log() ->
+  try
+    LogFile = filename:join(nerl_paths:logs_dir(), ?NERLNET_DATA_ETS_LOG_NAME),
+    Tmp = LogFile ++ ".tmp-" ++ integer_to_list(erlang:unique_integer([positive])),
+    Result = case nerl_paths:ensure_private_dir(filename:dirname(LogFile)) of
+               ok ->
+                 case ets:tab2file(nerlnet_data, Tmp) of
+                   ok -> file:rename(Tmp, LogFile);
+                   Error -> _ = file:delete(Tmp), Error
+                 end;
+               Error -> Error
+             end,
+    case Result of
+      ok -> ?LOG_NOTICE("Saved nerlnet_data to log file: ~ts", [LogFile]);
+      {error, Reason} -> ?LOG_WARNING("Saving nerlnet_data to ~ts failed: ~p", [LogFile, Reason])
+    end
+  catch Class:Exception ->
+    ?LOG_WARNING("Saving nerlnet_data log failed: ~p:~p", [Class, Exception])
+  end,
+  ok.
 
 %%---------------------------- Graph part ---------------------------------%%
 

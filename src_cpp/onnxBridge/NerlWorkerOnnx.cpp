@@ -8,15 +8,14 @@
 #include "NerlWorkerOnnx.h"
 
 #include <algorithm>
-#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <sstream>
-#include <unistd.h>
 
 #include <Logger.h>
 
 #include "OnnxRuntimeEnv.h"
+#include "OnnxTempDir.h"
 
 namespace nerlnet::onnxbridge
 {
@@ -57,16 +56,6 @@ Shape fixed_sample_dims(const Shape &declared)
 bool is_integer_dtype(int32_t t)
 {
     return !onnx_dtype_is_floating(t) && t != onnx_dtype::UNDEFINED;
-}
-
-/// Unique temporary file for inference models exported by the training session.
-std::string temp_model_path()
-{
-    static std::atomic<unsigned> counter{0};
-    const char *tmp = std::getenv("TMPDIR");
-    std::string dir = (tmp && *tmp) ? tmp : "/tmp";
-    if (dir.back() != '/') dir += '/';
-    return dir + "nerlnet_onnx_" + std::to_string(::getpid()) + "_" + std::to_string(counter++) + ".onnx";
 }
 
 } // namespace
@@ -312,7 +301,7 @@ void NerlWorkerOnnx::refresh_inference_model()
         throw OnnxBridgeError("predict after training needs onnx_training_artifacts.eval_model to export the trained model");
     }
     const std::string output = !_config.output_name.empty() ? _config.output_name : _model->output().name;
-    const std::string path = temp_model_path();
+    const std::string path = private_temp_file(".onnx"); // private 0700 directory (OnnxTempDir.h)
     std::vector<unsigned char> bytes;
     try
     {

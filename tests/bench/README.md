@@ -23,7 +23,8 @@ JSON experiment files and no apiServer.
 ## Running it
 
 ```bash
-# 1. compile the Erlang app into a private build dir (any dir works)
+# 1. compile the Erlang app into a private build dir (any dir works;
+#    without --rebar-base the script uses <repo>/build/rebar)
 cd src_erl/NerlnetApp
 REBAR_BASE_DIR=/tmp/nerl_bench_build rebar3 compile
 cd ../..
@@ -43,8 +44,9 @@ tests/bench/nerl_transport_bench.escript --rebar-base /tmp/nerl_bench_build \
     --note "idle, on AC power" --out tests/bench/baseline_legacy.json > /dev/null
 ```
 
-If you leave out `--rebar-base`, the script uses `$REBAR_BASE_DIR`, then the
-installed build dir `/usr/local/lib/nerlnet-lib/NErlNet/build/rebar`. It adds
+If you leave out `--rebar-base`, the script uses `$REBAR_BASE_DIR`, then
+`<repo>/build/rebar` (the build dir of `NerlnetBuild.sh`, found from the
+script's own location). It adds
 `<base>/default/lib/*/ebin` (nerlnetApp, cowboy, cowlib, ranch, jsx) to the
 code path.
 

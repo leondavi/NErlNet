@@ -44,28 +44,9 @@ impl Settings {
     }
 }
 
-/// Find a NErlNet checkout: walk up from the executable and the working
-/// directory looking for `NerlnetRun.sh`, then try the install location.
+/// Find the NErlNet checkout: `$NERLNET_HOME`, `$NERLNET_PATH`, the
+/// ancestors of the executable and of the working directory, then the
+/// per-user install record (see `nerl_model::install`).
 pub fn detect_nerlnet_root() -> Option<PathBuf> {
-    if let Some(home) = std::env::var_os("NERLNET_HOME").map(PathBuf::from) {
-        if home.join("NerlnetRun.sh").is_file() {
-            return Some(home);
-        }
-    }
-    let mut starts: Vec<PathBuf> = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        starts.push(exe);
-    }
-    if let Ok(cwd) = std::env::current_dir() {
-        starts.push(cwd);
-    }
-    for s in starts {
-        for dir in s.ancestors() {
-            if dir.join("NerlnetRun.sh").is_file() {
-                return Some(dir.to_path_buf());
-            }
-        }
-    }
-    let install = PathBuf::from("/usr/local/lib/nerlnet-lib/NErlNet");
-    install.join("NerlnetRun.sh").is_file().then_some(install)
+    nerl_model::install::find_nerlnet_home()
 }

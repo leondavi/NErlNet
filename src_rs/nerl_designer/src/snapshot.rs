@@ -3,6 +3,8 @@
 //! `NERLDESIGNER_SNAPSHOT=<dir> nerldesigner <project>` walks through the
 //! pages, saves one PNG per page into `<dir>` and exits. It uses the
 //! renderer's own frame capture, so no screen-recording permission is needed.
+//! `NERLDESIGNER_SNAPSHOT_ONLY=19,22` limits the walk to steps whose name
+//! starts with one of the given prefixes.
 
 use crate::state::{ModelTarget, Selection, State, View};
 use std::path::PathBuf;
@@ -59,6 +61,62 @@ fn select_collab(st: &mut State) {
 }
 
 fn nothing(_: &mut State) {}
+
+/// Two entities of one device on the same port, the second one selected.
+fn port_conflict(st: &mut State) {
+    if let Some(dc) = st.project.dc.as_mut() {
+        if let (Some(r), Some(c)) = (dc.routers.first().map(|r| r.name.clone()), dc.clients.first().map(|c| c.port.clone())) {
+            dc.set_entity_port(&r, &c);
+            st.selection = Selection::Entity(r);
+        }
+    }
+}
+
+fn select_device(st: &mut State) {
+    if st.project.dc.as_ref().is_some_and(|d| !d.devices.is_empty()) {
+        st.selection = Selection::Device(0);
+    }
+}
+
+/// An ONNX worker with a training artifacts folder and an FP16 model.
+fn onnx_artifacts_dir(st: &mut State) {
+    let mut w = nerl_model::Worker::new_onnx_default();
+    w.onnx_fp16_path = "models/model_fp16.onnx".into();
+    w.train_params.insert("model_dtype".into(), "match_input".into());
+    w.onnx_training_artifacts = Some(nerl_model::OnnxArtifacts::Directory("models/artifacts".into()));
+    st.project.workers.push(nerl_model::WorkerDoc { file: "worker_onnx_training.json".into(), worker: w });
+    st.model_target = Some(ModelTarget::File(st.project.workers.len() - 1));
+}
+
+/// The advanced cluster settings with a few values changed.
+fn advanced_settings(st: &mut State) {
+    use nerl_model::nerl_settings as ns;
+    if let Some(dc) = st.project.dc.as_mut() {
+        for (path, v) in [
+            (&["transport", "wire"][..], "frame"),
+            (&["transport", "queueLimits", "fl"][..], "32"),
+            (&["flowControl", "enabled"][..], "true"),
+        ] {
+            if let Some(spec) = ns::spec_of(path) {
+                ns::set(&mut dc.settings.extras, spec, v);
+            }
+        }
+    }
+    st.reveal_advanced_settings = true;
+}
+
+/// A router link with emulated latency and loss, selected.
+fn link_properties(st: &mut State) {
+    let Some(dc) = st.project.dc.as_ref() else { return };
+    let (Some(r), Some(c)) = (dc.routers.first().map(|r| r.name.clone()), dc.clients.first().map(|c| c.name.clone())) else { return };
+    let cm = st.project.conn.get_or_insert_with(|| nerl_model::ConnectionMap::star(dc));
+    nerl_model::links::set_number(cm, "default", "latencyMs", "2");
+    let key = nerl_model::links::link_key(&r, &c, true);
+    nerl_model::links::set_number(cm, &key, "latencyMs", "20");
+    nerl_model::links::set_number(cm, &key, "jitterMs", "5");
+    nerl_model::links::set_number(cm, &key, "lossPct", "1.5");
+    st.selection = Selection::Link(r, c);
+}
 
 /// Experiment page sections and the Auto-plan dialog.
 fn exp_mapping(st: &mut State) {
@@ -126,7 +184,18 @@ impl Snapshots {
             Step { name: "18_templates", view: View::Workers, dark: true, prepare: templates, wizard: false },
             Step { name: "15_overview_light", view: View::Home, dark: false, prepare: nothing, wizard: false },
             Step { name: "14_workers_legacy", view: View::Workers, dark: true, prepare: legacy_worker, wizard: false },
+            Step { name: "19_port_conflict", view: View::Cluster, dark: true, prepare: port_conflict, wizard: false },
+            Step { name: "20_device_this_host", view: View::Cluster, dark: true, prepare: select_device, wizard: false },
+            Step { name: "21_onnx_artifacts", view: View::Workers, dark: true, prepare: onnx_artifacts_dir, wizard: false },
+            Step { name: "22_config_advanced", view: View::Config, dark: true, prepare: advanced_settings, wizard: false },
+            Step { name: "23_link_properties", view: View::Cluster, dark: true, prepare: link_properties, wizard: false },
         ];
+        // NERLDESIGNER_SNAPSHOT_ONLY=19,22 keeps the steps whose name starts with one of the prefixes
+        let mut steps = steps;
+        if let Ok(only) = std::env::var("NERLDESIGNER_SNAPSHOT_ONLY") {
+            let prefixes: Vec<&str> = only.split(',').map(str::trim).filter(|p| !p.is_empty()).collect();
+            steps.retain(|s| prefixes.iter().any(|p| s.name.starts_with(p)));
+        }
         Some(Snapshots { dir, steps, idx: 0, frames: 0, done: Arc::new(AtomicBool::new(false)), requested: false })
     }
 

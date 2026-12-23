@@ -308,6 +308,22 @@ fn device_card(app: &mut NerlWorldApp, ui: &mut Ui, name: &str, selected: &mut O
                 if cfg.mode == LaunchMode::Local && !is_local {
                     pill(ui, "this device's IP is not local", palette::WARNING);
                 }
+                if cfg.mode != LaunchMode::Manual {
+                    ui.label(RichText::new("bind IP").color(col.text_weak));
+                    let auto = if cfg.mode == LaunchMode::Local && ip == "127.0.0.1" {
+                        "127.0.0.1 (auto)"
+                    } else {
+                        "auto"
+                    };
+                    cfg_changed |= ui
+                        .add(
+                            egui::TextEdit::singleline(&mut cfg.device_ip)
+                                .hint_text(auto)
+                                .desired_width(110.0),
+                        )
+                        .on_hover_text("Address Nerlnet binds to on this device (passed as --device-ip); empty picks it automatically")
+                        .changed();
+                }
             });
             if cfg.mode == LaunchMode::Ssh {
                 ui.horizontal_wrapped(|ui| {
@@ -350,7 +366,12 @@ fn device_card(app: &mut NerlWorldApp, ui: &mut Ui, name: &str, selected: &mut O
                     }
                     ui.label("remote NErlNet");
                     cfg_changed |= ui
-                        .add(egui::TextEdit::singleline(&mut cfg.remote_path).desired_width(240.0))
+                        .add(
+                            egui::TextEdit::singleline(&mut cfg.remote_path)
+                                .hint_text("installed nerlnet command")
+                                .desired_width(240.0),
+                        )
+                        .on_hover_text("NErlNet folder on the device; empty runs the per-user `nerlnet` command (~/.local/bin/nerlnet)")
                         .changed();
                 });
             }

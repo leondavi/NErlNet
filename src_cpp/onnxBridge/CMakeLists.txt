@@ -124,6 +124,7 @@ set(ONNX_CORE_SRC
     "OnnxExecutionProvider.h"  "OnnxExecutionProvider.cpp"
     "OnnxSession.h"            "OnnxSession.cpp"
     "OnnxTrainer.h"            "OnnxTrainer.cpp"          "onnxTrainingApi.h"
+    "OnnxTempDir.h"            "OnnxTempDir.cpp"
     "NerlWorkerOnnx.h"         "NerlWorkerOnnx.cpp"
     )
 

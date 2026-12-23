@@ -19,7 +19,7 @@
 -define(NS_DEFAULT_QUEUE_LIMIT_FL, 64).
 -define(NS_DEFAULT_QUEUE_LIMIT_DATA, 256).
 -define(NS_DEFAULT_QUEUE_LIMIT_BULK, 16).
--define(NS_DEFAULT_TRANSPORT_PIPELINING, 1).
+-define(NS_DEFAULT_TRANSPORT_PIPELINING, 2).        % requests in flight per link (data/bulk only)
 -define(NS_DEFAULT_TRANSPORT_SEED, 0).
 
 -define(NS_DEFAULT_FLOW_CONTROL_ENABLED, false).

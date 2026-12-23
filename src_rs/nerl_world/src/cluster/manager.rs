@@ -218,18 +218,10 @@ impl ClusterManager {
             d.status = DeviceStatus::Ready;
             return;
         }
+        let args = launch_args(cfg, &d.ip);
         let cmd = match cfg.mode {
-            LaunchMode::Local => local_command(repo, &cfg.run_args),
-            LaunchMode::Ssh => ssh_command(
-                &d.ip,
-                cfg,
-                &format!(
-                    "cd {} && ./NerlnetRun.sh {}",
-                    shell_quote(&cfg.remote_path),
-                    cfg.run_args
-                ),
-                true,
-            ),
+            LaunchMode::Local => local_command(repo, &args),
+            LaunchMode::Ssh => ssh_command(&d.ip, cfg, &remote_run(cfg, &args), true),
             LaunchMode::Manual => unreachable!(),
         };
         d.log.info("nerlworld", format!("$ {}", describe(&cmd)));
@@ -293,10 +285,7 @@ impl ClusterManager {
             LaunchMode::Ssh => Some(ssh_command(
                 &d.ip,
                 cfg,
-                &format!(
-                    "cd {} && ./NerlnetRun.sh --run-mode stop",
-                    shell_quote(&cfg.remote_path)
-                ),
+                &remote_run(cfg, "--run-mode stop"),
                 false,
             )),
             _ => None,
@@ -439,6 +428,46 @@ impl ClusterManager {
     }
 }
 
+/// NerlnetRun.sh arguments for starting a device: the configured arguments
+/// plus `--device-ip` (the explicit override, or 127.0.0.1 for a local device
+/// on the loopback address, so single-machine runs need no subnet setup).
+pub fn launch_args(cfg: &DeviceLaunch, device_ip: &str) -> String {
+    let mut args = cfg.run_args.trim().to_string();
+    if args
+        .split_whitespace()
+        .any(|a| a == "--device-ip" || a.starts_with("--device-ip="))
+    {
+        return args;
+    }
+    let ip = if !cfg.device_ip.trim().is_empty() {
+        cfg.device_ip.trim()
+    } else if cfg.mode == LaunchMode::Local && device_ip.trim() == "127.0.0.1" {
+        "127.0.0.1"
+    } else {
+        return args;
+    };
+    if !args.is_empty() {
+        args.push(' ');
+    }
+    args.push_str("--device-ip ");
+    args.push_str(&shell_quote(ip));
+    args
+}
+
+/// Remote shell command running NerlnetRun.sh with `args` (already shell
+/// words): in the configured checkout, or through the device's installed
+/// `nerlnet` command when no path is set.
+pub fn remote_run(cfg: &DeviceLaunch, args: &str) -> String {
+    let path = cfg.remote_path.trim();
+    if path.is_empty() {
+        format!(
+            "command -v nerlnet >/dev/null && exec nerlnet run {args} || exec \"$HOME/.local/bin/nerlnet\" run {args}"
+        )
+    } else {
+        format!("cd {} && ./NerlnetRun.sh {args}", shell_quote(path))
+    }
+}
+
 /// `./NerlnetRun.sh <args>` on this machine, in the checkout.
 pub fn local_command(repo: &Path, args: &str) -> Command {
     let mut cmd = Command::new("bash");
@@ -558,11 +587,61 @@ mod tests {
     }
 
     #[test]
-    fn quoting() {
+    fn remote_commands() {
+        let auto = DeviceLaunch::default();
         assert_eq!(
-            shell_quote("/usr/local/lib/nerlnet-lib/NErlNet"),
-            "/usr/local/lib/nerlnet-lib/NErlNet"
+            remote_run(&auto, "--run-mode release"),
+            "command -v nerlnet >/dev/null && exec nerlnet run --run-mode release || exec \"$HOME/.local/bin/nerlnet\" run --run-mode release"
         );
+        let checkout = DeviceLaunch {
+            remote_path: "/home/pi/my nerlnet".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            remote_run(&checkout, "--run-mode stop"),
+            "cd '/home/pi/my nerlnet' && ./NerlnetRun.sh --run-mode stop"
+        );
+    }
+
+    #[test]
+    fn device_ip_argument() {
+        let local = DeviceLaunch {
+            mode: LaunchMode::Local,
+            ..Default::default()
+        };
+        assert_eq!(
+            launch_args(&local, "127.0.0.1"),
+            "--run-mode release --device-ip 127.0.0.1"
+        );
+        assert_eq!(launch_args(&local, "192.168.1.4"), "--run-mode release");
+        let ssh = DeviceLaunch {
+            mode: LaunchMode::Ssh,
+            ..Default::default()
+        };
+        assert_eq!(launch_args(&ssh, "127.0.0.1"), "--run-mode release");
+        let explicit = DeviceLaunch {
+            mode: LaunchMode::Ssh,
+            device_ip: "10.0.0.9".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            launch_args(&explicit, "10.0.0.3"),
+            "--run-mode release --device-ip 10.0.0.9"
+        );
+        let given = DeviceLaunch {
+            mode: LaunchMode::Local,
+            run_args: "--run-mode release --device-ip 10.1.1.1".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            launch_args(&given, "127.0.0.1"),
+            "--run-mode release --device-ip 10.1.1.1"
+        );
+    }
+
+    #[test]
+    fn quoting() {
+        assert_eq!(shell_quote("/opt/nerlnet/NErlNet"), "/opt/nerlnet/NErlNet");
         assert_eq!(shell_quote("/my path/it's"), "'/my path/it'\\''s'");
     }
 

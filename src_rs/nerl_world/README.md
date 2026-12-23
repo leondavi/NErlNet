@@ -104,10 +104,19 @@ failed, teal = finished. Results: green = results ready, amber = partial, grey
 ## Python interpreter
 
 The bridge needs the ApiServer requirements (`src_py/requirements.txt`).
-NerlWorld picks, in order: `$NERLNET_VENV_PATH`, `<repo>/.venv` (created by
-`./NerlnetJupyterLaunch.sh --env-only`), `/tmp/nerlnet/virtualenv`
-(`tests/set_env.sh`), `$NERLNET_PYTHON`, `python3`. Change it in Doctor →
-Settings or with `./NerlWorld.sh --python <path>`.
+NerlWorld picks, in order: `$NERLNET_VENV_PATH`, the venv recorded in
+`~/.nerlnet/install.conf` (`NERLNET_VENV_PATH`), `<prefix>/lib/nerlnet/venv`
+(prefix: `$NERLNET_PREFIX`, `install.conf`, else `~/.local`), `<repo>/.venv`
+(created by `./NerlnetJupyterLaunch.sh --env-only`), `$NERLNET_PYTHON`,
+`python3`. Change it in Doctor → Settings or with `./NerlWorld.sh --python <path>`.
+
+The checkout is found through `$NERLNET_HOME` (or `$NERLNET_PATH`), the
+folders above the executable and the working directory, then
+`NERLNET_HOME` in `install.conf`. Over SSH, a device whose "remote NErlNet"
+field is empty runs the per-user `nerlnet run …` command (falling back to
+`~/.local/bin/nerlnet`); a folder runs `./NerlnetRun.sh` there. Local devices
+on 127.0.0.1 start with `--device-ip 127.0.0.1`; set "bind IP" (`device_ip`
+in `nerlworld.json`) to override it.
 
 ## Development
 

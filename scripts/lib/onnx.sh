@@ -5,13 +5,13 @@
 # NerlnetBuild.sh after scripts/lib/nerlnet_common.sh (uses its logging,
 # platform and download helpers). bash 3.2 compatible (macOS /bin/bash).
 #
-# Used by NerlnetInstall.sh (--onnx*, never needs sudo) and NerlnetBuild.sh.
+# Used by NerlnetInstall.sh (--onnx*, never needs root) and NerlnetBuild.sh.
 # The result of an installation is build/onnx_env.sh which exports:
 #   ONNXRUNTIME_ROOT      root with include/ and lib/libonnxruntime.* (official tarball or Homebrew layout)
 #   ONNXRUNTIME_VERSION   e.g. 1.32.0
 #   ONNXRUNTIME_VARIANT   cpu | coreml | cuda | cuda12 | cuda13
 #   ONNXRUNTIME_TRAINING  1 when the build has the Training API (on-device training)
-#   ONNXRUNTIME_SOURCE    download | brew | env
+#   ONNXRUNTIME_SOURCE    download | brew | external | env
 #   LD_LIBRARY_PATH (Linux) / DYLD_FALLBACK_LIBRARY_PATH (macOS) runtime fallback
 #
 # Official packages: https://github.com/microsoft/onnxruntime/releases
@@ -33,6 +33,7 @@ NERLNET_ONNX_SH_LOADED=1
 
 NERLNET_ONNX_ENV_FILE="$NERLNET_REPO/build/onnx_env.sh"
 NERLNET_ONNX_BASE_URL="${NERLNET_ONNX_BASE_URL:-https://github.com/microsoft/onnxruntime/releases/download}"
+# shellcheck disable=SC2034  # used by NerlnetInstall.sh
 NERLNET_ONNX_TRAINING_VERSION="1.19.2"   # last release with onnxruntime-training-* packages
 
 # ----------------------------------------------------------------------------
@@ -49,10 +50,10 @@ nerl_onnx_default_version()
     fi
 }
 
-# Where downloaded ONNX Runtime builds live (NERLNET_ONNX_DIR overrides).
+# Where downloaded ONNX Runtime builds live: P/lib/nerlnet/onnxruntime (NERLNET_ONNX_DIR overrides).
 nerl_onnx_default_dir()
 {
-    printf '%s' "${NERLNET_ONNX_DIR:-$(nerl_user_home)/.local/lib/nerlnet/onnxruntime}"
+    printf '%s' "${NERLNET_ONNX_DIR:-$(nerl_libdir)/onnxruntime}"
 }
 
 # ----------------------------------------------------------------------------
@@ -175,6 +176,12 @@ nerl_onnx_archive_names()
 nerl_onnx_find_url()
 {
     local name url
+    if [ "${NERLNET_OFFLINE:-0}" = 1 ]; then
+        for name in $(nerl_onnx_archive_names "$1" "$2" "$3"); do
+            if [ -f "$(nerl_downloads_dir)/$name" ]; then echo "$NERLNET_ONNX_BASE_URL/v$1/$name"; return 0; fi
+        done
+        return 1
+    fi
     for name in $(nerl_onnx_archive_names "$1" "$2" "$3"); do
         url="$NERLNET_ONNX_BASE_URL/v$1/$name"
         nerl_debug "probing $url"
@@ -183,43 +190,34 @@ nerl_onnx_find_url()
     return 1
 }
 
-# Download URL and extract it atomically into DEST (an ONNX Runtime root).
+# Download URL (verified, see checksums.sh) and extract it atomically into DEST
+# (an ONNX Runtime root). DEST is recorded in the manifest (component onnx).
 nerl_onnx_install_tgz()
 {
     local url="$1" dest="$2"
-    local parent archive tmp top
+    local parent archive name tmp top
     parent="$(dirname "$dest")"
-    archive="$parent/.downloads/$(basename "$url")"
+    name="$(basename "$url")"
     nerl_require tar tar gnu-tar "to extract ONNX Runtime"
-    nerl_run mkdir -p "$parent/.downloads"
-
-    if [ -f "$archive" ]; then
-        nerl_info "Reusing downloaded archive $archive"
-    else
-        nerl_info "Downloading $url"
-        nerl_download_resumable "$url" "$archive"
-    fi
+    nerl_fetch_verified "$url" "$name" "${NERLNET_ONNX_SHA256:-}" || \
+        nerl_die "could not obtain a verified copy of $name"
+    archive="$NERL_FETCHED_FILE"
+    nerl_mkdir_tracked "$parent" onnx container
     if [ "$NERLNET_DRY_RUN" = 1 ]; then
         nerl_run tar -xzf "$archive" -C "$parent/.extract-XXXXXX"
-        nerl_run mv "$parent/.extract-XXXXXX/<top>" "$dest"
+        nerl_run mv "$parent/.extract-XXXXXX/${name%.tgz}" "$dest"
+        if ! nerl_keep_downloads; then nerl_run rm -f "$archive"; fi
         return 0
     fi
 
     local sha
     sha="$(nerl_sha256 "$archive")"
-    nerl_info "sha256: $sha"
-    if [ -n "${NERLNET_ONNX_SHA256:-}" ] && [ "$sha" != "$NERLNET_ONNX_SHA256" ]; then
-        rm -f "$archive"
-        nerl_die "checksum mismatch for $(basename "$archive") (expected $NERLNET_ONNX_SHA256)" \
-            "The corrupted archive was removed; re-run to download it again."
-    fi
-
     tmp="$(mktemp -d "$parent/.extract-XXXXXX")"
     nerl_on_exit "rm -rf '$tmp'"
     nerl_info "Extracting to a temporary directory..."
     if ! tar -xzf "$archive" -C "$tmp"; then
         rm -f "$archive"
-        nerl_die "failed to extract $(basename "$archive") (corrupted download?)" \
+        nerl_die "failed to extract $name (corrupted download?)" \
             "The archive was removed; re-run the same command to download it again."
     fi
     top="$(find "$tmp" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
@@ -230,7 +228,8 @@ nerl_onnx_install_tgz()
     mv "$top" "$dest"
     rm -rf "$dest.old" "$tmp"
     printf '%s\n' "$sha" > "$dest/.nerlnet-archive-sha256"
-    if [ "${NERLNET_ONNX_KEEP_ARCHIVE:-0}" != 1 ]; then rm -f "$archive"; fi
+    nerl_manifest_add dir-owned "$dest" tree onnx
+    if ! nerl_keep_downloads; then rm -f "$archive"; fi
     nerl_ok "ONNX Runtime extracted to $dest"
 }
 
@@ -248,13 +247,15 @@ nerl_onnx_write_env()
         libtail=":\${DYLD_FALLBACK_LIBRARY_PATH:-\$HOME/lib:/usr/local/lib:/usr/lib}"
     fi
     if [ "$NERLNET_DRY_RUN" = 1 ]; then
-        nerl_run write "$NERLNET_ONNX_ENV_FILE" "ONNXRUNTIME_ROOT=$root"
+        nerl_info "[dry-run] would write $NERLNET_ONNX_ENV_FILE (ONNXRUNTIME_ROOT=$root)"
         return 0
     fi
+    local out
     mkdir -p "$(dirname "$NERLNET_ONNX_ENV_FILE")"
-    cat > "$NERLNET_ONNX_ENV_FILE" <<EOF
+    out="$(mktemp "$NERLNET_ONNX_ENV_FILE.XXXXXX")"
+    cat > "$out" <<EOF
 #!/usr/bin/env bash
-# Generated by NerlnetInstall.sh on $(date '+%Y-%m-%d %H:%M:%S') - do not edit by hand.
+# Generated by NerlnetInstall.sh - do not edit by hand.
 # Source it to build/run Nerlnet's ONNX Runtime workers: . build/onnx_env.sh
 # Re-generate with ./NerlnetInstall.sh --onnx (or --onnx-from-brew / --onnx-dir).
 
@@ -271,7 +272,13 @@ case ":\${$libvar:-}:" in
     *) export $libvar="$libdir$libtail" ;;
 esac
 EOF
-    chmod +x "$NERLNET_ONNX_ENV_FILE"
+    if [ -f "$NERLNET_ONNX_ENV_FILE" ] && cmp -s "$out" "$NERLNET_ONNX_ENV_FILE"; then
+        rm -f "$out"
+        nerl_ok "$NERLNET_ONNX_ENV_FILE is up to date"
+        return 0
+    fi
+    chmod 755 "$out"
+    mv -f "$out" "$NERLNET_ONNX_ENV_FILE"
     nerl_ok "Wrote $NERLNET_ONNX_ENV_FILE"
 }
 
@@ -283,7 +290,7 @@ nerl_onnx_selftest()
     local root="$1" dir inc libdir cxx rc=0 out
     cxx="$(nerl_cxx)" || { nerl_warn "no C++ compiler - skipping the ONNX Runtime self-test"; return 1; }
     if [ "$NERLNET_DRY_RUN" = 1 ]; then
-        nerl_run "$cxx" -std=c++17 "<tmp>/main.cpp" -I"$root/include" -L"$root/lib" -lonnxruntime
+        nerl_info "[dry-run] would compile and run an ONNX Runtime self-test against $root"
         return 0
     fi
     inc="$(nerl_onnx_include_dir "$root")" || { nerl_warn "self-test: no headers under $root"; return 1; }

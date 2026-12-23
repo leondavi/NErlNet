@@ -24,8 +24,8 @@ parse_parts({done, _Rest}, _Boundary, Acc) ->
 
 round_trip_test() ->
   Binary = tricky_bytes(70000), % arbitrary bytes incl. CR/LF and boundary-like dashes
-  Files = [{"/tmp/nerlnet/jsons/dc.json", "dc.json", <<"{\"a\": 1}">>},
-           {<<"/tmp/nerlnet/jsons/conn.json">>, <<"conn.json">>, [<<"{\"connectionsMap\"">>, ": {}}"]},
+  Files = [{"jsons/dc.json", "dc.json", <<"{\"a\": 1}">>},
+           {<<"jsons/conn.json">>, <<"conn.json">>, [<<"{\"connectionsMap\"">>, ": {}}"]},
            {"/tmp/model.pt", "model.pt", Binary}],
   Body = nerlMultipart:build(?BOUNDARY, [{"note", <<"hello\r\nworld">>}], Files),
   ?assert(is_binary(Body)),
@@ -34,8 +34,8 @@ round_trip_test() ->
   [{FieldHeaders, FieldBody} | FileParts] = Parts,
   ?assertEqual({data, <<"note">>}, cow_multipart:form_data(FieldHeaders)),
   ?assertEqual(<<"hello\r\nworld">>, FieldBody),
-  Expected = [{<<"/tmp/nerlnet/jsons/dc.json">>, <<"dc.json">>, <<"{\"a\": 1}">>},
-              {<<"/tmp/nerlnet/jsons/conn.json">>, <<"conn.json">>, <<"{\"connectionsMap\": {}}">>},
+  Expected = [{<<"jsons/dc.json">>, <<"dc.json">>, <<"{\"a\": 1}">>},
+              {<<"jsons/conn.json">>, <<"conn.json">>, <<"{\"connectionsMap\": {}}">>},
               {<<"/tmp/model.pt">>, <<"model.pt">>, Binary}],
   lists:foreach(
     fun({{Headers, PartBody}, {FieldName, FileName, Content}}) ->

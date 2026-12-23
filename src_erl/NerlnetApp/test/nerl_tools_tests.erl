@@ -4,87 +4,119 @@
 %%% @doc EUnit tests of nerl_tools: /sendJsons upload destinations
 %%% (safe_upload_path/1, multipart/2 through a cowboy listener) and the
 %%% bounded zlib inflate of remote input (bounded_inflate/2).
-%%% The upload tests use their own <staging dir>/eunit<N> directories and
-%%% remove them; nothing else under /tmp/nerlnet is touched.
+%%% The upload tests run in a fresh runtime root (nerl_test_runtime,
+%%% NERLNET_RUNTIME_DIR); the runtime root of the user is never touched.
 %%% @end
 %%%-------------------------------------------------------------------
 -module(nerl_tools_tests).
 -author("David Leon").
 
 -include_lib("eunit/include/eunit.hrl").
+-include_lib("kernel/include/file.hrl").
 
 -export([init/2]). % cowboy handler of the multipart test
 
 -include("../src/nerl_tools.hrl").
 
--define(ONNX_DIR, ?ONNX_MODELS_BASE_DIR).
--define(TORCH_DIR, ?TORCH_MODELS_BASE_DIR).
+-define(ONNX_DIR, ?LOGICAL_ONNX_MODELS_DIR).   % logical "onnx/models/"
+-define(TORCH_DIR, ?LOGICAL_TORCH_MODELS_DIR). % logical "torch/models/pt/"
+-define(LEGACY, "/tmp/nerlnet/").              % prefix of earlier senders (namespace token)
 -define(BOUNDARY, <<"------NerlnetFormBoundaryEunit">>).
+
+uploads_test_() ->
+  {setup, fun nerl_test_runtime:setup/0, fun nerl_test_runtime:cleanup/1,
+   fun(Env) ->
+       [{"known destinations", upload_known_destinations(Env)},
+        {"refused destinations", upload_rejected_destinations()},
+        {"symlinks are refused", fun() -> upload_symlink_is_refused(Env) end},
+        {"multipart", multipart_upload(Env)}]
+   end}.
 
 %%% ------------------------------------------------------------------
 %%% safe_upload_path/1
 %%% ------------------------------------------------------------------
 
-%% what the apiServer (definitions.py, networkComponents.py) and nerlnetDeploy send
-upload_known_destinations_test_() ->
-  Accepted = ["/tmp/nerlnet/jsons/dc.json",
-              <<"/tmp/nerlnet/jsons/conn.json">>,
-              ?TORCH_DIR ++ "torchsha1/synthetic_torch_example.pt",
-              ?TORCH_DIR ++ "sha2/model.pth",
-              ?ONNX_DIR ++ "onnxmlpfp32/synthetic_mlp.onnx",
-              ?ONNX_DIR ++ "onnxmlpmatchfp16/synthetic_mlp_fp16.onnx",
-              ?ONNX_DIR ++ "onnxmlptrainable/training_model.onnx",
-              ?ONNX_DIR ++ "onnxmlptrainable/checkpoint",
-              ?ONNX_DIR ++ "onnxmlptrainable/training_model.onnx.data",
-              ?ONNX_DIR ++ "sha3/weights.CKPT",
-              ?ONNX_DIR ++ "sha3/meta.json"],
-  [?_assertEqual({ok, to_list(P)}, nerl_tools:safe_upload_path(P)) || P <- Accepted].
+%% what the apiServer (definitions.py, networkComponents.py) and nerlnetDeploy
+%% send: logical paths, or the legacy /tmp/nerlnet/ prefix, both mapped into
+%% the runtime root
+upload_known_destinations(Env) ->
+  Root = nerl_test_runtime:root(Env),
+  Logical = ["jsons/dc.json",
+             "jsons/conn.json",
+             ?TORCH_DIR ++ "torchsha1/synthetic_torch_example.pt",
+             ?TORCH_DIR ++ "sha2/model.pth",
+             ?ONNX_DIR ++ "onnxmlpfp32/synthetic_mlp.onnx",
+             ?ONNX_DIR ++ "onnxmlpmatchfp16/synthetic_mlp_fp16.onnx",
+             ?ONNX_DIR ++ "onnxmlptrainable/training_model.onnx",
+             ?ONNX_DIR ++ "onnxmlptrainable/checkpoint",
+             ?ONNX_DIR ++ "onnxmlptrainable/training_model.onnx.data",
+             ?ONNX_DIR ++ "sha3/weights.CKPT",
+             ?ONNX_DIR ++ "sha3/meta.json"],
+  Cases = [{P, P} || P <- Logical] ++ [{?LEGACY ++ P, P} || P <- Logical] ++
+          [{list_to_binary(?LEGACY ++ "jsons/conn.json"), "jsons/conn.json"},
+           {<<"jsons/dc.json">>, "jsons/dc.json"}],
+  [?_assertEqual({ok, Root ++ "/" ++ L}, nerl_tools:safe_upload_path(P)) || {P, L} <- Cases].
 
 %% paths the former rule accepted (anything under /tmp/nerlnet/) or rewrote
 %% into the jsons dir: refused now, with the reason
-upload_rejected_destinations_test_() ->
+upload_rejected_destinations() ->
   Long = lists:duplicate(129, $a) ++ ".onnx",
-  Rejected = [{"/tmp/nerlnet/logs/start/nerlnet_start.log", not_an_upload_destination},
-              {"/tmp/nerlnet/jsons/other.json", not_an_upload_destination},
-              {"/tmp/nerlnet/run/tmpData.csv", not_an_upload_destination},
-              {"/tmp/nerlnet/onnx/models/model.onnx", {not_an_upload_destination, expected_staging_dir_sha_file}},
-              {"/tmp/nerlnet/onnx/models/sha/sub/model.onnx", {not_an_upload_destination, expected_staging_dir_sha_file}},
-              {"/tmp/nerlnet/onnx/models/../model.onnx", hidden_or_relative_name},
-              {"/tmp/nerlnet/onnx/models/../../jsons/dc.json", {not_an_upload_destination, expected_staging_dir_sha_file}},
-              {"/tmp/nerlnet/onnx/models/sha/.model.onnx", hidden_or_relative_name},
-              {"/tmp/nerlnet/onnx/models/sha/run.sh", {extension_not_allowed, [".json", ".pt", ".pth", ".onnx", ".ckpt", ".data"]}},
-              {"/tmp/nerlnet/torch/models/pt/sha/model", {extension_not_allowed, [".json", ".pt", ".pth", ".onnx", ".ckpt", ".data"]}},
-              {"/tmp/nerlnet/onnx/models/sha/a b.onnx", {bad_characters, "[A-Za-z0-9._-]"}},
-              {"/tmp/nerlnet/onnx/models/sha/" ++ Long, {name_too_long, 128}},
-              {"/tmp/nerlnet/onnx/models//model.onnx", empty_name},
-              {"/etc/passwd", not_an_upload_destination},
+  Ext = {extension_not_allowed, [".json", ".pt", ".pth", ".onnx", ".ckpt", ".data"]},
+  Rejected0 = [{"logs/start/nerlnet_start.log", not_an_upload_destination},
+               {"jsons/other.json", not_an_upload_destination},
+               {"run/tmpData.csv", not_an_upload_destination},
+               {"onnx/models/model.onnx", {not_an_upload_destination, expected_staging_dir_sha_file}},
+               {"onnx/models/sha/sub/model.onnx", {not_an_upload_destination, expected_staging_dir_sha_file}},
+               {"onnx/models/../model.onnx", hidden_or_relative_name},
+               {"onnx/models/../../jsons/dc.json", {not_an_upload_destination, expected_staging_dir_sha_file}},
+               {"onnx/models/sha/.model.onnx", hidden_or_relative_name},
+               {"onnx/models/sha/run.sh", Ext},
+               {"torch/models/pt/sha/model", Ext},
+               {"onnx/models/sha/a b.onnx", {bad_characters, "[A-Za-z0-9._-]"}},
+               {"onnx/models/sha/" ++ Long, {name_too_long, 128}},
+               {"onnx/models//model.onnx", empty_name}],
+  Rejected = Rejected0 ++ [{?LEGACY ++ P, Why} || {P, Why} <- Rejected0] ++
+             [{"/etc/passwd", not_an_upload_destination},
+              {"/var/tmp/nerlnet/jsons/dc.json", not_an_upload_destination}, % only the exact legacy prefix
+              {"/tmp/nerlnet", not_an_upload_destination},
+              {"/tmp/nerlnet/", not_an_upload_destination},
+              {"../jsons/dc.json", not_an_upload_destination},
+              {"jsons/../jsons/dc.json", not_an_upload_destination},
+              {"./jsons/dc.json", not_an_upload_destination},
               {"dc.json", not_an_upload_destination},
               {"", not_an_upload_destination}],
   [?_assertEqual({error, {upload_path_rejected, P, Why}}, nerl_tools:safe_upload_path(P)) || {P, Why} <- Rejected].
 
-%% a symlink planted in world writable /tmp is never followed: neither a
+%% a symlink planted in the runtime root is never followed: neither a
 %% staging sub directory nor the destination file itself
-upload_symlink_is_refused_test() ->
-  Target = make_private_dir(),
-  LinkDir = ?ONNX_DIR ++ unique("eunitlink"),
-  RealDir = ?ONNX_DIR ++ unique("eunitreal"),
+upload_symlink_is_refused(Env) ->
+  Root = nerl_test_runtime:root(Env),
+  Target = nerl_test_runtime:scratch_dir("nerlnet-eunit-target"), % outside the runtime root
+  LinkName = unique("eunitlink"),
+  RealName = unique("eunitreal"),
+  OnnxDir = nerl_paths:onnx_dir(),
+  LinkDir = filename:join(OnnxDir, LinkName),
+  RealDir = filename:join(OnnxDir, RealName),
   try
-    ok = filelib:ensure_dir(LinkDir),
+    ok = nerl_paths:ensure_private_dir(OnnxDir),
     ok = file:make_symlink(Target, LinkDir),
     ok = file:make_dir(RealDir),
     ok = file:make_symlink(filename:join(Target, "victim.onnx"), RealDir ++ "/model.onnx"),
-    ?assertEqual({error, {upload_path_rejected, LinkDir ++ "/model.onnx", {symlink, LinkDir}}},
-                 nerl_tools:safe_upload_path(LinkDir ++ "/model.onnx")),
-    ?assertEqual({error, {upload_path_rejected, RealDir ++ "/model.onnx", {symlink, RealDir ++ "/model.onnx"}}},
-                 nerl_tools:safe_upload_path(RealDir ++ "/model.onnx")),
-    ?assertEqual({ok, RealDir ++ "/other.onnx"}, nerl_tools:safe_upload_path(RealDir ++ "/other.onnx")),
+    LinkField = ?ONNX_DIR ++ LinkName ++ "/model.onnx",
+    ?assertEqual({error, {upload_path_rejected, LinkField, {symlink, LinkDir}}},
+                 nerl_tools:safe_upload_path(LinkField)),
+    RealField = ?LEGACY ++ ?ONNX_DIR ++ RealName ++ "/model.onnx",
+    ?assertEqual({error, {upload_path_rejected, RealField, {symlink, RealDir ++ "/model.onnx"}}},
+                 nerl_tools:safe_upload_path(RealField)),
+    ?assertEqual({ok, RealDir ++ "/other.onnx"}, nerl_tools:safe_upload_path(?ONNX_DIR ++ RealName ++ "/other.onnx")),
     ?assertEqual({error, {symlink, LinkDir}}, nerl_tools:symlink_free(LinkDir ++ "/")),
+    ?assertEqual({error, {not_under, Root}}, nerl_tools:symlink_free(Target)),
     ?assertEqual({ok, []}, file:list_dir(Target))
   after
     file:delete(LinkDir),
     file:delete(RealDir ++ "/model.onnx"),
     file:del_dir(RealDir),
-    file:del_dir(Target)
+    file:del_dir_r(Target)
   end.
 
 %%% ------------------------------------------------------------------
@@ -93,7 +125,7 @@ upload_symlink_is_refused_test() ->
 
 %% accepted parts are written (temp file + rename, nothing left behind); a
 %% rejected destination stops the upload with the reason (jsonHandler -> 400)
-multipart_upload_test_() ->
+multipart_upload(Env) ->
   {setup,
    fun() ->
        {ok, _} = application:ensure_all_started(cowboy),
@@ -105,35 +137,58 @@ multipart_upload_test_() ->
    fun(_Port) -> cowboy:stop_listener(?MODULE) end,
    fun(Port) ->
        [{"staged model files are written", fun() -> multipart_writes(Port) end},
-        {"a bad destination is refused", fun() -> multipart_refuses(Port) end}]
+        {"the staging dirs are private", fun() -> multipart_private_dirs(Port, Env) end},
+        {"a bad destination is refused", fun() -> multipart_refuses(Port, Env) end}]
    end}.
 
 multipart_writes(Port) ->
-  Dir = ?ONNX_DIR ++ unique("eunitup"),
+  Name = unique("eunitup"),
+  Field = ?ONNX_DIR ++ Name,
+  Dir = filename:join(nerl_paths:onnx_dir(), Name),
   Model = binary:copy(<<"onnx\r\n--">>, 50000),
   try
-    {200, Result} = post(Port, [{Dir ++ "/model.onnx", "model.onnx", Model},
-                                {Dir ++ "/checkpoint", "checkpoint", <<"ckpt">>}]),
+    {200, Result} = post(Port, [{Field ++ "/model.onnx", "model.onnx", Model},
+                                {?LEGACY ++ Field ++ "/checkpoint", "checkpoint", <<"ckpt">>}]),
     ?assertEqual({ok, [Dir ++ "/model.onnx", Dir ++ "/checkpoint"]}, Result),
     ?assertEqual({ok, Model}, file:read_file(Dir ++ "/model.onnx")),
     ?assertEqual({ok, lists:sort(["model.onnx", "checkpoint"])}, sorted(file:list_dir(Dir))),
     %% a second upload replaces the files
-    {200, _} = post(Port, [{Dir ++ "/checkpoint", "checkpoint", <<"new">>}]),
+    {200, _} = post(Port, [{Field ++ "/checkpoint", "checkpoint", <<"new">>}]),
     ?assertEqual({ok, <<"new">>}, file:read_file(Dir ++ "/checkpoint")),
     ?assertEqual({ok, lists:sort(["model.onnx", "checkpoint"])}, sorted(file:list_dir(Dir)))
   after
     remove_dir(Dir)
   end.
 
-multipart_refuses(Port) ->
-  Dir = ?ONNX_DIR ++ unique("eunitbad"),
+%% every directory created for an upload is mode 0700; a staging dir that is
+%% group writable refuses the upload
+multipart_private_dirs(Port, Env) ->
+  Root = nerl_test_runtime:root(Env),
+  Name = unique("eunitpriv"),
+  Dir = filename:join(nerl_paths:torch_dir(), Name),
   try
-    {400, Result} = post(Port, [{Dir ++ "/model.onnx", "model.onnx", <<"ok">>},
+    {200, _} = post(Port, [{?TORCH_DIR ++ Name ++ "/model.pt", "model.pt", <<"pt">>}]),
+    [?assertEqual(8#700, mode(D)) || D <- [Root, Root ++ "/torch", Root ++ "/torch/models", nerl_paths:torch_dir(), Dir]],
+    ok = file:change_mode(Dir, 8#770),
+    {400, Result} = post(Port, [{?TORCH_DIR ++ Name ++ "/other.pt", "other.pt", <<"pt">>}]),
+    ?assertMatch({error, {upload_write_failed, _, {group_or_other_writable, Dir}}}, Result),
+    ?assertNot(filelib:is_file(Dir ++ "/other.pt"))
+  after
+    _ = file:change_mode(Dir, 8#700),
+    remove_dir(Dir)
+  end.
+
+multipart_refuses(Port, Env) ->
+  Root = nerl_test_runtime:root(Env),
+  Name = unique("eunitbad"),
+  Dir = filename:join(nerl_paths:onnx_dir(), Name),
+  try
+    {400, Result} = post(Port, [{?ONNX_DIR ++ Name ++ "/model.onnx", "model.onnx", <<"ok">>},
                                 {"/tmp/nerlnet/logs/evil.json", "evil.json", <<"x">>},
-                                {Dir ++ "/after.onnx", "after.onnx", <<"never">>}]),
+                                {?ONNX_DIR ++ Name ++ "/after.onnx", "after.onnx", <<"never">>}]),
     ?assertEqual({error, {upload_path_rejected, "/tmp/nerlnet/logs/evil.json", not_an_upload_destination}}, Result),
-    ?assertNot(filelib:is_file("/tmp/nerlnet/logs/evil.json")),
-    ?assertNot(filelib:is_file("/tmp/nerlnet/jsons/evil.json")), % no silent rewrite
+    ?assertNot(filelib:is_file(Root ++ "/logs/evil.json")),
+    ?assertNot(filelib:is_file(Root ++ "/jsons/evil.json")), % no silent rewrite
     ?assertNot(filelib:is_file(Dir ++ "/after.onnx"))
   after
     remove_dir(Dir)
@@ -181,18 +236,14 @@ bounded_inflate_bad_input_test() ->
 %%% ------------------------------------------------------------------
 %%% Helpers
 %%% ------------------------------------------------------------------
-to_list(B) when is_binary(B) -> binary_to_list(B);
-to_list(L) -> L.
-
 unique(Prefix) -> Prefix ++ integer_to_list(erlang:unique_integer([positive])).
 
 sorted({ok, L}) -> {ok, lists:sort(L)};
 sorted(Other) -> Other.
 
-make_private_dir() ->
-  Dir = "/tmp/" ++ unique("nerlnet_eunit_target"), % outside /tmp/nerlnet
-  ok = filelib:ensure_dir(filename:join(Dir, "x")),
-  Dir.
+mode(Path) ->
+  {ok, #file_info{mode = Mode}} = file:read_link_info(Path),
+  Mode band 8#777.
 
 remove_dir(Dir) ->
   case file:list_dir(Dir) of

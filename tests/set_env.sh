@@ -6,6 +6,9 @@
 # Meant to be SOURCED:  source tests/set_env.sh [--torch] ...
 # It never exits the calling shell: failures return a non-zero status.
 # Inside docker (RUNNING_IN_DOCKER set) packages go to the system python.
+# Virtualenv: NERLNET_TEST_VENV_PATH, default <repo>/build/test/venv (per checkout,
+# removed by ./NerlnetBuild.sh --clean). Torch defaults to the libtorch version
+# of build/torch_env.sh so TorchScript files match the workers.
 # -----------------------------------------------------------------------------
 
 # Everything lives in a function so that sourcing leaves few variables behind
@@ -16,15 +19,19 @@ nerl_test_set_env_main()
     script_dir="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
     repo_root="$(cd -P "$script_dir/.." && pwd)"
 
-    local venv="${NERLNET_TEST_VENV_PATH:-/tmp/nerlnet/virtualenv}"
+    local venv="${NERLNET_TEST_VENV_PATH:-$repo_root/build/test/venv}"
     local install_torch=false
-    local torch_version="${NERLNET_TEST_TORCH_VERSION:-2.1.2}"
+    local torch_version="${NERLNET_TEST_TORCH_VERSION:-}"
+    if [ -z "$torch_version" ] && [ -f "$repo_root/build/torch_env.sh" ]; then
+        torch_version="$(sed -n 's/^export TORCH_VERSION="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$repo_root/build/torch_env.sh" | head -n 1)"
+    fi
+    torch_version="${torch_version:-2.5.1}"
     local torch_spec="" torch_index=""
     local prefix="[NERLNET-TEST][SET-ENV]"
 
     # Platform defaults: Linux uses CPU wheels; macOS uses the default wheels (MPS).
     case "$(uname -s)" in
-        Darwin) torch_spec="torch"; torch_index="" ;;
+        Darwin) torch_spec="torch==${torch_version}"; torch_index="" ;;
         *) torch_spec="torch==${torch_version}+cpu"; torch_index="https://download.pytorch.org/whl/cpu" ;;
     esac
 
@@ -100,7 +107,14 @@ EOF
             fi
         fi
         # shellcheck disable=SC1091
-        . "$venv/bin/activate" || { _e "cannot activate $venv"; return 1; }
+        if [ -f "$venv/bin/activate" ]; then
+            . "$venv/bin/activate" || { _e "cannot activate $venv"; return 1; }
+        else
+            # venvs created without activation scripts: the equivalent of activate
+            VIRTUAL_ENV="$(cd -P "$venv" && pwd)"; export VIRTUAL_ENV
+            case ":$PATH:" in *":$VIRTUAL_ENV/bin:"*) ;; *) PATH="$VIRTUAL_ENV/bin:$PATH"; export PATH ;; esac
+            hash -r 2>/dev/null || true
+        fi
         _p "virtualenv active: $VIRTUAL_ENV"
     else
         _p "running in docker: using the system python ($py)"

@@ -23,6 +23,10 @@
 %%% The dispatcher adds what is common to every strategy: update weights
 %%% (num_samples | uniform | label_counts), central differential privacy
 %%% (clip before, noise after) and per client update norms (observability).
+%%% Central DP: linear strategies (aggregate_mean/4) get the mean of the
+%%% clipped models with a fixed denominator, max(updates, expected_clients),
+%%% the denominator the noise is calibrated for; robust strategies get the
+%%% clipped updates (uniform weighting).
 %%% @end
 %%%-------------------------------------------------------------------
 -module(nerlFedStrategy).
@@ -89,7 +93,15 @@ aggregate(Updates, Global = {_, Type}, S = #strategy{module = Mod, state = St}, 
       _ ->
         {Typed, maps:from_list([{Cl, nerlFedTensor:l2_norm(nerlFedTensor:sub(W, Global))} || #fl_update{client = Cl, weights = W} <- Typed]), Ctx}
     end,
-  finish(Mod:aggregate(Prepared, Global, St, Ctx1), length(Prepared), Norms, Type, S, Ctx).
+  Result = case maps:get(mode, Privacy, none) =:= central andalso streaming(S) of
+             true ->
+               %% fixed denominator (DP-FedAvg): sum of the clipped deltas / max(updates, cohort)
+               Mean = nerlFedPrivacy:fixed_denominator_mean([W || #fl_update{weights = W} <- Prepared], Global,
+                                                            maps:get(expected_clients, Ctx, 1)),
+               Mod:aggregate_mean(Mean, Global, St, Ctx1);
+             false -> Mod:aggregate(Prepared, Global, St, Ctx1)
+           end,
+  finish(Result, length(Prepared), Norms, Type, S, Ctx).
 
 %% @doc true when the strategy aggregates by streaming (aggregate_mean/4).
 -spec streaming(#strategy{}) -> boolean().
@@ -113,8 +125,8 @@ norm_value(_) -> 0.0.
 finish({ok, NewGlobal0, St1, Info}, NumUpdates, Norms, Type, S = #strategy{name = Name}, Ctx) ->
   Privacy = maps:get(privacy, Ctx, #{mode => none}),
   Denominator = max(NumUpdates, maps:get(expected_clients, Ctx, 1)),
-  NewGlobal = nerlFedPrivacy:central_noise(NewGlobal0, Privacy, Denominator,
-                                           nerlFedPrivacy:seed(maps:get(seed, Ctx, ?FL_DEFAULT_SEED), maps:get(round, Ctx, 0), server)),
+  %% secret noise seed: the collaboration seed and the round are in the experiment configuration
+  NewGlobal = nerlFedPrivacy:central_noise(NewGlobal0, Privacy, Denominator, nerlFedPrivacy:noise_seed()),
   {ok, nerlFedTensor:convert(NewGlobal, Type), S#strategy{state = St1},
    maps:merge(#{update_norms => Norms, strategy => Name}, Info)};
 finish({skip, Reason, St1}, _NumUpdates, _Norms, _Type, S, _Ctx) ->

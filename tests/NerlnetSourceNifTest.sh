@@ -4,7 +4,7 @@
 #   1. native C++ tests      (source_core_tests, nerltensor_tests)
 #   2. Erlang tests in BEAM  (testSourceNIF: CSV parsing, streams, quantization, TCP, plugins)
 #   3. Python sensor SDK     (src_py/nerlSensors)
-# Works from a git checkout (no /usr/local/lib/nerlnet-lib link needed).
+# Works from a git checkout (no system-wide link needed).
 # Exit status: 0 all passed, 1 a suite failed / libraries missing, 2 bad argument.
 # -----------------------------------------------------------------------------
 
@@ -21,7 +21,8 @@ NERLNET_COMPONENT="SOURCE-NIF-TEST"
 # shellcheck source=../scripts/lib/testing.sh
 . "$NERLNET_REPO/scripts/lib/testing.sh"
 
-NERLNET_PATH="${NERLNET_PATH:-$NERLNET_REPO}"
+# This checkout, whatever NERLNET_PATH/NERLNET_HOME the shell inherited (no system link).
+export NERLNET_PATH="$NERLNET_REPO" NERLNET_HOME="$NERLNET_REPO"
 BUILD_DIR="${NERLNET_BUILD_DIR:-$NERLNET_PATH/build/release}"
 RUN_NATIVE=1
 RUN_PYTHON=1
@@ -61,6 +62,7 @@ while [ $# -gt 0 ]; do
 done
 
 nerl_strict
+case "$BUILD_DIR" in /*) ;; *) BUILD_DIR="$PWD/$BUILD_DIR" ;; esac  # NIFs load after cd: keep it absolute
 LOG_DIR="$NERLNET_PATH/build/test/logs"
 mkdir -p "$LOG_DIR"
 
@@ -108,9 +110,8 @@ nerl_require erl "erlang-nox erlang-dev" erlang
 ERL_TMP="$(mktemp -d "${TMPDIR:-/tmp}/nerlnet-source-erl.XXXXXX")"
 nerl_on_exit "rm -rf '$ERL_TMP'"
 SRC="$NERLNET_PATH/src_erl/NerlnetApp/src"
-cp "$SRC/Source/sourceNIF.erl" "$SRC/Source/sourceNIFdefs.hrl" "$SRC/Source/testSourceNIF.erl" \
-   "$SRC/Bridge/nerlTensorNIF.erl" "$SRC/Bridge/nerlTensorNIF.hrl" "$ERL_TMP/"
-if (cd "$ERL_TMP" && erlc ./*.erl && \
+# Compiled from the source tree so relative includes (e.g. ../nerl_paths.hrl) resolve.
+if (cd "$ERL_TMP" && erlc -o "$ERL_TMP" "$SRC/Source/sourceNIF.erl" "$SRC/Source/testSourceNIF.erl" "$SRC/Bridge/nerlTensorNIF.erl" && \
     NERLNET_BUILD_DIR="$BUILD_DIR" erl -noshell \
         -eval 'R = testSourceNIF:run_tests(), halt(case R of ok -> 0; _ -> 1 end).'); then
     nerl_step_done ok

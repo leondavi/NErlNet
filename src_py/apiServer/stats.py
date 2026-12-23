@@ -5,6 +5,8 @@ from IPython.display import display
 import matplotlib.pyplot as plt
 from datetime import datetime
 from pathlib import Path
+import os
+import nerl_paths
 from experiment_phase import *
 from nerlFLDB import NerlFLDB
 import globalVars as globe
@@ -127,8 +129,9 @@ class Stats():
                 source_piece_inst.set_pointer_to_sourcePiece_CsvDataSet_labels(source_piece_csv_labels_file)
             self.headers_list = csv_dataset_inst.get_headers_row()
 
-        Path(f'{EXPERIMENT_RESULTS_PATH}/{self.experiment_phase.get_experiment_flow_name()}').mkdir(parents=True, exist_ok=True)
-        Path(f'{EXPERIMENT_RESULTS_PATH}/{self.experiment_phase.get_phase_type()}/{self.experiment_phase.get_experiment_flow_name()}').mkdir(parents=True, exist_ok=True)
+        # below the runtime root the directories are private (0700) and validated - see nerl_paths.py
+        nerl_paths.ensure_dir(os.path.join(EXPERIMENT_RESULTS_PATH, self.experiment_phase.get_experiment_flow_name()))
+        nerl_paths.ensure_dir(os.path.join(EXPERIMENT_RESULTS_PATH, self.experiment_phase.get_phase_type(), self.experiment_phase.get_experiment_flow_name()))
         self.exp_path = f'{self.experiment_phase.get_experiment_flow_name()}_{self.name}_{self.phase}_{datetime.now().strftime("%Y_%m_%d_%H_%M_%S")}'
 
     def get_phase(self):

@@ -19,6 +19,10 @@ Wire formats (defaults: updateCSV v2, results nres1):
   results_format  "nres1" asks the main server for NRES v1 results chunks (header
                   x-nerl-results: nres1 on /clientsPhaseUpdate); clients_set_phase()
                   returns the format the main server chose ("json" for older ones).
+  results tag     clients_set_phase(phase, tag) also sends x-nerl-results-tag: <u32 != 0>,
+                  a fresh random number per phase run; the main server writes it into the
+                  last u32 of every NRES chunk header of that phase and echoes the header
+                  (older main servers ignore it and send 0 - see receiver.handle_phase_results).
 """
 import os
 import zlib
@@ -45,9 +49,13 @@ BYTES_PER_MB = 1024 * 1024
 CSV_WIRE_V1 = "v1" # zlib('index#total#source#workers#phase#batches#type#csv')
 CSV_WIRE_V2 = "v2" # /updateCSV?v=2&index=..&total=..&source=..&workers=..&phase=..&batches=..&type=.. body zlib(csv)
 CSV_WIRE_FORMATS = (CSV_WIRE_V1, CSV_WIRE_V2)
+# answers of a main server without updateCSV v2 (pre v2 handler crash, missing route / method): fall back to v1
+UPDATE_CSV_V2_UNSUPPORTED_STATUSES = (404, 405, 500, 501)
 DEFAULT_CSV_WIRE = CSV_WIRE_V2
 
 NERL_RESULTS_HEADER = "x-nerl-results"
+NERL_RESULTS_TAG_HEADER = "x-nerl-results-tag"
+RESULTS_TAG_MAX = 0xFFFFFFFF
 RESULTS_FORMATS = (RESULTS_FORMAT_NRES1, RESULTS_FORMAT_JSON) # experiment_phase.py
 DEFAULT_RESULTS_FORMAT = RESULTS_FORMAT_NRES1
 
@@ -88,6 +96,15 @@ def multipart_files_size(files) -> int:
     return total
 
 
+def _parse_results_tag(value) -> int:
+    """The echoed x-nerl-results-tag (0 when missing or malformed)."""
+    try:
+        tag = int(str(value).strip())
+    except (TypeError, ValueError):
+        return 0
+    return tag if 0 < tag <= RESULTS_TAG_MAX else 0
+
+
 class Transmitter:
 
     def __init__(self, experiment_flow : ExperimentFlow, mainServerAddress, csv_wire : str = DEFAULT_CSV_WIRE, session : requests.Session = None,
@@ -111,6 +128,7 @@ class Transmitter:
             raise ValueError(f"results_format must be one of {RESULTS_FORMATS}, got '{results_format}'")
         self.results_format = results_format
         self.session = session if session is not None else create_http_session()
+        self.last_results_tag = 0 # x-nerl-results-tag echoed by the main server for the last phase request
 
     def close(self):
         """Close the pooled HTTP connections."""
@@ -144,11 +162,22 @@ class Transmitter:
     def send_ack_validation(self):
         self._post(self.ack_validation_address, data = "ok", what = "ack validation")
 
-    def clients_set_phase(self, phase: str) -> str:
-        """Request a phase; returns the results format of the phase chosen by the main server (nres1 / json)."""
+    def clients_set_phase(self, phase: str, tag: int = None) -> str:
+        """
+        Request a phase; returns the results format of the phase chosen by the main server (nres1 / json).
+        tag (u32, 1..2^32-1): results tag of this phase run, sent as x-nerl-results-tag with NRES results.
+        last_results_tag is the tag the main server echoed (0 when it did not: older main servers).
+        """
         LOG_INFO(f'Phase {phase} requested from Main Server')
-        headers = {NERL_RESULTS_HEADER: self.results_format} if self.results_format == RESULTS_FORMAT_NRES1 else None
+        headers = None
+        if self.results_format == RESULTS_FORMAT_NRES1:
+            headers = {NERL_RESULTS_HEADER: self.results_format}
+            if tag is not None:
+                if isinstance(tag, bool) or not isinstance(tag, int) or not 0 < tag <= RESULTS_TAG_MAX:
+                    raise ValueError(f"results tag must be an integer in 1..{RESULTS_TAG_MAX}, got {tag!r}")
+                headers[NERL_RESULTS_TAG_HEADER] = str(tag)
         response = self._post(self.clientsPhaseUpdateAddress, data = phase, headers = headers, what = f"phase update ({phase})")
+        self.last_results_tag = _parse_results_tag(response.headers.get(NERL_RESULTS_TAG_HEADER))
         results_format = (response.headers.get(NERL_RESULTS_HEADER) or RESULTS_FORMAT_JSON).strip().lower()
         if results_format not in RESULTS_FORMATS:
             LOG_WARNING(f"Main server answered an unknown results format '{results_format}' - assuming json")
@@ -182,9 +211,10 @@ class Transmitter:
                 try:
                     self._post_csv_v2(csv_bytes, fields, read_timeout, what)
                 except NerlnetHttpError as error:
-                    if not 400 <= error.status < 600:
+                    # main servers before protocol v2 crash on the v2 body (HTTP 500); 404 / 405 / 501: no such
+                    # route / method. A v2 main server answers 400 for bad fields: that error is raised as is.
+                    if error.status not in UPDATE_CSV_V2_UNSUPPORTED_STATUSES:
                         raise
-                    # main servers before protocol v2 cannot parse the v2 request (handler crash / bad request)
                     LOG_WARNING(f"The main server rejected updateCSV v2 (HTTP {error.status}) - using v1 from now on")
                     self.csv_wire = CSV_WIRE_V1
                     self._post_csv_v1(csv_bytes, fields, read_timeout, what)

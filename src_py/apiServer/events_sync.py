@@ -239,6 +239,12 @@ class EventSync():
             self._cond.notify_all()
         LOG_ERROR(f"Main Server Error: {self._error_reason}")
 
+    def clear_error(self):
+        """Forget a main server error of an earlier request (MAIN_SERVER_ERROR back to WAIT)."""
+        with self._cond:
+            self._error_reason = None
+            self.tracking_dict[self.MAIN_SERVER_ERROR] = self.WAIT
+
     def abort(self, reason: str = ""):
         """Abort the current and future waits (until reset()) with NerlnetAbortedError."""
         with self._cond:

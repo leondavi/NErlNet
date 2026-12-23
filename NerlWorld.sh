@@ -91,14 +91,13 @@ parse_args()
 report_python()
 {
     local py="${PythonArg:-${NERLNET_PYTHON:-}}"
-    if [ -z "$py" ] && [ -n "${NERLNET_VENV_PATH:-}" ] && [ -x "$NERLNET_VENV_PATH/bin/python3" ]; then py="$NERLNET_VENV_PATH/bin/python3"; fi
-    if [ -z "$py" ] && [ -x "$NERLNET_REPO/.venv/bin/python3" ]; then py="$NERLNET_REPO/.venv/bin/python3"; fi
-    if [ -z "$py" ] && [ -x "/tmp/nerlnet/virtualenv/bin/python3" ]; then py="/tmp/nerlnet/virtualenv/bin/python3"; fi
+    local venv
+    if [ -z "$py" ] && venv="$(nerl_pyenv_find_venv)"; then py="$venv/bin/python3"; fi
     if [ -n "$py" ]; then
         nerl_info "ApiServer bridge interpreter: $py"
     else
         nerl_warn "no Nerlnet virtualenv found - NerlWorld will fall back to the system python3"
-        nerl_hint "Create it with: ./NerlnetJupyterLaunch.sh --env-only   (then pick it in NerlWorld → Doctor)"
+        nerl_hint "Create it with: ./NerlnetInstall.sh (or ./NerlnetJupyterLaunch.sh --env-only), then pick it in NerlWorld → Doctor"
     fi
 }
 
@@ -106,16 +105,8 @@ main()
 {
     parse_args "$@"
     nerl_strict
-    local bin="$NERLNET_RUST_WS/target/$Profile/$RUST_BIN"
-
-    if [ "$Rebuild" = 1 ] || nerl_rust_needs_build "$bin"; then
-        [ "$Rebuild" = 1 ] || nerl_info "NerlWorld binary is missing or older than its sources"
-        local t0=$SECONDS
-        nerl_rust_build "$RUST_PACKAGE" "$RUST_BIN" "$Profile" "$JobsNum"
-        nerl_ok "Built $bin ($(nerl_fmt_duration $((SECONDS - t0))))"
-    else
-        nerl_debug "up to date: $bin"
-    fi
+    local bin
+    bin="$(nerl_rust_app_bin "$RUST_PACKAGE" "$RUST_BIN" "$Profile" "$JobsNum" "$Rebuild")"
 
     if [ "$BuildOnly" = 1 ]; then
         nerl_ok "NerlWorld is ready: $bin"
@@ -123,7 +114,8 @@ main()
     fi
     nerl_check_display
     report_python
-    export NERLNET_PATH="$NERLNET_REPO"
+    # NERLNET_HOME / NERLNET_PATH (same value), build and state dirs for the app and its children.
+    nerl_export_runtime_env
     if [ -n "$PythonArg" ]; then export NERLNET_PYTHON="$PythonArg"; fi
     nerl_info "Launching NerlWorld${AppArgs[0]+ ${AppArgs[*]}}"
     if [ "$NERLNET_DRY_RUN" = 1 ]; then nerl_run "$bin" ${AppArgs[@]+"${AppArgs[@]}"}; return 0; fi

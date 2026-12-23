@@ -265,7 +265,11 @@ impl Collaboration {
         };
         if let Some(r) = o.get("roles").and_then(Value::as_object) {
             for (k, val) in r {
+                let list_like = val.is_array() || val.is_string();
                 match k.as_str() {
+                    _ if !list_like && k != "aggregators" => {
+                        c.roles.extras.insert(k.clone(), val.clone());
+                    }
                     "server" => c.roles.server = Some(str_list(val)),
                     "clients" => c.roles.clients = Some(str_list(val)),
                     "peers" => c.roles.peers = Some(str_list(val)),
@@ -297,10 +301,12 @@ impl Collaboration {
                 c.sections.insert(key.to_string(), m.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
             }
         }
-        let known = ["name", "paradigm", "token", "roles", "strategy"];
+        let known = ["name", "paradigm", "token"];
+        // roles / strategy / sections that are not objects are kept as written
+        let parsed_objects = |k: &str| k == "roles" || k == "strategy" || SECTION_KEYS.contains(&k);
         c.extras = o
             .iter()
-            .filter(|(k, v)| !known.contains(&k.as_str()) && (!SECTION_KEYS.contains(&k.as_str()) || !v.is_object()))
+            .filter(|(k, v)| !known.contains(&k.as_str()) && (!parsed_objects(k) || !v.is_object()))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         Some(c)
@@ -328,7 +334,9 @@ impl Collaboration {
         for (k, v) in &r_.extras {
             r.insert(k.clone(), v.clone());
         }
-        o.insert("roles".into(), Value::Object(r));
+        if !self.extras.contains_key("roles") {
+            o.insert("roles".into(), Value::Object(r));
+        }
         if let Some(s) = &self.strategy {
             let mut m = Map::new();
             m.insert("name".into(), Value::String(s.name.clone()));
@@ -594,6 +602,17 @@ pub fn connected(nodes: &[String], edges: &[(String, String)]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn non_object_roles_and_strategy_roundtrip() {
+        let v = serde_json::json!({"name": "g", "paradigm": "federated", "roles": "w1,w2", "strategy": "fedavg"});
+        let c = Collaboration::from_value(&v).unwrap();
+        assert_eq!(c.to_value(), v);
+        let v = serde_json::json!({"name": "g", "paradigm": "federated",
+            "roles": {"server": ["w1"], "clients": ["w2"], "peers": 3}, "strategy": {"name": "fedavg"}});
+        let c = Collaboration::from_value(&v).unwrap();
+        assert_eq!(c.to_value(), v);
+    }
 
     #[test]
     fn roundtrip_and_edges() {

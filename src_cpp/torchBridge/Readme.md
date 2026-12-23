@@ -460,8 +460,10 @@ values are folded into `[X, Y, 1]` so float headers stay exact.
 | `encode_nif/2`, `decode_nif/2`, `nerltensor_sum_nif/3`, `nerltensor_scalar_multiplication_nif/3`, `printTensor/2` | NerlTensor helpers, every type |
 | `start_/stop_train_negotiator`, `start_/stop_predict_negotiator`, `call_to_train/4`, `call_to_predict/4` | used by `workerGeneric` |
 
-The library is loaded from `$NERLNET_BUILD_DIR/libnerlnet_torch.so`, or
-`($NERLNET_PATH | /usr/local/lib/nerlnet-lib/NErlNet)($NERL_BUILD_TYPE | /build/release)`.
+The library is loaded from `$NERLNET_BUILD_DIR/libnerlnet_torch.so`, else from
+`<home>/build/release`, where `<home>` is the first of `$NERLNET_HOME`, `$NERLNET_PATH`, the
+checkout that contains the loaded beam files, and `NERLNET_HOME` in `~/.nerlnet/install.conf`
+(see [docs/Install.md](../../docs/Install.md#path-resolution)). No system-wide link is used.
 
 ## Testing
 

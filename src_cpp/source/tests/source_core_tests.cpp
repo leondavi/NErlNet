@@ -8,12 +8,14 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <functional>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -390,6 +392,57 @@ void test_tcp_lifecycle()
     CHECK(udp_rebound);
 }
 
+// stop() must return when socket threads are blocked on a full overflow=block inbox:
+// the producer outpaces the consumer (nobody fetches), so the network thread waits
+// for room that only the (already stopped) capture thread would make.
+// On a hang the source is leaked and the check fails instead of blocking the suite.
+bool stop_returns_with_full_block_inbox(const std::string &driver, uint16_t port, int sock_type)
+{
+    SourceConfig cfg;
+    cfg.source_type = "sensor";
+    cfg.batch_size = 4;
+    cfg.params.parse("driver=" + driver + ";port=" + std::to_string(port) +
+                     ";bind=127.0.0.1;shape=2;overflow=block;inbox=4;buffer=4");
+    auto *src = new StreamSource(cfg);
+    src->start();
+    int fd = ::socket(AF_INET, sock_type, 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+    bool connected = false;
+    for (int i = 0; i < 50 && !connected; i++)
+    {
+        connected = ::connect(fd, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) == 0;
+        if (!connected) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    CHECK(connected);
+    std::vector<float> data(2 * 8, 1.0f);
+    auto frame = make_frame(8, 2, data);
+    for (int i = 0; i < 4; i++) ::send(fd, frame.data(), frame.size(), 0); // 32 samples > inbox 4 + buffer 4
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    auto stopped = std::make_shared<std::atomic<bool>>(false);
+    std::thread([src, stopped] {
+        src->stop();
+        stopped->store(true);
+    }).detach();
+    for (int i = 0; i < 50 && !stopped->load(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    ::close(fd);
+    if (!stopped->load())
+    {
+        std::fprintf(stderr, "  %s driver: stop() still blocked after 5 s\n", driver.c_str());
+        return false; // src is leaked on purpose: its stop() never returned
+    }
+    delete src;
+    return true;
+}
+
+void test_network_stop_with_full_block_inbox()
+{
+    CHECK(stop_returns_with_full_block_inbox("tcp", 47126, SOCK_STREAM));
+    CHECK(stop_returns_with_full_block_inbox("udp", 47127, SOCK_DGRAM));
+}
+
 // The NRLS size check must not wrap: 2^31 samples x 2^31 floats = 2^64 bytes == 0 (mod 2^64)
 void test_nrls_header_overflow()
 {
@@ -451,6 +504,7 @@ int main(int argc, char **argv)
         {"sdk_client_bad_dtype", test_sdk_client_bad_dtype},
         {"tcp_driver", test_tcp_driver},
         {"tcp_lifecycle", test_tcp_lifecycle},
+        {"network_stop_with_full_block_inbox", test_network_stop_with_full_block_inbox},
         {"nrls_header_overflow", test_nrls_header_overflow},
         {"plugin_driver", test_plugin_driver},
         {"bad_configs", test_bad_configs},

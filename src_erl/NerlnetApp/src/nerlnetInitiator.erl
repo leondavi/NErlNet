@@ -42,7 +42,7 @@
 %%% API
 %%% ------------------------------------------------------------------
 
-%% Opts: device_ip (default nerl_tools:getdeviceIP()), port (default 8484),
+%% Opts: device_ip (default nerl_tools:device_ip/0), port (default 8484),
 %% deploy_fun (default app env deploy_fun, else nerlnetDeploy:deploy/1).
 -spec start_link(map()) -> {ok, pid()} | {error, term()}.
 start_link(Opts) when is_map(Opts) ->
@@ -89,7 +89,11 @@ init(Opts) ->
   ?INITIATOR_STATUS_TAB = ets:new(?INITIATOR_STATUS_TAB, [named_table, protected, set, {read_concurrency, true}]),
   DeviceIP = case maps:find(device_ip, Opts) of
                {ok, IP} -> IP;
-               error -> nerl_tools:getdeviceIP()
+               error ->
+                 case nerl_tools:device_ip() of
+                   {ok, IP, _Source} -> IP;
+                   {error, Reason} -> exit({device_ip_unknown, Reason}) % logged by device_ip/0
+                 end
              end,
   DeployFun = case maps:find(deploy_fun, Opts) of
                 {ok, F} -> F;

@@ -1,38 +1,24 @@
 //! Locating the Nerlnet checkout, Python interpreters and NerlWorld folders.
+//!
+//! The checkout and the virtualenv follow the per-user install contract of
+//! [`nerl_model::install`] (`$NERLNET_HOME`, `$NERLNET_PATH`, the executable's
+//! and the working directory's ancestors, then `~/.nerlnet/install.conf`).
 
+use nerl_model::install;
 use std::env;
 use std::path::{Path, PathBuf};
 
-/// Where the Nerlnet scripts and the Erlang runtime expect the checkout.
-pub const SYSTEM_LINK: &str = "/usr/local/lib/nerlnet-lib/NErlNet";
 /// Port of the Nerlnet initiator (`NERLNET_INIT_PORT` in nerl_tools.hrl).
 pub const NERLNET_INIT_PORT: u16 = 8484;
-/// Default venv created by `tests/set_env.sh`.
-pub const TEST_VENV: &str = "/tmp/nerlnet/virtualenv";
 
 /// True if `dir` looks like the root of a NErlNet checkout.
 pub fn is_repo_root(dir: &Path) -> bool {
-    dir.join("NerlnetRun.sh").is_file() && dir.join("src_py").join("apiServer").is_dir()
+    install::is_nerlnet_root(dir)
 }
 
-/// Find the NErlNet checkout: `$NERLNET_PATH`, the ancestors of the executable
-/// and of the working directory, then the system link.
+/// Find the NErlNet checkout (see [`install::find_nerlnet_home`]).
 pub fn find_repo_root() -> Option<PathBuf> {
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Ok(p) = env::var("NERLNET_PATH") {
-        candidates.push(PathBuf::from(p));
-    }
-    if let Ok(exe) = env::current_exe() {
-        candidates.extend(exe.ancestors().map(Path::to_path_buf));
-    }
-    if let Ok(cwd) = env::current_dir() {
-        candidates.extend(cwd.ancestors().map(Path::to_path_buf));
-    }
-    candidates.push(PathBuf::from(SYSTEM_LINK));
-    candidates
-        .into_iter()
-        .find(|c| is_repo_root(c))
-        .map(|c| c.canonicalize().unwrap_or(c))
+    install::find_nerlnet_home()
 }
 
 /// A Python interpreter NerlWorld may use for the bridge.
@@ -42,8 +28,9 @@ pub struct PythonCandidate {
     pub label: String,
 }
 
-/// Interpreters in order of preference: `$NERLNET_VENV_PATH`, the repo `.venv`
-/// (NerlnetJupyterLaunch.sh), the test venv, `$NERLNET_PYTHON`, `python3` on PATH.
+/// Interpreters in order of preference: `$NERLNET_VENV_PATH`, the venv of
+/// `install.conf`, `<prefix>/lib/nerlnet/venv`, the repo `.venv`,
+/// `$NERLNET_PYTHON`, `python3` on PATH.
 pub fn python_candidates(repo: &Path) -> Vec<PythonCandidate> {
     let mut out = Vec::new();
     let mut push = |path: PathBuf, label: &str| {
@@ -60,14 +47,23 @@ pub fn python_candidates(repo: &Path) -> Vec<PythonCandidate> {
             "$NERLNET_VENV_PATH",
         );
     }
-    push(
-        repo.join(".venv").join("bin").join("python3"),
-        "Nerlnet venv (.venv)",
+    let conf = install::read_install_conf();
+    if let Some(v) = conf.as_ref().and_then(|c| c.venv_path()) {
+        push(v.join("bin").join("python3"), "install venv (install.conf)");
+    }
+    let prefix = install::prefix_with(
+        env::var_os("NERLNET_PREFIX")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from),
+        conf.as_ref(),
+        Some(&home_dir()),
     );
-    push(
-        Path::new(TEST_VENV).join("bin").join("python3"),
-        "test venv (/tmp/nerlnet/virtualenv)",
-    );
+    for (venv, label) in install::venv_candidates(&prefix, Some(repo))
+        .into_iter()
+        .zip(["Nerlnet install venv", "Nerlnet venv (.venv)"])
+    {
+        push(venv.join("bin").join("python3"), label);
+    }
     if let Ok(p) = env::var("NERLNET_PYTHON") {
         push(PathBuf::from(p), "$NERLNET_PYTHON");
     }

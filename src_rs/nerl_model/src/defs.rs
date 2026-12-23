@@ -349,6 +349,7 @@ pub mod keys {
     pub const TORCH_MODEL_SPEC: &str = "torch_model_spec";
     pub const ONNX_PATH: &str = "onnx_path";
     pub const ONNX_CHECKSUM: &str = "onnx_checksum";
+    pub const ONNX_FP16_PATH: &str = "onnx_fp16_path";
     pub const ONNX_TRAINING_ARTIFACTS: &str = "onnx_training_artifacts";
 }
 

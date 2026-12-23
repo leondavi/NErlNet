@@ -20,13 +20,20 @@ pub struct ExecEnv<'a> {
     pub repo: &'a Path,
 }
 
-/// The CSV path the run will use: the override when set, else the experiment's `csvFilePath`.
-pub fn effective_csv(set: &ConfigSet, override_path: Option<&Path>) -> Option<PathBuf> {
+/// The CSV path the run will use: the override when set, else the
+/// experiment's `csvFilePath` resolved like the API server does (`~`, `$VARS`,
+/// relative to the experiment file's folder, then the workspace, then the
+/// working directory; see `nerl_model::data_path`).
+pub fn effective_csv(
+    set: &ConfigSet,
+    override_path: Option<&Path>,
+    workspace: Option<&Path>,
+) -> Option<PathBuf> {
     if let Some(p) = override_path {
         return Some(p.to_path_buf());
     }
-    let p = set.exp.as_ref()?.value.csv_file_path.trim().to_string();
-    (!p.is_empty()).then(|| PathBuf::from(p))
+    let exp = set.exp.as_ref()?;
+    nerl_model::data_path::resolve_csv(&exp.value.csv_file_path, exp.path.parent(), workspace)
 }
 
 fn parse_u64(s: &str) -> Option<u64> {
@@ -239,6 +246,42 @@ mod tests {
 
     fn find<'a>(f: &'a [Finding], needle: &str) -> Option<&'a Finding> {
         f.iter().find(|x| x.message.contains(needle))
+    }
+
+    /// A relative csvFilePath is found next to the experiment file whatever
+    /// the working directory is.
+    #[test]
+    fn relative_csv_follows_the_experiment_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exp_dir = tmp.path().join("examples/local");
+        std::fs::create_dir_all(exp_dir.join("data")).unwrap();
+        std::fs::write(exp_dir.join("data/train.csv"), "1,2\n").unwrap();
+        let mut set = example_set();
+        let exp = set.exp.as_mut().unwrap();
+        exp.path = exp_dir.join("exp_local.json");
+        exp.value.csv_file_path = "data/train.csv".into();
+        assert!(
+            !Path::new("data/train.csv").exists(),
+            "the test cwd must not have it"
+        );
+        assert_eq!(
+            effective_csv(&set, None, None),
+            Some(exp_dir.join("data/train.csv"))
+        );
+        // the workspace root is the second base
+        std::fs::remove_file(exp_dir.join("data/train.csv")).unwrap();
+        std::fs::create_dir_all(tmp.path().join("data")).unwrap();
+        std::fs::write(tmp.path().join("data/train.csv"), "1,2\n").unwrap();
+        assert_eq!(
+            effective_csv(&set, None, Some(tmp.path())),
+            Some(tmp.path().join("data/train.csv"))
+        );
+        // the override wins
+        let o = Path::new("/x/o.csv");
+        assert_eq!(
+            effective_csv(&set, Some(o), Some(tmp.path())),
+            Some(o.to_path_buf())
+        );
     }
 
     #[test]

@@ -329,7 +329,7 @@ def test_api_server_reports_a_bind_failure_as_system_exit(monkeypatch):
     api = module.ApiServer.__new__(module.ApiServer)
     api.transmitter, api.apiserver_event_sync = None, EventSync()
     monkeypatch.setattr(module, "_receiver_thread", None)
-    monkeypatch.setattr(module, "is_port_free", lambda port: True)
+    monkeypatch.setattr(module, "is_port_free", lambda port, host="localhost": True)
     monkeypatch.setattr(globe, "components", Components())
     def refuse(*args, **kwargs):
         raise OSError(errno.EADDRNOTAVAIL, "Can't assign requested address")
@@ -402,14 +402,14 @@ def test_dc_stream_uses_the_path_field_of_each_asset(tmp_path):
                         "o1": {"infraType": "onnx", "onnx_path": "/local/m.onnx", "onnx_training_artifacts": str(training_dir)}}}
     dc_path = tmp_path / "dc.json"
     dc_path.write_text(json.dumps(dc))
-    assets = {"t1": {"sha": "t1", "remote_path": "/tmp/nerlnet/torch/models/pt/t1/m.pt", "path_field": "pt_path"},
-              "o1": {"sha": "o1", "remote_path": "/tmp/nerlnet/onnx/models/o1/m.onnx", "path_field": "onnx_path"},
-              "o1:training:0": {"sha": "o1", "remote_path": "/tmp/nerlnet/onnx/models/o1/optimizer.onnx",
+    assets = {"t1": {"sha": "t1", "remote_path": "torch/models/pt/t1/m.pt", "path_field": "pt_path"},
+              "o1": {"sha": "o1", "remote_path": "onnx/models/o1/m.onnx", "path_field": "onnx_path"},
+              "o1:training:0": {"sha": "o1", "remote_path": "onnx/models/o1/optimizer.onnx",
                                 "path_field": "onnx_training_artifacts"}}
     api = module.ApiServer.__new__(module.ApiServer)
     with ExitStack() as stack:
         sent = json.loads(api._prepare_dc_stream(stack, str(dc_path), assets).read())
-    assert sent["model_sha"]["t1"]["pt_path"] == "/tmp/nerlnet/torch/models/pt/t1/m.pt"
-    assert sent["model_sha"]["o1"]["onnx_path"] == "/tmp/nerlnet/onnx/models/o1/m.onnx"
+    assert sent["model_sha"]["t1"]["pt_path"] == "torch/models/pt/t1/m.pt"
+    assert sent["model_sha"]["o1"]["onnx_path"] == "onnx/models/o1/m.onnx"
     assert "pt_path" not in sent["model_sha"]["o1"]  # ONNX entries no longer get a pt_path
-    assert sent["model_sha"]["o1"]["onnx_training_artifacts"] == "/tmp/nerlnet/onnx/models/o1"
+    assert sent["model_sha"]["o1"]["onnx_training_artifacts"] == "onnx/models/o1"

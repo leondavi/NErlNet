@@ -21,7 +21,8 @@ NERLNET_COMPONENT="NERLNET BUILD"
 # ----------------------------------------------------------------------------
 # Defaults
 # ----------------------------------------------------------------------------
-BUILD_DIR="$NERLNET_REPO/build/release"
+# Native build directory: --build-dir, else NERLNET_BUILD_DIR, else build/release.
+BUILD_DIR="${NERLNET_BUILD_DIR:-$NERLNET_REPO/build/release}"
 INPUT_DATA_DIR="$NERLNET_REPO/inputDataDir"
 Branch=""
 JobsNum="$(nerl_default_jobs)"
@@ -75,10 +76,12 @@ Build options:
   -g, --debug-build              Add compiler debug symbols (-g)
       --no-debug-build           Do not add -g (default)
       --no-autogen               Do not regenerate the auto-generated C++/Erlang headers
+      --build-dir <dir>          CMake build directory (default: \$NERLNET_BUILD_DIR or build/release);
+                                 NerlnetRun.sh and the tests take the same --build-dir
   -DVAR=VALUE                    Extra definition passed verbatim to cmake
 
 Maintenance:
-  -c, --clean                    Remove build/release, build/rebar and build/test, then exit
+  -c, --clean                    Remove the build directory, build/rebar and build/test, then exit
                                  (build/torch_env.sh and build/nerlnet_build.conf are kept)
       --rebuild                  Clean, then build
   -p, --pull <branch>            git checkout -f <branch> && git pull (DISCARDS local changes;
@@ -87,7 +90,7 @@ Maintenance:
 $NERL_COMMON_FLAGS_HELP
 
 ${C_BOLD}Installing libtorch (needed for --infra torch|all, the default):${C_RESET}
-  ./NerlnetInstall.sh --torch               # auto: CPU/CUDA on Linux, arm64 (MPS) on macOS, no sudo
+  ./NerlnetInstall.sh --infra torch         # auto: CPU/CUDA on Linux, arm64 (MPS) on macOS, no root
   ./NerlnetInstall.sh --torch-from-pip      # reuse torch from the active python/venv
   ./NerlnetBuild.sh --infra torch --torch-root /path/to/libtorch   # use your own copy
 
@@ -145,6 +148,8 @@ parse_args()
             --onnxruntime-root|--onnx-root) nerl_need_value "$1" $# "${2:-}"; OnnxRootArg="$2"; shift ;;
             --onnxruntime-root=*|--onnx-root=*) OnnxRootArg="${1#*=}" ;;
             --no-autogen) RunAutogen=0 ;;
+            --build-dir) nerl_need_value "$1" $# "${2:-}"; BUILD_DIR="$2"; shift ;;
+            --build-dir=*) BUILD_DIR="${1#*=}" ;;
             -c|--clean) DoClean=1; CleanOnly=1 ;;
             --rebuild) DoClean=1; CleanOnly=0 ;;
             -p|--pull) nerl_need_value "$1" $# "${2:-}"; Branch="$2"; shift ;;
@@ -158,6 +163,9 @@ parse_args()
     if ! nerl_is_uint "$JobsNum" || [ "$JobsNum" -lt 1 ]; then
         nerl_die "invalid --jobs value '$JobsNum' (expected a positive integer)"
     fi
+    [ -n "$BUILD_DIR" ] || nerl_die "--build-dir needs a directory"
+    nerl_set_build_dir "$BUILD_DIR"
+    BUILD_DIR="$NERLNET_BUILD_DIR"
     case "$(nerl_lower "$BuildType")" in
         release) BuildType=Release ;;
         debug) BuildType=Debug ;;
@@ -196,6 +204,12 @@ clean_build()
     for d in build/release build/rebar build/test; do
         if [ -e "$NERLNET_REPO/$d" ]; then targets[${#targets[@]}]="$NERLNET_REPO/$d"; fi
     done
+    # A custom --build-dir is removed only when it is a CMake build directory.
+    case "$BUILD_DIR" in
+        "$NERLNET_REPO/build/release") ;;
+        *) if [ -f "$BUILD_DIR/CMakeCache.txt" ]; then targets[${#targets[@]}]="$BUILD_DIR"
+           elif [ -e "$BUILD_DIR" ]; then nerl_warn "not removing $BUILD_DIR (no CMakeCache.txt - not a CMake build directory)"; fi ;;
+    esac
     if [ ${#targets[@]} -eq 0 ]; then
         nerl_info "Nothing to clean."
         nerl_step_done skipped
@@ -243,7 +257,7 @@ preflight()
         v="$(nerl_cmake_version)"
         if ! nerl_version_ge "$v" "3.16.3"; then
             nerl_error "cmake $v is too old (need >= 3.16.3)"
-            nerl_hint "$(nerl_pkg_hint cmake cmake)  or  ./NerlnetInstall.sh --cmake"
+            nerl_hint "$(nerl_pkg_hint cmake cmake)  or (no root)  ./NerlnetInstall.sh --cmake-binary"
             problems=$((problems + 1))
         fi
     fi
@@ -262,7 +276,7 @@ preflight()
 
     if ! nerl_have erl; then
         nerl_error "Erlang (erl) not found - needed for the NIF headers and to run Nerlnet"
-        nerl_hint "$(nerl_pkg_hint erlang erlang)  (or ./NerlnetInstall.sh --erlang)"
+        nerl_hint "$(nerl_pkg_hint erlang erlang)  (Linux, no root: ./NerlnetInstall.sh --erlang-from-source)"
         problems=$((problems + 1))
     else
         local erl_root
@@ -299,10 +313,9 @@ preflight()
 
     if [ "$problems" -gt 0 ]; then
         nerl_die "$problems prerequisite(s) missing - fix the errors above and re-run." \
-            "./NerlnetInstall.sh --deps installs the toolchain packages for your platform."
+            "./NerlnetInstall.sh --system-deps print shows the one command that installs them for your platform."
     fi
 
-    nerl_check_link warn || true
     nerl_step_done ok
 }
 
@@ -326,7 +339,7 @@ configure_torch()
         nerl_info "Loaded $NERLNET_TORCH_ENV_FILE"
     else
         nerl_die "libtorch is required for --infra $InfraTarget but none was found." \
-            "Install it with one command (no sudo): ./NerlnetInstall.sh --torch" \
+            "Install it with one command (no root): ./NerlnetInstall.sh --infra torch" \
             "or reuse pip torch: ./NerlnetInstall.sh --torch-from-pip" \
             "or point to your own copy: --torch-root <dir> (or export TORCH_ROOT / Torch_DIR)" \
             "or build only ONNX Runtime workers: ./NerlnetBuild.sh --infra onnx"
@@ -363,7 +376,7 @@ configure_onnx()
     else
         unset ONNXRUNTIME_ROOT
         nerl_die "ONNX Runtime is required for --infra $InfraTarget but none was found." \
-            "Install it with one command (no sudo): ./NerlnetInstall.sh --onnx" \
+            "Install it with one command (no root): ./NerlnetInstall.sh --infra onnx" \
             "or point to your own copy: --onnxruntime-root <dir> (or export ONNXRUNTIME_ROOT)" \
             "or build only libtorch workers: ./NerlnetBuild.sh --infra torch"
     fi
@@ -499,7 +512,7 @@ check_rebar3()
         nerl_run_in "$NERLNET_REPO/src_erl/rebar3" ./bootstrap
     fi
     nerl_warn "rebar3 is built at $local_rebar but is not in PATH"
-    nerl_hint "./NerlnetInstall.sh links it, or: sudo ln -sfn \"$local_rebar\" /usr/local/bin/rebar3, or $(nerl_pkg_hint rebar3 rebar3)"
+    nerl_hint "./NerlnetInstall.sh puts it in $(nerl_prefix)/bin (no root), or: $(nerl_pkg_hint rebar3 rebar3)"
     nerl_step_done warn
 }
 
@@ -554,14 +567,13 @@ main()
     printf '\n'
     nerl_ok "${C_BOLD}Nerlnet build completed${C_RESET} (backends: $InfraTarget)"
     printf '%sNext steps:%s\n' "$C_BOLD" "$C_RESET"
-    if [ "$(nerl_link_status)" != ok ]; then
-        printf '  0. ./NerlnetInstall.sh                 # link this checkout to %s\n' "$NERLNET_LINK"
-    fi
-    if [ "$NerlTorch" = ON ]; then printf '  -  ./tests/NerlnetNIFTorchTest.sh      # sanity-check the libtorch NIF\n'; fi
+    local bd_arg=""
+    if [ "$BUILD_DIR" != "$NERLNET_REPO/build/release" ]; then bd_arg=" --build-dir $(nerl_quote_cmd "$BUILD_DIR")"; fi
+    if [ "$NerlTorch" = ON ]; then printf '  -  ./tests/NerlnetNIFTorchTest.sh%s      # sanity-check the libtorch NIF\n' "$bd_arg"; fi
     if [ "$NerlOnnx" = ON ]; then
-        printf '  -  cmake --build build/release --target onnx_bridge_tests && build/release/src_cpp/onnxBridge/onnx_bridge_tests\n'
+        printf '  -  cmake --build %s --target onnx_bridge_tests && %s/src_cpp/onnxBridge/onnx_bridge_tests\n' "$(nerl_quote_cmd "$BUILD_DIR")" "$(nerl_quote_cmd "$BUILD_DIR")"
     fi
-    printf '  -  ./NerlnetRun.sh                     # start Nerlnet on this device\n'
+    printf '  -  ./NerlnetRun.sh%s                     # start Nerlnet on this device\n' "$bd_arg"
     printf '  -  ./NerlnetJupyterLaunch.sh           # control experiments from Jupyter\n'
     printf '  -  ./NerlDesigner.sh                   # design workers, clusters and experiments\n'
 }

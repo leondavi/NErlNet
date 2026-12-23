@@ -41,18 +41,35 @@ golden_encode_test() ->
   Encoded = iolist_to_binary(nerlResultsCodec:encode_chunk(golden_header(), golden_records())),
   ?assertEqual(Golden, Encoded).
 
+%% the golden chunk has no tag (written by a main server without one): tag 0
 golden_decode_test() ->
   {ok, Golden} = file:read_file(?GOLDEN_FILE),
-  ?assertEqual({ok, golden_header(), golden_records()}, nerlResultsCodec:decode_chunk(Golden)).
+  ?assertEqual({ok, (golden_header())#{tag => 0}, golden_records()}, nerlResultsCodec:decode_chunk(Golden)),
+  %% an explicit tag 0 encodes to the same bytes
+  ?assertEqual(Golden, iolist_to_binary(nerlResultsCodec:encode_chunk((golden_header())#{tag => 0}, golden_records()))).
 
 header_layout_test() ->
   Bin = iolist_to_binary(nerlResultsCodec:encode_chunk(#{phase => training, last => false, phase_seq => 1, chunk_seq => 0}, [])),
   ?assertEqual(<<"NRES", 1, 0, 0, 0, 0,0,0,1, 0,0,0,0, 0,0,0,0, 0,0,0,0>>, Bin),
   ?assertEqual(24, byte_size(Bin)).
 
+%% the results tag of the phase run is the last u32 of the header
+tag_header_layout_test() ->
+  Header = #{phase => prediction, last => true, phase_seq => 2, chunk_seq => 5, tag => 16#DEADBEEF},
+  Bin = iolist_to_binary(nerlResultsCodec:encode_chunk(Header, [])),
+  ?assertEqual(<<"NRES", 1, 1, 1, 0, 0,0,0,2, 0,0,0,5, 0,0,0,0, 16#DE,16#AD,16#BE,16#EF>>, Bin),
+  ?assertEqual({ok, Header, []}, nerlResultsCodec:decode_chunk(Bin)).
+
+tag_round_trip_test_() ->
+  Records = [{<<"w1#s1#0#1#1.0#t#float">>, <<1, 2, 3>>}, {<<"w2#s1#1#2#2.0#t#float">>, <<>>}],
+  [?_assertEqual({ok, #{phase => training, last => false, phase_seq => 3, chunk_seq => 0, tag => Tag}, Records},
+                 nerlResultsCodec:decode_chunk(iolist_to_binary(nerlResultsCodec:encode_chunk(
+                   #{phase => training, last => false, phase_seq => 3, chunk_seq => 0, tag => Tag}, Records))))
+   || Tag <- [0, 1, 4242, 4294967295]].
+
 round_trip_test() ->
   Records = [{<<"k", (integer_to_binary(N))/binary>>, rand:bytes(N * 7)} || N <- lists:seq(0, 50)],
-  Header = #{phase => training, last => false, phase_seq => 4294967295, chunk_seq => 12},
+  Header = #{phase => training, last => false, phase_seq => 4294967295, chunk_seq => 12, tag => 77},
   Bin = iolist_to_binary(nerlResultsCodec:encode_chunk(Header, Records)),
   ?assertEqual({ok, Header, Records}, nerlResultsCodec:decode_chunk(Bin)),
   ExpectedSize = 24 + lists:sum([nerlResultsCodec:record_size(K, V) || {K, V} <- Records]),

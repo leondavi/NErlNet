@@ -10,7 +10,7 @@ use crate::exp::Experiment;
 use crate::layers;
 use crate::sensor::SourceArgs;
 use crate::torch_spec;
-use crate::worker::Worker;
+use crate::worker::{OnnxArtifacts, Worker};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -109,20 +109,73 @@ pub fn validate_worker(w: &Worker) -> Vec<WorkerIssue> {
         }
     }
     if w.is_onnx() {
+        let trainable = w.onnx_trainable();
         if w.onnx_path.trim().is_empty() {
-            err(Severity::Error, None, "ONNX worker needs an ONNX model file (onnx_path)".into());
+            if trainable {
+                // OnnxTrainConfig accepts a model given by complete training artifacts alone
+                err(Severity::Info, None, "no ONNX model file (onnx_path): the worker is built from its training artifacts".into());
+            } else {
+                err(Severity::Error, None, "ONNX worker needs an ONNX model file (onnx_path)".into());
+            }
         } else if !w.onnx_path.ends_with(".onnx") && !w.onnx_path.ends_with(".ort") {
             err(Severity::Warning, None, format!("onnx_path '{}' does not end with .onnx", w.onnx_path));
         }
-        let missing: Vec<&str> = defs::ONNX_TRAINING_ARTIFACTS
-            .iter()
-            .map(|x| x.0)
-            .filter(|k| w.onnx_training_artifacts.get(*k).is_none_or(|v| v.trim().is_empty()))
-            .collect();
-        if w.onnx_training_artifacts.is_empty() {
-            err(Severity::Info, None, "ONNX worker is inference-only (no onnx_training_artifacts); it will skip training phases".into());
-        } else if !missing.is_empty() {
-            err(Severity::Error, None, format!("onnx_training_artifacts is missing {}", missing.join(", ")));
+        let fp16 = w.onnx_fp16_path.trim();
+        let dtype = w.train_param_str("model_dtype");
+        if !fp16.is_empty() && !fp16.ends_with(".onnx") && !fp16.ends_with(".ort") {
+            err(Severity::Warning, None, format!("half-precision model file (onnx_fp16_path) '{fp16}' does not end with .onnx"));
+        }
+        if fp16.is_empty() && dtype == "float16" {
+            err(
+                Severity::Error,
+                None,
+                "model precision float16 runs the half-precision model file (onnx_fp16_path), which is not set".into(),
+            );
+        } else if fp16.is_empty() && dtype == "match_input" {
+            err(
+                Severity::Warning,
+                None,
+                "model precision match_input runs half-precision batches on the half-precision model file (onnx_fp16_path), which is not set".into(),
+            );
+        }
+        match &w.onnx_training_artifacts {
+            _ if !trainable => {
+                err(
+                    Severity::Info,
+                    None,
+                    "ONNX worker is inference-only (no onnx_training_artifacts); it will skip training phases".into(),
+                );
+            }
+            Some(OnnxArtifacts::Files(files)) => {
+                let given = |k: &str| files.get(k).is_some_and(|v| !v.trim().is_empty());
+                // OnnxTrainConfig: training_model, optimizer_model and checkpoint are required together
+                let missing: Vec<&str> =
+                    defs::ONNX_TRAINING_ARTIFACTS.iter().map(|x| x.0).filter(|k| *k != "eval_model" && !given(k)).collect();
+                if !missing.is_empty() {
+                    err(Severity::Error, None, format!("onnx_training_artifacts is missing {}", missing.join(", ")));
+                }
+                if !given("eval_model") {
+                    err(
+                        Severity::Warning,
+                        None,
+                        "onnx_training_artifacts has no eval_model: predicting after training needs it to export the trained model".into(),
+                    );
+                }
+                for k in files.keys().filter(|k| !defs::ONNX_TRAINING_ARTIFACTS.iter().any(|x| x.0 == k.as_str())) {
+                    err(Severity::Warning, None, format!("onnx_training_artifacts: unknown artifact '{k}' (ignored by the runtime)"));
+                }
+            }
+            Some(OnnxArtifacts::Directory(dir)) => {
+                let d = dir.trim();
+                if d.ends_with(".onnx") || d.ends_with(".ort") {
+                    err(
+                        Severity::Warning,
+                        None,
+                        format!("onnx_training_artifacts '{d}' looks like a file: the directory form expects the folder holding training_model.onnx, eval_model.onnx, optimizer_model.onnx and checkpoint"),
+                    );
+                }
+            }
+            None => {}
         }
         let tp = |k: &str| w.train_param_str(k);
         for (key, allowed) in [
@@ -296,6 +349,70 @@ pub fn validate_worker(w: &Worker) -> Vec<WorkerIssue> {
     out
 }
 
+/// Keys accepted inside `optimizer_args` (`optimizer_keys()` in
+/// `src_cpp/torchBridge/TorchTrainConfig.cpp`).
+pub const TORCH_OPTIMIZER_ARG_KEYS: &[&str] = &[
+    "alpha",
+    "amsgrad",
+    "beta1",
+    "beta2",
+    "betas",
+    "centered",
+    "dampening",
+    "decoupled_weight_decay",
+    "eps",
+    "epsilon",
+    "grad_clip",
+    "history_size",
+    "initial_accumulator_value",
+    "line_search_fn",
+    "lr_decay",
+    "max_grad_norm",
+    "max_iter",
+    "momentum",
+    "momentum_decay",
+    "nesterov",
+    "rho",
+    "wd",
+    "weight_decay",
+];
+
+/// Keys accepted inside `lr_scheduler_args` (`scheduler_keys()`).
+pub const TORCH_SCHEDULER_ARG_KEYS: &[&str] = &[
+    "div_factor",
+    "eta_min",
+    "factor",
+    "final_div_factor",
+    "gamma",
+    "max_lr",
+    "milestones",
+    "min_lr",
+    "patience",
+    "pct_start",
+    "step_size",
+    "t_0",
+    "t_max",
+    "t_mult",
+    "threshold",
+    "total_steps",
+    "warmup_steps",
+];
+
+/// Split an `optimizer_args` / `lr_scheduler_args` text like the bridge's
+/// `apply_args`: pairs separated by `,`, `;` or spaces, lower-cased and
+/// trimmed, empty items and `none` skipped. Items without `=` are returned
+/// as `Err(item)`.
+pub fn torch_args(text: &str) -> Vec<Result<(String, String), String>> {
+    text.split([',', ';', ' '])
+        .map(|raw| raw.trim().to_lowercase())
+        .filter(|p| !p.is_empty() && p != "none")
+        .map(|p| match p.split_once('=') {
+            Some((k, v)) => Ok((k.trim().to_string(), v.trim().to_string())),
+            None => Err(p),
+        })
+        .collect()
+}
+
 /// A torch hyper-parameter: `optimizer_args` / `lr_scheduler_args` entries
 /// ("key=value" lists) win over flat `train_params` keys; aliases included.
 pub fn torch_param(w: &Worker, key: &str) -> String {
@@ -307,13 +424,9 @@ pub fn torch_param(w: &Worker, key: &str) -> String {
     };
     let keys: Vec<&str> = if aliases.is_empty() { vec![key] } else { aliases.to_vec() };
     for args in ["optimizer_args", "lr_scheduler_args"] {
-        let text = w.train_param_str(args);
-        for kv in text.split([',', ';']) {
-            if let Some((k, v)) = kv.split_once('=') {
-                if keys.contains(&k.trim()) {
-                    return v.trim().to_string();
-                }
-            }
+        // the bridge applies the pairs in order: the last one wins
+        if let Some((_, v)) = torch_args(&w.train_param_str(args)).into_iter().flatten().rfind(|(k, _)| keys.contains(&k.as_str())) {
+            return v;
         }
     }
     keys.iter().map(|k| w.train_param_str(k)).find(|v| !v.is_empty()).unwrap_or_default()
@@ -324,6 +437,18 @@ pub fn torch_param(w: &Worker, key: &str) -> String {
 pub fn torch_training_issues(w: &Worker) -> Vec<(Severity, String)> {
     use crate::labels::named;
     let mut out = Vec::new();
+    // apply_args refuses items without '=' and unknown keys
+    for (field, known) in [("optimizer_args", TORCH_OPTIMIZER_ARG_KEYS), ("lr_scheduler_args", TORCH_SCHEDULER_ARG_KEYS)] {
+        for item in torch_args(&w.train_param_str(field)) {
+            match item {
+                Err(raw) => out.push((Severity::Error, format!("{}: expected key=value, got '{raw}'", named(field)))),
+                Ok((k, _)) if !known.contains(&k.as_str()) => {
+                    out.push((Severity::Error, format!("{}: unknown key '{k}' (known: {})", named(field), known.join(", "))))
+                }
+                Ok(_) => {}
+            }
+        }
+    }
     let p = |k: &str| torch_param(w, k);
     let num = |k: &str| p(k).parse::<f64>().ok();
     let opt = p("optimizer").to_ascii_lowercase();
@@ -422,6 +547,14 @@ pub fn torch_input_shape(w: &Worker) -> Vec<i64> {
     }
 }
 
+fn short_key(k: &str) -> String {
+    if k.len() > 12 {
+        format!("{}…", &k[..12])
+    } else {
+        k.to_string()
+    }
+}
+
 /// Validate a DC.
 pub fn validate_dc(dc: &DistributedConfig) -> Vec<Issue> {
     let mut out = Vec::new();
@@ -433,6 +566,12 @@ pub fn validate_dc(dc: &DistributedConfig) -> Vec<Issue> {
     }
     if !positive_int(&dc.settings.batch_size) {
         add(Error, Loc::Settings, format!("Batch size (batchSize) '{}' must be a positive whole number", dc.settings.batch_size));
+    }
+    for (path, why) in crate::nerl_settings::errors(&dc.settings.extras) {
+        add(Error, Loc::Settings, format!("advanced setting {path}: {why} (the runtime refuses to start)"));
+    }
+    for key in crate::nerl_settings::unknown_keys(&dc.settings.extras) {
+        add(Info, Loc::Settings, format!("unknown setting nerlnetSettings.{key} is ignored by Nerlnet (kept in the file)"));
     }
     for (name, srv) in [(defs::MAIN_SERVER, &dc.main_server), (defs::API_SERVER, &dc.api_server)] {
         if !valid_port(&srv.port) {
@@ -538,21 +677,28 @@ pub fn validate_dc(dc: &DistributedConfig) -> Vec<Issue> {
             1 => {}
             n => add(Error, loc(), format!("worker {} is hosted by {n} clients", w.name)),
         }
+        if let Some(k) = w.unresolved_key() {
+            let why = if dc.invalid_models.contains_key(k) { "cannot be read" } else { "is missing from model_sha" };
+            add(Error, loc(), format!("worker {}: its model '{k}' {why}; the reference is kept as written until you pick a model", w.name));
+            continue;
+        }
         for wi in validate_worker(&w.model) {
             add(wi.severity, loc(), format!("worker {}: {}", w.name, wi.message));
         }
     }
-    // model key collisions (custom keys shared by different models)
-    let mut by_key: HashMap<String, &crate::worker::Worker> = HashMap::new();
-    for w in &dc.workers {
+    // model key collisions (custom keys shared by different models): resolved on save
+    for (w, key) in dc.workers.iter().zip(dc.model_keys()) {
         let k = w.model.sha();
-        match by_key.get(&k) {
-            Some(prev) if **prev != w.model => {
-                add(Error, Loc::Worker(w.name.clone()), format!("model key '{k}' is shared by workers with different models"));
-            }
-            _ => {
-                by_key.insert(k, &w.model);
-            }
+        if key != k {
+            add(
+                Warning,
+                Loc::Worker(w.name.clone()),
+                format!(
+                    "model key '{k}' is shared by workers with different models; worker {} is saved under its own key {}",
+                    w.name,
+                    short_key(&key)
+                ),
+            );
         }
     }
     // federated groups
@@ -603,16 +749,15 @@ pub fn validate_dc(dc: &DistributedConfig) -> Vec<Issue> {
         } else if let Some(j) = ips.insert(&d.ipv4, i) {
             add(Error, Loc::Device(i), format!("devices {} and {} share IP {}", dc.devices[j].name, d.name, d.ipv4));
         }
-        let mut ports: HashMap<String, &str> = HashMap::new();
         for e in &d.entities {
             if !entity_set.contains(e) {
                 add(Warning, Loc::Device(i), format!("device {} lists unknown entity '{e}' (ignored by the runtime)", d.name));
-                continue;
             }
-            if let Some(p) = dc.entity_port(e) {
-                if let Some(other) = ports.insert(p.clone(), e) {
-                    add(Error, Loc::Device(i), format!("port {p} is used by both {other} and {e} on device {}", d.name));
-                }
+        }
+        for c in dc.port_conflicts(i) {
+            let (first, rest) = c.entities.split_first().expect("a conflict has two entities");
+            for e in rest {
+                add(Error, Loc::Device(i), format!("port {} is used by both {first} and {e} on device {}", c.port, d.name));
             }
         }
     }
@@ -669,6 +814,15 @@ pub fn validate_conn(cm: &ConnectionMap, dc: &DistributedConfig) -> Vec<Issue> {
             }
         }
     }
+    let placed: Vec<String> = dc.devices.iter().flat_map(|d| d.entities.iter().cloned()).collect();
+    for (key, message) in crate::links::parse(cm, &placed).errors {
+        let loc = match crate::links::split_key(&key) {
+            Some((a, b, _)) => Loc::Link(a, b),
+            None => Loc::Document,
+        };
+        // nerlLinksProperties refuses the whole file on the first invalid entry
+        add(Severity::Error, loc, message);
+    }
     let disconnected = cm.runtime_disconnected(dc);
     for e in &disconnected {
         add(Severity::Error, Loc::Entity(e.clone()), format!("{e} is not connected to the cluster graph (the runtime refuses to start)"));
@@ -681,6 +835,12 @@ pub fn validate_conn(cm: &ConnectionMap, dc: &DistributedConfig) -> Vec<Issue> {
 
 /// Validate an experiment flow against its DC.
 pub fn validate_exp(e: &Experiment, dc: Option<&DistributedConfig>) -> Vec<Issue> {
+    validate_exp_in(e, dc, None)
+}
+
+/// [`validate_exp`] with the folder of the experiment file, against which a
+/// relative `csvFilePath` is resolved (see [`crate::data_path`]).
+pub fn validate_exp_in(e: &Experiment, dc: Option<&DistributedConfig>, exp_dir: Option<&std::path::Path>) -> Vec<Issue> {
     let mut out = Vec::new();
     let mut add = |severity, loc, message: String| out.push(Issue { severity, doc: Doc::Exp, loc, message });
     use Severity::*;
@@ -701,8 +861,8 @@ pub fn validate_exp(e: &Experiment, dc: Option<&DistributedConfig>) -> Vec<Issue
     }
     if e.csv_file_path.trim().is_empty() {
         add(Warning, Loc::Document, "csvFilePath is empty".into());
-    } else if !std::path::Path::new(e.csv_file_path.trim()).exists() {
-        add(Info, Loc::Document, format!("csvFilePath '{}' does not exist on this machine", e.csv_file_path));
+    } else if let Some(p) = crate::data_path::resolve_csv(&e.csv_file_path, exp_dir, None).filter(|p| !p.exists()) {
+        add(Info, Loc::Document, format!("csvFilePath '{}' does not exist on this machine ({})", e.csv_file_path.trim(), p.display()));
     }
     for (k, v) in [("numOfFeatures", &e.num_of_features), ("numOfLabels", &e.num_of_labels)] {
         if !positive_int(v) {
@@ -973,6 +1133,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn torch_args_like_the_bridge() {
+        let mut w = Worker::new_torch_default();
+        w.train_params.insert("optimizer".into(), "sgd".into());
+        w.train_params.insert("optimizer_args".into(), "Momentum=0.9 nesterov=true;WD=0.01".into());
+        assert_eq!(torch_param(&w, "momentum"), "0.9", "space separated, keys lower-cased");
+        assert_eq!(torch_param(&w, "weight_decay"), "0.01");
+        assert!(torch_training_issues(&w).is_empty(), "{:?}", torch_training_issues(&w));
+        w.train_params.insert("optimizer_args".into(), "momentum=0.9, colour=red, nesterov".into());
+        let issues = torch_training_issues(&w);
+        assert!(issues.iter().any(|(s, m)| *s == Severity::Error && m.contains("unknown key 'colour'")), "{issues:?}");
+        assert!(issues.iter().any(|(s, m)| *s == Severity::Error && m.contains("expected key=value, got 'nesterov'")));
+        w.train_params.insert("optimizer_args".into(), "none".into());
+        w.train_params.insert("lr_scheduler_args".into(), "step_size=3 gamma=0.5".into());
+        w.train_params.insert("lr_scheduler".into(), "step".into());
+        assert!(torch_training_issues(&w).is_empty(), "{:?}", torch_training_issues(&w));
+        w.train_params.insert("lr_scheduler_args".into(), "momentum=0.9".into());
+        assert!(torch_training_issues(&w).iter().any(|(_, m)| m.contains("unknown key 'momentum'")));
+    }
+
+    #[test]
     fn torch_training_rules() {
         let mut w = Worker::new_torch_default();
         let set = |w: &mut Worker, k: &str, v: &str| {
@@ -992,6 +1172,77 @@ mod tests {
         assert_eq!(torch_training_issues(&w).len(), 3);
         set(&mut w, "epsilon", "1e-8");
         assert_eq!(torch_param(&w, "eps"), "1e-8");
+    }
+
+    #[test]
+    fn onnx_artifacts_and_fp16_rules() {
+        let msgs = |w: &Worker| validate_worker(w).into_iter().map(|i| (i.severity, i.message)).collect::<Vec<_>>();
+        let has = |w: &Worker, sev: Severity, part: &str| msgs(w).iter().any(|(s, m)| *s == sev && m.contains(part));
+        let mut w = Worker::new_onnx_default();
+        assert!(has(&w, Severity::Info, "inference-only"));
+        // a non-empty directory form is trainable
+        w.onnx_training_artifacts = Some(OnnxArtifacts::Directory("models/artifacts".into()));
+        assert!(!has(&w, Severity::Info, "inference-only"));
+        assert!(!msgs(&w).iter().any(|(s, _)| *s == Severity::Error));
+        w.onnx_training_artifacts = Some(OnnxArtifacts::Directory("  ".into()));
+        assert!(has(&w, Severity::Info, "inference-only"));
+        w.onnx_training_artifacts = Some(OnnxArtifacts::Directory("models/training_model.onnx".into()));
+        assert!(has(&w, Severity::Warning, "looks like a file"));
+        // explicit files: eval_model is optional, the others are required together
+        let files =
+            |pairs: &[(&str, &str)]| Some(OnnxArtifacts::Files(pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()));
+        w.onnx_training_artifacts = files(&[("training_model", "t.onnx")]);
+        assert!(has(&w, Severity::Error, "missing optimizer_model, checkpoint"));
+        w.onnx_training_artifacts = files(&[("training_model", "t"), ("optimizer_model", "o"), ("checkpoint", "c"), ("extra", "x")]);
+        assert!(!msgs(&w).iter().any(|(s, _)| *s == Severity::Error));
+        assert!(has(&w, Severity::Warning, "no eval_model"));
+        assert!(has(&w, Severity::Warning, "unknown artifact 'extra'"));
+        // the inference model file may be left out when the artifacts define the model
+        w.onnx_path.clear();
+        assert!(!msgs(&w).iter().any(|(s, _)| *s == Severity::Error));
+        w.onnx_training_artifacts = None;
+        assert!(has(&w, Severity::Error, "needs an ONNX model file"));
+        // FP16 variant
+        let mut w = Worker::new_onnx_default();
+        w.train_params.insert("model_dtype".into(), "float16".into());
+        assert!(has(&w, Severity::Error, "half-precision model file"));
+        w.train_params.insert("model_dtype".into(), "match_input".into());
+        assert!(has(&w, Severity::Warning, "half-precision model file"));
+        w.onnx_fp16_path = "m16.onnx".into();
+        assert!(!has(&w, Severity::Warning, "half-precision model file"));
+        w.onnx_fp16_path = "m16.bin".into();
+        assert!(has(&w, Severity::Warning, "does not end with .onnx"));
+    }
+
+    #[test]
+    fn link_properties_are_validated() {
+        let dc = DistributedConfig::new_default();
+        let mut cm = ConnectionMap::star(&dc);
+        assert!(validate_conn(&cm, &dc).is_empty());
+        crate::links::set_number(&mut cm, "r1<->c1", "lossPct", "150");
+        crate::links::set_number(&mut cm, "c1->s1", "latencyMs", "5");
+        let errs: Vec<Issue> = validate_conn(&cm, &dc).into_iter().filter(|i| i.severity == Severity::Error).collect();
+        assert_eq!(errs.len(), 2, "{errs:?}");
+        assert!(errs.iter().any(|i| i.loc == Loc::Link("r1".into(), "c1".into()) && i.message.contains("lossPct must be <= 100")));
+        assert!(errs.iter().any(|i| i.message.contains("c1 and s1 are not adjacent")));
+        // removing the link removes its properties
+        cm.disconnect("c1", "r1");
+        assert!(crate::links::keys_for(&cm, "r1", "c1").is_empty());
+        cm.remove_entity("s1");
+        assert!(crate::links::section(&cm).is_none());
+    }
+
+    #[test]
+    fn advanced_settings_are_validated() {
+        let mut dc = DistributedConfig::new_default();
+        let wire = crate::nerl_settings::spec_of(&["transport", "wire"]).unwrap();
+        crate::nerl_settings::set(&mut dc.settings.extras, wire, "udp");
+        dc.settings.extras.insert("futureKey".into(), serde_json::json!(1));
+        let issues = validate_dc(&dc);
+        assert!(issues.iter().any(|i| i.severity == Severity::Error && i.message.contains("nerlnetSettings.transport.wire")));
+        assert!(issues.iter().any(|i| i.severity == Severity::Info && i.message.contains("futureKey")));
+        crate::nerl_settings::set(&mut dc.settings.extras, wire, "frame");
+        assert!(!validate_dc(&dc).iter().any(|i| i.severity == Severity::Error));
     }
 
     #[test]

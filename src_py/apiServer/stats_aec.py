@@ -100,12 +100,8 @@ class StatsAEC():
     def get_labels(self):
         source_piece_labels_dict = {}
         for source_piece in self.source_pieces:
-            number_of_samples = source_piece.get_num_of_batches() * source_piece.get_batch_size()
-            skip_rows = source_piece.get_starting_offset()
-            if source_piece.has_custom_sample_indices(): # partitioned piece (see partitioning.py) - same rows as its data file
-                df = source_piece.get_csv_dataset_parent().get_source_piece_df(source_piece).reset_index(drop = True)
-            else:
-                df = pd.read_csv(self.csv_path, skiprows = skip_rows, nrows = number_of_samples, header = None)
+            # the rows of the piece's data file (data rows: a csv header row is not counted; custom indices of partitioning.py)
+            df = source_piece.get_csv_dataset_parent().get_source_piece_df(source_piece).reset_index(drop = True)
             labels_df = df.iloc[:, int(source_piece.get_num_of_features()) : int(source_piece.get_num_of_features()) + int(source_piece.get_num_of_labels())]
             source_piece_labels_dict[source_piece.get_source_name()] = labels_df
         # set volimn name to 'Label' for better visualization

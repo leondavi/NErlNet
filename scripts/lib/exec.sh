@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # -----------------------------------------------------------------------------
-# exec.sh - strict mode, traps/cleanup, dry-run aware command execution, sudo, prompts.
+# exec.sh - strict mode, traps/cleanup, dry-run aware command execution, prompts.
 # Part of the Nerlnet script helpers; sourced by scripts/lib/nerlnet_common.sh.
 # bash 3.2 compatible (macOS /bin/bash).
 # -----------------------------------------------------------------------------
@@ -109,19 +109,6 @@ nerl_run_in()
     fi
     nerl_debug "+ (cd $dir && $(nerl_quote_cmd "$@"))"
     ( cd "$dir" && "$@" )
-}
-
-# Run with root privileges: directly when already root, otherwise via sudo.
-nerl_sudo()
-{
-    if [ "$(id -u)" -eq 0 ]; then
-        nerl_run "$@"
-    elif nerl_have sudo; then
-        nerl_run sudo "$@"
-    else
-        nerl_die "root privileges are required to run: $(nerl_quote_cmd "$@")" \
-            "Install sudo or re-run this script as root."
-    fi
 }
 
 # ----------------------------------------------------------------------------

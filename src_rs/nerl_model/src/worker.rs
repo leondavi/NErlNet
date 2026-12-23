@@ -82,10 +82,11 @@ pub struct Worker {
     /// ONNX Runtime model file.
     pub onnx_path: String,
     pub onnx_checksum: String,
-    /// Optional ORT training artifacts (`training_model`, `eval_model`, …).
-    pub onnx_training_artifacts: IndexMap<String, String>,
-    /// Whether `onnx_training_artifacts` was present (possibly empty).
-    pub has_training_artifacts: bool,
+    /// Optional half-precision variant of the model (`model_dtype` float16 / match_input).
+    pub onnx_fp16_path: String,
+    /// Optional ORT training artifacts, kept in the form they were written in
+    /// (`None` when the key is absent).
+    pub onnx_training_artifacts: Option<OnnxArtifacts>,
     /// libtorch / ONNX training parameters; values keep their JSON type.
     pub train_params: IndexMap<String, Value>,
     /// Documentation keys as loaded (`_doc_*`), regenerated on change.
@@ -97,6 +98,35 @@ pub struct Worker {
     pub model_key: Option<String>,
     pub present: PresentKeys,
     pub origin: Origin,
+}
+
+/// `onnx_training_artifacts` of an ONNX worker: either the files one by one
+/// or the directory `generate_training_artifacts.py` wrote them to (the
+/// runtime then reads `training_model.onnx`, `eval_model.onnx`,
+/// `optimizer_model.onnx` and `checkpoint` from it).
+#[derive(Clone, Debug, PartialEq)]
+pub enum OnnxArtifacts {
+    /// `{"training_model": "...", "eval_model": "...", ...}` (file order kept).
+    Files(IndexMap<String, String>),
+    /// `"models/artifacts"`.
+    Directory(String),
+}
+
+impl OnnxArtifacts {
+    /// Whether the entry names at least one artifact.
+    pub fn is_given(&self) -> bool {
+        match self {
+            OnnxArtifacts::Files(m) => m.values().any(|v| !v.trim().is_empty()),
+            OnnxArtifacts::Directory(d) => !d.trim().is_empty(),
+        }
+    }
+
+    pub fn to_value(&self) -> Value {
+        match self {
+            OnnxArtifacts::Files(m) => Value::Object(m.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect()),
+            OnnxArtifacts::Directory(d) => Value::String(d.clone()),
+        }
+    }
 }
 
 pub fn is_sha256_hex(s: &str) -> bool {
@@ -204,11 +234,13 @@ impl Worker {
                 }
                 keys::ONNX_PATH => w.onnx_path = s(),
                 keys::ONNX_CHECKSUM => w.onnx_checksum = s(),
+                keys::ONNX_FP16_PATH if val.is_string() => w.onnx_fp16_path = s(),
                 keys::ONNX_TRAINING_ARTIFACTS if val.is_object() => {
-                    w.has_training_artifacts = true;
-                    for (ak, av) in val.as_object().into_iter().flatten() {
-                        w.onnx_training_artifacts.insert(ak.clone(), pyjson::scalar_to_string(av));
-                    }
+                    let files = val.as_object().into_iter().flatten().map(|(ak, av)| (ak.clone(), pyjson::scalar_to_string(av))).collect();
+                    w.onnx_training_artifacts = Some(OnnxArtifacts::Files(files));
+                }
+                keys::ONNX_TRAINING_ARTIFACTS if val.is_string() => {
+                    w.onnx_training_artifacts = Some(OnnxArtifacts::Directory(s()));
                 }
                 keys::DISTRIBUTED_SYSTEM_TYPE => w.distributed_system_type = s(),
                 keys::DISTRIBUTED_SYSTEM_ARGS => w.distributed_system_args = s(),
@@ -260,6 +292,11 @@ impl Worker {
 
     pub fn is_onnx(&self) -> bool {
         self.infra_type.eq_ignore_ascii_case(defs::INFRA_ONNX) || self.infra_type == defs::INFRA_ONNX_CODE
+    }
+
+    /// Whether training artifacts are given (explicit files or a directory).
+    pub fn onnx_trainable(&self) -> bool {
+        self.onnx_training_artifacts.as_ref().is_some_and(OnnxArtifacts::is_given)
     }
 
     pub fn is_opennn(&self) -> bool {
@@ -353,15 +390,15 @@ impl Worker {
             (keys::PT_DESCRIPTION, &t.pt_description),
             (keys::TORCH_MODEL_SPEC, &self.torch_model_spec),
             (keys::ONNX_PATH, &self.onnx_path),
+            (keys::ONNX_FP16_PATH, &self.onnx_fp16_path),
             (keys::ONNX_CHECKSUM, &self.onnx_checksum),
         ] {
             if !v.is_empty() {
                 push(k, s(v));
             }
         }
-        if self.has_training_artifacts || !self.onnx_training_artifacts.is_empty() {
-            let m: Map<String, Value> = self.onnx_training_artifacts.iter().map(|(k, v)| (k.clone(), s(v))).collect();
-            push(keys::ONNX_TRAINING_ARTIFACTS, Value::Object(m));
+        if let Some(a) = &self.onnx_training_artifacts {
+            push(keys::ONNX_TRAINING_ARTIFACTS, a.to_value());
         }
         if !self.train_params.is_empty() {
             let m: Map<String, Value> = self.train_params.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
@@ -398,6 +435,15 @@ impl Worker {
 
     pub fn to_json_string(&self, documentation: bool) -> String {
         pyjson::dumps(&self.to_value(documentation))
+    }
+
+    /// sha256 of the model's content (ignores a custom key and the key it was
+    /// loaded with), computed like NerlPlanner.
+    pub fn content_sha(&self) -> String {
+        let mut w = self.clone();
+        w.model_key = None;
+        w.detach();
+        w.sha()
     }
 
     /// The key this worker's model is stored under in `model_sha`.
@@ -464,7 +510,7 @@ impl Worker {
         let lr = |v: &str| if v.is_empty() { String::new() } else { format!(" · learning rate {v}") };
         if self.is_onnx() {
             let file = self.onnx_path.rsplit('/').next().unwrap_or("");
-            let mode = if self.onnx_training_artifacts.is_empty() { "inference only" } else { "trainable" };
+            let mode = if self.onnx_trainable() { "trainable" } else { "inference only" };
             let ep = self.train_param_str("execution_provider");
             return format!(
                 "ONNX Runtime · {} · {mode}{}",
@@ -552,6 +598,49 @@ mod tests {
         w.lr = "0.01".into();
         assert!(!w.is_pristine());
         assert!(w.to_json_string(true).contains("\"lr\": \"0.01\""));
+    }
+
+    /// Both forms of the training artifacts and the FP16 path survive a load
+    /// and a regeneration (detached export) exactly as they were written.
+    #[test]
+    fn onnx_artifacts_forms_roundtrip() {
+        let dir = r#"{"infraType": "onnx", "distributedSystemType": "0", "distributedSystemArgs": "", "distributedSystemToken": "none", "onnx_path": "m.onnx", "onnx_fp16_path": "m16.onnx", "onnx_training_artifacts": "models/artifacts"}"#;
+        let files = r#"{"infraType": "onnx", "distributedSystemType": "0", "distributedSystemArgs": "", "distributedSystemToken": "none", "onnx_path": "m.onnx", "onnx_training_artifacts": {"checkpoint": "a/checkpoint", "training_model": "a/t.onnx"}}"#;
+        let empty = r#"{"infraType": "onnx", "distributedSystemType": "0", "distributedSystemArgs": "", "distributedSystemToken": "none", "onnx_path": "m.onnx", "onnx_training_artifacts": {}}"#;
+        for text in [dir, files, empty] {
+            let orig: Value = serde_json::from_str(text).unwrap();
+            let mut w = Worker::from_json_str(text).unwrap();
+            w.detach();
+            let out = w.to_value(false);
+            assert_eq!(out, orig, "{text}");
+        }
+        let w = Worker::from_json_str(dir).unwrap();
+        assert_eq!(w.onnx_training_artifacts, Some(OnnxArtifacts::Directory("models/artifacts".into())));
+        assert_eq!(w.onnx_fp16_path, "m16.onnx");
+        assert!(w.onnx_trainable() && w.summary().contains("trainable"));
+        assert!(!Worker::from_json_str(empty).unwrap().onnx_trainable());
+        assert!(Worker::from_json_str(files).unwrap().onnx_trainable());
+    }
+
+    /// An edited artifact entry replaces the stored one (the old value used to
+    /// win because a string form was kept among the unknown keys).
+    #[test]
+    fn onnx_artifacts_edit_wins() {
+        let mut w = Worker::from_json_str(r#"{"infraType": "onnx", "onnx_path": "m.onnx", "onnx_training_artifacts": "old/dir"}"#).unwrap();
+        assert!(w.extras.is_empty());
+        let files: IndexMap<String, String> = [("training_model", "t.onnx"), ("optimizer_model", "o.onnx"), ("checkpoint", "ck")]
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        w.onnx_training_artifacts = Some(OnnxArtifacts::Files(files));
+        let v = w.to_value(false);
+        assert_eq!(v["onnx_training_artifacts"]["training_model"], "t.onnx");
+        w.onnx_training_artifacts = Some(OnnxArtifacts::Directory("new/dir".into()));
+        assert_eq!(w.to_value(false)["onnx_training_artifacts"], "new/dir");
+        w.onnx_training_artifacts = None;
+        assert!(w.to_value(false).get("onnx_training_artifacts").is_none());
+        w.onnx_fp16_path = "half.onnx".into();
+        assert_eq!(w.to_value(false)["onnx_fp16_path"], "half.onnx");
     }
 
     #[test]

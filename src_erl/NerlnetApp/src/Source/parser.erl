@@ -28,10 +28,14 @@ parseCSV(SourceName, BatchSize, NerlTensorType, CSVData)->
   catch
     {error,Er} ->
       nerl_tools:setup_logger(?MODULE),
-      SourceNameStr = atom_to_list(SourceName),
-      FileName = ?TMP_DIR_RUN ++ SourceNameStr ++ ?TMP_DATA_ADDR,
-      file:write_file(FileName, CSVData),
-      logger:error("couldn't write file ~p, beacuse ~p",[FileName, Er])
+      %% the data that failed to parse is kept for debugging: run/<source>_tmpData.csv
+      %% in the private runtime root (exclusive temp file + rename)
+      FileName = filename:join(nerl_paths:run_dir(), atom_to_list(SourceName) ++ "_" ++ ?TMP_DATA_ADDR),
+      case catch nerl_paths:write_private_file(FileName, CSVData) of
+        ok -> logger:error("couldn't parse the CSV data of ~p (~p), data saved to ~ts", [SourceName, Er, FileName]);
+        WriteError -> logger:error("couldn't parse the CSV data of ~p (~p), saving it to ~ts failed: ~p",
+                                   [SourceName, Er, FileName, WriteError])
+      end
   end.
 
 

@@ -126,8 +126,14 @@
 %% Streaming aggregation: smallest raw update weight (an update weighted 0 still
 %% counts when every update of the round is weighted 0 - uniform average)
 -define(FL_ACC_MIN_WEIGHT, 1.0e-9).
-%% xor-ed into the per update privacy seed to seed the codecs (stochastic rounding, rand-k)
+%% xor-ed into the deterministic per update seed of the codecs (stochastic rounding, rand-k);
+%% differential privacy noise never uses it (nerlFedPrivacy:noise_seed/0 is secret)
 -define(FL_CODEC_SEED_SALT, 16#5DEECE66D).
+%% Tag of a protocol message for logs (messages from the network may be any term)
+-define(FL_MSG_TAG(Msg), (case is_tuple(Msg) andalso tuple_size(Msg) > 0 of true -> element(1, Msg); false -> Msg end)).
+%% Fusion: a configured member that sent nothing when every streaming member
+%% ended is waited for this long before the batches are fused without it
+-define(FL_FUSION_MEMBER_GRACE_MS, 30000).
 
 %% Client side liveness: re-join / resume when the server is silent this long.
 %% Effective timeout = max(?FL_CLIENT_SYNC_TIMEOUT_MIN_MS, 3 x deadline_ms).

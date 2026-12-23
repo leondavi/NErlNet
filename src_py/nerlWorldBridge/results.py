@@ -204,7 +204,11 @@ def write_results(results_dir: str, run_record: dict) -> list:
     Write results.json plus friendly per-phase CSV files into results_dir.
     Returns the list of written file paths.
     """
-    os.makedirs(results_dir, exist_ok=True)
+    try:
+        import nerl_paths  # below the runtime root: private (0700), validated directories
+        nerl_paths.ensure_dir(results_dir)
+    except ImportError:
+        os.makedirs(results_dir, exist_ok=True)
     written = []
     results_json = os.path.join(results_dir, "results.json")
     with open(results_json, "w", encoding="utf-8") as handle:

@@ -41,8 +41,22 @@ impl LaunchMode {
 fn default_ssh_port() -> u16 {
     22
 }
+/// Remote path written by NerlWorld before 1.7.0 (the retired system-wide
+/// install); read as "" (use the `nerlnet` command of the device).
+pub const LEGACY_REMOTE_PATH: &str = "/usr/local/lib/nerlnet-lib/NErlNet";
+
+/// Empty: run the device's installed `nerlnet` command.
 fn default_remote_path() -> String {
-    crate::paths::SYSTEM_LINK.to_string()
+    String::new()
+}
+
+fn remote_path_compat<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let s = String::deserialize(d)?;
+    Ok(if s.trim().trim_end_matches('/') == LEGACY_REMOTE_PATH {
+        String::new()
+    } else {
+        s
+    })
 }
 fn default_run_args() -> String {
     "--run-mode release".to_string()
@@ -62,12 +76,20 @@ pub struct DeviceLaunch {
     pub ssh_port: u16,
     #[serde(default)]
     pub ssh_key: String,
-    /// NErlNet checkout on the remote device.
-    #[serde(default = "default_remote_path")]
+    /// NErlNet checkout on the remote device; empty runs the device's
+    /// installed `nerlnet` command (`~/.local/bin/nerlnet`).
+    #[serde(
+        default = "default_remote_path",
+        deserialize_with = "remote_path_compat"
+    )]
     pub remote_path: String,
     /// Arguments passed to NerlnetRun.sh.
     #[serde(default = "default_run_args")]
     pub run_args: String,
+    /// IP the device's Nerlnet binds to (`--device-ip`); empty: 127.0.0.1 for
+    /// local devices on the loopback address, else NerlnetRun.sh decides.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub device_ip: String,
 }
 
 impl Default for DeviceLaunch {
@@ -80,6 +102,7 @@ impl Default for DeviceLaunch {
             ssh_key: String::new(),
             remote_path: default_remote_path(),
             run_args: default_run_args(),
+            device_ip: String::new(),
         }
     }
 }
@@ -231,8 +254,14 @@ impl Workspace {
         }
     }
 
+    /// The CSV override (`~` / `$VARS` expanded, relative to the workspace).
     pub fn csv_override(&self) -> Option<PathBuf> {
-        self.file.csv_override.as_ref().map(|p| self.resolve(p))
+        let p = self.file.csv_override.as_ref()?;
+        nerl_model::data_path::resolve_with(
+            &p.to_string_lossy(),
+            std::slice::from_ref(&self.dir),
+            &nerl_model::data_path::DataPathEnv::system(),
+        )
     }
 
     pub fn results_dir(&self) -> PathBuf {
@@ -264,6 +293,25 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_remote_path_reads_as_auto() {
+        let old: DeviceLaunch = serde_json::from_str(
+            r#"{"mode": "ssh", "remote_path": "/usr/local/lib/nerlnet-lib/NErlNet"}"#,
+        )
+        .unwrap();
+        assert_eq!(old.remote_path, "");
+        let missing: DeviceLaunch = serde_json::from_str(r#"{"mode": "ssh"}"#).unwrap();
+        assert_eq!(missing.remote_path, "");
+        let custom: DeviceLaunch =
+            serde_json::from_str(r#"{"remote_path": "/home/pi/NErlNet", "device_ip": "10.0.0.5"}"#)
+                .unwrap();
+        assert_eq!(custom.remote_path, "/home/pi/NErlNet");
+        assert_eq!(custom.device_ip, "10.0.0.5");
+        // an empty override is not written back
+        let text = serde_json::to_string(&DeviceLaunch::default()).unwrap();
+        assert!(!text.contains("device_ip"), "{text}");
+    }
 
     #[test]
     fn open_discovers_files_and_round_trips() {

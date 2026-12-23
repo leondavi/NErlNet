@@ -45,36 +45,32 @@ little, so a good model reaches about 92-94 % accuracy - not a trivial 100 %.
 
 ## Run it
 
-### 1. Build (once)
+### 1. Install and build (once, no sudo)
 
 ```bash
-./NerlnetInstall.sh          # dependencies, incl. libtorch (first time only)
+./NerlnetInstall.sh          # per-user install: libtorch, Python venv, `nerlnet` command (see docs/Install.md)
 ./NerlnetBuild.sh            # Erlang application + native workers
+nerlnet doctor               # checks the installation
 ```
 
-### 2. Let Nerlnet know this machine is `127.0.0.1`
+### 2. Start Nerlnet as device `127.0.0.1`
 
-Nerlnet finds "which device am I" by matching the addresses of this machine against
-`config/subnets.nerlconfig`. For single-machine runs add the loopback address:
-
-```bash
-echo 127.0.0.1 >> config/subnets.nerlconfig
-```
-
-> Remove that line again before running a multi-device experiment - the loopback interface is
-> found first, so every device would believe it is `127.0.0.1`.
-
-### 3. Start Nerlnet
+The example's only device is `127.0.0.1`, so tell Nerlnet that this machine is that device:
 
 ```bash
-./NerlnetRun.sh daemon start      # background (logs: ./NerlnetRun.sh daemon logs -f)
+./NerlnetRun.sh daemon start --device-ip 127.0.0.1    # background (logs: ./NerlnetRun.sh daemon logs -f)
 # or, in a terminal of its own:
-./NerlnetRun.sh release
+./NerlnetRun.sh release --device-ip 127.0.0.1
 ```
 
-Nerlnet runs one experiment per start: `./NerlnetRun.sh daemon restart` before the next run.
+`--device-ip` (or the `NERLNET_DEVICE_IP` environment variable) overrides the usual
+"which device am I" lookup, which matches this machine's addresses against
+`config/subnets.nerlconfig` - no config file needs to be edited.
 
-### 4. Run the experiment - pick one
+Nerlnet runs one experiment per start: `./NerlnetRun.sh daemon restart --device-ip 127.0.0.1`
+before the next run.
+
+### 3. Run the experiment - pick one
 
 * **NerlWorld** (GUI):
 
@@ -83,7 +79,8 @@ Nerlnet runs one experiment per start: `./NerlnetRun.sh daemon restart` before t
   ```
 
   The workspace opens with the files, the dataset and the device already set (device `local` is
-  launched on *This machine*, so NerlWorld can also start/stop Nerlnet for you). Press
+  launched on *This machine* with `--device-ip 127.0.0.1`, so NerlWorld can also start/stop
+  Nerlnet for you). Press
   **Run experiment**; follow the loss in *Monitor* and the accuracy in *Results*.
 
 * **Jupyter**:
@@ -157,8 +154,10 @@ Small differences between runs are normal (batch arrival order, thread timing).
 * **Other optimizers / losses** - `train_params.optimizer` (`sgd`, `adam`, `adamw`, `rmsprop`,
   `adagrad`, ...) and `train_params.loss`; see the train_params table in the torchBridge Readme.
 * **Several machines** - give each machine a device with its real IPv4 and move entities between
-  their `entities` lists; every port must be free on its device. Remove `127.0.0.1` from
-  `config/subnets.nerlconfig` and add your network prefix instead (e.g. `192.168.`).
+  their `entities` lists; every port must be free on its device. Start each machine with
+  `./NerlnetRun.sh daemon start --device-ip <its IPv4>`, or list your network prefix
+  (e.g. `192.168.`) in `config/subnets.nerlconfig` and start it without `--device-ip`.
+  All machines must run the same Nerlnet version (1.7 does not interoperate with 1.6).
 * **Federated settings** - the `collaborations` section of `fedavg/dc_…` (strategy, local steps,
   participation, compression, privacy); see [docs/DistributedLearning.md](../../docs/DistributedLearning.md).
 

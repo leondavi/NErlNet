@@ -1,170 +1,20 @@
 //! The communication network of an experiment: the graph described by the
 //! connection map (`conn_*.json`), the devices hosting each entity (DC), the
-//! optional per-link emulation (`linksProperties`, parsed like
-//! `src_py/apiServer/links_properties.py`), routes and a layered layout.
+//! optional per-link emulation (`linksProperties`, parsed by
+//! [`nerl_model::links`] with the rules of `nerlLinksProperties.erl`), routes
+//! and a layered layout.
 
-use indexmap::IndexMap;
-use nerl_model::{DistributedConfig, EntityKind};
+pub use nerl_model::links::LinksProperties;
+use nerl_model::{ConnectionMap, DistributedConfig, EntityKind};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 pub const MAIN_SERVER: &str = "mainServer";
 pub const API_SERVER: &str = "apiServer";
-const TRAFFIC_CLASSES: &[&str] = &["control", "fl", "data", "bulk"];
 
 // ---------------------------------------------------------------------------
 // linksProperties
 // ---------------------------------------------------------------------------
-
-/// Emulated properties of one directed link.
-#[derive(Clone, Debug, PartialEq)]
-pub struct LinkProps {
-    pub latency_ms: f64,
-    pub jitter_ms: f64,
-    /// 0 = unlimited.
-    pub bandwidth_kbps: f64,
-    pub loss_pct: f64,
-    /// 0 = unlimited.
-    pub queue_pkts: f64,
-    pub loss_classes: Vec<String>,
-}
-
-impl Default for LinkProps {
-    /// The builtin defaults (`LINK_BUILTIN_DEFAULTS`).
-    fn default() -> Self {
-        LinkProps {
-            latency_ms: 0.0,
-            jitter_ms: 0.0,
-            bandwidth_kbps: 0.0,
-            loss_pct: 0.0,
-            queue_pkts: 0.0,
-            loss_classes: vec!["data".into()],
-        }
-    }
-}
-
-impl LinkProps {
-    /// Short label for an edge ("20 ms ±5 · 1 Mbps · 2% loss"), empty when nothing is emulated.
-    pub fn label(&self) -> String {
-        let mut parts = Vec::new();
-        if self.latency_ms > 0.0 {
-            if self.jitter_ms > 0.0 {
-                parts.push(format!(
-                    "{} ms ±{}",
-                    trim(self.latency_ms),
-                    trim(self.jitter_ms)
-                ));
-            } else {
-                parts.push(format!("{} ms", trim(self.latency_ms)));
-            }
-        }
-        if self.bandwidth_kbps > 0.0 {
-            parts.push(if self.bandwidth_kbps >= 1000.0 {
-                format!("{} Mbps", trim(self.bandwidth_kbps / 1000.0))
-            } else {
-                format!("{} kbps", trim(self.bandwidth_kbps))
-            });
-        }
-        if self.loss_pct > 0.0 {
-            parts.push(format!("{}% loss", trim(self.loss_pct)));
-        }
-        if self.queue_pkts > 0.0 {
-            parts.push(format!("q {}", trim(self.queue_pkts)));
-        }
-        parts.join(" · ")
-    }
-}
-
-fn trim(v: f64) -> String {
-    if v.fract() == 0.0 {
-        format!("{v:.0}")
-    } else {
-        format!("{v}").trim_end_matches('0').to_string()
-    }
-}
-
-/// A directed link and its properties.
-type DirectedProps = ((String, String), LinkProps);
-
-/// Parsed `linksProperties` of a connection map.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct LinksProperties {
-    /// The section exists in the file.
-    pub present: bool,
-    pub default: LinkProps,
-    /// Directed links with explicit properties.
-    pub links: IndexMap<(String, String), LinkProps>,
-    /// Validation errors (same wording as the Python validator).
-    pub errors: Vec<String>,
-}
-
-impl LinksProperties {
-    /// Properties of the directed link `from -> to` (the default when unspecified).
-    pub fn lookup(&self, from: &str, to: &str) -> &LinkProps {
-        self.links
-            .get(&(from.to_string(), to.to_string()))
-            .unwrap_or(&self.default)
-    }
-}
-
-fn to_number(v: &Value) -> Option<f64> {
-    match v {
-        Value::Number(n) => n.as_f64(),
-        Value::String(s) => s.trim().parse().ok(),
-        _ => None,
-    }
-}
-
-fn parse_props(key: &str, props: &Value, base: &LinkProps) -> Result<LinkProps, String> {
-    let err = |m: String| format!("linksProperties['{key}']: {m}");
-    let obj = props
-        .as_object()
-        .ok_or_else(|| err(format!("properties must be an object, got {props}")))?;
-    let mut p = base.clone();
-    for (prop, value) in obj {
-        if prop == "lossClasses" {
-            let list = value
-                .as_array()
-                .ok_or_else(|| err(format!("lossClasses must be a list, got {value}")))?;
-            let mut classes = Vec::new();
-            for c in list {
-                let name = c
-                    .as_str()
-                    .map(str::to_string)
-                    .unwrap_or_else(|| c.to_string())
-                    .trim()
-                    .to_lowercase();
-                if !TRAFFIC_CLASSES.contains(&name.as_str()) {
-                    return Err(err(format!(
-                        "lossClasses: unknown class {c} (known: {})",
-                        TRAFFIC_CLASSES.join(", ")
-                    )));
-                }
-                classes.push(name);
-            }
-            p.loss_classes = classes;
-            continue;
-        }
-        let slot = match prop.as_str() {
-            "latencyMs" => &mut p.latency_ms,
-            "jitterMs" => &mut p.jitter_ms,
-            "bandwidthKbps" => &mut p.bandwidth_kbps,
-            "lossPct" => &mut p.loss_pct,
-            "queuePkts" => &mut p.queue_pkts,
-            other => return Err(err(format!("unknown property {other} (known: latencyMs, jitterMs, bandwidthKbps, lossPct, queuePkts, lossClasses)"))),
-        };
-        let n =
-            to_number(value).ok_or_else(|| err(format!("{prop} must be a number, got {value}")))?;
-        if n < 0.0 {
-            return Err(err(format!("{prop} must be >= 0, got {value}")));
-        }
-        if prop == "lossPct" && n > 100.0 {
-            return Err(err(format!("{prop} must be <= 100, got {value}")));
-        }
-        *slot = n;
-    }
-    Ok(p)
-}
 
 /// Directed adjacency of the communication graph exactly as `communication_graph` builds it.
 pub fn communication_edges(conn: &Value) -> (HashSet<String>, HashSet<(String, String)>) {
@@ -205,80 +55,29 @@ pub fn communication_edges(conn: &Value) -> (HashSet<String>, HashSet<(String, S
     (vertices, edges)
 }
 
-/// Parse `linksProperties`, collecting every error (like `links_properties.validate`).
+/// Parse `linksProperties` of a raw connection map with
+/// [`nerl_model::links::parse`] (every error collected, same rules and
+/// messages as the main server). `dc_entities` are extra graph vertices.
 pub fn parse_links_properties(conn: &Value, dc_entities: &[String]) -> LinksProperties {
-    let mut out = LinksProperties::default();
-    let Some(links) = conn.get("linksProperties") else {
-        return out;
-    };
-    out.present = true;
-    let Some(links) = links.as_object() else {
-        out.errors.push(format!(
-            "linksProperties['linksProperties']: not an object: {links}"
-        ));
-        return out;
-    };
-    let (mut vertices, edges) = communication_edges(conn);
-    vertices.extend(dc_entities.iter().cloned());
-    if let Some(d) = links.get("default") {
-        match parse_props("default", d, &LinkProps::default()) {
-            Ok(p) => out.default = p,
-            Err(e) => out.errors.push(e),
-        }
-    }
-    let mut keys: Vec<&String> = links.keys().filter(|k| *k != "default").collect();
-    keys.sort();
-    for key in keys {
-        let parsed = (|| -> Result<Vec<DirectedProps>, String> {
-            let err = |m: &str| format!("linksProperties['{key}']: {m}");
-            let (a, b, both) = if let Some((a, b)) = key.split_once("<->") {
-                (a, b, true)
-            } else if let Some((a, b)) = key.split_once("->") {
-                (a, b, false)
-            } else {
-                return Err(err("bad link key (expected 'A->B' or 'A<->B')"));
-            };
-            let (a, b) = (a.trim().to_string(), b.trim().to_string());
-            if a.is_empty() || b.is_empty() {
-                return Err(err("bad link key (expected 'A->B' or 'A<->B')"));
-            }
-            for n in [&a, &b] {
-                if !vertices.contains(n) {
-                    return Err(err(&format!("unknown entity {n}")));
-                }
-            }
-            if a == b {
-                return Err(err("self link"));
-            }
-            if !edges.contains(&(a.clone(), b.clone())) {
-                return Err(err(&format!(
-                    "{a} and {b} are not adjacent in connectionsMap"
-                )));
-            }
-            let props = parse_props(key, &links[key.as_str()], &out.default)?;
-            let mut v = vec![((a.clone(), b.clone()), props.clone())];
-            if both {
-                v.push(((b, a), props));
-            }
-            Ok(v)
-        })();
-        match parsed {
-            Ok(list) => {
-                for (edge, props) in list {
-                    if out.links.contains_key(&edge) {
-                        out.errors.push(format!(
-                            "linksProperties['{key}']: duplicate link {}->{}",
-                            edge.0, edge.1
-                        ));
-                    } else {
-                        out.links.insert(edge, props);
-                    }
-                }
-            }
-            Err(e) => out.errors.push(e),
-        }
-    }
-    out
+    let cm = ConnectionMap::from_value(conn).unwrap_or_else(|_| ConnectionMap {
+        // no usable connectionsMap: still validate linksProperties (endpoints will be unknown)
+        extras: conn
+            .as_object()
+            .map(|o| {
+                o.iter()
+                    .filter(|(k, _)| *k != "connectionsMap")
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        ..Default::default()
+    });
+    nerl_model::links::parse(&cm, dc_entities)
+}
+
+/// The error messages of parsed `linksProperties`.
+pub fn links_errors(lp: &LinksProperties) -> Vec<String> {
+    lp.errors.iter().map(|(_, m)| m.clone()).collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -554,6 +353,7 @@ impl NetGraph {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nerl_model::links::LinkProps;
     use serde_json::json;
 
     fn repo_file(p: &str) -> Value {
@@ -587,7 +387,7 @@ mod tests {
         assert_eq!(lp.lookup("r2", "r1").bandwidth_kbps, 1000.0);
         assert_eq!(lp.lookup("r1", "r2").label(), "1 ms · 1 Mbps · 2.5% loss");
         assert_eq!(lp.lookup("r1", "c1").label(), "20 ms ±5");
-        let joined = lp.errors.join("\n");
+        let joined = links_errors(&lp).join("\n");
         assert!(joined.contains("c1 and s1 are not adjacent"), "{joined}");
         assert!(joined.contains("unknown entity x9"));
         assert!(joined.contains("lossPct must be <= 100"));
@@ -596,6 +396,49 @@ mod tests {
         let none = parse_links_properties(&json!({"connectionsMap": {}}), &[]);
         assert!(!none.present && none.errors.is_empty());
         assert_eq!(LinkProps::default().label(), "");
+    }
+
+    /// Numbers follow `nerlLinksProperties:to_number/1` (binary_to_integer,
+    /// then binary_to_float): Python/Rust float syntax the main server
+    /// rejects is an error here too.
+    #[test]
+    fn links_properties_numbers_like_the_main_server() {
+        for bad in ["1e3", "inf", "nan", "-inf", ".5", "5.", "1_000", "0x10", ""] {
+            let conn = json!({
+                "connectionsMap": {"r1": ["mainServer", "c1"]},
+                "linksProperties": {"r1->c1": {"latencyMs": bad}}
+            });
+            let lp = parse_links_properties(&conn, &[]);
+            let errors = links_errors(&lp);
+            assert_eq!(errors.len(), 1, "{bad:?}: {errors:?}");
+            assert!(
+                errors[0].contains(&format!("latencyMs must be a number, got '{bad}'")),
+                "{bad:?}: {errors:?}"
+            );
+            assert_eq!(
+                lp.lookup("r1", "c1"),
+                &lp.default,
+                "{bad:?} must not be applied"
+            );
+        }
+        for (good, value) in [
+            ("20", 20.0),
+            ("+7", 7.0),
+            (" 3 ", 3.0),
+            ("1.5", 1.5),
+            ("2.0e1", 20.0),
+        ] {
+            let conn = json!({
+                "connectionsMap": {"r1": ["mainServer", "c1"]},
+                "linksProperties": {"r1->c1": {"latencyMs": good}}
+            });
+            let lp = parse_links_properties(&conn, &[]);
+            assert!(lp.errors.is_empty(), "{good:?}: {:?}", lp.errors);
+            assert_eq!(lp.lookup("r1", "c1").latency_ms, value);
+        }
+        // no usable connectionsMap: the section is still validated
+        let lp = parse_links_properties(&json!({"linksProperties": {"r1->c1": {}}}), &[]);
+        assert!(links_errors(&lp)[0].contains("unknown entity r1"));
     }
 
     #[test]

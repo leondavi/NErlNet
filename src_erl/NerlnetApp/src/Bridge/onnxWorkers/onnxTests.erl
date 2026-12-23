@@ -6,7 +6,8 @@
 %%% Run from a directory with the compiled modules (nerlOnnxNIF, nerlTensorNIF, onnxTests):
 %%%   NERLNET_BUILD_DIR=<build dir> erl -noshell -eval 'onnxTests:run_tests(), halt().'
 %%% The test models are read from $NERLNET_ONNX_TEST_ASSETS, default
-%%% ($NERLNET_PATH | /usr/local/lib/nerlnet-lib/NErlNet)/src_cpp/onnxBridge/tests/assets.
+%%% <Nerlnet home>/src_cpp/onnxBridge/tests/assets (home/0 of nerl_paths.hrl:
+%%% $NERLNET_HOME, $NERLNET_PATH, the checkout holding this beam, install.conf).
 %%%
 %%% Covers: NIF loading (with libnerltensor_nif alongside), runtime info, model
 %%% inspection, prediction against the numpy references, quantized (float16 /
@@ -29,6 +30,9 @@
 %%% ------------------------------------------------------------------
 %%% Runner
 %%% ------------------------------------------------------------------
+
+%% home/0, build_dir/0, ... (local functions: usable inside -on_load)
+-include("../../nerl_paths.hrl").
 
 run_tests() ->
       Tests = [{onnx_nif_loads, fun test_nif_loads/0},
@@ -74,9 +78,9 @@ assets_dir() ->
       case os:getenv("NERLNET_ONNX_TEST_ASSETS") of
             V when is_list(V), V =/= "" -> V;
             _ ->
-                  Base = case os:getenv("NERLNET_PATH") of
-                               P when is_list(P), P =/= "" -> P;
-                               _ -> ?NERLONNX_DEFAULT_PATH
+                  Base = case home() of
+                               {ok, Home} -> Home;
+                               {error, Reason} -> print("~ts", [Reason]), "."
                          end,
                   filename:join(Base, "src_cpp/onnxBridge/tests/assets")
       end.

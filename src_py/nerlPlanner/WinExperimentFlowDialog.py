@@ -1,4 +1,7 @@
-import PySimpleGUI as sg
+try:
+    import FreeSimpleGUI as sg  # maintained LGPL fork of PySimpleGUI 4 (no license key)
+except ImportError:
+    import PySimpleGUI as sg
 
 from WinExperimentFlowDialogDefinitions import *
 

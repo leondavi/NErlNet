@@ -4,7 +4,7 @@
 # Part of the Nerlnet script helpers; sourced by scripts/lib/nerlnet_common.sh.
 # bash 3.2 compatible (macOS /bin/bash).
 #
-# Used by NerlnetInstall.sh (--torch*, never needs sudo) and NerlnetBuild.sh.
+# Used by NerlnetInstall.sh (--torch*, never needs root) and NerlnetBuild.sh.
 # The result of an installation is build/torch_env.sh which exports:
 #   TORCH_ROOT          libtorch root (contains include/, lib/, share/cmake/Torch)
 #   TORCH_CMAKE_PREFIX  $TORCH_ROOT/share/cmake/Torch (pass as -DTorch_DIR)
@@ -33,20 +33,10 @@ nerl_torch_default_version()
     fi
 }
 
-# Home directory of the human user (the invoking user when run through sudo).
-nerl_user_home()
-{
-    if [ -n "${SUDO_USER:-}" ] && [ "$(id -u)" -eq 0 ]; then
-        eval "printf '%s' ~$SUDO_USER"
-    else
-        printf '%s' "$HOME"
-    fi
-}
-
-# Where downloaded libtorch builds live (NERLNET_TORCH_DIR overrides).
+# Where downloaded libtorch builds live: P/lib/nerlnet/libtorch (NERLNET_TORCH_DIR overrides).
 nerl_torch_default_dir()
 {
-    printf '%s' "${NERLNET_TORCH_DIR:-$(nerl_user_home)/.local/lib/nerlnet/libtorch}"
+    printf '%s' "${NERLNET_TORCH_DIR:-$(nerl_libdir)/libtorch}"
 }
 
 # ----------------------------------------------------------------------------
@@ -81,53 +71,8 @@ nerl_torch_status()
     fi
 }
 
-# ----------------------------------------------------------------------------
-# Network helpers
-# ----------------------------------------------------------------------------
-# True if URL answers 200 to a HEAD request (redirects followed).
-nerl_url_exists()
-{
-    if nerl_have curl; then
-        curl -sfIL -o /dev/null --connect-timeout 15 --max-time 60 "$1"
-    elif nerl_have wget; then
-        wget -q --spider --timeout=15 "$1"
-    else
-        return 1
-    fi
-}
-
-# Resumable download with progress: nerl_download_resumable URL FILE
-# Writes FILE.part first and renames it when complete.
-nerl_download_resumable()
-{
-    local url="$1" out="$2" part="$2.part" rc=0
-    if [ "$NERLNET_DRY_RUN" = 1 ]; then
-        nerl_run curl -fL -C - --retry 3 -o "$part" "$url"
-        return 0
-    fi
-    if nerl_have curl; then
-        local progress="-sS"
-        if [ -t 2 ]; then progress="-#"; fi
-        if [ -s "$part" ]; then nerl_info "Resuming partial download ($(du -h "$part" | awk '{print $1}') so far)"; fi
-        curl -fL "$progress" -C - --retry 3 --retry-delay 3 --connect-timeout 20 -o "$part" "$url" || rc=$?
-        if [ "$rc" -eq 33 ] || [ "$rc" -eq 36 ]; then
-            # Server refused the byte range: start over.
-            nerl_warn "resume not possible (curl exit $rc) - restarting the download"
-            rm -f "$part"; rc=0
-            curl -fL "$progress" --retry 3 --retry-delay 3 --connect-timeout 20 -o "$part" "$url" || rc=$?
-        fi
-    elif nerl_have wget; then
-        wget -c --tries=3 -O "$part" "$url" || rc=$?
-    else
-        nerl_die "neither curl nor wget is available" "$(nerl_pkg_hint curl curl)"
-    fi
-    if [ "$rc" -ne 0 ]; then
-        nerl_error "download failed (exit $rc): $url"
-        nerl_hint "Re-run the same command to resume; the partial file is kept at $part"
-        return "$rc"
-    fi
-    mv "$part" "$out"
-}
+# Network helpers (nerl_url_exists, nerl_download_resumable, nerl_fetch_verified)
+# live in checksums.sh.
 
 # ----------------------------------------------------------------------------
 # Platform / variant resolution
@@ -177,9 +122,16 @@ nerl_torch_archive_urls()
 }
 
 # First URL from nerl_torch_archive_urls that exists (HEAD), or return 1.
+# Offline (--offline): the first candidate whose archive is in the download cache.
 nerl_torch_find_url()
 {
     local u
+    if [ "${NERLNET_OFFLINE:-0}" = 1 ]; then
+        for u in $(nerl_torch_archive_urls "$1" "$2"); do
+            if [ -f "$(nerl_downloads_dir)/$(basename "$u" | sed 's/%2B/+/g')" ]; then echo "$u"; return 0; fi
+        done
+        return 1
+    fi
     for u in $(nerl_torch_archive_urls "$1" "$2"); do
         nerl_debug "probing $u"
         if nerl_url_exists "$u"; then echo "$u"; return 0; fi
@@ -206,8 +158,11 @@ nerl_torch_pick_cuda_variant()
 nerl_torch_candidate_pythons()
 {
     if [ -n "${VIRTUAL_ENV:-}" ] && [ -x "$VIRTUAL_ENV/bin/python" ]; then echo "$VIRTUAL_ENV/bin/python"; fi
-    local venv="${NERLNET_VENV_PATH:-$NERLNET_REPO/.venv}"
-    if [ -x "$venv/bin/python" ]; then echo "$venv/bin/python"; fi
+    local venv
+    for venv in "${NERLNET_VENV_PATH:-}" "$(nerl_install_conf_get NERLNET_VENV_PATH 2>/dev/null || true)" \
+                "$(nerl_libdir)/venv" "$NERLNET_REPO/.venv"; do
+        if [ -n "$venv" ] && [ -x "$venv/bin/python" ]; then echo "$venv/bin/python"; fi
+    done
     local p
     p="$(nerl_find_python 2>/dev/null || true)"
     if [ -n "$p" ]; then echo "$p"; fi
@@ -254,38 +209,45 @@ nerl_torch_dir_version()
 
 nerl_torch_dir_valid() { [ -f "$1/share/cmake/Torch/TorchConfig.cmake" ]; }
 
-# Download URL and extract it atomically into DEST (a libtorch root).
+# Variant of a libtorch directory: cuXXX (from build-version), mps (macOS arm64) or cpu.
+nerl_torch_dir_variant()
+{
+    local d="$1" bv=""
+    if [ -f "$d/build-version" ]; then bv="$(head -n 1 "$d/build-version")"; fi
+    case "$bv" in *+cu[0-9]*) echo "${bv#*+}"; return 0 ;; esac
+    if ls "$d"/lib/libtorch_cuda.* >/dev/null 2>&1; then echo "cuda"; return 0; fi
+    if nerl_is_macos && [ "$NERL_ARCH" = arm64 ]; then echo "mps"; return 0; fi
+    echo "cpu"
+}
+
+# True when the user asked to keep downloaded archives (--keep-downloads).
+nerl_keep_downloads()
+{
+    [ "${NERLNET_KEEP_DOWNLOADS:-0}" = 1 ] || [ "${NERLNET_TORCH_KEEP_ARCHIVE:-0}" = 1 ] || [ "${NERLNET_ONNX_KEEP_ARCHIVE:-0}" = 1 ]
+}
+
+# Download URL (verified, see checksums.sh) and extract it atomically into DEST
+# (a libtorch root). DEST is recorded in the manifest (component torch).
 nerl_torch_install_zip()
 {
     local url="$1" dest="$2"
     local parent archive_name archive tmp
     parent="$(dirname "$dest")"
     archive_name="$(basename "$url" | sed 's/%2B/+/g')"
-    archive="$parent/.downloads/$archive_name"
     nerl_require unzip unzip unzip "to extract libtorch"
-    nerl_run mkdir -p "$parent/.downloads"
-
-    if [ -f "$archive" ]; then
-        nerl_info "Reusing downloaded archive $archive"
-    else
-        nerl_info "Downloading $url"
-        nerl_download_resumable "$url" "$archive"
-    fi
+    nerl_fetch_verified "$url" "$archive_name" "${NERLNET_TORCH_SHA256:-}" || \
+        nerl_die "could not obtain a verified copy of $archive_name"
+    archive="$NERL_FETCHED_FILE"
+    nerl_mkdir_tracked "$parent" torch container
     if [ "$NERLNET_DRY_RUN" = 1 ]; then
         nerl_run unzip -q "$archive" -d "$parent/.extract-XXXXXX"
         nerl_run mv "$parent/.extract-XXXXXX/libtorch" "$dest"
+        if ! nerl_keep_downloads; then nerl_run rm -f "$archive"; fi
         return 0
     fi
 
     local sha
     sha="$(nerl_sha256 "$archive")"
-    nerl_info "sha256: $sha"
-    if [ -n "${NERLNET_TORCH_SHA256:-}" ] && [ "$sha" != "$NERLNET_TORCH_SHA256" ]; then
-        rm -f "$archive"
-        nerl_die "checksum mismatch for $archive_name (expected $NERLNET_TORCH_SHA256)" \
-            "The corrupted archive was removed; re-run to download it again."
-    fi
-
     tmp="$(mktemp -d "$parent/.extract-XXXXXX")"
     nerl_on_exit "rm -rf '$tmp'"
     nerl_info "Extracting to a temporary directory..."
@@ -300,7 +262,8 @@ nerl_torch_install_zip()
     mv "$tmp/libtorch" "$dest"
     rm -rf "$dest.old" "$tmp"
     printf '%s\n' "$sha" > "$dest/.nerlnet-archive-sha256"
-    if [ "${NERLNET_TORCH_KEEP_ARCHIVE:-0}" != 1 ]; then rm -f "$archive"; fi
+    nerl_manifest_add dir-owned "$dest" tree torch
+    if ! nerl_keep_downloads; then rm -f "$archive"; fi
     nerl_ok "libtorch extracted to $dest"
 }
 
@@ -312,9 +275,11 @@ nerl_torch_install_pip_venv()
     py="$(nerl_find_python)" || nerl_die "python3 is required to install torch on $NERL_OS/$NERL_ARCH" \
         "$(nerl_pkg_hint "python3 python3-venv" python)"
     if [ ! -x "$dest/bin/python" ]; then
+        nerl_mkdir_tracked "$(dirname "$dest")" torch container
         nerl_run "$py" -m venv "$dest" || nerl_die "could not create a virtualenv at $dest" \
             "$(nerl_pkg_hint python3-venv python)"
     fi
+    nerl_manifest_add dir-owned "$dest" tree torch
     nerl_run "$dest/bin/python" -m pip install --quiet --upgrade pip
     nerl_run "$dest/bin/python" -m pip install "torch==$version" || \
         nerl_die "pip could not install torch==$version for $NERL_ARCH" \
@@ -334,13 +299,15 @@ nerl_torch_write_env()
         libtail=":\${DYLD_FALLBACK_LIBRARY_PATH:-\$HOME/lib:/usr/local/lib:/usr/lib}"
     fi
     if [ "$NERLNET_DRY_RUN" = 1 ]; then
-        nerl_run write "$NERLNET_TORCH_ENV_FILE" "TORCH_ROOT=$root"
+        nerl_info "[dry-run] would write $NERLNET_TORCH_ENV_FILE (TORCH_ROOT=$root)"
         return 0
     fi
+    local out
     mkdir -p "$(dirname "$NERLNET_TORCH_ENV_FILE")"
-    cat > "$NERLNET_TORCH_ENV_FILE" <<EOF
+    out="$(mktemp "$NERLNET_TORCH_ENV_FILE.XXXXXX")"
+    cat > "$out" <<EOF
 #!/usr/bin/env bash
-# Generated by NerlnetInstall.sh on $(date '+%Y-%m-%d %H:%M:%S') - do not edit by hand.
+# Generated by NerlnetInstall.sh - do not edit by hand.
 # Source it to build/run Nerlnet's libtorch workers: . build/torch_env.sh
 # Re-generate with ./NerlnetInstall.sh --torch (or --torch-from-pip).
 
@@ -367,13 +334,19 @@ case ":\${CMAKE_PREFIX_PATH:-}:" in
 esac
 EOF
     if nerl_is_macos; then
-        cat >> "$NERLNET_TORCH_ENV_FILE" <<'EOF'
+        cat >> "$out" <<'EOF'
 
 # libtorch for macOS bundles its own libomp: never link a second OpenMP runtime
 # (Homebrew's libomp) into the same process - Nerlnet builds with USE_OpenMP=OFF.
 EOF
     fi
-    chmod +x "$NERLNET_TORCH_ENV_FILE"
+    if [ -f "$NERLNET_TORCH_ENV_FILE" ] && cmp -s "$out" "$NERLNET_TORCH_ENV_FILE"; then
+        rm -f "$out"
+        nerl_ok "$NERLNET_TORCH_ENV_FILE is up to date"
+        return 0
+    fi
+    chmod 755 "$out"
+    mv -f "$out" "$NERLNET_TORCH_ENV_FILE"
     nerl_ok "Wrote $NERLNET_TORCH_ENV_FILE"
 }
 
@@ -384,7 +357,7 @@ nerl_torch_selftest()
     nerl_have cmake || { nerl_warn "cmake not found - skipping the libtorch self-test"; return 1; }
     nerl_cxx >/dev/null || { nerl_warn "no C++ compiler - skipping the libtorch self-test"; return 1; }
     if [ "$NERLNET_DRY_RUN" = 1 ]; then
-        nerl_run cmake -S "<tmp>/selftest" -B "<tmp>/selftest/build" "-DTorch_DIR=$prefix"
+        nerl_info "[dry-run] would compile and run a libtorch self-test (cmake -DTorch_DIR=$prefix)"
         return 0
     fi
     dir="$(mktemp -d "${TMPDIR:-/tmp}/nerlnet-torch-selftest.XXXXXX")"

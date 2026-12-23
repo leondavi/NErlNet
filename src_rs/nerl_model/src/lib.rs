@@ -19,14 +19,18 @@
 
 pub mod collab;
 pub mod conn;
+pub mod data_path;
 pub mod dc;
 pub mod defs;
 pub mod exp;
 pub mod experiment_plan;
 pub mod generate;
+pub mod install;
 pub mod labels;
 pub mod layers;
 pub mod legacy;
+pub mod links;
+pub mod nerl_settings;
 pub mod onnx_info;
 pub mod presets;
 pub mod project;
@@ -39,11 +43,12 @@ pub mod worker;
 
 pub use collab::Collaboration;
 pub use conn::ConnectionMap;
-pub use dc::{Client, DcWorker, Device, DistributedConfig, EntityKind, Router, ServerCfg, Settings, Source};
+pub use dc::{Client, DcWorker, Device, DistributedConfig, EntityKind, PortConflict, Router, ServerCfg, Settings, Source};
 pub use exp::{Experiment, Phase, Scalar, SourcePiece};
+pub use install::{find_nerlnet_home, is_nerlnet_root, read_install_conf, InstallConf};
 pub use project::{detect_kind, DocKind, Project, WorkerDoc};
 pub use validate::{Doc, Issue, Loc, Severity};
-pub use worker::{Layer, TorchMeta, Worker};
+pub use worker::{Layer, OnnxArtifacts, TorchMeta, Worker};
 
 /// Errors raised while reading or writing Nerlnet documents.
 #[derive(Debug, thiserror::Error)]

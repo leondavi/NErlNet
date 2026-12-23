@@ -1,7 +1,7 @@
 //! Environment doctor: checks everything a Nerlnet run needs on this machine
 //! and suggests the command that fixes each problem.
 
-use crate::paths::{self, NERLNET_INIT_PORT, SYSTEM_LINK};
+use crate::paths::{self, NERLNET_INIT_PORT};
 use crate::proc::run_capture;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -59,6 +59,61 @@ fn version_of(program: &str, args: &[&str]) -> Option<String> {
     })
 }
 
+/// Locations of the Erlang release binary under `<repo>/build/rebar`, in
+/// order of preference.
+pub fn release_candidates(repo: &Path) -> [PathBuf; 2] {
+    let rebar = repo.join("build").join("rebar");
+    [
+        rebar.join("nerlnetApp/bin/nerlnetApp"),
+        rebar.join("default/rel/nerlnetApp/bin/nerlnetApp"),
+    ]
+}
+
+/// The first existing release binary.
+pub fn release_binary(repo: &Path) -> Option<PathBuf> {
+    release_candidates(repo).into_iter().find(|p| p.is_file())
+}
+
+/// The per-user install (`~/.nerlnet/install.conf`, no sudo needed).
+fn install_check() -> Check {
+    use nerl_model::install;
+    let conf_path = install::install_conf_path();
+    match install::read_install_conf() {
+        Some(conf) => {
+            let mut detail = vec![format!("prefix {}", paths::display(&install::prefix()))];
+            if let Some(v) = conf.version() {
+                detail.insert(0, format!("Nerlnet {v}"));
+            }
+            if let Some(m) = conf.mode() {
+                detail.push(format!("{m} install"));
+            }
+            if let Some(i) = conf.infra() {
+                detail.push(format!("backends {i}"));
+            }
+            Check::new(
+                "Nerlnet",
+                "Install",
+                CheckStatus::Ok,
+                detail.join(" · "),
+                "",
+            )
+        }
+        None => Check::new(
+            "Nerlnet",
+            "Install",
+            CheckStatus::Info,
+            format!(
+                "no install record ({}) – running from this checkout",
+                conf_path
+                    .as_deref()
+                    .map(paths::display)
+                    .unwrap_or_else(|| "~/.nerlnet/install.conf".into())
+            ),
+            "./NerlnetInstall.sh     # per-user install, no sudo",
+        ),
+    }
+}
+
 /// Run every check (blocking: spawns erl, rebar3, python…). Call from a thread.
 pub fn run_all(input: &DoctorInput) -> Vec<Check> {
     use CheckStatus::*;
@@ -83,26 +138,7 @@ pub fn run_all(input: &DoctorInput) -> Vec<Check> {
             "Set the repository path in Settings",
         ));
     }
-    let link = Path::new(SYSTEM_LINK);
-    match (link.canonicalize(), repo.canonicalize()) {
-        (std::result::Result::Ok(l), std::result::Result::Ok(r)) if l == r => {
-            out.push(Check::new("Nerlnet", "System link", Ok, format!("{SYSTEM_LINK} → {}", r.display()), ""))
-        }
-        (std::result::Result::Ok(l), _) => out.push(Check::new(
-            "Nerlnet",
-            "System link",
-            Warn,
-            format!("{SYSTEM_LINK} points to {} – the scripts and the Erlang runtime use that checkout", l.display()),
-            format!("sudo ln -sfn {} {SYSTEM_LINK}", repo.display()),
-        )),
-        _ => out.push(Check::new(
-            "Nerlnet",
-            "System link",
-            Fail,
-            format!("{SYSTEM_LINK} is missing – NerlnetRun.sh and the Erlang app read config from there"),
-            format!("cd {} && sudo ./NerlnetInstall.sh", repo.display()),
-        )),
-    }
+    out.push(install_check());
 
     // --- Erlang toolchain -------------------------------------------------
     match run_capture(
@@ -193,8 +229,7 @@ pub fn run_all(input: &DoctorInput) -> Vec<Check> {
             )),
         }
     }
-    let release_bin = repo.join("build/rebar/nerlnetApp/bin/nerlnetApp");
-    if release_bin.is_file() {
+    if let Some(release_bin) = release_binary(repo) {
         out.push(Check::new(
             "Build",
             "Erlang release",
@@ -411,6 +446,22 @@ pub fn run_all(input: &DoctorInput) -> Vec<Check> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_binary_accepts_both_layouts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        assert_eq!(release_binary(repo), None);
+        let [first, second] = release_candidates(repo);
+        let touch = |p: &Path| {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "").unwrap();
+        };
+        touch(&second);
+        assert_eq!(release_binary(repo), Some(second.clone()));
+        touch(&first);
+        assert_eq!(release_binary(repo), Some(first));
+    }
 
     #[test]
     fn doctor_runs_against_the_repo() {
