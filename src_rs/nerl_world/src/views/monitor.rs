@@ -288,7 +288,7 @@ fn hud_row(app: &mut NerlWorldApp, ui: &mut Ui) {
         let last = lat.last().copied();
         hud::hud_tile(
             ui,
-            "Init latency",
+            "Response time",
             &last
                 .map(|l| format!("{l:.1}"))
                 .unwrap_or_else(|| "—".into()),
@@ -303,11 +303,11 @@ fn hud_row(app: &mut NerlWorldApp, ui: &mut Ui) {
         });
         match status {
             Some((state, version)) => {
-                hud::hud_tile(ui, "Initiator", &state, &version, CRIMSON, &[])
+                hud::hud_tile(ui, "Start-up service", &state, &version, palette::role::ROUTER, &[])
             }
             None => hud::hud_tile(
                 ui,
-                "Initiator",
+                "Start-up service",
                 if m.devices
                     .iter()
                     .any(|d| d.status_endpoint == Endpoint::Absent)
@@ -317,7 +317,7 @@ fn hud_row(app: &mut NerlWorldApp, ui: &mut Ui) {
                     "—"
                 },
                 "",
-                CRIMSON,
+                palette::role::ROUTER,
                 &[],
             ),
         }

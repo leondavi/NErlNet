@@ -85,7 +85,7 @@ impl HomeView {
                 tw::stat_tile(ui, &n(&|d| d.sources.len()), "sources", nerl_theme::palette::role::SOURCE);
                 tw::stat_tile(ui, &n(&|d| d.clients.len()), "clients", nerl_theme::palette::role::CLIENT);
                 tw::stat_tile(ui, &n(&|d| d.workers.len()), "workers", nerl_theme::palette::role::WORKER);
-                tw::stat_tile(ui, &models.to_string(), "distinct models", c.accent);
+                tw::stat_tile(ui, &models.to_string(), "distinct models", nerl_theme::palette::VIOLET);
                 tw::stat_tile(ui, &phases.to_string(), "experiment phases", c.text);
             });
             ui.add_space(16.0);

@@ -2,7 +2,7 @@
 //! prediction, communication, federated and reproducibility views.
 
 use super::charts::{confusion_grid, grouped_bars};
-use super::hud::{self, AMBER, CRIMSON, CYAN, VIOLET};
+use super::hud::{self, AMBER, CYAN, VIOLET};
 use super::widgets::{c, empty_state, fmt_opt, kv_grid, note, pill, segmented};
 use crate::app::NerlWorldApp;
 use crate::config::precision::human_bytes;
@@ -380,7 +380,7 @@ fn overview(ui: &mut Ui, record: &RunRecord, manifest: &Manifest, rounds: &[FlRo
             "Duration",
             &format!("{:.1}", manifest.duration_s.max(record.total_duration_s())),
             "s",
-            CRIMSON,
+            CYAN,
             &[],
         );
         hud::hud_tile(
@@ -388,7 +388,7 @@ fn overview(ui: &mut Ui, record: &RunRecord, manifest: &Manifest, rounds: &[FlRo
             "Phases",
             &record.phases.len().to_string(),
             "",
-            CRIMSON,
+            palette::role::ROUTER,
             &[],
         );
         hud::hud_tile(
