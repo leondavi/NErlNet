@@ -1,0 +1,23 @@
+[package]
+name = "nerl_designer"
+description = "NerlDesigner: native designer for Nerlnet clusters, workers and experiments"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "nerldesigner"
+path = "src/main.rs"
+
+[dependencies]
+nerl_model = { path = "../nerl_model" }
+nerl_theme = { path = "../nerl_theme" }
+eframe.workspace = true
+egui.workspace = true
+rfd.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+indexmap.workspace = true
+sha2.workspace = true
+image.workspace = true

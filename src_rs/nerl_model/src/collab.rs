@@ -1,0 +1,643 @@
+//! Collaborations: federated, hierarchical, gossip and fusion groups of
+//! workers (DC top-level `"collaborations"`).
+//!
+//! With collaborations, roles come from this section and all members may share
+//! one `model_sha` (their `distributedSystemType` stays `"0"`). The legacy
+//! form (`distributedSystemType` 1/2 + token) still loads and can be converted
+//! with [`convert_legacy`].
+
+use crate::dc::{DistributedConfig, Extras};
+use crate::pyjson::{scalar_to_string, sha256_hex};
+use indexmap::IndexMap;
+use serde_json::{Map, Value};
+use std::collections::{HashMap, HashSet, VecDeque};
+
+pub const PARADIGMS: &[&str] = &["federated", "hierarchical", "gossip", "fusion"];
+pub const STRATEGIES: &[&str] =
+    &["fedavg", "fedavgm", "fedprox", "fedadam", "fedyogi", "fedadagrad", "median", "trimmed_mean", "krum", "multi_krum"];
+
+/// How a fusion collaboration combines its members (`strategy.name` of fusion).
+pub const FUSION_METHODS: &[&str] = &["sum_prob", "majority"];
+
+/// Valid `strategy.name` values for a paradigm.
+pub fn strategies_for(paradigm: &str) -> &'static [&'static str] {
+    if paradigm == "fusion" {
+        FUSION_METHODS
+    } else {
+        STRATEGIES
+    }
+}
+
+pub fn paradigm_help(p: &str) -> &'static str {
+    match p {
+        "federated" => "One server aggregates the models of its clients every round (classic FL).",
+        "hierarchical" => "Clients → regional aggregators → global server (edge → fog → cloud).",
+        "gossip" => "Serverless: peers average with their neighbours on a graph (decentralised).",
+        "fusion" => "Members train independently; a fuser combines their predictions/weights (ensemble, tiles generalisation).",
+        _ => "",
+    }
+}
+
+pub fn strategy_help(s: &str) -> &'static str {
+    match s {
+        "fedavg" => "FedAvg: weighted average of client models. The robust default.",
+        "fedavgm" => "FedAvg with server momentum: smoother global updates on non-IID data.",
+        "fedprox" => "FedProx: adds a proximal term μ‖w−w_global‖² to local training; stabilises heterogeneous clients. Applies to torch workers only.",
+        "fedadam" => "FedAdam: server-side Adam on the averaged update; strong on non-IID data.",
+        "fedyogi" => "FedYogi: Adam variant with additive second-moment updates; robust to noisy updates.",
+        "fedadagrad" => "FedAdagrad: server-side Adagrad on the averaged update.",
+        "median" => "Coordinate-wise median: Byzantine-robust while fewer than half the clients are faulty.",
+        "trimmed_mean" => "Trimmed mean: drops the largest/smallest fraction per coordinate before averaging (Byzantine-robust).",
+        "krum" => "Krum: selects the update closest to its neighbours; tolerates f Byzantine clients when n > 2f + 2.",
+        "multi_krum" => "Multi-Krum: averages the k updates Krum scores best; Byzantine-robust with better efficiency.",
+        "sum_prob" => "Soft voting: element-wise mean of the members' outputs.",
+        "majority" => "Hard voting: per-sample majority of the members' argmax.",
+        _ => "",
+    }
+}
+
+/// `(param, default, help)` of each strategy.
+pub fn strategy_params(s: &str) -> &'static [(&'static str, &'static str, &'static str)] {
+    match s {
+        "fedavgm" => &[("server_lr", "1.0", "server learning rate"), ("server_momentum", "0.9", "server momentum β")],
+        "fedprox" => &[("mu", "0.01", "proximal term weight μ (torch workers only)")],
+        "fedadam" | "fedyogi" => &[
+            ("server_lr", "0.01", "server learning rate η"),
+            ("beta1", "0.9", "first-moment decay β₁"),
+            ("beta2", "0.99", "second-moment decay β₂"),
+            ("tau", "0.001", "adaptivity τ"),
+        ],
+        "fedadagrad" => &[("server_lr", "0.01", "server learning rate η"), ("tau", "0.001", "adaptivity τ")],
+        "trimmed_mean" => &[("trim_ratio", "0.1", "fraction trimmed at each end")],
+        "krum" => &[("f", "1", "number of Byzantine clients tolerated")],
+        "multi_krum" => &[("f", "1", "number of Byzantine clients tolerated"), ("multi_k", "2", "number of selected updates averaged")],
+        _ => &[],
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldKind {
+    Int,
+    Float,
+    Bool,
+    Choice(&'static [&'static str]),
+}
+
+/// A typed field of a collaboration section.
+#[derive(Clone, Copy, Debug)]
+pub struct Field {
+    pub key: &'static str,
+    pub kind: FieldKind,
+    pub default: &'static str,
+    pub help: &'static str,
+}
+
+const fn f(key: &'static str, kind: FieldKind, default: &'static str, help: &'static str) -> Field {
+    Field { key, kind, default, help }
+}
+
+/// Section name → fields, in the order the UI shows them.
+pub const SECTIONS: &[(&str, &[Field])] = &[
+    (
+        "round",
+        &[
+            f("local_steps", FieldKind::Int, "50", "local training batches between synchronisations"),
+            f("weighting", FieldKind::Choice(&["num_samples", "uniform", "label_counts"]), "num_samples", "how client models are weighted"),
+            f("final_sync", FieldKind::Bool, "true", "synchronise once more when the phase ends"),
+            f(
+                "on_wait",
+                FieldKind::Choice(&["buffer", "block", "continue"]),
+                "buffer",
+                "what clients do while waiting for the global model",
+            ),
+            f("buffer_batches", FieldKind::Int, "64", "batches buffered while waiting (on_wait=buffer)"),
+        ],
+    ),
+    (
+        "participation",
+        &[
+            f("fraction", FieldKind::Float, "1.0", "fraction of clients sampled each round"),
+            f("min_clients", FieldKind::Int, "1", "minimum clients needed to aggregate"),
+            f("deadline_ms", FieldKind::Int, "30000", "round deadline; late clients are skipped"),
+            f("seed", FieldKind::Int, "7", "sampling seed"),
+        ],
+    ),
+    (
+        "privacy",
+        &[
+            f(
+                "mode",
+                FieldKind::Choice(&["none", "central", "local"]),
+                "none",
+                "differential privacy: none, central (server adds noise) or local (clients add noise)",
+            ),
+            f("clip_norm", FieldKind::Float, "1.0", "L2 clipping norm of each update"),
+            f("noise_multiplier", FieldKind::Float, "0.0", "Gaussian noise σ relative to clip_norm"),
+        ],
+    ),
+    (
+        "compression",
+        &[
+            f(
+                "uplink",
+                FieldKind::Choice(&["none", "float16", "bfloat16", "int8"]),
+                "none",
+                "client → server precision (float16 halves traffic, int8 quarters it)",
+            ),
+            f("downlink", FieldKind::Choice(&["none", "float16", "bfloat16"]), "none", "server → client precision"),
+            f("delta", FieldKind::Bool, "false", "send weight deltas instead of full weights"),
+        ],
+    ),
+    (
+        "topology",
+        &[
+            f("graph", FieldKind::Choice(&["ring", "full", "k_regular", "connection_map"]), "ring", "gossip neighbourhood graph"),
+            f("degree", FieldKind::Int, "2", "neighbours per peer (k_regular)"),
+            f("mix_every_steps", FieldKind::Int, "20", "local steps between gossip exchanges"),
+        ],
+    ),
+    ("evaluation", &[f("eval_model", FieldKind::Choice(&["global", "local"]), "global", "evaluate with the global or the local model")]),
+];
+
+pub fn section_fields(section: &str) -> &'static [Field] {
+    SECTIONS.iter().find(|(s, _)| *s == section).map(|(_, f)| *f).unwrap_or(&[])
+}
+
+/// Which sections are meaningful for a paradigm.
+pub fn sections_for(paradigm: &str) -> Vec<&'static str> {
+    match paradigm {
+        "gossip" => vec!["round", "topology", "privacy", "compression", "evaluation"],
+        "fusion" => vec!["round", "evaluation"],
+        _ => vec!["round", "participation", "privacy", "compression", "evaluation"],
+    }
+}
+
+/// Member lists of a collaboration. `None` = key absent.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Roles {
+    pub server: Option<Vec<String>>,
+    pub clients: Option<Vec<String>>,
+    pub aggregators: Option<IndexMap<String, Vec<String>>>,
+    pub peers: Option<Vec<String>>,
+    pub members: Option<Vec<String>>,
+    pub fuser: Option<Vec<String>>,
+    pub extras: Extras,
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Strategy {
+    pub name: String,
+    pub params: IndexMap<String, Value>,
+    /// `params` was present when loaded (kept even when empty).
+    pub has_params: bool,
+    pub extras: Extras,
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Collaboration {
+    pub name: String,
+    pub paradigm: String,
+    pub token: Option<String>,
+    pub roles: Roles,
+    pub strategy: Option<Strategy>,
+    /// Optional sections (`round`, `participation`, …) with their JSON values.
+    pub sections: IndexMap<String, IndexMap<String, Value>>,
+    pub extras: Extras,
+}
+
+fn str_list(v: &Value) -> Vec<String> {
+    match v {
+        Value::Array(a) => a.iter().map(scalar_to_string).collect(),
+        Value::String(s) => s.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn list_value(v: &[String]) -> Value {
+    Value::Array(v.iter().map(|s| Value::String(s.clone())).collect())
+}
+
+const SECTION_KEYS: &[&str] = &["round", "participation", "privacy", "compression", "topology", "evaluation"];
+
+/// First 5 hex chars of sha256(name): the default collaboration token.
+pub fn default_token(name: &str) -> String {
+    sha256_hex(name)[..5].to_string()
+}
+
+impl Collaboration {
+    pub fn new(name: &str, paradigm: &str) -> Collaboration {
+        let mut c = Collaboration { name: name.into(), paradigm: paradigm.into(), ..Default::default() };
+        match paradigm {
+            "hierarchical" => {
+                c.roles.server = Some(Vec::new());
+                c.roles.aggregators = Some(IndexMap::new());
+            }
+            "gossip" => {
+                c.roles.peers = Some(Vec::new());
+                c.sections.insert(
+                    "topology".into(),
+                    IndexMap::from([("graph".to_string(), Value::from("ring")), ("degree".into(), Value::from(2))]),
+                );
+            }
+            "fusion" => {
+                c.roles.members = Some(Vec::new());
+                c.roles.fuser = Some(Vec::new());
+            }
+            _ => {
+                c.roles.server = Some(Vec::new());
+                c.roles.clients = Some(Vec::new());
+            }
+        }
+        if paradigm != "fusion" && paradigm != "gossip" {
+            c.strategy = Some(Strategy { name: "fedavg".into(), ..Default::default() });
+        }
+        c.sections.insert("round".into(), IndexMap::from([("local_steps".to_string(), Value::from(50))]));
+        c
+    }
+
+    pub fn from_value(v: &Value) -> Option<Collaboration> {
+        let o = v.as_object()?;
+        let mut c = Collaboration {
+            name: o.get("name").map(scalar_to_string).unwrap_or_default(),
+            paradigm: o.get("paradigm").map(scalar_to_string).unwrap_or_default(),
+            token: o.get("token").map(scalar_to_string),
+            ..Default::default()
+        };
+        if let Some(r) = o.get("roles").and_then(Value::as_object) {
+            for (k, val) in r {
+                match k.as_str() {
+                    "server" => c.roles.server = Some(str_list(val)),
+                    "clients" => c.roles.clients = Some(str_list(val)),
+                    "peers" => c.roles.peers = Some(str_list(val)),
+                    "members" => c.roles.members = Some(str_list(val)),
+                    "fuser" => c.roles.fuser = Some(str_list(val)),
+                    "aggregators" if val.is_object() => {
+                        c.roles.aggregators = Some(val.as_object().into_iter().flatten().map(|(a, l)| (a.clone(), str_list(l))).collect());
+                    }
+                    _ => {
+                        c.roles.extras.insert(k.clone(), val.clone());
+                    }
+                }
+            }
+        }
+        if let Some(s) = o.get("strategy").and_then(Value::as_object) {
+            c.strategy = Some(Strategy {
+                name: s.get("name").map(scalar_to_string).unwrap_or_default(),
+                params: s
+                    .get("params")
+                    .and_then(Value::as_object)
+                    .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                    .unwrap_or_default(),
+                has_params: s.contains_key("params"),
+                extras: s.iter().filter(|(k, _)| *k != "name" && *k != "params").map(|(k, v)| (k.clone(), v.clone())).collect(),
+            });
+        }
+        for key in SECTION_KEYS {
+            if let Some(m) = o.get(*key).and_then(Value::as_object) {
+                c.sections.insert(key.to_string(), m.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
+            }
+        }
+        let known = ["name", "paradigm", "token", "roles", "strategy"];
+        c.extras = o
+            .iter()
+            .filter(|(k, v)| !known.contains(&k.as_str()) && (!SECTION_KEYS.contains(&k.as_str()) || !v.is_object()))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        Some(c)
+    }
+
+    pub fn to_value(&self) -> Value {
+        let mut o = Map::new();
+        o.insert("name".into(), Value::String(self.name.clone()));
+        o.insert("paradigm".into(), Value::String(self.paradigm.clone()));
+        if let Some(t) = &self.token {
+            o.insert("token".into(), Value::String(t.clone()));
+        }
+        let mut r = Map::new();
+        let r_ = &self.roles;
+        for (k, v) in
+            [("server", &r_.server), ("clients", &r_.clients), ("peers", &r_.peers), ("members", &r_.members), ("fuser", &r_.fuser)]
+        {
+            if let Some(l) = v {
+                r.insert(k.into(), list_value(l));
+            }
+        }
+        if let Some(a) = &r_.aggregators {
+            r.insert("aggregators".into(), Value::Object(a.iter().map(|(k, l)| (k.clone(), list_value(l))).collect()));
+        }
+        for (k, v) in &r_.extras {
+            r.insert(k.clone(), v.clone());
+        }
+        o.insert("roles".into(), Value::Object(r));
+        if let Some(s) = &self.strategy {
+            let mut m = Map::new();
+            m.insert("name".into(), Value::String(s.name.clone()));
+            if s.has_params || !s.params.is_empty() {
+                m.insert("params".into(), Value::Object(s.params.iter().map(|(k, v)| (k.clone(), v.clone())).collect()));
+            }
+            for (k, v) in &s.extras {
+                m.insert(k.clone(), v.clone());
+            }
+            o.insert("strategy".into(), Value::Object(m));
+        }
+        for key in SECTION_KEYS {
+            if let Some(sec) = self.sections.get(*key) {
+                o.insert(key.to_string(), Value::Object(sec.iter().map(|(k, v)| (k.clone(), v.clone())).collect()));
+            }
+        }
+        for (k, v) in &self.extras {
+            o.insert(k.clone(), v.clone());
+        }
+        Value::Object(o)
+    }
+
+    pub fn effective_token(&self) -> String {
+        self.token.clone().filter(|t| !t.trim().is_empty()).unwrap_or_else(|| default_token(&self.name))
+    }
+
+    /// A section value (with the catalogue default when absent).
+    pub fn get(&self, section: &str, key: &str) -> Option<String> {
+        if let Some(v) = self.sections.get(section).and_then(|s| s.get(key)) {
+            return Some(scalar_to_string(v));
+        }
+        section_fields(section).iter().find(|f| f.key == key).map(|f| f.default.to_string())
+    }
+
+    /// Every worker referenced, with its role, in role order.
+    pub fn members_with_roles(&self) -> Vec<(String, &'static str)> {
+        let mut out = Vec::new();
+        let r = &self.roles;
+        for w in r.server.iter().flatten() {
+            out.push((w.clone(), "server"));
+        }
+        if let Some(a) = &r.aggregators {
+            for (agg, kids) in a {
+                out.push((agg.clone(), "aggregator"));
+                for k in kids {
+                    out.push((k.clone(), "client"));
+                }
+            }
+        }
+        for w in r.clients.iter().flatten() {
+            out.push((w.clone(), "client"));
+        }
+        for w in r.peers.iter().flatten() {
+            out.push((w.clone(), "peer"));
+        }
+        for w in r.members.iter().flatten() {
+            out.push((w.clone(), "member"));
+        }
+        for w in r.fuser.iter().flatten() {
+            out.push((w.clone(), "fuser"));
+        }
+        out
+    }
+
+    pub fn members(&self) -> Vec<String> {
+        let mut seen = HashSet::new();
+        self.members_with_roles().into_iter().map(|(w, _)| w).filter(|w| seen.insert(w.clone())).collect()
+    }
+
+    pub fn role_of(&self, worker: &str) -> Option<String> {
+        self.members_with_roles().into_iter().find(|(w, _)| w == worker).map(|(_, r)| r.to_string())
+    }
+
+    /// Participants that train (clients / peers / members / aggregator children).
+    pub fn trainers(&self) -> Vec<String> {
+        self.members_with_roles().into_iter().filter(|(_, r)| matches!(*r, "client" | "peer" | "member")).map(|(w, _)| w).collect()
+    }
+
+    /// Logical synchronisation edges (drawn as dashed lines).
+    pub fn sync_edges(&self) -> Vec<(String, String)> {
+        let r = &self.roles;
+        let server = r.server.as_ref().and_then(|s| s.first()).cloned();
+        let mut out = Vec::new();
+        match self.paradigm.as_str() {
+            "federated" => {
+                if let Some(s) = &server {
+                    for c in r.clients.iter().flatten() {
+                        out.push((s.clone(), c.clone()));
+                    }
+                }
+            }
+            "hierarchical" => {
+                for (agg, kids) in r.aggregators.iter().flatten() {
+                    if let Some(s) = &server {
+                        out.push((s.clone(), agg.clone()));
+                    }
+                    for k in kids {
+                        out.push((agg.clone(), k.clone()));
+                    }
+                }
+            }
+            "gossip" => {
+                let peers: Vec<String> = r.peers.clone().unwrap_or_default();
+                let n = peers.len();
+                let graph = self.get("topology", "graph").unwrap_or_else(|| "ring".into());
+                let degree = self.get("topology", "degree").and_then(|d| d.parse::<usize>().ok()).unwrap_or(2);
+                let mut set = HashSet::new();
+                let mut add = |a: usize, b: usize| {
+                    if a != b && set.insert((a.min(b), a.max(b))) {
+                        out.push((peers[a.min(b)].clone(), peers[a.max(b)].clone()));
+                    }
+                };
+                match graph.as_str() {
+                    "full" => {
+                        for a in 0..n {
+                            for b in a + 1..n {
+                                add(a, b);
+                            }
+                        }
+                    }
+                    "k_regular" => {
+                        for a in 0..n {
+                            for k in 1..=degree.div_ceil(2) {
+                                add(a, (a + k) % n.max(1));
+                            }
+                        }
+                    }
+                    "connection_map" => {}
+                    _ => {
+                        if n == 2 {
+                            add(0, 1);
+                        } else {
+                            for a in 0..n {
+                                add(a, (a + 1) % n);
+                            }
+                        }
+                    }
+                }
+            }
+            "fusion" => {
+                if let Some(fz) = r.fuser.as_ref().and_then(|f| f.first()) {
+                    for m in r.members.iter().flatten() {
+                        out.push((m.clone(), fz.clone()));
+                    }
+                }
+            }
+            _ => {}
+        }
+        out
+    }
+
+    pub fn rename(&mut self, old: &str, new: &str) {
+        let fix = |l: &mut Option<Vec<String>>| {
+            for x in l.iter_mut().flatten() {
+                if x == old {
+                    *x = new.to_string();
+                }
+            }
+        };
+        let r = &mut self.roles;
+        fix(&mut r.server);
+        fix(&mut r.clients);
+        fix(&mut r.peers);
+        fix(&mut r.members);
+        fix(&mut r.fuser);
+        if let Some(a) = r.aggregators.take() {
+            r.aggregators = Some(
+                a.into_iter()
+                    .map(|(k, l)| {
+                        (
+                            if k == old { new.to_string() } else { k },
+                            l.into_iter().map(|x| if x == old { new.to_string() } else { x }).collect(),
+                        )
+                    })
+                    .collect(),
+            );
+        }
+    }
+
+    pub fn remove_worker(&mut self, w: &str) {
+        let r = &mut self.roles;
+        for l in [&mut r.server, &mut r.clients, &mut r.peers, &mut r.members, &mut r.fuser].into_iter().flatten() {
+            l.retain(|x| x != w);
+        }
+        if let Some(a) = &mut r.aggregators {
+            a.shift_remove(w);
+            for kids in a.values_mut() {
+                kids.retain(|x| x != w);
+            }
+        }
+    }
+}
+
+/// Convert legacy federated workers (distributedSystemType 1–6 + token) into
+/// collaborations. Returns the number of collaborations created.
+pub fn convert_legacy(dc: &mut DistributedConfig) -> usize {
+    let mut groups: IndexMap<String, (Vec<String>, Vec<String>, String)> = IndexMap::new();
+    for w in &dc.workers {
+        let t = w.model.distributed_system_type.as_str();
+        let token = w.model.distributed_system_token.trim().to_string();
+        let entry = || (Vec::new(), Vec::new(), String::new());
+        match t {
+            "1" | "3" | "5" => {
+                let g = groups.entry(token).or_insert_with(entry);
+                g.1.push(w.name.clone());
+                if g.2.is_empty() {
+                    g.2 = w.model.distributed_system_args.clone();
+                }
+            }
+            "2" | "4" | "6" => {
+                let g = groups.entry(token).or_insert_with(entry);
+                g.0.push(w.name.clone());
+                if g.2.is_empty() {
+                    g.2 = w.model.distributed_system_args.clone();
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut created = 0;
+    for (token, (servers, clients, args)) in groups {
+        let name = format!("fed_{token}");
+        let mut c = Collaboration::new(&name, "federated");
+        c.token = Some(token.clone());
+        c.roles.server = Some(servers.clone());
+        c.roles.clients = Some(clients.clone());
+        if let Some(n) = args.split(',').find_map(|kv| kv.trim().strip_prefix("SyncMaxCount=")).and_then(|n| n.trim().parse::<i64>().ok()) {
+            c.sections.entry("round".into()).or_default().insert("local_steps".into(), Value::from(n));
+        }
+        for w in dc.workers.iter_mut().filter(|w| servers.contains(&w.name) || clients.contains(&w.name)) {
+            w.model.distributed_system_type = "0".into();
+            w.model.distributed_system_token = "none".into();
+            w.model.distributed_system_args = String::new();
+        }
+        dc.collaborations.push(c);
+        created += 1;
+    }
+    created
+}
+
+/// Whether a gossip edge set is connected over `nodes`.
+pub fn connected(nodes: &[String], edges: &[(String, String)]) -> bool {
+    if nodes.len() <= 1 {
+        return true;
+    }
+    let mut adj: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (a, b) in edges {
+        adj.entry(a).or_default().push(b);
+        adj.entry(b).or_default().push(a);
+    }
+    let mut seen = HashSet::from([nodes[0].as_str()]);
+    let mut q = VecDeque::from([nodes[0].as_str()]);
+    while let Some(n) = q.pop_front() {
+        for m in adj.get(n).into_iter().flatten() {
+            if seen.insert(m) {
+                q.push_back(m);
+            }
+        }
+    }
+    nodes.iter().all(|n| seen.contains(n.as_str()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roundtrip_and_edges() {
+        let v = serde_json::json!({
+            "name": "fedA", "paradigm": "hierarchical",
+            "roles": {"server": ["wg"], "aggregators": {"aggA": ["w1", "w2"], "aggB": ["w3"]}},
+            "strategy": {"name": "fedadam", "params": {"server_lr": 0.01}},
+            "round": {"local_steps": 50, "final_sync": true},
+            "custom": 1
+        });
+        let c = Collaboration::from_value(&v).unwrap();
+        assert_eq!(c.to_value(), v);
+        assert_eq!(c.sync_edges().len(), 5);
+        assert_eq!(c.role_of("aggA").as_deref(), Some("aggregator"));
+        assert_eq!(c.effective_token(), default_token("fedA"));
+        assert_eq!(default_token("fedA").len(), 5);
+    }
+
+    #[test]
+    fn gossip_graphs() {
+        let mut c = Collaboration::new("g", "gossip");
+        c.roles.peers = Some((1..=5).map(|i| format!("w{i}")).collect());
+        assert_eq!(c.sync_edges().len(), 5); // ring
+        assert!(connected(&c.members(), &c.sync_edges()));
+        c.sections.get_mut("topology").unwrap().insert("graph".into(), Value::from("full"));
+        assert_eq!(c.sync_edges().len(), 10);
+    }
+
+    #[test]
+    fn legacy_conversion() {
+        let mut dc = DistributedConfig::new_default();
+        let mut s = dc.workers[0].clone();
+        s.name = "ws".into();
+        dc.workers[0].model.distributed_system_type = "1".into();
+        dc.workers[0].model.distributed_system_token = "9922u".into();
+        dc.workers[0].model.distributed_system_args = "SyncMaxCount=30".into();
+        s.model.distributed_system_type = "2".into();
+        s.model.distributed_system_token = "9922u".into();
+        dc.workers.push(s);
+        assert_eq!(convert_legacy(&mut dc), 1);
+        let c = &dc.collaborations[0];
+        assert_eq!(c.roles.server.as_deref(), Some(&["ws".to_string()][..]));
+        assert_eq!(c.get("round", "local_steps").as_deref(), Some("30"));
+        assert!(dc.workers.iter().all(|w| w.model.distributed_system_type == "0"));
+        assert_eq!(dc.workers[0].model.sha(), dc.workers[1].model.sha());
+    }
+}

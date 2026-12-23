@@ -1,0 +1,264 @@
+//! NerlWorld-specific widgets built on top of `nerl_theme`.
+
+use egui::{Color32, CornerRadius, Frame, Margin, Response, RichText, Sense, Stroke, Ui, Vec2};
+use nerl_theme::palette;
+use nerl_theme::{colors, Colors, ThemeMode};
+use std::path::Path;
+use std::time::Duration;
+
+/// The active theme of a `Ui`.
+pub fn mode(ui: &Ui) -> ThemeMode {
+    if ui.visuals().dark_mode {
+        ThemeMode::Dark
+    } else {
+        ThemeMode::Light
+    }
+}
+
+pub fn c(ui: &Ui) -> Colors {
+    colors(mode(ui))
+}
+
+/// Colour of a validation severity.
+pub fn severity_color(s: nerl_model::Severity) -> Color32 {
+    match s {
+        nerl_model::Severity::Error => palette::ERROR,
+        nerl_model::Severity::Warning => palette::WARNING,
+        nerl_model::Severity::Info => palette::INFO,
+    }
+}
+
+pub fn severity_label(s: nerl_model::Severity) -> &'static str {
+    match s {
+        nerl_model::Severity::Error => "error",
+        nerl_model::Severity::Warning => "warning",
+        nerl_model::Severity::Info => "info",
+    }
+}
+
+/// A filled status dot; `pulse` animates it for active states.
+pub fn status_dot(ui: &mut Ui, color: Color32, pulse: bool) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
+    let center = rect.center();
+    if pulse {
+        let t = ui.input(|i| i.time) as f32;
+        let r = 4.0 + 2.5 * (0.5 + 0.5 * (t * 4.0).sin());
+        ui.painter()
+            .circle_filled(center, r + 1.5, color.gamma_multiply(0.25));
+        ui.ctx().request_repaint_after(Duration::from_millis(50));
+    }
+    ui.painter().circle_filled(center, 4.0, color);
+    resp
+}
+
+/// A small pill.
+pub fn pill(ui: &mut Ui, text: &str, color: Color32) -> Response {
+    nerl_theme::widgets::badge(ui, text, color)
+}
+
+/// Section caption with optional help on hover.
+pub fn section(ui: &mut Ui, title: &str) {
+    ui.add_space(4.0);
+    nerl_theme::widgets::caption(ui, title);
+}
+
+/// A centered "nothing here yet" panel. Returns true if the action was clicked.
+pub fn empty_state(ui: &mut Ui, icon: &str, title: &str, body: &str, action: Option<&str>) -> bool {
+    let col = c(ui);
+    let mut clicked = false;
+    ui.vertical_centered(|ui| {
+        ui.add_space(40.0);
+        ui.label(RichText::new(icon).size(40.0).color(col.text_faint));
+        ui.add_space(6.0);
+        ui.label(RichText::new(title).size(17.0).strong().color(col.text));
+        ui.label(RichText::new(body).color(col.text_weak));
+        if let Some(a) = action {
+            ui.add_space(10.0);
+            clicked = nerl_theme::widgets::primary_button(ui, a).clicked();
+        }
+    });
+    clicked
+}
+
+/// An error card with message, suggested fix and optional details.
+pub fn error_card(ui: &mut Ui, title: &str, message: &str, hint: &str, details: Option<&str>) {
+    let col = c(ui);
+    Frame::new()
+        .fill(palette::ERROR.gamma_multiply(0.10))
+        .stroke(Stroke::new(1.0, palette::ERROR.gamma_multiply(0.6)))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::same(12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(nerl_theme::icons::WARNING)
+                        .size(16.0)
+                        .color(palette::ERROR),
+                );
+                ui.label(RichText::new(title).strong().color(col.text));
+            });
+            if !message.is_empty() {
+                ui.label(RichText::new(message).color(col.text));
+            }
+            if !hint.is_empty() {
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new("Suggested fix:")
+                            .strong()
+                            .color(palette::SUCCESS),
+                    );
+                    ui.label(RichText::new(hint).color(col.text));
+                });
+            }
+            if let Some(d) = details.filter(|d| !d.trim().is_empty()) {
+                ui.collapsing("Details", |ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(220.0)
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(d).monospace().size(11.5));
+                        });
+                    if ui.small_button("Copy").clicked() {
+                        ui.ctx().copy_text(d.to_string());
+                    }
+                });
+            }
+        });
+}
+
+/// A gentle note box (info / warning).
+pub fn note(ui: &mut Ui, color: Color32, text: &str) {
+    let col = c(ui);
+    Frame::new()
+        .fill(color.gamma_multiply(0.10))
+        .stroke(Stroke::new(1.0, color.gamma_multiply(0.45)))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(10, 7))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(text).color(col.text).size(12.5));
+        });
+}
+
+/// Two-column key/value grid.
+pub fn kv_grid(ui: &mut Ui, id: &str, rows: &[(&str, String)]) {
+    let col = c(ui);
+    egui::Grid::new(id)
+        .num_columns(2)
+        .spacing([16.0, 5.0])
+        .show(ui, |ui| {
+            for (k, v) in rows {
+                ui.label(RichText::new(*k).color(col.text_weak));
+                ui.label(RichText::new(v).color(col.text));
+                ui.end_row();
+            }
+        });
+}
+
+/// A path shown compactly with the full path on hover.
+pub fn path_label(ui: &mut Ui, path: &Path) -> Response {
+    ui.label(
+        RichText::new(crate::paths::display(path))
+            .monospace()
+            .size(12.0),
+    )
+    .on_hover_text(path.display().to_string())
+}
+
+/// A copyable command line.
+pub fn command_line(ui: &mut Ui, cmd: &str) {
+    let col = c(ui);
+    ui.horizontal(|ui| {
+        Frame::new()
+            .fill(col.raised)
+            .corner_radius(CornerRadius::same(6))
+            .inner_margin(Margin::symmetric(8, 4))
+            .show(ui, |ui| {
+                ui.label(RichText::new(cmd).monospace().size(12.0).color(col.text));
+            });
+        if ui
+            .small_button("Copy")
+            .on_hover_text("Copy to clipboard")
+            .clicked()
+        {
+            ui.ctx().copy_text(cmd.to_string());
+        }
+    });
+}
+
+/// "1h 02m 05s" / "3m 07s" / "12.4s".
+pub fn fmt_duration(d: Duration) -> String {
+    let s = d.as_secs_f64();
+    if s >= 3600.0 {
+        format!(
+            "{}h {:02}m {:02}s",
+            (s / 3600.0) as u64,
+            ((s % 3600.0) / 60.0) as u64,
+            (s % 60.0) as u64
+        )
+    } else if s >= 60.0 {
+        format!("{}m {:02}s", (s / 60.0) as u64, (s % 60.0) as u64)
+    } else {
+        format!("{s:.1}s")
+    }
+}
+
+/// Optional metric formatting ("—" when missing).
+pub fn fmt_opt(v: Option<f64>, digits: usize) -> String {
+    v.map(|x| format!("{x:.digits$}"))
+        .unwrap_or_else(|| "—".into())
+}
+
+/// A horizontal segmented control. Returns true when the value changed.
+pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        for (v, label) in options {
+            if ui.selectable_label(*value == *v, *label).clicked() && *value != *v {
+                *value = *v;
+                changed = true;
+            }
+        }
+    });
+    changed
+}
+
+/// Open a folder or file with the OS (Finder / xdg-open), detached.
+pub fn open_in_os(path: &Path) {
+    let opener = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    let _ = std::process::Command::new(opener).arg(path).spawn();
+}
+
+/// A thin progress bar with label.
+pub fn progress(ui: &mut Ui, fraction: f32, label: &str) {
+    let col = c(ui);
+    ui.add(
+        egui::ProgressBar::new(fraction.clamp(0.0, 1.0))
+            .desired_height(8.0)
+            .fill(col.accent)
+            .corner_radius(CornerRadius::same(4)),
+    );
+    if !label.is_empty() {
+        ui.label(RichText::new(label).size(11.5).color(col.text_weak));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn durations() {
+        assert_eq!(fmt_duration(Duration::from_millis(12_400)), "12.4s");
+        assert_eq!(fmt_duration(Duration::from_secs(187)), "3m 07s");
+        assert_eq!(fmt_duration(Duration::from_secs(3725)), "1h 02m 05s");
+        assert_eq!(fmt_opt(None, 2), "—");
+        assert_eq!(fmt_opt(Some(0.12345), 3), "0.123");
+    }
+}

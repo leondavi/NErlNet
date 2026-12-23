@@ -1,0 +1,173 @@
+//! Branded building blocks shared by NerlDesigner and NerlWorld.
+
+use crate::assets;
+use crate::fonts::heading_family;
+use crate::paint;
+use crate::palette::{self, alpha, colors, ThemeMode};
+use egui::{Color32, CornerRadius, FontId, Frame, Margin, Response, RichText, Sense, Stroke, Ui, Vec2};
+
+/// Letter-spaced text (thin spaces between characters) for HUD captions.
+pub fn spaced(text: &str) -> String {
+    let mut out = String::new();
+    for (i, ch) in text.chars().enumerate() {
+        if i > 0 {
+            out.push('\u{2009}');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// A glass card with an optional title.
+pub fn card<R>(ui: &mut Ui, title: Option<&str>, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let mode = ThemeMode::of_ui(ui);
+    let c = colors(mode);
+    let fill =
+        if mode.is_dark() { Color32::from_rgba_unmultiplied(22, 22, 34, 200) } else { Color32::from_rgba_unmultiplied(255, 255, 255, 235) };
+    let inner = Frame::new()
+        .fill(fill)
+        .stroke(Stroke::new(1.0, c.border))
+        .corner_radius(CornerRadius::same(14))
+        .inner_margin(Margin::same(16))
+        .shadow(egui::Shadow { offset: [0, 6], blur: 22, spread: 0, color: c.shadow.gamma_multiply(0.6) })
+        .show(ui, |ui| {
+            ui.vertical(|ui| {
+                if let Some(t) = title {
+                    ui.label(RichText::new(t).font(FontId::new(14.5, heading_family())).color(c.text));
+                    ui.add_space(6.0);
+                }
+                add(ui)
+            })
+            .inner
+        });
+    // sheen line along the top edge
+    let r = inner.response.rect;
+    ui.painter().hline(
+        (r.min.x + 16.0)..=(r.max.x - 16.0),
+        r.min.y + 1.0,
+        Stroke::new(1.0, alpha(Color32::WHITE, if mode.is_dark() { 26 } else { 140 })),
+    );
+    inner.inner
+}
+
+/// A glass card that fills the available width (for grids of equal cards).
+pub fn card_full<R>(ui: &mut Ui, title: Option<&str>, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let w = ui.available_width() - 32.0;
+    card(ui, title, |ui| {
+        ui.set_min_width(w.max(0.0));
+        add(ui)
+    })
+}
+
+/// An uppercase, letter-spaced section caption.
+pub fn caption(ui: &mut Ui, text: &str) {
+    let c = colors(ThemeMode::of_ui(ui));
+    ui.add(egui::Label::new(RichText::new(spaced(&text.to_uppercase())).size(10.0).color(c.text_faint).strong()).truncate())
+        .on_hover_text(text);
+}
+
+/// A page title with a glowing crimson bar and subtitle.
+pub fn page_header(ui: &mut Ui, title: &str, subtitle: &str) {
+    let c = colors(ThemeMode::of_ui(ui));
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(4.0, 38.0), Sense::hover());
+        paint::glow_rect(ui.painter(), rect, 2.0, c.glow, 0.8);
+        ui.painter().rect_filled(rect, CornerRadius::same(2), c.glow);
+        ui.add_space(4.0);
+        ui.vertical(|ui| {
+            ui.label(RichText::new(title).font(FontId::new(23.0, heading_family())).color(c.text));
+            if !subtitle.is_empty() {
+                ui.label(RichText::new(subtitle).size(12.5).color(c.text_weak));
+            }
+        });
+    });
+    ui.add_space(10.0);
+}
+
+/// A small glowing pill label.
+pub fn badge(ui: &mut Ui, text: &str, color: Color32) -> Response {
+    Frame::new()
+        .fill(alpha(color, 30))
+        .stroke(Stroke::new(1.0, alpha(color, 120)))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(8, 2))
+        .show(ui, |ui| ui.label(RichText::new(text).size(11.0).color(color).strong()))
+        .response
+}
+
+/// Filled crimson call-to-action button with a soft glow on hover.
+pub fn primary_button(ui: &mut Ui, text: &str) -> Response {
+    let r = ui.add(
+        egui::Button::new(RichText::new(text).color(palette::WHITE).strong())
+            .fill(palette::CRIMSON)
+            .stroke(Stroke::new(1.0, alpha(palette::CRIMSON_GLOW, 200)))
+            .corner_radius(CornerRadius::same(10)),
+    );
+    if r.hovered() {
+        paint::glow_rect(ui.painter(), r.rect, 10.0, palette::CRIMSON_GLOW, 0.9);
+    }
+    r
+}
+
+/// Quiet, borderless button.
+pub fn ghost_button(ui: &mut Ui, text: &str) -> Response {
+    ui.add(egui::Button::new(text).frame(false))
+}
+
+/// HUD metric tile: corner brackets, big number, caption, optional sparkline.
+pub fn hud_tile(ui: &mut Ui, value: &str, label: &str, color: Color32, spark: Option<&[f32]>) {
+    let mode = ThemeMode::of_ui(ui);
+    let c = colors(mode);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(150.0, if spark.is_some() { 86.0 } else { 70.0 }), Sense::hover());
+    let p = ui.painter();
+    paint::glass(p, rect, 12.0, &c, mode.is_dark());
+    paint::hud_brackets(p, rect.shrink(4.0), alpha(color, 170), 9.0);
+    p.text(rect.min + egui::vec2(14.0, 12.0), egui::Align2::LEFT_TOP, value, FontId::new(26.0, heading_family()), color);
+    p.text(
+        rect.min + egui::vec2(14.0, 46.0),
+        egui::Align2::LEFT_TOP,
+        spaced(&label.to_uppercase()),
+        FontId::proportional(9.5),
+        c.text_faint,
+    );
+    if let Some(v) = spark {
+        paint::sparkline(
+            p,
+            egui::Rect::from_min_max(rect.left_bottom() + egui::vec2(12.0, -24.0), rect.right_bottom() - egui::vec2(12.0, 8.0)),
+            v,
+            color,
+        );
+    }
+}
+
+/// A HUD tile without sparkline.
+pub fn stat_tile(ui: &mut Ui, value: &str, label: &str, color: Color32) {
+    hud_tile(ui, value, label, color, None);
+}
+
+/// Brand header: logo mark + app name + tagline.
+pub fn brand_header(ui: &mut Ui, app_name: &str, tagline: &str) {
+    let mode = ThemeMode::of_ui(ui);
+    let c = colors(mode);
+    ui.horizontal(|ui| {
+        let r = ui.add(assets::mark(mode).fit_to_exact_size(Vec2::splat(30.0))).rect;
+        if mode.is_dark() {
+            paint::glow_ellipse(ui.painter(), r.shrink(1.0), c.glow, 0.45);
+        }
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.label(RichText::new(app_name).font(FontId::new(16.0, heading_family())).color(c.text));
+            ui.label(RichText::new(spaced(&tagline.to_uppercase())).size(8.5).color(c.text_faint));
+        });
+    });
+}
+
+/// Colour for a severity level name ("error", "warning", "info", "ok").
+pub fn severity_color(level: &str) -> Color32 {
+    match level {
+        "error" => palette::ERROR,
+        "warning" => palette::WARNING,
+        "info" => palette::INFO,
+        _ => palette::SUCCESS,
+    }
+}

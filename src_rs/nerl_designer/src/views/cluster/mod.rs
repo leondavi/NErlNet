@@ -1,0 +1,279 @@
+//! Cluster designer page: toolbar, interactive canvas and inspector.
+
+mod canvas;
+pub mod collab_panel;
+mod export;
+pub mod inspector;
+mod layout;
+mod model;
+mod wizard;
+
+use crate::state::{Selection, State};
+use egui::{RichText, Ui};
+use nerl_model::{collab, defs, Client, Collaboration, DcWorker, Device, DistributedConfig, Router, Source, Worker};
+use nerl_theme::{palette, widgets as tw, ThemeMode};
+
+/// Role icon of an entity kind (re-exported for other pages).
+pub fn model_kind_icon(k: nerl_model::EntityKind) -> &'static str {
+    model::kind_icon(k)
+}
+
+/// Role colour of an entity kind (re-exported for other pages).
+pub fn model_kind_color(k: nerl_model::EntityKind) -> egui::Color32 {
+    model::kind_color(k)
+}
+
+/// Distributed role label and colour of a worker (re-exported for other pages).
+pub fn model_worker_role(dc: &nerl_model::DistributedConfig, w: &str) -> (String, egui::Color32) {
+    model::worker_role(dc, w)
+}
+
+#[derive(Default)]
+pub struct ClusterView {
+    canvas: canvas::Canvas,
+    inspector: inspector::Inspector,
+    wizard: Option<wizard::Wizard>,
+}
+
+/// Link a new entity to the first router (or the main server for routers)
+/// so it stays reachable.
+fn auto_link(st: &mut State, name: &str, is_router: bool) {
+    let routers: Vec<String> = st.project.dc.as_ref().map(|d| d.routers.iter().map(|r| r.name.clone()).collect()).unwrap_or_default();
+    let target = if is_router {
+        routers.iter().find(|r| r.as_str() != name).cloned().unwrap_or_else(|| defs::MAIN_SERVER.to_string())
+    } else {
+        match routers.first() {
+            Some(r) => r.clone(),
+            None => return,
+        }
+    };
+    let cm = st.project.conn.get_or_insert_with(Default::default);
+    let _ = cm.connect(name, &target, |n| routers.iter().any(|r| r == n));
+}
+
+/// Device the selection lives on (new entities go there).
+fn target_device(st: &State) -> Option<usize> {
+    let dc = st.project.dc.as_ref()?;
+    match &st.selection {
+        Selection::Device(i) => Some(*i),
+        Selection::Entity(e) => dc.device_of(e),
+        _ => (!dc.devices.is_empty()).then_some(0),
+    }
+}
+
+impl ClusterView {
+    /// Close the wizard without applying.
+    pub fn close_wizard(&mut self) {
+        self.wizard = None;
+    }
+
+    /// Open the federated / collaborative cluster wizard.
+    pub fn open_wizard(&mut self, st: &State) {
+        self.wizard = Some(wizard::Wizard::new(st));
+    }
+
+    pub fn ui(&mut self, ui: &mut Ui, st: &mut State) {
+        let mode = if st.settings.dark { ThemeMode::Dark } else { ThemeMode::Light };
+        let c = nerl_theme::colors(mode);
+        if st.project.dc.is_none() {
+            super::page(ui, "cluster-empty", |ui| {
+                tw::page_header(ui, "Cluster", "No distributed config in this project yet");
+                ui.horizontal(|ui| {
+                    if tw::primary_button(ui, "Create a single-machine cluster").clicked() {
+                        let dc = DistributedConfig::new_default();
+                        st.project.conn = Some(nerl_model::ConnectionMap::star(&dc));
+                        st.project.dc = Some(dc);
+                    }
+                    if ui.button("\u{E582} Federated / collaborative wizard…").clicked() {
+                        self.wizard = Some(wizard::Wizard::new(st));
+                    }
+                });
+            });
+            self.show_wizard(ui, st);
+            return;
+        }
+        egui::Panel::top("cluster-toolbar").frame(egui::Frame::new().fill(c.panel).inner_margin(egui::Margin::symmetric(12, 7))).show(
+            ui,
+            |ui| {
+                ui.horizontal(|ui| self.toolbar(ui, st));
+            },
+        );
+        egui::Panel::right("inspector")
+            .default_size(340.0)
+            .min_size(280.0)
+            .resizable(true)
+            .frame(egui::Frame::new().fill(c.panel).inner_margin(14).stroke(egui::Stroke::new(1.0, c.border)))
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.inspector.ui(ui, st));
+            });
+        egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| {
+            self.canvas.ui(ui, st, mode);
+        });
+        self.show_wizard(ui, st);
+    }
+
+    fn show_wizard(&mut self, ui: &mut Ui, st: &mut State) {
+        if let Some(w) = &mut self.wizard {
+            if !w.show(ui.ctx(), st) {
+                if w.applied {
+                    self.canvas.fit_request = true;
+                }
+                self.wizard = None;
+            }
+        }
+    }
+
+    fn toolbar(&mut self, ui: &mut Ui, st: &mut State) {
+        ui.menu_button("\u{E3D4} Add", |ui| {
+            if ui.button("\u{E562} Device").clicked() {
+                if let Some(dc) = st.project.dc.as_mut() {
+                    let name = dc.next_free_name("pc");
+                    let n = dc.devices.len() + 10;
+                    dc.devices.push(Device { name: name.clone(), ipv4: format!("192.168.1.{}", n.min(254)), ..Default::default() });
+                    st.selection = Selection::Device(dc.devices.len() - 1);
+                }
+            }
+            ui.separator();
+            for (label, prefix, kind) in [("\u{E408} Router", "r", 0), ("\u{E0F2} Source", "s", 1), ("\u{E610} Client", "c", 2)] {
+                if ui.button(label).clicked() {
+                    let dev = target_device(st);
+                    if let Some(dc) = st.project.dc.as_mut() {
+                        let name = dc.next_free_name(prefix);
+                        let port = dc.next_free_port(8083);
+                        match kind {
+                            0 => dc.routers.push(Router { name: name.clone(), port, policy: "0".into(), ..Default::default() }),
+                            1 => dc.sources.push(Source {
+                                name: name.clone(),
+                                port,
+                                frequency: dc.settings.frequency.clone(),
+                                policy: "0".into(),
+                                epochs: "1".into(),
+                                source_type: "0".into(),
+                                ..Default::default()
+                            }),
+                            _ => dc.clients.push(Client { name: name.clone(), port, ..Default::default() }),
+                        }
+                        if let Some(d) = dev {
+                            dc.assign_entity(&name, d);
+                        }
+                        auto_link(st, &name, kind == 0);
+                        st.selection = Selection::Entity(name);
+                    }
+                }
+            }
+            if ui.button("\u{E74E} Worker").on_hover_text("Added to the selected client (or the first client)").clicked() {
+                if let Some(dc) = st.project.dc.as_mut() {
+                    let name = dc.next_free_name("w");
+                    let model = dc.workers.first().map(|w| w.model.clone()).unwrap_or_else(Worker::new_default);
+                    dc.workers.push(DcWorker { name: name.clone(), model, ..Default::default() });
+                    let ci = match &st.selection {
+                        Selection::Entity(e) => dc.clients.iter().position(|c| &c.name == e),
+                        _ => None,
+                    }
+                    .or((!dc.clients.is_empty()).then_some(0));
+                    if let Some(ci) = ci {
+                        dc.clients[ci].workers.push(name.clone());
+                    }
+                    st.selection = Selection::Worker(name);
+                }
+            }
+            ui.separator();
+            ui.menu_button("\u{E582} Collaboration", |ui| {
+                for p in collab::PARADIGMS {
+                    if ui.button(*p).on_hover_text(collab::paradigm_help(p)).clicked() {
+                        if let Some(dc) = st.project.dc.as_mut() {
+                            let mut i = dc.collaborations.len() + 1;
+                            while dc.collaborations.iter().any(|c| c.name == format!("collab{i}")) {
+                                i += 1;
+                            }
+                            dc.collaborations.push(Collaboration::new(&format!("collab{i}"), p));
+                            st.selection = Selection::Collab(dc.collaborations.len() - 1);
+                        }
+                    }
+                }
+            });
+        });
+        if tw::primary_button(ui, "\u{E582} FL wizard").on_hover_text("Generate a federated / collaborative cluster").clicked() {
+            self.wizard = Some(wizard::Wizard::new(st));
+        }
+        ui.separator();
+        let lm = ui
+            .toggle_value(&mut self.canvas.link_mode, "\u{E2E2} Link mode")
+            .on_hover_text("Click two entities to link them (L). Shift-drag also works.");
+        if lm.changed() && !self.canvas.link_mode {
+            st.toasts.info("Link mode off");
+        }
+        ui.menu_button("\u{E464} Arrange", |ui| {
+            if ui.button("By device").on_hover_text("Devices on a grid, entities grouped by role").clicked() {
+                if let Some(dc) = &st.project.dc {
+                    layout::arrange_by_device(dc, &mut st.layout);
+                    self.canvas.fit_request = true;
+                }
+            }
+            if ui.button("By topology").on_hover_text("Columns by hop distance from the main server").clicked() {
+                if let Some(dc) = &st.project.dc {
+                    layout::arrange_topology(dc, st.project.conn.as_ref(), &mut st.layout);
+                    self.canvas.fit_request = true;
+                }
+            }
+        });
+        if ui.button("\u{E0A2} Fit").on_hover_text("Fit the view (F)").clicked() {
+            self.canvas.fit_request = true;
+        }
+        ui.separator();
+        if ui.button("Place all on one device").on_hover_text("Run the whole cluster on the first device").clicked() {
+            if let Some(dc) = st.project.dc.as_mut() {
+                dc.place_all_on_one_device();
+                layout::arrange_by_device(dc, &mut st.layout);
+                self.canvas.fit_request = true;
+            }
+        }
+        if ui.button("Auto-link (star)").on_hover_text("Replace the links with one router connected to everything").clicked() {
+            if let Some(dc) = &st.project.dc {
+                st.project.conn = Some(nerl_model::ConnectionMap::star(dc));
+            }
+        }
+        let legacy = st.project.dc.as_ref().is_some_and(|d| {
+            d.workers.iter().any(|w| matches!(w.model.distributed_system_type.as_str(), "1" | "2" | "3" | "4" | "5" | "6"))
+        });
+        if legacy && ui.button(RichText::new("Convert legacy FL → collaborations").color(palette::WARNING)).clicked() {
+            if let Some(dc) = st.project.dc.as_mut() {
+                let n = collab::convert_legacy(dc);
+                st.toasts.success(format!("Created {n} collaboration(s) from legacy federated workers"));
+            }
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.menu_button("\u{EAF0} Export", |ui| {
+                if ui.button("Graphviz DOT…").clicked() {
+                    if let Some(dc) = &st.project.dc {
+                        let text = export::to_dot(dc, st.project.conn.as_ref());
+                        save_text(st, "nerlnet_cluster.dot", "dot", text);
+                    }
+                }
+                if ui.button("SVG image…").clicked() {
+                    if let Some(dc) = &st.project.dc {
+                        let scene = model::build(dc, &st.layout, None);
+                        let text = export::to_svg(dc, st.project.conn.as_ref(), &scene);
+                        save_text(st, "nerlnet_cluster.svg", "svg", text);
+                    }
+                }
+            });
+            ui.menu_button("\u{E220} View", |ui| {
+                ui.checkbox(&mut self.canvas.show_hulls, "Collaboration hulls");
+                ui.checkbox(&mut self.canvas.show_sync, "Sync edges (dashed)");
+                ui.checkbox(&mut st.settings.show_legend, "Legend");
+                ui.checkbox(&mut st.settings.show_minimap, "Minimap");
+            });
+            ui.label(RichText::new(format!("{:.0}%", self.canvas.zoom * 100.0)).small().weak());
+        });
+    }
+}
+
+fn save_text(st: &mut State, name: &str, ext: &str, text: String) {
+    if let Some(p) = rfd::FileDialog::new().set_file_name(name).add_filter(ext, &[ext]).save_file() {
+        match std::fs::write(&p, text) {
+            Ok(_) => st.toasts.success(format!("Exported {}", p.display())),
+            Err(e) => st.toasts.error(e.to_string()),
+        }
+    }
+}

@@ -1,0 +1,286 @@
+//! Rust mirror of the bridge protocol (`src_py/nerlWorldBridge/protocol.py`).
+//!
+//! Commands are written as one JSON object per line on the bridge's stdin;
+//! the bridge answers with [`BridgeEvent`]s, one JSON object per stdout line.
+
+use crate::results::model::PhaseResults;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Protocol version this build understands (see `PROTOCOL_VERSION` in protocol.py).
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// A command sent to the bridge.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct CommandMsg {
+    pub id: u64,
+    pub cmd: String,
+    pub args: Value,
+}
+
+impl CommandMsg {
+    /// Serialize as a single protocol line (with trailing newline).
+    pub fn to_line(&self) -> String {
+        let mut s = serde_json::to_string(self).expect("commands always serialize");
+        s.push('\n');
+        s
+    }
+}
+
+/// Error payload of an `error` event or a failed response.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BridgeError {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub message: String,
+    #[serde(default)]
+    pub traceback: String,
+    /// Suggested fix, shown prominently in the UI.
+    #[serde(default)]
+    pub hint: String,
+    /// The command that failed, when known.
+    #[serde(default)]
+    pub command: String,
+    /// What the ApiServer was waiting for (NerlnetSyncError family).
+    #[serde(default)]
+    pub reason: String,
+    /// The timeout that expired, in seconds (NerlnetTimeoutError).
+    #[serde(default)]
+    pub timeout: String,
+}
+
+/// State carried by `step` events.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepState {
+    Started,
+    Done,
+    Failed,
+}
+
+/// Every message the bridge can emit.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum BridgeEvent {
+    /// First line after start-up.
+    Ready {
+        protocol: u32,
+        #[serde(default)]
+        bridge_version: String,
+        #[serde(default)]
+        python: String,
+        #[serde(default)]
+        pid: u32,
+        #[serde(default)]
+        nerlnet_path: String,
+    },
+    /// Answer to the command with the same id.
+    Response {
+        id: u64,
+        ok: bool,
+        #[serde(default)]
+        data: Value,
+        #[serde(default)]
+        error: Option<BridgeError>,
+    },
+    /// A log line from ApiServer / Python logging / prints.
+    Log {
+        #[serde(default)]
+        level: String,
+        #[serde(default)]
+        source: String,
+        #[serde(default)]
+        message: String,
+    },
+    /// A protocol step started/finished (`send_jsons`, `send_data`, `set_phase`,
+    /// `casting`, `processing`, `statistics`, `results`, `export`, `init`).
+    Step {
+        step: String,
+        state: StepState,
+        #[serde(default)]
+        phase: Option<usize>,
+    },
+    /// Fractional progress of a long step (data transmission to sources).
+    Progress {
+        step: String,
+        fraction: f32,
+        #[serde(default)]
+        phase: Option<usize>,
+    },
+    /// Phase lifecycle: `started`, `finished`, `failed`.
+    Phase {
+        state: String,
+        index: usize,
+        total: usize,
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        phase_type: String,
+        #[serde(default)]
+        duration_s: Option<f64>,
+        /// `finished` only: a results chunk was lost (statistics are partial).
+        #[serde(default)]
+        results_partial: bool,
+        #[serde(default)]
+        missing_results_chunks: Vec<u64>,
+    },
+    /// Statistics of a finished phase.
+    PhaseResults {
+        index: usize,
+        results: Box<PhaseResults>,
+    },
+    /// A federated-learning round record streamed while a phase runs
+    /// (shape: see `results::fl::FlRound::from_value`).
+    FlRound {
+        #[serde(default)]
+        phase: Option<usize>,
+        round: Value,
+    },
+    /// An error with traceback and suggested fix.
+    Error(BridgeError),
+    /// `run_all` finished (successfully or not); results were exported.
+    Finished {
+        ok: bool,
+        #[serde(default)]
+        cancelled: bool,
+        #[serde(default)]
+        results_dir: String,
+        #[serde(default)]
+        files: Vec<String>,
+    },
+    /// Forward compatibility: unknown event kinds are ignored.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Parse one stdout line of the bridge.
+pub fn parse_event(line: &str) -> Result<BridgeEvent, String> {
+    serde_json::from_str(line.trim()).map_err(|e| format!("{e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn command_line_format() {
+        let c = CommandMsg {
+            id: 3,
+            cmd: "init".into(),
+            args: json!({"dc": "a.json"}),
+        };
+        assert_eq!(
+            c.to_line(),
+            "{\"id\":3,\"cmd\":\"init\",\"args\":{\"dc\":\"a.json\"}}\n"
+        );
+    }
+
+    #[test]
+    fn phase_events_carry_partial_results() {
+        let e = parse_event(
+            r#"{"event":"phase","state":"finished","index":0,"total":2,"name":"train","phase_type":"training","duration_s":1.5,"results_partial":true,"missing_results_chunks":[1,3]}"#,
+        )
+        .unwrap();
+        assert!(
+            matches!(e, BridgeEvent::Phase { results_partial: true, ref missing_results_chunks, .. } if missing_results_chunks == &vec![1, 3])
+        );
+        let old =
+            parse_event(r#"{"event":"phase","state":"finished","index":0,"total":1}"#).unwrap();
+        assert!(matches!(
+            old,
+            BridgeEvent::Phase {
+                results_partial: false,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn parses_every_event_kind() {
+        let lines = [
+            r#"{"event":"ready","protocol":1,"bridge_version":"1.0.0","python":"/x/python3","pid":12,"nerlnet_path":"/r"}"#,
+            r#"{"event":"response","id":1,"ok":true,"data":{"pong":true}}"#,
+            r#"{"event":"response","id":2,"ok":false,"error":{"kind":"SessionError","message":"m","traceback":"t","hint":"h"}}"#,
+            r#"{"event":"log","level":"info","source":"root","message":"hello"}"#,
+            r#"{"event":"step","step":"casting","state":"started","phase":0}"#,
+            r#"{"event":"step","step":"send_jsons","state":"done","phase":null}"#,
+            r#"{"event":"progress","step":"send_data","fraction":0.5,"phase":1}"#,
+            r#"{"event":"phase","state":"finished","index":0,"total":2,"name":"train","phase_type":"training","duration_s":1.5}"#,
+            r#"{"event":"phase_results","index":0,"results":{"index":0,"name":"train","phase_type":"training","loss":{"w1":[1.0,null]}}}"#,
+            r#"{"event":"error","kind":"ConnectionError","message":"refused","traceback":"","hint":"start nerlnet","command":"send_jsons"}"#,
+            r#"{"event":"finished","ok":true,"cancelled":false,"results_dir":"/tmp/r","files":["/tmp/r/results.json"]}"#,
+            r#"{"event":"something_new","x":1}"#,
+            r#"{"event":"fl_round","phase":0,"round":{"collaboration":"fl1","round":3}}"#,
+        ];
+        let events: Vec<BridgeEvent> = lines.iter().map(|l| parse_event(l).unwrap()).collect();
+        assert!(matches!(
+            events[0],
+            BridgeEvent::Ready {
+                protocol: 1,
+                pid: 12,
+                ..
+            }
+        ));
+        assert!(matches!(
+            &events[1],
+            BridgeEvent::Response {
+                id: 1,
+                ok: true,
+                ..
+            }
+        ));
+        match &events[2] {
+            BridgeEvent::Response {
+                ok: false,
+                error: Some(e),
+                ..
+            } => assert_eq!(e.hint, "h"),
+            other => panic!("unexpected {other:?}"),
+        }
+        assert_eq!(
+            events[4],
+            BridgeEvent::Step {
+                step: "casting".into(),
+                state: StepState::Started,
+                phase: Some(0)
+            }
+        );
+        assert_eq!(
+            events[5],
+            BridgeEvent::Step {
+                step: "send_jsons".into(),
+                state: StepState::Done,
+                phase: None
+            }
+        );
+        match &events[8] {
+            BridgeEvent::PhaseResults { results, .. } => {
+                assert_eq!(results.loss["w1"], vec![Some(1.0), None])
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        match &events[9] {
+            BridgeEvent::Error(e) => assert_eq!(
+                (e.kind.as_str(), e.command.as_str()),
+                ("ConnectionError", "send_jsons")
+            ),
+            other => panic!("unexpected {other:?}"),
+        }
+        assert!(matches!(
+            &events[10],
+            BridgeEvent::Finished { ok: true, .. }
+        ));
+        assert_eq!(events[11], BridgeEvent::Unknown);
+        assert!(
+            matches!(&events[12], BridgeEvent::FlRound { phase: Some(0), round } if round["round"] == 3)
+        );
+    }
+
+    #[test]
+    fn garbage_is_an_error_not_a_panic() {
+        assert!(parse_event("Traceback (most recent call last):").is_err());
+        assert!(parse_event(r#"{"no_event_tag": 1}"#).is_err());
+    }
+}

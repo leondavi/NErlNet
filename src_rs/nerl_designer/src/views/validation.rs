@@ -1,0 +1,143 @@
+//! Validation page: every issue across documents, filterable, click to navigate.
+
+use crate::state::{ModelTarget, Selection, State, View};
+use egui::{RichText, Ui};
+use nerl_model::{Doc, Loc, Severity};
+use nerl_theme::{palette, widgets as tw};
+
+pub struct ValidationView {
+    show_errors: bool,
+    show_warnings: bool,
+    show_info: bool,
+    filter: String,
+}
+
+impl Default for ValidationView {
+    fn default() -> Self {
+        ValidationView { show_errors: true, show_warnings: true, show_info: true, filter: String::new() }
+    }
+}
+
+fn doc_label(d: &Doc) -> &'static str {
+    match d {
+        Doc::Dc => "DC",
+        Doc::Conn => "Links",
+        Doc::Exp => "Experiment",
+        Doc::WorkerFile(_) => "Worker file",
+    }
+}
+
+/// Navigate to the element an issue points at.
+pub fn navigate(st: &mut State, doc: &Doc, loc: &Loc) {
+    match (doc, loc) {
+        (Doc::WorkerFile(i), _) => {
+            st.model_target = Some(ModelTarget::File(*i));
+            st.view = View::Workers;
+        }
+        (Doc::Exp, Loc::Phase(p)) => {
+            st.focus_phase = Some((*p, None));
+            st.view = View::Experiment;
+        }
+        (Doc::Exp, Loc::Piece(p, s)) => {
+            st.focus_phase = Some((*p, Some(*s)));
+            st.view = View::Experiment;
+        }
+        (Doc::Exp, _) => st.view = View::Experiment,
+        (_, Loc::Worker(w)) => {
+            st.model_target = Some(ModelTarget::Dc(w.clone()));
+            st.selection = Selection::Worker(w.clone());
+            st.view = View::Workers;
+        }
+        (_, Loc::Entity(e)) => {
+            st.selection = Selection::Entity(e.clone());
+            st.view = View::Cluster;
+        }
+        (_, Loc::Device(d)) => {
+            st.selection = Selection::Device(*d);
+            st.view = View::Cluster;
+        }
+        (_, Loc::Link(a, b)) => {
+            st.selection = Selection::Link(a.clone(), b.clone());
+            st.view = View::Cluster;
+        }
+        (_, Loc::Collaboration(name)) => {
+            if let Some(i) = st.project.dc.as_ref().and_then(|d| d.collaborations.iter().position(|c| &c.name == name)) {
+                st.selection = Selection::Collab(i);
+            }
+            st.view = View::Cluster;
+        }
+        (_, Loc::Settings) => {
+            st.selection = Selection::Settings;
+            st.view = View::Config;
+        }
+        _ => st.view = View::Config,
+    }
+}
+
+impl ValidationView {
+    pub fn ui(&mut self, ui: &mut Ui, st: &mut State) {
+        super::page(ui, "validation", |ui| {
+            tw::page_header(
+                ui,
+                "Validation",
+                "Every rule Nerlnet relies on, checked across the DC, connection map, experiment and worker files",
+            );
+            let issues = st.issues().to_vec();
+            let count = |s: Severity| issues.iter().filter(|i| i.severity == s).count();
+            ui.horizontal(|ui| {
+                ui.toggle_value(
+                    &mut self.show_errors,
+                    RichText::new(format!("\u{E4F8} {} errors", count(Severity::Error))).color(palette::ERROR),
+                );
+                ui.toggle_value(
+                    &mut self.show_warnings,
+                    RichText::new(format!("\u{E4E0} {} warnings", count(Severity::Warning))).color(palette::WARNING),
+                );
+                ui.toggle_value(
+                    &mut self.show_info,
+                    RichText::new(format!("\u{E2CE} {} notes", count(Severity::Info))).color(palette::INFO),
+                );
+                ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("\u{E30C} filter…").desired_width(220.0));
+            });
+            ui.add_space(8.0);
+            if issues.is_empty() {
+                tw::card(ui, None, |ui| {
+                    ui.label(
+                        RichText::new("\u{E182}  Everything checks out — the project is ready to run.").size(15.0).color(palette::SUCCESS),
+                    );
+                });
+                return;
+            }
+            let f = self.filter.to_lowercase();
+            let mut nav = None;
+            tw::card(ui, None, |ui| {
+                egui::Grid::new("issues").num_columns(3).striped(true).spacing([14.0, 6.0]).show(ui, |ui| {
+                    for i in issues.iter() {
+                        let show = match i.severity {
+                            Severity::Error => self.show_errors,
+                            Severity::Warning => self.show_warnings,
+                            Severity::Info => self.show_info,
+                        };
+                        if !show || (!f.is_empty() && !i.message.to_lowercase().contains(&f)) {
+                            continue;
+                        }
+                        let (icon, col) = match i.severity {
+                            Severity::Error => ("\u{E4F8}", palette::ERROR),
+                            Severity::Warning => ("\u{E4E0}", palette::WARNING),
+                            Severity::Info => ("\u{E2CE}", palette::INFO),
+                        };
+                        ui.label(RichText::new(icon).color(col));
+                        tw::badge(ui, doc_label(&i.doc), col);
+                        if ui.link(&i.message).on_hover_text("Go to the element").clicked() {
+                            nav = Some((i.doc.clone(), i.loc.clone()));
+                        }
+                        ui.end_row();
+                    }
+                });
+            });
+            if let Some((d, l)) = nav {
+                navigate(st, &d, &l);
+            }
+        });
+    }
+}
