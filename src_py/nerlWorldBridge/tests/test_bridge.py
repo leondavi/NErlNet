@@ -149,6 +149,10 @@ class FakeFlow():
     def generate_stats(self, phase):
         return FakeStats(phase)
 
+    def get_fl_rounds_df(self):
+        # The experiment-wide table: every record names its phase.
+        return [{"collaboration": "fl1", "round": r, "phase": "train"} for r in (1, 2)]
+
 
 class FakeTransmitter():
     def __init__(self):
@@ -324,6 +328,7 @@ class BridgeServerTest(unittest.TestCase):
         self.assertEqual(predict["confusion"][0]["matrix"], [[5, 1], [0, 4]])
         self.assertEqual(predict["performance"][0]["F1"], 0.89)
         self.assertEqual([r["round"] for r in train["fl_rounds"]], [1, 2])
+        self.assertEqual(predict["fl_rounds"], [])  # not the training rounds again
         live = [e for e in events if e["event"] == "fl_round"]
         self.assertEqual([(e["phase"], e["round"]["round"]) for e in live], [(0, 1), (0, 2)])
 
@@ -408,6 +413,22 @@ class BridgeServerTest(unittest.TestCase):
         self.assertEqual(live_fl_rounds(FakePhase("p", "prediction"), Flow()), [{"collaboration": "fl1", "round": 7}])
         self.assertEqual(live_fl_rounds(FakePhase("p", "training"), Flow())[0]["round"], 1)  # phase wins
         self.assertEqual(live_fl_rounds(None, None), [])
+
+    def test_rounds_are_kept_only_in_their_phase(self):
+        from results import PhaseResultsCollector, rounds_of_phase
+        table = [{"collaboration": "fl1", "round": 0, "phase": "train"},
+                 {"collaboration": "fl1", "round": 1, "phase": "train"},
+                 {"collaboration": "fl1", "round": 2}]
+        self.assertEqual([r["round"] for r in rounds_of_phase(table, "train")], [0, 1, 2])
+        self.assertEqual([r["round"] for r in rounds_of_phase(table, "predict")], [2])
+
+        class Stats(FakeStats):
+            def get_fl_rounds_df(self):
+                return table[:2]  # experiment-wide table, as the ApiServer returns it
+        predict = PhaseResultsCollector(Stats(FakePhase("predict", "prediction")), 1, "predict", "prediction", 1.0).collect()
+        self.assertEqual(predict["fl_rounds"], [])
+        train = PhaseResultsCollector(Stats(FakePhase("train", "training")), 0, "train", "training", 1.0).collect()
+        self.assertEqual([r["round"] for r in train["fl_rounds"]], [0, 1])
 
     def test_participation_is_attached_to_rounds(self):
         from results import attach_participation

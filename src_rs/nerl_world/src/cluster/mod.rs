@@ -4,4 +4,4 @@ pub mod manager;
 pub mod netinfo;
 pub mod reach;
 
-pub use manager::{ClusterManager, DeviceStatus};
+pub use manager::{ClusterManager, DeviceRuntime, DeviceStatus};

@@ -164,6 +164,8 @@ pub fn category_bars(
         .allow_scroll(false)
         .allow_zoom(false)
         .allow_drag(false)
+        .include_y(0.0)
+        .y_grid_spacer(bar_grid_spacer)
         .y_axis_formatter(move |m, _| fmt(m.value))
         .x_axis_formatter({
             let cats = categories.to_vec();
@@ -187,6 +189,36 @@ pub fn category_bars(
                 );
             }
         });
+}
+
+/// Y grid of the bar charts: one "nice" step (1, 2, 2.5 or 5 × 10ⁿ) giving
+/// about five labelled lines. egui_plot's default spacer labels only steps
+/// that are far enough apart on screen, which on a short chart leaves a
+/// 0..1 accuracy axis with the single label "0.00".
+fn bar_grid_spacer(input: egui_plot::GridInput) -> Vec<egui_plot::GridMark> {
+    nice_marks(input.bounds.0, input.bounds.1, 5.0)
+}
+
+/// Grid marks between `lo` and `hi` at a nice step of about `(hi - lo) / target`.
+fn nice_marks(lo: f64, hi: f64, target: f64) -> Vec<egui_plot::GridMark> {
+    let span = hi - lo;
+    if !span.is_finite() || span <= 0.0 {
+        return Vec::new();
+    }
+    let raw = span / target.max(1.0);
+    let mag = 10f64.powf(raw.log10().floor());
+    let step = [1.0, 2.0, 2.5, 5.0, 10.0]
+        .iter()
+        .map(|m| m * mag)
+        .find(|s| *s >= raw)
+        .unwrap_or(10.0 * mag);
+    let (first, last) = ((lo / step).ceil() as i64, (hi / step).floor() as i64);
+    (first..=last)
+        .map(|i| egui_plot::GridMark {
+            value: i as f64 * step,
+            step_size: step,
+        })
+        .collect()
 }
 
 /// 2×2 confusion matrices, one small multiple per (worker, class).
@@ -650,5 +682,21 @@ mod chart_tests {
             ],
         );
         assert_eq!(csv, "batch,w1,\"w,2\"\n0,1,\n1,2,3\n");
+    }
+
+    #[test]
+    fn bar_grid_has_a_few_nice_labelled_steps() {
+        let values = |m: Vec<egui_plot::GridMark>| m.iter().map(|g| g.value).collect::<Vec<_>>();
+        // accuracy axis 0..~1: 0, 0.25, 0.5, 0.75, 1
+        let acc = nice_marks(-0.05, 1.0, 5.0);
+        assert_eq!(values(acc.clone()), vec![0.0, 0.25, 0.5, 0.75, 1.0]);
+        assert!(acc.iter().all(|g| g.step_size == 0.25));
+        // bytes 0..1.7 MB: steps of 0.5 MB
+        assert_eq!(
+            values(nice_marks(0.0, 1.7e6, 5.0)),
+            vec![0.0, 5e5, 1e6, 1.5e6]
+        );
+        assert!(nice_marks(1.0, 1.0, 4.0).is_empty());
+        assert!(nice_marks(0.0, f64::NAN, 4.0).is_empty());
     }
 }

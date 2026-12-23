@@ -9,6 +9,11 @@ Oxytocin, Vasopressin, Endorphins, Neuropeptide, Dopamine). The release name is 
 `RELEASE_NAME`; `nerlnet --version` prints it.
 
 - NerlWorld verified on real sweeps (variants across learning rate and wire precision, FedAvg).
+- The API server is presented as part of the main server: NerlDesigner draws one Main Server
+  node with its API endpoint, and placing or moving either one moves both. The DC format and
+  the runtime are unchanged (`apiServer` keeps its section and port, and the Python ApiServer
+  still runs as its own process); a file that puts it on another device is kept as written and
+  validation offers to move it next to the main server.
 
 ## 1.7.1 — 2026-12-23
 

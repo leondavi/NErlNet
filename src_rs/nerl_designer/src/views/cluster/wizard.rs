@@ -234,7 +234,11 @@ impl Wizard {
                 ui.add(egui::Slider::new(&mut aggs, 1..=clients.max(1)));
                 ui.end_row();
             }
-            row_label(ui, "Devices", "Hosts; device 1 runs the servers and coordinator, clients are spread over the others");
+            row_label(
+                ui,
+                "Devices",
+                "Hosts; device 1 runs the main server (with its API endpoint) and the coordinator, clients are spread over the others",
+            );
             ui.add(egui::Slider::new(&mut devs, 1..=32));
             ui.end_row();
             row_label(ui, "First device IP", "Following devices increment the last octet");
@@ -518,5 +522,5 @@ fn partition_preview(ui: &mut Ui, spec: &ClusterSpec) {
             }
         });
     }
-    ui.label(RichText::new("Each colour is a label. The real split is computed by the API server from the CSV.").small().weak());
+    ui.label(RichText::new("Each colour is a label. The real split is computed by the Python ApiServer from the CSV.").small().weak());
 }

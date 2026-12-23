@@ -5,7 +5,7 @@
 
 use crate::layout_store::LayoutStore;
 use egui::{pos2, vec2, Color32, Pos2, Rect, Vec2};
-use nerl_model::{DistributedConfig, EntityKind};
+use nerl_model::{defs, DistributedConfig, EntityKind};
 use nerl_theme::palette::role;
 
 pub const NODE_W: f32 = 184.0;
@@ -56,15 +56,26 @@ pub fn worker_role(dc: &DistributedConfig, name: &str) -> (String, Color32) {
     }
 }
 
-/// Size of an entity node (clients grow with their worker chips).
+/// Extra height of the main server node for its docked API endpoint.
+pub const API_H: f32 = 30.0;
+
+/// Size of an entity node (clients grow with their worker chips, the main
+/// server carries its API endpoint).
 pub fn node_size(dc: &DistributedConfig, name: &str) -> Vec2 {
     match dc.entity_kind(name) {
         Some(EntityKind::Client) => {
             let n = dc.clients.iter().find(|c| c.name == name).map(|c| c.workers.len()).unwrap_or(0);
             vec2(NODE_W, NODE_H + 10.0 + n as f32 * CHIP_H)
         }
+        Some(EntityKind::MainServer) => vec2(NODE_W, NODE_H + API_H),
         _ => vec2(NODE_W, NODE_H),
     }
+}
+
+/// The API endpoint pill of a main server node rect (world coordinates);
+/// `wide` leaves room for the "on another device" note.
+pub fn api_rect(node: Rect, wide: bool) -> Rect {
+    nerl_theme::paint::api_port_rect(Rect::from_min_size(node.min, vec2(node.width(), NODE_H)), 1.0, wide)
 }
 
 /// Computed scene geometry.
@@ -75,6 +86,8 @@ pub struct Scene {
     pub devices: Vec<Rect>,
     /// (client, worker, chip rect)
     pub chips: Vec<(String, String, Rect)>,
+    /// The main server's API endpoint pill (part of the main server node).
+    pub api: Option<Rect>,
 }
 
 impl Scene {
@@ -84,6 +97,11 @@ impl Scene {
 
     pub fn chip(&self, worker: &str) -> Option<Rect> {
         self.chips.iter().find(|(_, w, _)| w == worker).map(|(_, _, r)| *r)
+    }
+
+    /// The node an entity is drawn in: `apiServer` lives in the main server's.
+    pub fn node_of(&self, name: &str) -> Option<Rect> {
+        self.node(if name == defs::API_SERVER { defs::MAIN_SERVER } else { name })
     }
 
     pub fn bounds(&self) -> Rect {
@@ -124,7 +142,7 @@ pub fn device_box(dc: &DistributedConfig, layout: &LayoutStore, idx: usize, node
 pub fn build(dc: &DistributedConfig, layout: &LayoutStore, skip_in_boxes: Option<&str>) -> Scene {
     let mut nodes = Vec::new();
     let mut chips = Vec::new();
-    for name in dc.entity_names() {
+    for name in dc.node_names() {
         let p = layout.get(&LayoutStore::entity_key(&name)).unwrap_or(Pos2::ZERO);
         let r = Rect::from_min_size(p, node_size(dc, &name));
         if let Some(c) = dc.clients.iter().find(|c| c.name == name) {
@@ -136,10 +154,11 @@ pub fn build(dc: &DistributedConfig, layout: &LayoutStore, skip_in_boxes: Option
         nodes.push((name, r));
     }
     let devices = (0..dc.devices.len()).map(|i| device_box(dc, layout, i, &nodes, skip_in_boxes)).collect();
-    Scene { nodes, devices, chips }
+    let api = nodes.iter().find(|(n, _)| n == defs::MAIN_SERVER).map(|(_, r)| api_rect(*r, dc.api_split()));
+    Scene { nodes, devices, chips, api }
 }
 
 /// Whether every entity has a stored position.
 pub fn fully_placed(dc: &DistributedConfig, layout: &LayoutStore) -> bool {
-    dc.entity_names().iter().all(|n| layout.get(&LayoutStore::entity_key(n)).is_some())
+    dc.node_names().iter().all(|n| layout.get(&LayoutStore::entity_key(n)).is_some())
 }

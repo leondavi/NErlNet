@@ -156,7 +156,7 @@
           <div class="lab__body">
             <div class="lab__screen">
               <div class="lab__stage" id="lab-stage">
-                <canvas id="lab-canvas" role="img" aria-label="Animated model of a Nerlnet cluster: devices host a main server, an API server, routers, data sources and clients with neural-network workers. Data batches flow from sources through routers to workers. Use the controls to change the sending policy, add workers, or switch to federated averaging."></canvas>
+                <canvas id="lab-canvas" role="img" aria-label="Animated model of a Nerlnet cluster: devices host a main server with its API endpoint, routers, data sources and clients with neural-network workers. Data batches flow from sources through routers to workers. Use the controls to change the sending policy, add workers, or switch to federated averaging."></canvas>
               </div>
               <p class="lab__narration" aria-hidden="true"><span class="lab__narration-dot"></span><span id="lab-narration">Main server sets the phase and tells sources to start casting.</span></p>
             </div>
@@ -291,22 +291,22 @@
               <path class="ad-group" d="M28 128H932Q950 128 950 146V452Q950 470 932 470H280Q262 470 262 452V398Q262 380 244 380H28Q10 380 10 362V146Q10 128 28 128Z"/>
               <text class="ad-group-t" x="28" y="152">Nerlnet cluster · Erlang/OTP · one or many devices</text>
               <path class="ad-edge" data-edge="designer json" d="M224 63H252" marker-end="url(#arrow)"/>
-              <path class="ad-edge" data-edge="json api" d="M454 63H482" marker-end="url(#arrow)"/>
-              <path class="ad-edge" data-edge="api main" d="M590 96C590 132 480 128 480 162"/>
+              <path class="ad-edge" data-edge="json control" d="M454 63H482" marker-end="url(#arrow)"/>
+              <path class="ad-edge" data-edge="control api main" d="M590 96C590 122 540 122 540 148"/>
               <path class="ad-edge" data-edge="main router" d="M480 226V254"/>
               <path class="ad-edge" data-edge="source router" d="M240 298H436"/>
               <path class="ad-edge" data-edge="router client" d="M524 298H690"/>
               <path class="ad-edge" data-edge="worker ps" d="M757 256V290M869 256V290"/>
               <path class="ad-edge" data-edge="client nif" d="M812 356V392"/>
               <path class="ad-edge" data-edge="sensors source" d="M135 404V336" marker-end="url(#arrow)"/>
-              <path class="ad-flow ad-flow--ctl" d="M590 96C590 132 480 128 480 162"/>
+              <path class="ad-flow ad-flow--ctl" d="M590 96C590 122 540 122 540 148"/>
               <path class="ad-flow ad-flow--ctl" d="M480 226V254"/>
               <path class="ad-flow ad-flow--data" d="M240 298H436"/>
               <path class="ad-flow ad-flow--data" d="M524 298H690"/>
               <path class="ad-flow ad-flow--w" d="M757 256V290"/>
               <path class="ad-flow ad-flow--w" d="M869 290V256"/>
               <path class="ad-flow ad-flow--data" d="M135 404V336"/>
-              <text class="ad-edge-t" x="602" y="134">HTTP</text>
+              <text class="ad-edge-t" x="596" y="128">HTTP</text>
               <text class="ad-edge-t" x="258" y="288">NerlTensor batches · HTTP</text>
               <text class="ad-edge-t" x="540" y="288">routing table</text>
               <text class="ad-edge-t" x="822" y="380">NIF</text>
@@ -322,15 +322,19 @@
                 <text class="ad-title" x="270" y="58">JSON configs</text>
                 <text class="ad-sub" x="270" y="80">dc_ · conn_ · exp_</text>
               </g>
-              <g class="ad-node" data-entity="api" tabindex="0" role="button" aria-label="API Server">
+              <g class="ad-node" data-entity="control" tabindex="0" role="button" aria-label="Experiment control: NerlWorld or Jupyter">
                 <rect class="ad-box" x="484" y="30" width="212" height="66" rx="12"/>
-                <text class="ad-title" x="500" y="58">API Server</text>
-                <text class="ad-sub" x="500" y="80">Python · NerlWorld · Jupyter</text>
+                <text class="ad-title" x="500" y="58">NerlWorld · Jupyter</text>
+                <text class="ad-sub" x="500" y="80">experiment control</text>
               </g>
-              <g class="ad-node" data-entity="main" tabindex="0" role="button" aria-label="Main Server">
+              <g class="ad-node" data-entity="main" tabindex="0" role="button" aria-label="Main Server, with its API endpoint">
                 <rect class="ad-box" x="380" y="162" width="200" height="64" rx="12"/>
-                <text class="ad-title" x="396" y="189">Main Server</text>
-                <text class="ad-sub" x="396" y="210">gen_server</text>
+                <text class="ad-title" x="396" y="194">Main Server</text>
+                <text class="ad-sub" x="396" y="214">gen_server + API</text>
+              </g>
+              <g class="ad-node" data-entity="api" tabindex="0" role="button" aria-label="API endpoint, part of the Main Server">
+                <rect class="ad-box" x="486" y="148" width="108" height="28" rx="14"/>
+                <text class="ad-sub" x="540" y="166" text-anchor="middle">API endpoint</text>
               </g>
               <g class="ad-node" data-entity="source" tabindex="0" role="button" aria-label="Source">
                 <rect class="ad-box" x="30" y="262" width="210" height="72" rx="12"/>
@@ -380,7 +384,7 @@
             <div class="arch__lead">
               <span class="arch__hint">Select a block in the diagram</span>
               <h3>Main Server</h3>
-              <p>Orchestrates the cluster: receives commands from the API server, relays phase changes and start/stop commands to entities, and aggregates statistics.</p>
+              <p>Orchestrates the cluster: receives commands through its API endpoint, relays phase changes and start/stop commands to entities, and aggregates statistics.</p>
             </div>
           </aside>
         </div>

@@ -163,6 +163,8 @@ pub struct MonitorState {
     pub logs: IndexMap<String, LogBuffer>,
     pub log_follow: bool,
     pub selected: Option<String>,
+    /// Devices NerlWorld is starting or stopping on purpose (no "down" alerts).
+    pub expected_down: Vec<String>,
     started: Instant,
     last_probe: Option<Instant>,
     in_flight: bool,
@@ -195,6 +197,7 @@ impl MonitorState {
             logs: IndexMap::new(),
             log_follow: false,
             selected: None,
+            expected_down: Vec::new(),
             started: Instant::now(),
             last_probe: None,
             in_flight: false,
@@ -413,6 +416,14 @@ impl MonitorState {
             let _ = tx.send(res);
             waker();
         });
+    }
+
+    /// A device was (re)started: drop the backoff and probe right away, so
+    /// the live views follow a node that came up instead of showing it down
+    /// until the next backed-off probe.
+    pub fn device_started(&mut self) {
+        self.failures = 0;
+        self.probe_now();
     }
 
     /// Probe interval including exponential backoff while everything is down.
@@ -709,13 +720,23 @@ impl MonitorState {
     pub fn evaluate_alerts(&mut self, run: Option<&ActiveRun>) -> Vec<Alert> {
         let now = Instant::now();
         let mut obs = Observation::default();
+        // "Down" means it was up before: a device not seen this session (not
+        // started yet) or being started / restarted by NerlWorld raises
+        // nothing. An entity whose whole device is down is covered by the
+        // device's alert.
+        let quiet =
+            |d: &DeviceHealth| d.last_seen.is_none() || self.expected_down.contains(&d.name);
         for d in &self.devices {
-            if let Some(s) = d.down_since {
+            if let Some(s) = d.down_since.filter(|_| !quiet(d)) {
                 obs.down
                     .push((d.name.clone(), now.duration_since(s).as_secs()));
             }
         }
         for e in self.entities.iter().filter(|e| e.port.is_some()) {
+            let device = self.devices.iter().find(|d| d.name == e.device);
+            if device.is_some_and(|d| d.health == Health::Down || quiet(d)) {
+                continue;
+            }
             if let Some(s) = e.down_since {
                 obs.down
                     .push((e.name.clone(), now.duration_since(s).as_secs()));
@@ -839,11 +860,15 @@ impl MonitorState {
             }
             self.logs.insert(dev, buf);
         }
+        // No backoff while a run is in progress: it is what the views show.
+        let due = if run.is_some_and(|r| !r.state.is_finished()) {
+            self.interval.max(MIN_INTERVAL)
+        } else {
+            self.current_interval()
+        };
         if self.auto_refresh
             && !self.in_flight
-            && self
-                .last_probe
-                .is_none_or(|t| t.elapsed() >= self.current_interval())
+            && self.last_probe.is_none_or(|t| t.elapsed() >= due)
         {
             self.probe_now();
         }
@@ -982,6 +1007,9 @@ mod tests {
             .any(|e| e.kind == "health" && e.text.contains("running → down")));
         assert!(m.current_interval() > m.interval);
         assert!(m.series_of("pc1", "init_latency_ms").is_some());
+        // NerlWorld started the device again: no backoff any more.
+        m.device_started();
+        assert_eq!(m.current_interval(), m.interval.max(MIN_INTERVAL));
     }
 
     #[test]
@@ -1012,6 +1040,49 @@ mod tests {
             .events
             .iter()
             .any(|e| e.kind == "device error" && e.text == "deploy failed"));
+    }
+
+    #[test]
+    fn down_alerts_only_for_what_went_down() {
+        let down_alerts = |m: &MonitorState| -> Vec<String> {
+            m.alerts
+                .iter()
+                .filter(|a| a.active && a.rule == alerts::Rule::Down)
+                .map(|a| a.entity.clone())
+                .collect()
+        };
+        let probe = |m: &mut MonitorState, dev: Option<f64>, ent: Option<f64>| {
+            let entities = ported(m, ent);
+            m.apply_probe(ProbeResult {
+                devices: vec![("pc1".into(), dev, Ok(None))],
+                entities,
+            });
+            m.evaluate_alerts(None);
+        };
+        let mut m = state();
+        m.rules.down_after_s = 0;
+        // Not started yet: nothing has gone down.
+        probe(&mut m, None, None);
+        assert!(down_alerts(&m).is_empty(), "{:?}", down_alerts(&m));
+        // Up, then the whole device stops: one alert for the device.
+        probe(&mut m, Some(0.4), Some(0.4));
+        probe(&mut m, None, None);
+        assert_eq!(down_alerts(&m), vec!["pc1"]);
+        // Restarted on purpose by NerlWorld: quiet.
+        m.expected_down = vec!["pc1".into()];
+        probe(&mut m, None, None);
+        assert!(down_alerts(&m).is_empty());
+        // Device up, one entity port closed: that entity alerts.
+        m.expected_down.clear();
+        probe(&mut m, Some(0.4), Some(0.4));
+        let mut ent = ported(&m, Some(0.4));
+        ent.iter_mut().find(|(n, _)| n == "r1").unwrap().1 = None;
+        m.apply_probe(ProbeResult {
+            devices: vec![("pc1".into(), Some(0.4), Ok(None))],
+            entities: ent,
+        });
+        m.evaluate_alerts(None);
+        assert_eq!(down_alerts(&m), vec!["r1"]);
     }
 
     #[test]

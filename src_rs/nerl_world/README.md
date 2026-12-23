@@ -82,7 +82,21 @@ failed, teal = finished. Results: green = results ready, amber = partial, grey
 
 **Deep links.** `--page` accepts the step names (`workspace`, `setup`,
 `variants`, `doctor`, `cluster`, `machines`, `network`, `run`, `monitor`,
-`runs`, `results`, `compare`, `export`) and the older names (`home`, `plan`).
+`runs`, `results`, `compare`, `export`) and the older names (`home`, `plan`);
+`--tab` picks the Results tab (`overview`, `training`, `prediction`,
+`communication`, `federated`, `reproducibility`).
+
+**Unattended runs.** `--run` starts one run of the workspace, `--sweep` the
+sweep saved on the Variants step (it starts the managed devices first and
+restarts them between runs, waiting until port 8484 is free again);
+`--quit-when-done` closes NerlWorld afterwards. With `--screenshot FILE`,
+`--screenshot-after SECS` takes the picture after that many seconds – e.g.
+the Monitor during a run:
+
+```bash
+nerlworld --sweep --quit-when-done examples/local_single_machine/fedavg
+nerlworld --sweep --page monitor --screenshot monitor.png --screenshot-after 12 my_workspace
+```
 
 ## A run folder
 
@@ -96,7 +110,7 @@ failed, teal = finished. Results: green = results ready, amber = partial, grey
 │                            communication, frequencies, batches, fl_rounds, warnings
 ├── phase*_*.csv             loss / performance / batches / communication / frequencies / fl rounds
 ├── fl_rounds_tidy.csv       run,collaboration,round,client,metric,value
-├── figures/*.svg            loss curves, confusion matrices, FL accuracy (+ “Save PNG” screenshots)
+├── figures/*.svg            loss curves, confusion matrices, FL accuracy when reported (+ “Save PNG” screenshots)
 ├── monitor/                 monitoring recordings made during the run
 └── nerlworld_console.log
 ```

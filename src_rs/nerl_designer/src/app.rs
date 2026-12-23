@@ -620,6 +620,10 @@ impl DesignerApp {
         let started = s.tick(ctx);
         match s.current() {
             Some(step) => {
+                // fit the canvas every frame: the window reaches its final size only after a few frames
+                if step.view == View::Cluster {
+                    self.cluster.request_fit();
+                }
                 if started {
                     self.st.toasts = Default::default(); // screenshots without stale toasts
                     self.st.view = step.view;

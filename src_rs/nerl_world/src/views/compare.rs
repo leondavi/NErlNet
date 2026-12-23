@@ -25,6 +25,9 @@ fn rebuild(app: &mut NerlWorldApp) {
     app.compare.dirty = false;
 }
 
+/// A per-round value of a federated round (charted against the x axis).
+type RoundMetric = fn(&crate::results::fl::FlRound) -> Option<f64>;
+
 pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
     let col = c(ui);
     if app.compare.dirty {
@@ -211,7 +214,7 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
         ui.add_space(8.0);
         let any_fl = rows.iter().any(|r| !r.fl_rounds.is_empty());
         if any_fl {
-            card(ui, Some("Federated accuracy overlay"), |ui| {
+            card(ui, Some("Federated rounds"), |ui| {
                 ui.horizontal(|ui| {
                     ui.label("x axis");
                     for a in XAxis::ALL {
@@ -219,8 +222,16 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
                     }
                 });
                 let axis = app.compare.x_axis;
-                let series: Vec<super::charts::Series> = rows.iter().map(|r| super::charts::Series { name: r.label.clone(), points: series(&r.fl_rounds, axis, |x| x.global_accuracy) }).collect();
-                super::charts::series_chart(ui, "cmp_fl", "Federated accuracy overlay", axis.label(), "global accuracy", &series, &[], 260.0, None, true);
+                let has_acc = rows.iter().any(|r| r.fl_rounds.iter().any(|x| x.global_accuracy.is_some()));
+                // Without per-round accuracy (Nerlnet reports none) overlay what the rounds carry.
+                let metric: RoundMetric = if has_acc { |x| x.global_accuracy } else { |x| x.update_norm };
+                let (title, y) = if has_acc {
+                    ("Federated accuracy overlay", "global accuracy")
+                } else {
+                    ("Mean update norm per round (overlay)", "‖Δw‖")
+                };
+                let series: Vec<super::charts::Series> = rows.iter().map(|r| super::charts::Series { name: r.label.clone(), points: series(&r.fl_rounds, axis, metric) }).collect();
+                super::charts::series_chart(ui, "cmp_fl", title, axis.label(), y, &series, &[], 260.0, None, true);
             });
             ui.add_space(8.0);
         }

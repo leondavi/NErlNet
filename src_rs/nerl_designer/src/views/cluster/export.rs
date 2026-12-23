@@ -2,7 +2,17 @@
 
 use super::model::{kind_color, worker_role, Scene};
 use egui::Color32;
-use nerl_model::{ConnectionMap, DistributedConfig};
+use nerl_model::{defs, ConnectionMap, DistributedConfig};
+
+/// The node a link end is drawn at: `apiServer` is part of the main server
+/// unless a hand-written file put it on another device.
+fn dot_node(dc: &DistributedConfig, name: &str) -> String {
+    if name == defs::API_SERVER && !dc.api_split() {
+        defs::MAIN_SERVER.to_string()
+    } else {
+        name.to_string()
+    }
+}
 
 fn hex(c: Color32) -> String {
     format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b())
@@ -19,7 +29,20 @@ pub fn to_dot(dc: &DistributedConfig, conn: Option<&ConnectionMap>) -> String {
         s += &format!("  subgraph cluster_{i} {{\n    label=\"{} ({})\"; color=\"#5C606C\"; style=rounded;\n", d.name, d.ipv4);
         for e in &d.entities {
             let color = dc.entity_kind(e).map(kind_color).unwrap_or(Color32::GRAY);
-            s += &format!("    \"{e}\" [fillcolor=\"{}\"];\n", hex(color));
+            if e == defs::MAIN_SERVER {
+                // one node: the main server with its API endpoint
+                s += &format!("    \"{e}\" [fillcolor=\"{}\", label=\"{e}\\nAPI :{}\"];\n", hex(color), dc.api_endpoint().port);
+            } else if e == defs::API_SERVER {
+                if dc.api_split() {
+                    s += &format!(
+                        "    \"{e}\" [fillcolor=\"{}\", style=\"rounded,filled,dashed\", label=\"API of mainServer\\n:{}\"];\n",
+                        hex(color),
+                        dc.api_endpoint().port
+                    );
+                }
+            } else {
+                s += &format!("    \"{e}\" [fillcolor=\"{}\"];\n", hex(color));
+            }
         }
         s += "  }\n";
     }
@@ -35,8 +58,11 @@ pub fn to_dot(dc: &DistributedConfig, conn: Option<&ConnectionMap>) -> String {
     }
     if let Some(cm) = conn {
         for (a, b) in cm.edges() {
-            s += &format!("  \"{a}\" -- \"{b}\" [penwidth=2];\n");
+            s += &format!("  \"{}\" -- \"{}\" [penwidth=2];\n", dot_node(dc, &a), dot_node(dc, &b));
         }
+    }
+    if dc.api_split() {
+        s += &format!("  \"{}\" -- \"{}\" [style=dashed];\n", defs::MAIN_SERVER, defs::API_SERVER);
     }
     for c in &dc.collaborations {
         for (a, b) in c.sync_edges() {
@@ -63,7 +89,7 @@ pub fn to_svg(dc: &DistributedConfig, conn: Option<&ConnectionMap>, scene: &Scen
     }
     if let Some(cm) = conn {
         for (a, bn) in cm.edges() {
-            if let (Some(ra), Some(rb)) = (scene.node(&a), scene.node(&bn)) {
+            if let (Some(ra), Some(rb)) = (scene.node_of(&a), scene.node_of(&bn)) {
                 s += &format!(
                     "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"#A90533\" stroke-width=\"2\" stroke-opacity=\"0.8\"/>\n",
                     ra.center().x,
@@ -84,6 +110,13 @@ pub fn to_svg(dc: &DistributedConfig, conn: Option<&ConnectionMap>, scene: &Scen
             s +=
                 &format!("<text x=\"{}\" y=\"{}\" fill=\"#A4A6AE\" font-size=\"11\">:{}</text>\n", r.min.x + 12.0, r.min.y + 39.0, esc(&p));
         }
+    }
+    if let Some(r) = scene.api {
+        let col = hex(nerl_theme::palette::role::API_SERVER);
+        s += &format!(
+            "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"{}\" fill=\"{col}\" fill-opacity=\"0.25\" stroke=\"{col}\"/>\n<text x=\"{}\" y=\"{}\" fill=\"#ECECEF\" font-size=\"11\">API :{}</text>\n",
+            r.min.x, r.min.y, r.width(), r.height(), r.height() / 2.0, r.min.x + 10.0, r.center().y + 4.0, esc(&dc.api_endpoint().port)
+        );
     }
     for (_, w, r) in &scene.chips {
         let (_, col) = worker_role(dc, w);

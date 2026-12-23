@@ -20,7 +20,7 @@ import threading
 import time
 from datetime import datetime
 
-from results import PhaseResultsCollector, live_fl_rounds, write_results
+from results import PhaseResultsCollector, live_fl_rounds, rounds_of_phase, write_results
 
 
 def default_results_dir(experiment_name: str) -> str:
@@ -79,6 +79,14 @@ class StepTracker():
         self.current = None
 
 
+def phase_name_of(phase) -> str:
+    """Name of an ExperimentPhase ("" when unknown: then no round is filtered out)."""
+    try:
+        return str(phase.get_name()) if phase is not None else ""
+    except Exception:
+        return ""
+
+
 class FlRoundWatcher():
     """
     Streams federated-learning round records while a phase runs, so NerlWorld's
@@ -90,6 +98,7 @@ class FlRoundWatcher():
         self.phase = phase
         self.flow = flow
         self.phase_index = phase_index
+        self.phase_name = phase_name_of(phase)
         self.sent = 0
         self.poll_lock = threading.Lock()  # stop() flushes while the watcher thread may be polling
         self.stop_event = threading.Event()
@@ -104,7 +113,7 @@ class FlRoundWatcher():
 
     def poll(self):
         with self.poll_lock:
-            rounds = live_fl_rounds(self.phase, self.flow)
+            rounds = rounds_of_phase(live_fl_rounds(self.phase, self.flow), self.phase_name)
             for record in rounds[self.sent:]:
                 self.emitter.emit("fl_round", phase=self.phase_index, round=record)
             self.sent = max(self.sent, len(rounds))
@@ -223,8 +232,9 @@ class ExperimentSession():
         stats = self.flow.generate_stats(phase)
         record = PhaseResultsCollector(stats, index, name, phase_type, duration, phase=phase).collect()
         if not record.get("fl_rounds"):
-            # Older Stats without FL support: fall back to the flow-wide table.
-            record["fl_rounds"] = live_fl_rounds(None, self.flow)
+            # Older Stats without FL support: fall back to the flow-wide table
+            # (its rounds of this phase only).
+            record["fl_rounds"] = rounds_of_phase(live_fl_rounds(None, self.flow), name)
         self.phase_records.append(record)
         self.emitter.emit("step", step="results", state="done", phase=index)
         self.emitter.emit("phase_results", index=index, results=record)

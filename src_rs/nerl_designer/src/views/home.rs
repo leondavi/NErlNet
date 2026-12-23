@@ -52,7 +52,7 @@ impl HomeView {
                     ui.add_space(18.0);
                     ui.vertical(|ui| {
                         ui.label(RichText::new("Welcome to NerlDesigner").size(26.0).strong().color(c.text));
-                        ui.label(RichText::new("Design distributed machine-learning clusters for the edge: devices, servers, routers, sources, clients, workers and experiments — then export the JSON files Nerlnet runs.").size(13.5).color(c.text_weak));
+                        ui.label(RichText::new("Design distributed machine-learning clusters for the edge: devices, the main server, routers, sources, clients, workers and experiments — then export the JSON files Nerlnet runs.").size(13.5).color(c.text_weak));
                         ui.add_space(10.0);
                         ui.horizontal(|ui| {
                             if tw::primary_button(ui, "\u{E3D4}  New project").clicked() {
@@ -162,7 +162,7 @@ impl HomeView {
             ui.add_space(16.0);
             tw::card(ui, Some("How it fits together"), |ui| {
                 for (icon, title, text) in [
-                    ("\u{EB58}", "Cluster", "Place servers, routers, sources and clients on devices and draw router links. This writes the dc_ and conn_ files."),
+                    ("\u{EB58}", "Cluster", "Place the main server, routers, sources and clients on devices and draw router links. This writes the dc_ and conn_ files."),
                     ("\u{E74E}", "Workers", "Build libtorch models with the layer designer (shape inference, templates) or plug in ONNX models; legacy OpenNN workers convert in one click."),
                     ("\u{E79E}", "Experiment", "Split the dataset into training / prediction phases and choose which source feeds which workers, and at what precision."),
                     ("\u{E3D0}", "Run", "Build Nerlnet, start it and open JupyterLab with the generated files."),

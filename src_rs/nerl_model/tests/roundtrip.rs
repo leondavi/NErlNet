@@ -325,3 +325,26 @@ fn new_format_keys_roundtrip() {
     assert_eq!(parsed.links.len(), 4);
     assert_eq!(parsed.lookup("s1", "r1").loss_pct, 1.5);
 }
+
+/// One repository file places the API endpoint on another device than the
+/// main server: it round-trips unchanged and validation warns with a fix.
+#[test]
+fn split_main_server_and_api_file_is_kept_and_warned() {
+    use nerl_model::validate::{quick_fix, validate_dc, QuickFix};
+    let path = repo_root().join("inputJsonsFiles/vision/dc_paper_mnist_3d_1s_4r_1c_1w.json");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let original: Value = serde_json::from_str(&text).unwrap();
+    let (mut dc, _) = DistributedConfig::from_value(&original).unwrap();
+    assert!(dc.api_split());
+    let back: Value = serde_json::from_str(&dc.to_json_string(false)).unwrap();
+    assert_eq!(back["devices"], original["devices"], "the placement is written back as loaded");
+    let fixes: Vec<QuickFix> = validate_dc(&dc).iter().filter_map(|i| quick_fix(&dc, i)).collect();
+    assert_eq!(fixes, vec![QuickFix::ColocateApi]);
+    assert!(fixes[0].apply(&mut dc));
+    assert_eq!(dc.api_device(), dc.main_server_device());
+    // every other DC of the repository keeps the two on one device
+    for d in docs().iter().filter(|d| d.kind == DocKind::Dc && d.path != path) {
+        let (dc, _) = DistributedConfig::from_value(&d.original).unwrap();
+        assert!(!dc.api_split() || dc.main_server_device().is_none(), "{}", d.path.display());
+    }
+}

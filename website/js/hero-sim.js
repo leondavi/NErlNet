@@ -10,8 +10,10 @@
      4. Federated mode: every SYNC_MAX_COUNT trained batches, fedClientAvg
         workers send weights to the fedServerAvg worker ("ws"), wait, and get
         the averaged weights back.
-     5. Entities report statistics to the main server, which reports to the
-        API server. Then the next phase (training ⇄ prediction) begins.
+     5. Entities report statistics to the main server, which reports out
+        through its API endpoint (the Python ApiServer, drawn docked to the
+        main server: it is part of it). Then the next phase (training ⇄
+        prediction) begins.
 
    Numbers are simulated for illustration only.
    ========================================================================== */
@@ -41,8 +43,8 @@ const MAX_WORKERS_PER_CLIENT = 4;
 /** Static description of each entity type (shown in the inspector). */
 const ROLES = {
   apiServer: {
-    type: 'API server', tag: 'Python',
-    role: 'Entry point used from Jupyter: sends the JSONs and dataset pieces, runs experiment phases, receives results and builds statistics.',
+    type: 'API endpoint · part of the main server', tag: 'Python',
+    role: 'How experiments reach the main server. The Python ApiServer (its own process and port, on the main server\'s device), driven from NerlWorld or Jupyter, sends the JSONs and dataset pieces, runs experiment phases, receives results and builds statistics.',
     file: 'src_py/apiServer/apiServer.py',
   },
   mainServer: {
@@ -78,7 +80,6 @@ const ROLES = {
 };
 
 const DEVICES = {
-  ws: 'laptop',
   gw: 'gateway',
   sa: 'sensor-a',
   sb: 'sensor-b',
@@ -139,8 +140,9 @@ export class NerlnetSim {
     const add = (id, kind, x, y, device, extra = {}) => {
       this.nodes.set(id, { id, kind, x, y, device, pulse: 0, flash: 0, ...extra });
     };
-    add('apiServer', 'apiServer', 0.06, 0.07, 'ws');
     add('mainServer', 'mainServer', 0.34, 0.07, 'gw');
+    // the API endpoint is part of the main server: docked to it, on its device
+    add('apiServer', 'apiServer', 0.34, 0.07, 'gw', { dock: 'mainServer' });
     add('r1', 'router', 0.34, 0.47, 'gw', { forwarded: 0 });
     add('s1', 'source', 0.05, 0.40, 'sa', { sent: 0, budget: 0, acc: 0, rr: 0 });
     add('s2', 'source', 0.05, 0.86, 'sb', { sent: 0, budget: 0, acc: 0, rr: 0 });
@@ -149,7 +151,7 @@ export class NerlnetSim {
     add('c2', 'client', 0.80, 0.50, 'd2');
     add('c3', 'client', 0.80, 0.88, 'd3');
     this.edges = [
-      ['apiServer', 'mainServer'], ['mainServer', 'r1'], ['s1', 'r1'], ['s2', 'r1'],
+      ['mainServer', 'r1'], ['s1', 'r1'], ['s2', 'r1'],
       ['r1', 'r2'], ['r2', 'c1'], ['r2', 'c2'], ['r2', 'c3'],
     ];
     [['w1', 'c1'], ['w2', 'c1'], ['w3', 'c2'], ['w4', 'c2'], ['w5', 'c3']].forEach(([w, c]) => this._addWorker(w, c));
@@ -230,7 +232,7 @@ export class NerlnetSim {
       this.adj.get(b).push(a);
     };
     this.edges.forEach(([a, b]) => link(a, b));
-    this.nodes.forEach((n) => { if (n.client) link(n.id, n.client); });
+    this.nodes.forEach((n) => { if (n.client) link(n.id, n.client); if (n.dock) link(n.id, n.dock); });
     this.pathCache = new Map();
   }
 
@@ -354,7 +356,7 @@ export class NerlnetSim {
         this.pendingStats++;
         this._spawn('stat', r.id, 'mainServer', { delay: i * 0.07, onArrive: () => { this.pendingStats--; } });
       });
-      this._narrate('Phase done. Every entity reports <b>statistics</b> to the main server, which forwards them to the <b>API server</b>.');
+      this._narrate('Phase done. Every entity reports <b>statistics</b> to the main server, which hands them out through its <b>API endpoint</b>.');
     } else if (stage === 'report') {
       this._spawn('stat', 'mainServer', 'apiServer', { onArrive: () => { this.reportDone = true; } });
       this.reportDone = false;
@@ -568,13 +570,13 @@ export class NerlnetSim {
     } else if (n.kind === 'mainServer') {
       state = `device ${DEVICES[n.device]} · phase ${this.phaseType} · stage ${this.stage}`;
     } else if (n.kind === 'apiServer') {
-      state = `device ${DEVICES[n.device]} · runs phases, collects statistics`;
+      state = `part of mainServer · device ${DEVICES[n.device]} · runs phases, collects statistics`;
     }
     this.hooks.onSelect({ id: n.id, label: this._label(n), type: r.type, tag: r.tag, role: r.role, file: r.file, state }, liveOnly);
   }
 
   _label(n) {
-    if (n.kind === 'apiServer') return 'apiServer';
+    if (n.kind === 'apiServer') return 'mainServer · API';
     if (n.kind === 'mainServer') return 'mainServer';
     return n.id;
   }
@@ -608,9 +610,20 @@ export class NerlnetSim {
     return { x: (x - l) / (this.W - l - r), y: (y - t) / (this.H - t - b) };
   }
 
+  /** Size of the main server box and of its docked API endpoint pill. */
+  _serverBoxes() {
+    const r = this.R * 1.45;
+    return { mw: r * 2.5, mh: r * 1.45, aw: this.R * 2.3, ah: this.R * 1.05 };
+  }
+
   _pos(id) {
     const n = this.nodes.get(id);
     if (!n) return null;
+    if (n.dock) {
+      const m = this._pos(n.dock);
+      const { mw, aw } = this._serverBoxes();
+      return { x: m.x - mw / 2 - aw / 2 + 4, y: m.y };
+    }
     if (n.client) {
       const c = this._toPx(this.nodes.get(n.client).x, this.nodes.get(n.client).y);
       return { x: clamp(c.x + n.dx * this.S, 8, this.W - 8), y: clamp(c.y + n.dy * this.S, 8, this.H - 8) };
@@ -621,7 +634,8 @@ export class NerlnetSim {
   _radius(n) {
     const R = this.R;
     switch (n.kind) {
-      case 'apiServer': case 'mainServer': return R * 1.45;
+      case 'mainServer': return R * 1.45;
+      case 'apiServer': return R * 0.9;
       case 'client': return R * 1.1;
       case 'router': return R * 1.05;
       case 'source': return R;
@@ -660,8 +674,10 @@ export class NerlnetSim {
       const p = local(ev);
       const n = this._hit(p.x, p.y);
       if (!n) { this.select(null); return; }
-      const np = this._pos(n.id);
-      this.drag = { id: n.id, ox: p.x - np.x, oy: p.y - np.y, moved: false, sx: p.x, sy: p.y };
+      // dragging the API endpoint moves the main server it belongs to
+      const dragId = n.dock || n.id;
+      const np = this._pos(dragId);
+      this.drag = { id: dragId, ox: p.x - np.x, oy: p.y - np.y, moved: false, sx: p.x, sy: p.y };
       cv.setPointerCapture?.(ev.pointerId);
       this.select(n.id);
       cv.style.cursor = 'grabbing';
@@ -791,7 +807,7 @@ export class NerlnetSim {
       let x0 = Infinity; let y0 = Infinity; let x1 = -Infinity; let y1 = -Infinity;
       members.forEach((n) => {
         const p = this._pos(n.id);
-        const r = this._radius(n) * (n.kind === 'apiServer' || n.kind === 'mainServer' ? 1.35 : n.kind === 'client' ? 1.25 : 1) + 4;
+        const r = this._radius(n) * (n.kind === 'apiServer' ? 1.3 : n.kind === 'mainServer' ? 1.35 : n.kind === 'client' ? 1.25 : 1) + 4;
         x0 = Math.min(x0, p.x - r); y0 = Math.min(y0, p.y - r);
         x1 = Math.max(x1, p.x + r); y1 = Math.max(y1, p.y + r + (n.kind === 'worker' || n.kind === 'ps' ? this.font + 2 : this.font * 1.2));
       });
@@ -940,28 +956,35 @@ export class NerlnetSim {
 
       const strokeHi = isHov ? 'rgba(255,255,255,0.75)' : null;
       switch (n.kind) {
-        case 'apiServer':
         case 'mainServer': {
-          const w = r * 2.5; const h = r * 1.45;
+          const { mw: w, mh: h } = this._serverBoxes();
           this._roundRect(p.x - w / 2, p.y - h / 2, w, h, 8);
-          if (n.kind === 'mainServer') {
-            const g = ctx.createLinearGradient(p.x, p.y - h / 2, p.x, p.y + h / 2);
-            g.addColorStop(0, '#b8103f');
-            g.addColorStop(1, COLORS.crimson);
-            ctx.fillStyle = g;
-            ctx.fill();
-            ctx.strokeStyle = strokeHi || 'rgba(255,255,255,0.22)';
-          } else {
-            ctx.fillStyle = COLORS.node;
-            ctx.fill();
-            ctx.strokeStyle = strokeHi || 'rgba(224,54,95,0.75)';
-          }
+          const g = ctx.createLinearGradient(p.x, p.y - h / 2, p.x, p.y + h / 2);
+          g.addColorStop(0, '#b8103f');
+          g.addColorStop(1, COLORS.crimson);
+          ctx.fillStyle = g;
+          ctx.fill();
+          ctx.strokeStyle = strokeHi || 'rgba(255,255,255,0.22)';
           ctx.lineWidth = 1.2;
           ctx.stroke();
           ctx.fillStyle = COLORS.text;
           ctx.font = `600 ${this.font}px ui-monospace, SFMono-Regular, Menlo, monospace`;
-          ctx.fillText(n.kind === 'mainServer' ? 'main' : 'api', p.x, p.y + 0.5);
-          this._caption(n.kind === 'mainServer' ? 'main server' : 'api server', p.x, p.y + h / 2 + this.font * 0.9);
+          ctx.fillText('main', p.x, p.y + 0.5);
+          this._caption('main server + API', p.x, p.y + h / 2 + this.font * 0.9);
+          break;
+        }
+        case 'apiServer': {
+          // the API endpoint pill, docked to the main server's side
+          const { aw: w, ah: h } = this._serverBoxes();
+          this._roundRect(p.x - w / 2, p.y - h / 2, w, h, h / 2);
+          ctx.fillStyle = COLORS.node;
+          ctx.fill();
+          ctx.strokeStyle = strokeHi || 'rgba(224,54,95,0.85)';
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+          ctx.fillStyle = COLORS.text2;
+          ctx.font = `600 ${this.font * 0.9}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+          ctx.fillText('API', p.x - 2, p.y + 0.5);
           break;
         }
         case 'router': {

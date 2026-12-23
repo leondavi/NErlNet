@@ -2,8 +2,9 @@
 
 use crate::state::{ModelTarget, Selection, State, View};
 use egui::{RichText, Ui};
+use nerl_model::validate::quick_fix;
 use nerl_model::{Doc, Loc, Severity};
-use nerl_theme::{palette, widgets as tw};
+use nerl_theme::{icons, palette, widgets as tw};
 
 pub struct ValidationView {
     show_errors: bool,
@@ -110,6 +111,8 @@ impl ValidationView {
             }
             let f = self.filter.to_lowercase();
             let mut nav = None;
+            let mut fix = None;
+            let dc = st.project.dc.clone();
             tw::card(ui, None, |ui| {
                 egui::Grid::new("issues").num_columns(3).striped(true).spacing([14.0, 6.0]).show(ui, |ui| {
                     for i in issues.iter() {
@@ -128,15 +131,27 @@ impl ValidationView {
                         };
                         ui.label(RichText::new(icon).color(col));
                         tw::badge(ui, doc_label(&i.doc), col);
-                        if ui.link(&i.message).on_hover_text("Go to the element").clicked() {
-                            nav = Some((i.doc.clone(), i.loc.clone()));
-                        }
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.link(&i.message).on_hover_text("Go to the element").clicked() {
+                                nav = Some((i.doc.clone(), i.loc.clone()));
+                            }
+                            if let Some(q) = dc.as_ref().and_then(|d| quick_fix(d, i)) {
+                                if ui.small_button(format!("{} {}", icons::WRENCH, q.label())).clicked() {
+                                    fix = Some(q);
+                                }
+                            }
+                        });
                         ui.end_row();
                     }
                 });
             });
             if let Some((d, l)) = nav {
                 navigate(st, &d, &l);
+            }
+            if let Some(q) = fix {
+                if st.project.dc.as_mut().is_some_and(|d| q.apply(d)) {
+                    st.toasts.success("Fixed");
+                }
             }
         });
     }

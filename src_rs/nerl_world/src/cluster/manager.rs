@@ -1,7 +1,7 @@
 //! Cluster bring-up: per-device status, local / SSH launch of NerlnetRun.sh,
 //! readiness detection and stop/restart.
 
-use super::reach::{check_device, tcp_open, ReachReport};
+use super::reach::{check_device, local_port_free, tcp_open, ReachReport};
 use crate::console::{Level, LogBuffer};
 use crate::paths::NERLNET_INIT_PORT;
 use crate::proc::{ManagedProcess, ProcEvent, Waker};
@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 
 /// How long to wait for the init port after a launch (first runs compile with rebar3).
 const READY_TIMEOUT: Duration = Duration::from_secs(300);
+/// How long a restart waits for the old node to release the init port.
+const PORT_RELEASE_TIMEOUT: Duration = Duration::from_secs(90);
 /// Log line printed by nerlnetApp_app once the initiator listens.
 const READY_LOG_MARK: &str = "Initiator listener started";
 
@@ -88,6 +90,8 @@ impl DeviceRuntime {
 enum Note {
     Reach(String, ReachReport),
     Ready(String, bool),
+    /// The init port was released after a stop: start the device again.
+    Relaunch(String, DeviceLaunch),
 }
 
 /// All devices of the loaded DC.
@@ -328,6 +332,7 @@ impl ClusterManager {
     /// Drain process output and background results. Returns names of devices that became ready.
     pub fn tick(&mut self, repo: &Path) -> Vec<String> {
         let mut became_ready = Vec::new();
+        let mut relaunch = Vec::new();
         while let Ok(note) = self.rx.try_recv() {
             match note {
                 Note::Reach(name, r) => {
@@ -345,6 +350,14 @@ impl ClusterManager {
                             };
                         }
                         d.reach = Some(r);
+                    }
+                }
+                Note::Relaunch(name, cfg) => {
+                    if self.index(&name).is_some_and(|i| {
+                        self.devices[i].status == DeviceStatus::Starting
+                            && !self.devices[i].is_managed_running()
+                    }) {
+                        relaunch.push((name, cfg));
                     }
                 }
                 Note::Ready(name, ok) => {
@@ -404,9 +417,67 @@ impl ClusterManager {
             }
         }
         for (name, cfg) in restarts {
+            self.launch_when_port_free(&name, cfg, repo, false);
+        }
+        for (name, cfg) in relaunch {
             self.launch(&name, &cfg, repo);
         }
         became_ready
+    }
+
+    /// Launch, for a restart or right after a previous node stopped. A local
+    /// node that just exited can still hold the init port for a while
+    /// (shutdown, or its sockets lingering in TIME_WAIT); NerlnetRun.sh
+    /// refuses to start then, so wait until the port is free (at most
+    /// [`PORT_RELEASE_TIMEOUT`]) before launching. With `adopt_running`, a
+    /// node that already answers is used as it is (a first launch); a
+    /// restart passes `false`, the answering node being the one just stopped.
+    pub fn launch_when_port_free(
+        &mut self,
+        name: &str,
+        cfg: DeviceLaunch,
+        repo: &Path,
+        adopt_running: bool,
+    ) {
+        let Some(i) = self.index(name) else { return };
+        let answers = || {
+            tcp_open(
+                &self.devices[i].ip,
+                NERLNET_INIT_PORT,
+                Duration::from_millis(300),
+            )
+        };
+        if cfg.mode != LaunchMode::Local
+            || local_port_free(NERLNET_INIT_PORT)
+            || (adopt_running && answers())
+        {
+            // free, remote, or a running node to adopt (launch() does that)
+            self.launch(name, &cfg, repo);
+            return;
+        }
+        let d = &mut self.devices[i];
+        d.status = DeviceStatus::Starting;
+        d.log.info(
+            "nerlworld",
+            format!("waiting for port {NERLNET_INIT_PORT} to be released by the previous run…"),
+        );
+        let cancel = Arc::new(AtomicBool::new(false));
+        d.ready_cancel = Some(cancel.clone());
+        let (tx, waker, name) = (self.tx.clone(), self.waker.clone(), name.to_string());
+        std::thread::spawn(move || {
+            let deadline = Instant::now() + PORT_RELEASE_TIMEOUT;
+            while Instant::now() < deadline && !cancel.load(Ordering::Relaxed) {
+                if local_port_free(NERLNET_INIT_PORT) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            if !cancel.load(Ordering::Relaxed) {
+                // On timeout too: the launch then reports why it cannot start.
+                let _ = tx.send(Note::Relaunch(name, cfg));
+                waker();
+            }
+        });
     }
 
     pub fn any_starting(&self) -> bool {

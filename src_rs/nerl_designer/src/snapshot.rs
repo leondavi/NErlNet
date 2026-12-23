@@ -118,6 +118,29 @@ fn link_properties(st: &mut State) {
     st.selection = Selection::Link(r, c);
 }
 
+/// The main server node selected: its inspector holds the API endpoint.
+fn select_main_server(st: &mut State) {
+    st.selection = Selection::Entity(nerl_model::defs::MAIN_SERVER.into());
+}
+
+/// A file that put the API endpoint on another device; its pill selected.
+fn api_split(st: &mut State) {
+    use nerl_model::defs::API_SERVER;
+    if let Some(dc) = st.project.dc.as_mut() {
+        if dc.devices.len() < 2 {
+            dc.devices.push(nerl_model::Device { name: "pc2".into(), ipv4: "192.168.1.12".into(), ..Default::default() });
+        }
+        let main = dc.main_server_device().unwrap_or(0);
+        let other = if main == 0 { 1 } else { 0 };
+        for d in &mut dc.devices {
+            d.entities.retain(|e| e != API_SERVER);
+        }
+        dc.devices[other].entities.push(API_SERVER.into());
+    }
+    st.layout.positions.clear();
+    st.selection = Selection::Entity(nerl_model::defs::API_SERVER.into());
+}
+
 /// Experiment page sections and the Auto-plan dialog.
 fn exp_mapping(st: &mut State) {
     st.experiment_request = Some("mapping");
@@ -189,6 +212,9 @@ impl Snapshots {
             Step { name: "21_onnx_artifacts", view: View::Workers, dark: true, prepare: onnx_artifacts_dir, wizard: false },
             Step { name: "22_config_advanced", view: View::Config, dark: true, prepare: advanced_settings, wizard: false },
             Step { name: "23_link_properties", view: View::Cluster, dark: true, prepare: link_properties, wizard: false },
+            Step { name: "24_main_server", view: View::Cluster, dark: true, prepare: select_main_server, wizard: false },
+            Step { name: "25_main_server_light", view: View::Cluster, dark: false, prepare: select_main_server, wizard: false },
+            Step { name: "26_api_split", view: View::Cluster, dark: true, prepare: api_split, wizard: false },
         ];
         // NERLDESIGNER_SNAPSHOT_ONLY=19,22 keeps the steps whose name starts with one of the prefixes
         let mut steps = steps;

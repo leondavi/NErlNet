@@ -43,7 +43,7 @@ pub mod worker;
 
 pub use collab::Collaboration;
 pub use conn::ConnectionMap;
-pub use dc::{Client, DcWorker, Device, DistributedConfig, EntityKind, PortConflict, Router, ServerCfg, Settings, Source};
+pub use dc::{display_name, Client, DcWorker, Device, DistributedConfig, EntityKind, PortConflict, Router, ServerCfg, Settings, Source};
 pub use exp::{Experiment, Phase, Scalar, SourcePiece};
 pub use install::{find_nerlnet_home, is_nerlnet_root, read_install_conf, InstallConf};
 pub use project::{detect_kind, DocKind, Project, WorkerDoc};

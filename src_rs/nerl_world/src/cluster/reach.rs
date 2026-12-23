@@ -12,6 +12,43 @@ pub fn tcp_open(ip: &str, port: u16, timeout: Duration) -> bool {
     addrs.any(|a: SocketAddr| TcpStream::connect_timeout(&a, timeout).is_ok())
 }
 
+/// True if a new listener could take local `port` now: nothing accepts on
+/// 127.0.0.1 and a plain bind to 0.0.0.0 succeeds. The bind is done without
+/// `SO_REUSEADDR` – like NerlnetRun.sh's start check – so sockets of a
+/// stopped node lingering in TIME_WAIT still count as busy.
+pub fn local_port_free(port: u16) -> bool {
+    if tcp_open("127.0.0.1", port, Duration::from_millis(300)) {
+        return false;
+    }
+    bind_without_reuse(port)
+}
+
+fn bind_without_reuse(port: u16) -> bool {
+    // SAFETY: plain socket/bind/close on a socket owned by this function;
+    // the sockaddr is fully initialised before the call.
+    unsafe {
+        let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0);
+        if fd < 0 {
+            return false;
+        }
+        let mut addr: libc::sockaddr_in = std::mem::zeroed();
+        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
+        {
+            addr.sin_len = std::mem::size_of::<libc::sockaddr_in>() as u8;
+        }
+        addr.sin_family = libc::AF_INET as libc::sa_family_t;
+        addr.sin_port = port.to_be();
+        addr.sin_addr = libc::in_addr { s_addr: 0 };
+        let ok = libc::bind(
+            fd,
+            &addr as *const libc::sockaddr_in as *const libc::sockaddr,
+            std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
+        ) == 0;
+        libc::close(fd);
+        ok
+    }
+}
+
 /// One probed port.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PortProbe {
@@ -100,5 +137,34 @@ mod tests {
         let port = l.local_addr().unwrap().port();
         let r = check_device("127.0.0.1", &[("r1".into(), port)]);
         assert_eq!(r.open_ports(), 1);
+    }
+
+    #[test]
+    fn port_free_sees_listeners_and_lingering_connections() {
+        let l = TcpListener::bind("0.0.0.0:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        assert!(!local_port_free(port), "a listener holds the port");
+        drop(l);
+        // The server side closes an accepted connection first: its socket
+        // stays in TIME_WAIT on `port` after the listener is gone. (A fresh
+        // listener: the probe above left a connection in the old backlog.)
+        let l = TcpListener::bind("0.0.0.0:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let (server, _) = l.accept().unwrap();
+        drop(l);
+        drop(server);
+        std::thread::sleep(Duration::from_millis(100));
+        drop(client);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            !local_port_free(port),
+            "TIME_WAIT still blocks a plain bind"
+        );
+        // A port nobody used is free.
+        let spare = TcpListener::bind("0.0.0.0:0").unwrap();
+        let free = spare.local_addr().unwrap().port();
+        drop(spare);
+        assert!(local_port_free(free));
     }
 }

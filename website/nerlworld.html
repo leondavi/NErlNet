@@ -133,7 +133,8 @@
 <pre class="hl" data-lang="bash" tabindex="0"><code>nerlnet world examples/local_single_machine   # through the nerlnet command
 nerlworld [workspace_dir]                     # the installed app (~/.local/bin)
 ./NerlWorld.sh [workspace_dir]                # from a checkout; rebuilds when sources changed
-nerlworld --page results my_experiment        # open on a given step</code></pre></div>
+nerlworld --page results my_experiment        # open on a given step
+nerlworld --sweep --quit-when-done my_experiment   # run the saved sweep unattended</code></pre></div>
           <ul class="substeps">
             <li><div><b>A workspace is a folder</b> with <code>dc_*.json</code>, <code>conn_*.json</code> and <code>exp_*.json</code>, plus <code>nerlworld.json</code> (workspace settings: which files, a CSV override, how each device is launched, run options, variants) and <code>results/</code>. Without <code>nerlworld.json</code> the first files found are used.</div></li>
             <li><div><b>No folder given?</b> NerlWorld reopens the most recent workspace. A workspace with all three configs opens on the Setup step.</div></li>
@@ -322,12 +323,12 @@ nerlworld --page results my_experiment        # open on a given step</code></pre
         <div class="prose">
           <div class="split">
             <figure class="shot">
-              <button class="shot__frame" type="button"><img src="assets/shots/nw-machines.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Machines tab: a gauge of machines up, counters for reachable, degraded, unreachable and unknown machines, and the row for device local at 127.0.0.1 with its status, entities, ports and Probe, Logs, Start, Stop, Restart and Reset actions."><span class="visually-hidden"> (enlarge)</span></button>
-              <figcaption>Machines — reachability, ports and daemon actions</figcaption>
+              <button class="shot__frame" type="button"><img src="assets/shots/nw-machines.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Machines tab right after a run: 1 of 1 machines up, one reachable, none degraded, unreachable or unknown, and the row for device local at 127.0.0.1 — reachable, initiator running, Nerlnet 1.7.1, its entities, ports 6 of 6 open, p50 latency 0.2 ms — with Probe, Logs, Start, Stop, Restart and Reset actions."><span class="visually-hidden"> (enlarge)</span></button>
+              <figcaption>Machines — the local node with all entity ports open</figcaption>
             </figure>
             <figure class="shot">
-              <button class="shot__frame" type="button"><img src="assets/shots/nw-network.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Network map tab: the cluster drawn as a graph with apiServer, mainServer, router r1, clients, sources and workers, a link-status legend, Auto layout and Fit buttons and a minimap."><span class="visually-hidden"> (enlarge)</span></button>
-              <figcaption>Network map — click a source to highlight its routes</figcaption>
+              <button class="shot__frame" type="button"><img src="assets/shots/nw-network.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Network map tab during a run: the single-machine cluster drawn as a graph with apiServer, mainServer, router r1, clients c1 and c2, sources s1 and s2 and workers w1 to w4, every link green (both ends up), a link-status legend, Auto layout and Fit buttons and a minimap."><span class="visually-hidden"> (enlarge)</span></button>
+              <figcaption>Network map during a run — click a source to highlight its routes</figcaption>
             </figure>
           </div>
           <ul>
@@ -356,8 +357,8 @@ nerlworld --page results my_experiment        # open on a given step</code></pre
               <figcaption>Run — the checklist before the first run</figcaption>
             </figure>
             <figure class="shot">
-              <button class="shot__frame" type="button"><img src="assets/shots/nw-monitor.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Monitor step: devices up and entities up gauges, alerts, events, init latency and initiator tiles, the live cluster map with the device local and its entities, and the inspector panel."><span class="visually-hidden"> (enlarge)</span></button>
-              <figcaption>Monitor — live cluster, alerts and probes</figcaption>
+              <button class="shot__frame" type="button"><img src="assets/shots/nw-monitor.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Monitor step at the end of a run of the single-machine example: 1 of 1 devices and 6 of 6 entities up, no active alerts, 34 events, init latency 0.3 ms, initiator running Nerlnet 1.7.1, and the live cluster map with the device local and every entity running."><span class="visually-hidden"> (enlarge)</span></button>
+              <figcaption>Monitor — the live cluster during a run</figcaption>
             </figure>
           </div>
           <p><strong>Monitor</strong> probes every 1–30 s (default 3 s) and can <em>Record</em> metrics and events next to the current run's results. Its tabs are <em>Events</em>, <em>Alerts</em> (rules: entity or device down for longer than N s, batch drop rate, stragglers per FL round, main-server errors, worker NIF timeouts, optional desktop notifications), <em>Daemon logs</em> (fetch or follow a device's log) and <em>Controls</em> (daemon status/start/restart/stop per device, reset the cluster, collect statistics in step mode, stop the run).</p>
@@ -372,33 +373,83 @@ nerlworld --page results my_experiment        # open on a given step</code></pre
           <p>Every run of the workspace, its charts, side-by-side comparisons and files to share.</p>
         </div>
         <div class="prose">
-          <div class="callout callout--note">
-            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M10 9v5M10 6.2v.1" stroke-linecap="round"/></svg>
-            <p><b>About these three screenshots:</b> they show a workspace filled with demonstration run data to illustrate the layout. The numbers in them are not measurements — see the <a href="examples.html#local">Examples</a> page for documented results.</p>
-          </div>
           <figure class="shot">
-            <button class="shot__frame" type="button"><img src="assets/shots/nw-runs.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Runs step: a filterable table of three runs with when, experiment, variant (BF16, FP16, FP32), status completed, duration and wire volume, each with Open, Compare and folder buttons. Demonstration data."><span class="visually-hidden"> (enlarge)</span></button>
-            <figcaption>Runs — every run of this workspace (demonstration data)</figcaption>
+            <button class="shot__frame" type="button"><img src="assets/shots/nw-runs.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Runs step of the single-machine example after a precision sweep: three completed runs of local_blobs_mlp with variants BF16, FP16 and FP32, durations of 6.0 to 6.4 s and the estimated wire volume, each with Open, Compare and folder buttons."><span class="visually-hidden"> (enlarge)</span></button>
+            <figcaption>Runs — the three runs of the <a href="#example-sweep">example sweep</a></figcaption>
           </figure>
           <ul>
             <li><strong>Runs</strong> — when, experiment, variant, status, duration and wire format; <em>Open</em>, <em>+ Compare</em> and the run folder. A <strong>⚠ Partial results</strong> badge marks runs where a results chunk never reached the API server — the statistics then use the received batches only, and the Results LED turns amber.</li>
-            <li><strong>Results</strong> — pick a run (the newest is selected automatically). Tabs: <em>Overview</em> (duration, phases, accuracy, final loss, wire volume, precision, FL rounds), <em>Training</em> (loss per worker, batches received / dropped), <em>Prediction</em> (performance per worker and class, confusion matrices), <em>Communication</em>, <em>Federated</em> (global accuracy and loss, client spread, participation, bytes and duration per round) and <em>Reproducibility</em> (manifest, configs used, precision and federated settings).</li>
+            <li><strong>Results</strong> — pick a run (the newest is selected automatically). Tabs: <em>Overview</em> (duration, phases, accuracy, final loss, wire volume, precision, FL rounds), <em>Training</em> (loss per worker, batches received / dropped), <em>Prediction</em> (performance per worker and class, confusion matrices), <em>Communication</em>, <em>Federated</em> (rounds, participation, samples, update norm, bytes and duration per round; global accuracy and loss per round when the backend reports them, otherwise the global model's accuracy from the server worker's prediction) and <em>Reproducibility</em> (manifest, configs used, precision and federated settings).</li>
+            <li><strong>Accuracy</strong> is the share of prediction samples a worker classifies correctly (all classes together), averaged over the workers; the per-class one-vs-rest accuracy stays in the Prediction table.</li>
             <li><strong>Charts</strong> — smoothing (raw, EMA, moving window), log scale, series selection, reset view, and export to PNG, SVG or CSV.</li>
           </ul>
           <div class="split">
             <figure class="shot">
-              <button class="shot__frame" type="button"><img src="assets/shots/nw-results.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Results step, Overview tab of a run: tiles for duration, phases, accuracy, F1, final loss, wire volume, precision and FL rounds, and a phases table. Demonstration data."><span class="visually-hidden"> (enlarge)</span></button>
-              <figcaption>Results — the Overview tab (demonstration data)</figcaption>
+              <button class="shot__frame" type="button"><img src="assets/shots/nw-results.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Results step, Overview tab of the BF16 run: duration 6.0 s, 2 phases, accuracy 0.921, F1 0.921, final loss 0.3765 with a loss sparkline, wire volume 1.0 MB measured, precision BF16, and a phases table with the training phase (1.4 s) and the prediction phase (2.7 s)."><span class="visually-hidden"> (enlarge)</span></button>
+              <figcaption>Results — the Overview tab</figcaption>
             </figure>
             <figure class="shot">
-              <button class="shot__frame" type="button"><img src="assets/shots/nw-compare.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Compare step: a sweep of three runs (BF16, FP16, FP32) in a table with accuracy, F1, final loss, duration, bytes and throughput, and bar charts of accuracy, bytes on the wire and duration. Demonstration data."><span class="visually-hidden"> (enlarge)</span></button>
-              <figcaption>Compare — a precision sweep side by side (demonstration data)</figcaption>
+              <button class="shot__frame" type="button"><img src="assets/shots/nw-results-training.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Results step, Training tab of the BF16 run: training loss per worker for w1 to w4 and their mean over 60 batches, falling from about 1.1 to between 0.1 and 0.3, with smoothing, log scale, series, reset view and export controls, and the minimum loss and batches received / dropped cards below."><span class="visually-hidden"> (enlarge)</span></button>
+              <figcaption>Results — training loss per worker</figcaption>
+            </figure>
+          </div>
+          <div class="split">
+            <figure class="shot">
+              <button class="shot__frame" type="button"><img src="assets/shots/nw-results-federated-light.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Results step, Federated tab of the FedAvg run with alpha 1.0 in the light theme: 7 rounds, global model accuracy 0.932 from the server worker ws, update norm 0.368 in the last round, round duration p50 and p95 0.11 s, 117.6 KB up and down, no stragglers, a note that the rounds carry no global accuracy or loss, the mean update norm falling from 2 to about 0.4 over the rounds, and samples per round with 3, 3, 3, 3, 3, 2 and 2 participants."><span class="visually-hidden"> (enlarge)</span></button>
+              <figcaption>Results — the Federated tab of a FedAvg run (light theme)</figcaption>
+            </figure>
+            <figure class="shot">
+              <button class="shot__frame" type="button"><img src="assets/shots/nw-compare.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Compare step with the precision sweep: BF16, FP16 and FP32 with accuracy 0.9211, 0.9208 and 0.9209, F1, final loss, phase time about 4 s, measured bytes 1.0 MB, 1.0 MB and 1.6 MB and throughput near 5,900 samples per second, above bar charts of accuracy, bytes on the wire and duration."><span class="visually-hidden"> (enlarge)</span></button>
+              <figcaption>Compare — the precision sweep side by side</figcaption>
             </figure>
           </div>
           <ul>
-            <li><strong>Compare</strong> — add a sweep or single runs; set a target accuracy; bars for accuracy, bytes on the wire and duration; federated-accuracy and training-loss overlays; <em>Export CSV…</em>.</li>
+            <li><strong>Compare</strong> — add a sweep or single runs; set a target accuracy; bars for accuracy, bytes on the wire and duration; training-loss and federated overlays (global accuracy per round when reported, else the mean update norm); <em>Export CSV…</em>.</li>
             <li><strong>Export</strong> — re-export figures and tables, save a window PNG, open the run folder, export a comparison table. Each run folder (<code>results/&lt;date-time&gt;_&lt;name&gt;[_variant]</code>) holds <code>configs/</code>, <code>manifest.json</code>, <code>results.json</code>, per-phase CSV files, SVG figures and the console log.</li>
           </ul>
+
+          <h3 id="example-sweep">Example sweep</h3>
+          <p>Two sweeps of <a href="examples.html#local"><code>examples/local_single_machine</code></a>, as saved on the Variants step and run with <code class="inline">nerlworld --sweep --quit-when-done</code> — the same path as <em>▶ Run sweep</em>: NerlWorld starts Nerlnet on <em>This machine</em> (<code>--device-ip 127.0.0.1</code>), runs each variant on a fresh copy of the configs and restarts Nerlnet between runs.</p>
+          <div class="code"><div class="code__head"><span class="file">nerlworld.json of local_single_machine (3 runs), then of local_single_machine/fedavg (4 runs)</span>
+            <button class="copy-btn" type="button"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="2"/><path d="M11 5V3.5A1.5 1.5 0 009.5 2h-6A1.5 1.5 0 002 3.5v6A1.5 1.5 0 003.5 11H5"/></svg><span>Copy</span></button></div>
+<pre class="hl" data-lang="json" tabindex="0"><code>"sweep": { "wires": ["float", "float16", "bfloat16"] }
+"sweep": { "strategies": ["fedavg", "median"], "alphas": "0.1, 1.0" }</code></pre></div>
+          <p><strong>Precision sweep</strong> — 4 workers, 9,000 training rows, 3,000 held-out rows, float32 compute (compact inputs are dequantized on arrival).</p>
+          <div class="table-wrap">
+            <table class="table table--num">
+              <caption class="visually-hidden">Measured results of the precision sweep</caption>
+              <thead><tr><th scope="col">Wire type</th><th scope="col">Run</th><th scope="col">Phases</th><th scope="col">Loss first → last</th><th scope="col">Accuracy</th><th scope="col">Macro F1</th><th scope="col">Received by clients (training)</th></tr></thead>
+              <tbody>
+                <tr><td>FP32</td><td>6.4 s</td><td>4.05 s</td><td>0.92 → 0.23</td><td>92.09 %</td><td>0.921</td><td>417 kB</td></tr>
+                <tr><td>FP16</td><td>6.0 s</td><td>4.07 s</td><td>0.92 → 0.23</td><td>92.08 %</td><td>0.921</td><td>226 kB</td></tr>
+                <tr><td>BF16</td><td>6.0 s</td><td>4.06 s</td><td>0.92 → 0.23</td><td>92.11 %</td><td>0.921</td><td>226 kB</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p><strong>Federated sweep</strong> — the <code>fedavg/</code> variant: server worker <code>ws</code>, 3 client workers, one source per client, Dirichlet label partitioning.</p>
+          <div class="table-wrap">
+            <table class="table table--num">
+              <caption class="visually-hidden">Measured results of the federated sweep</caption>
+              <thead><tr><th scope="col">Strategy</th><th scope="col">Dirichlet alpha</th><th scope="col">Rounds</th><th scope="col">Loss first → last</th><th scope="col">Global model (<code>ws</code>)</th><th scope="col">Mean of workers</th><th scope="col">Macro F1</th></tr></thead>
+              <tbody>
+                <tr><td>fedavg</td><td>0.1</td><td>10</td><td>0.84 → 0.44</td><td>64.1 %</td><td>62.4 %</td><td>0.504</td></tr>
+                <tr><td>median</td><td>0.1</td><td>10</td><td>0.84 → 0.44</td><td>64.0 %</td><td>62.9 %</td><td>0.512</td></tr>
+                <tr><td>fedavg</td><td>1.0</td><td>7</td><td>0.91 → 0.17</td><td>93.2 %</td><td>93.1 %</td><td>0.931</td></tr>
+                <tr><td>median</td><td>1.0</td><td>7</td><td>0.91 → 0.17</td><td>93.0 %</td><td>93.1 %</td><td>0.931</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="muted small">Measured on an Apple Silicon Mac (CPU workers). <em>Run</em> is the whole run including the ApiServer start; <em>Phases</em> the training plus prediction phases. Loss is the mean of the first / last 10 % of each worker's training batches; accuracy is the share of held-out samples classified correctly. Each federated run takes 5.3–5.7 s.</p>
+          <div class="split">
+            <div class="prose" style="gap:12px">
+              <p>FP16 and BF16 almost halve what the clients receive while the accuracy stays within 0.03 points of FP32. With α = 1.0 the global model reaches 93 % although every client trains on a skewed label mix; with α = 0.1 one client receives a single batch (the clients get 96, 82 and 1), most rounds run with two clients and the global model stops at 64 %. With three clients the global models of coordinate-wise median and FedAvg end within 0.2 points of each other.</p>
+              <p>The Federated tab and the Compare step show what the rounds report — participants, samples, bytes, durations and the mean update norm — and the global model's accuracy from the server worker's prediction phase.</p>
+            </div>
+            <figure class="shot">
+              <button class="shot__frame" type="button"><img src="assets/shots/nw-compare-fl.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Compare step with the federated sweep: median and fedavg at alpha 1.0 and 0.1, accuracy 0.9311, 0.6294, 0.9313 and 0.6241, F1, final loss, phase time 3.5 to 3.8 s, 1.7 MB measured each, throughput and the global model accuracy 0.930, 0.640, 0.932 and 0.641, above bar charts of accuracy, bytes on the wire and duration."><span class="visually-hidden"> (enlarge)</span></button>
+              <figcaption>Compare — the federated sweep</figcaption>
+            </figure>
+          </div>
         </div>
       </section>
 

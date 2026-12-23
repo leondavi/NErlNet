@@ -216,8 +216,8 @@ impl ConfigView {
         };
         super::page(ui, "config", |ui| {
             self.anchor(ui, Section::Settings);
-            // the three settings cards are compact: keep them on one row when they fit
-            self.settings_row(ui, st, if width > 1150.0 { 3 } else { cols });
+            // the two settings cards are compact: keep them on one row when they fit
+            self.settings_row(ui, st, if width > 980.0 { 2 } else { 1 });
             let reveal = std::mem::take(&mut st.reveal_advanced_settings);
             if reveal {
                 ui.scroll_to_cursor(Some(egui::Align::TOP));
@@ -278,7 +278,7 @@ impl ConfigView {
 
     fn settings_row(&mut self, ui: &mut Ui, st: &mut State, cols: usize) {
         let dc = st.project.dc.as_mut().expect("dc");
-        let cards: [&SettingsCard; 3] = [
+        let cards: [&SettingsCard; 2] = [
             &|ui, dc| {
                 header(ui, Section::Settings.icon(), Section::Settings.color(), "Cluster settings", None);
                 widgets::form_grid(ui, "cs", |ui| {
@@ -307,11 +307,30 @@ impl ConfigView {
                 header(ui, Role::MainServer.icon(), Role::MainServer.color(), "Main Server", None);
                 server_form(ui, "ms", &mut dc.main_server);
                 ui.label(RichText::new(labels::field("mainServer").help).small().weak());
-            },
-            &|ui, dc| {
-                header(ui, Role::ApiServer.icon(), Role::ApiServer.color(), "API Server", None);
-                server_form(ui, "as", &mut dc.api_server);
-                ui.label(RichText::new(labels::field("apiServer").help).small().weak());
+                ui.add_space(6.0);
+                egui::Frame::new()
+                    .fill(palette::alpha(Role::ApiServer.color(), 14))
+                    .stroke(egui::Stroke::new(1.0, palette::alpha(Role::ApiServer.color(), 90)))
+                    .corner_radius(8)
+                    .inner_margin(8)
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(format!("{} {}", Role::ApiServer.icon(), labels::title("apiServer")))
+                                .strong()
+                                .color(Role::ApiServer.color()),
+                        );
+                        ui.label(RichText::new(super::cluster::inspector::API_EXPLANATION).small().weak());
+                        widgets::form_grid(ui, "api", |ui| {
+                            field_label(ui, "api.port");
+                            let ok = valid_port(&dc.api_endpoint().port);
+                            text_field(ui, &mut dc.api_endpoint_mut().port, 100.0, ok, "8082");
+                            ui.end_row();
+                            field_label(ui, "api.args");
+                            ui.add(egui::TextEdit::singleline(&mut dc.api_endpoint_mut().args).desired_width(180.0).hint_text("optional"));
+                            ui.end_row();
+                        });
+                        super::cluster::inspector::api_split_notice(ui, dc);
+                    });
             },
         ];
         let per_row = cols.max(1);
@@ -436,11 +455,23 @@ impl ConfigView {
                         let (icon, col) = k
                             .map(|k| (super::cluster::model_kind_icon(k), super::cluster::model_kind_color(k)))
                             .unwrap_or((icons::QUESTION, palette::ERROR));
-                        if chip(ui, &format!("{icon} {e}"), col) {
-                            select = Some(e.clone());
+                        // the API endpoint is part of the main server's chip (flagged when a file splits them)
+                        let text = if e == defs::API_SERVER {
+                            if !dc.api_split() {
+                                continue;
+                            }
+                            format!("{} API of the main server", icons::WARNING)
+                        } else if e == defs::MAIN_SERVER && dc.api_device() == Some(i) {
+                            format!("{icon} {e} + API")
+                        } else {
+                            format!("{icon} {e}")
+                        };
+                        let col = if e == defs::API_SERVER { palette::WARNING } else { col };
+                        if chip(ui, &text, col) {
+                            select = Some(if e == defs::API_SERVER { defs::MAIN_SERVER.to_string() } else { e.clone() });
                         }
                     }
-                    let unplaced: Vec<String> = dc.entity_names().into_iter().filter(|e| dc.device_of(e).is_none()).collect();
+                    let unplaced: Vec<String> = dc.node_names().into_iter().filter(|e| dc.device_of(e).is_none()).collect();
                     let mut place = None;
                     egui::ComboBox::from_id_salt(("place", i)).selected_text(format!("{} place", icons::PLUS)).width(90.0).show_ui(
                         ui,
@@ -747,7 +778,7 @@ fn server_form(ui: &mut Ui, id: &str, cfg: &mut nerl_model::ServerCfg) {
 
 fn empty_hint(s: Section) -> &'static str {
     match s {
-        Section::Devices => "No devices yet. A device is a host (by IP) that runs servers, routers, sources and clients.",
+        Section::Devices => "No devices yet. A device is a host (by IP) that runs the main server, routers, sources and clients.",
         Section::Routers => "No routers yet. Routers forward messages between entities; most clusters need one.",
         Section::Sources => "No sources yet. Sources stream data (CSV, synthetic or a live sensor) to workers.",
         Section::Clients => "No clients yet. A client hosts one or more workers on a device.",

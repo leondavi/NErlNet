@@ -104,7 +104,7 @@ class PhaseResultsCollector():
 
     # ---- federated learning ---------------------------------------------
     def _collect_fl_rounds(self):
-        rounds = records_of(self.stats.get_fl_rounds_df())
+        rounds = rounds_of_phase(records_of(self.stats.get_fl_rounds_df()), self.record["name"])
         if hasattr(self.stats, "get_fl_participation"):
             attach_participation(rounds, records_of(self.stats.get_fl_participation()))
         self.record["fl_rounds"] = rounds
@@ -172,6 +172,17 @@ def attach_participation(rounds: list, participation: list):
             r.setdefault("participants", []).append(p["worker"])
         if p.get("straggler"):
             r.setdefault("stragglers", []).append(p["worker"])
+
+
+def rounds_of_phase(rounds: list, phase_name: str) -> list:
+    """
+    The FL round table is experiment-wide (each record names its "phase"):
+    keep the rounds of `phase_name`, so a later phase does not repeat the
+    rounds of the training phase. Records without a phase are kept.
+    """
+    if not phase_name:
+        return rounds
+    return [r for r in rounds if not r.get("phase") or str(r.get("phase")) == phase_name]
 
 
 def live_fl_rounds(phase, flow=None) -> list:

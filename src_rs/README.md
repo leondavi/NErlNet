@@ -33,7 +33,8 @@ Pages (⌘1 … ⌘7, ⌘K opens the command palette):
 
 * **Overview** — project files, HUD counters, issues, bundled examples, recent projects.
 * **Cluster** — the visual cluster designer: glass device containers holding elliptical
-  entity capsules (main server, API server, routers, sources, clients) and worker pills;
+  entity capsules (the main server with its docked API endpoint, routers, sources, clients)
+  and worker pills;
   drag entities between devices, drag workers between clients, Shift-drag (or `L`) to
   draw router links (the connection map), collaboration hulls and dotted sync edges,
   legend, minimap, auto-layout (by device / by topology), DOT and SVG export, and an
@@ -74,7 +75,7 @@ reduce-motion, UI scale and recent projects are persisted between sessions.
 
 | NerlPlanner / Python NerlDesigner feature | NerlDesigner |
 | --- | --- |
-| Settings, main/API server, devices, routers, sources, clients, workers | Cluster inspector and Configuration page |
+| Settings, main server and its API endpoint, devices, routers, sources, clients, workers | Cluster inspector and Configuration page |
 | LAN scanner (Pinger) | Device inspector › “Scan the LAN” (threaded, cancellable) |
 | Worker dialog / worker designer, presets, token generator | Workers page (libtorch, ONNX, legacy conversion, templates) |
 | Connection map dialog / graph visualizer | Cluster canvas (links, layouts, DOT/SVG export) |
@@ -100,7 +101,18 @@ nerl_model::generate::generate(&ClusterSpec { .. });     // collaborative cluste
 nerl_model::torch_spec::{parse, format, infer, autofill}; // layer DSL
 nerl_model::onnx_info::inspect_file(path);                // ONNX inputs / outputs / opset
 nerl_model::legacy::to_torch(&legacy_worker, batch);      // OpenNN → libtorch
+
+// The API endpoint (`apiServer`) is part of the main server: they move together.
+dc.main_server_device(); dc.set_main_server_device(Some(i));   // assign/unassign_entity do the same
+dc.api_endpoint().port; dc.set_api_port("8082"); dc.node_names(); // node_names: entities without apiServer
+dc.api_split(); dc.colocate_api_with_main_server();             // a file that splits them: warning + fix
+nerl_model::validate::quick_fix(&dc, &issue).map(|f| f.apply(&mut dc));
 ```
+
+The DC format is unchanged: `apiServer` keeps its top-level section (port, args) and stays
+listed among a device's entities, and the Python ApiServer still runs as its own process on
+its own port. A file that places it on another device than the main server is kept as
+written; validation warns and offers the fix.
 
 Output is byte-compatible with NerlPlanner (`json.dumps(indent=4)`), `model_sha` keys
 are computed like `Worker.get_sha()`, unknown keys are preserved everywhere and
@@ -114,6 +126,7 @@ nerl_theme::install(&ctx);                      // fonts + image loaders (once)
 nerl_theme::apply(&ctx, ThemeMode::Dark);       // visuals
 let c = nerl_theme::colors(mode);               // surfaces, text, accents
 nerl_theme::paint::{capsule, edge, glass, glow_ellipse, hud_brackets, gauge, sparkline, space_background};
+nerl_theme::paint::{api_port, api_port_rect};   // the main server's docked API endpoint pill
 nerl_theme::widgets::{card, hud_tile, badge, primary_button, page_header, caption, brand_header};
 nerl_theme::anim::{pulse, phase, hover, set_reduce_motion};
 nerl_theme::icons::GRAPH;                       // Phosphor icons

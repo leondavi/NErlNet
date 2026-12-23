@@ -4,7 +4,7 @@
 //! concerns, so a UI can navigate to it.
 
 use crate::conn::ConnectionMap;
-use crate::dc::{DistributedConfig, EntityKind};
+use crate::dc::{display_name, DistributedConfig, EntityKind};
 use crate::defs;
 use crate::exp::Experiment;
 use crate::layers;
@@ -51,6 +51,42 @@ pub struct Issue {
     pub doc: Doc,
     pub loc: Loc,
     pub message: String,
+}
+
+/// Start of every message about the main server's API endpoint placement.
+const API_SPLIT_PREFIX: &str = "The main server's API endpoint";
+
+/// A one-click repair a UI can offer next to an issue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum QuickFix {
+    /// Put the API endpoint on the main server's device
+    /// ([`DistributedConfig::colocate_api_with_main_server`]).
+    ColocateApi,
+}
+
+impl QuickFix {
+    /// Button text.
+    pub fn label(self) -> &'static str {
+        match self {
+            QuickFix::ColocateApi => "Move the API endpoint to the main server's device",
+        }
+    }
+
+    /// Apply the repair; `false` when there was nothing to change.
+    pub fn apply(self, dc: &mut DistributedConfig) -> bool {
+        match self {
+            QuickFix::ColocateApi => dc.colocate_api_with_main_server(),
+        }
+    }
+}
+
+/// The repair a UI can offer for `issue`, if there is one.
+pub fn quick_fix(dc: &DistributedConfig, issue: &Issue) -> Option<QuickFix> {
+    (issue.doc == Doc::Dc
+        && issue.loc == Loc::Entity(defs::MAIN_SERVER.into())
+        && issue.message.starts_with(API_SPLIT_PREFIX)
+        && dc.api_split())
+    .then_some(QuickFix::ColocateApi)
 }
 
 /// A worker-level finding (`layer` set when it concerns one layer).
@@ -573,10 +609,15 @@ pub fn validate_dc(dc: &DistributedConfig) -> Vec<Issue> {
     for key in crate::nerl_settings::unknown_keys(&dc.settings.extras) {
         add(Info, Loc::Settings, format!("unknown setting nerlnetSettings.{key} is ignored by Nerlnet (kept in the file)"));
     }
-    for (name, srv) in [(defs::MAIN_SERVER, &dc.main_server), (defs::API_SERVER, &dc.api_server)] {
-        if !valid_port(&srv.port) {
-            add(Error, Loc::Entity(name.into()), format!("{name} port '{}' must be 1-65535", srv.port));
-        }
+    if !valid_port(&dc.main_server.port) {
+        add(Error, Loc::Entity(defs::MAIN_SERVER.into()), format!("main server port '{}' must be 1-65535", dc.main_server.port));
+    }
+    if !valid_port(&dc.api_endpoint().port) {
+        add(
+            Error,
+            Loc::Entity(defs::MAIN_SERVER.into()),
+            format!("API endpoint port '{}' of the main server must be 1-65535", dc.api_endpoint().port),
+        );
     }
     // names
     let mut seen: HashMap<String, usize> = HashMap::new();
@@ -757,18 +798,39 @@ pub fn validate_dc(dc: &DistributedConfig) -> Vec<Issue> {
         for c in dc.port_conflicts(i) {
             let (first, rest) = c.entities.split_first().expect("a conflict has two entities");
             for e in rest {
-                add(Error, Loc::Device(i), format!("port {} is used by both {first} and {e} on device {}", c.port, d.name));
+                add(
+                    Error,
+                    Loc::Device(i),
+                    format!("port {} is used by both {} and {} on device {}", c.port, display_name(first), display_name(e), d.name),
+                );
             }
         }
     }
-    for e in dc.entity_names() {
+    for e in dc.node_names() {
         let n = dc.devices.iter().filter(|d| d.entities.contains(&e)).count();
-        let sev = if e == defs::API_SERVER { Warning } else { Error };
         match n {
-            0 => add(sev, Loc::Entity(e.clone()), format!("{e} is not placed on any device")),
+            0 => add(Error, Loc::Entity(e.clone()), format!("{e} is not placed on any device")),
             1 => {}
             _ => add(Error, Loc::Entity(e.clone()), format!("{e} is placed on {n} devices")),
         }
+    }
+    // the API endpoint is part of the main server: same device
+    let main_loc = || Loc::Entity(defs::MAIN_SERVER.into());
+    let api_hosts: Vec<usize> = (0..dc.devices.len()).filter(|&i| dc.devices[i].entities.iter().any(|e| e == defs::API_SERVER)).collect();
+    if api_hosts.len() > 1 {
+        add(Error, main_loc(), format!("{API_SPLIT_PREFIX} is placed on {} devices", api_hosts.len()));
+    } else if let Some(m) = dc.main_server_device().filter(|_| dc.api_split()) {
+        let main_dev = &dc.devices[m].name;
+        let msg = match api_hosts.first() {
+            Some(&a) => format!(
+                "{API_SPLIT_PREFIX} is on device {} but the main server is on {main_dev}: they are one unit (the Python ApiServer talks to the main server through this endpoint). Move the API endpoint to {main_dev}",
+                dc.devices[a].name
+            ),
+            None => format!(
+                "{API_SPLIT_PREFIX} is not placed on any device: it is part of the main server, place it on {main_dev} with the main server"
+            ),
+        };
+        add(Warning, main_loc(), msg);
     }
     if dc.clients.is_empty() {
         add(Warning, Loc::Document, "cluster has no clients".into());
@@ -1131,6 +1193,36 @@ pub fn validate_collaborations(dc: &DistributedConfig, exp: Option<&Experiment>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn api_endpoint_on_another_device_warns_with_a_fix() {
+        let mut dc = DistributedConfig::new_default();
+        dc.devices.push(crate::Device { name: "pc2".into(), ipv4: "10.0.0.2".into(), ..Default::default() });
+        assert!(validate_dc(&dc).iter().all(|i| quick_fix(&dc, i).is_none()));
+        dc.devices[0].entities.retain(|e| e != defs::API_SERVER);
+        dc.devices[1].entities.push(defs::API_SERVER.into());
+        let issues = validate_dc(&dc);
+        let split: Vec<&Issue> = issues.iter().filter(|i| quick_fix(&dc, i).is_some()).collect();
+        assert_eq!(split.len(), 1, "{issues:?}");
+        let i = split[0];
+        assert_eq!((i.severity, &i.loc), (Severity::Warning, &Loc::Entity(defs::MAIN_SERVER.into())));
+        assert!(i.message.contains("on device pc2 but the main server is on pc1"), "{}", i.message);
+        assert!(i.message.contains("one unit"), "{}", i.message);
+        assert!(issues.iter().all(|i| i.severity != Severity::Error), "{issues:?}");
+        let fix = quick_fix(&dc, i).unwrap();
+        assert!(fix.apply(&mut dc));
+        assert!(!dc.api_split());
+        assert!(validate_dc(&dc).iter().all(|i| !i.message.starts_with(API_SPLIT_PREFIX)));
+        assert!(!fix.apply(&mut dc));
+        // an unplaced API endpoint gets the same warning and fix
+        dc.devices[0].entities.retain(|e| e != defs::API_SERVER);
+        let issues = validate_dc(&dc);
+        let i = issues.iter().find(|i| quick_fix(&dc, i).is_some()).expect("warning");
+        assert!(i.message.contains("not placed on any device"), "{}", i.message);
+        // the port check names the endpoint, not the JSON key
+        dc.set_api_port("0");
+        assert!(validate_dc(&dc).iter().any(|i| i.severity == Severity::Error && i.message.starts_with("API endpoint port '0'")));
+    }
 
     #[test]
     fn torch_args_like_the_bridge() {

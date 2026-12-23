@@ -48,7 +48,7 @@ impl View {
     pub fn hint(self) -> &'static str {
         match self {
             View::Home => "Project overview and quick actions",
-            View::Cluster => "Visual cluster designer: devices, servers, routers, sources, clients and links",
+            View::Cluster => "Visual cluster designer: devices, the main server, routers, sources, clients and links",
             View::Config => "Every field of the distributed config, as a form",
             View::Workers => "Design worker models for OpenNN and libtorch",
             View::Experiment => "Phases and source pieces of the experiment flow",

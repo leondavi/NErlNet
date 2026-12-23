@@ -13,13 +13,14 @@ const DEVICE_GAP: f32 = 56.0;
 /// Order entities of a device into rows: servers, routers, sources, clients.
 fn rows_of(dc: &DistributedConfig, entities: &[String]) -> Vec<Vec<String>> {
     let rank = |k: Option<EntityKind>| match k {
-        Some(EntityKind::MainServer) | Some(EntityKind::ApiServer) => 0,
+        Some(EntityKind::MainServer) => 0,
         Some(EntityKind::Router) => 1,
         Some(EntityKind::Source) => 2,
         _ => 3,
     };
     let mut rows: Vec<Vec<String>> = vec![Vec::new(); 4];
-    for e in entities {
+    // the API endpoint is drawn inside the main server node
+    for e in entities.iter().filter(|e| e.as_str() != defs::API_SERVER) {
         rows[rank(dc.entity_kind(e))].push(e.clone());
     }
     rows.retain(|r| !r.is_empty());
@@ -68,7 +69,7 @@ pub fn arrange_by_device(dc: &DistributedConfig, layout: &mut LayoutStore) {
     }
     // unplaced entities in a strip below
     let placed: Vec<&String> = dc.devices.iter().flat_map(|d| d.entities.iter()).collect();
-    let unplaced: Vec<String> = dc.entity_names().into_iter().filter(|e| !placed.contains(&e)).collect();
+    let unplaced: Vec<String> = dc.node_names().into_iter().filter(|e| !placed.contains(&e)).collect();
     if !unplaced.is_empty() {
         let origin = pos2(40.0 + DEVICE_PAD, y + row_h + DEVICE_GAP + 2.0 * DEVICE_PAD + DEVICE_HEADER);
         place_group(dc, layout, &unplaced, origin, 6);
@@ -91,12 +92,8 @@ pub fn arrange_topology(dc: &DistributedConfig, conn: Option<&ConnectionMap>, la
     }
     let max_d = depth.values().copied().max().unwrap_or(0);
     let mut cols: Vec<Vec<String>> = vec![Vec::new(); max_d + 2];
-    for e in dc.entity_names() {
-        let d = match depth.get(&e) {
-            Some(d) => *d,
-            None if e == defs::API_SERVER => 0,
-            None => max_d + 1,
-        };
+    for e in dc.node_names() {
+        let d = depth.get(&e).copied().unwrap_or(max_d + 1);
         cols[d].push(e);
     }
     let mut x = 60.0;
@@ -113,7 +110,7 @@ pub fn arrange_topology(dc: &DistributedConfig, conn: Option<&ConnectionMap>, la
 /// Give any entity without a position a spot next to its device.
 pub fn place_missing(dc: &DistributedConfig, layout: &mut LayoutStore) {
     let mut fallback_y = 40.0;
-    for e in dc.entity_names() {
+    for e in dc.node_names() {
         let key = LayoutStore::entity_key(&e);
         if layout.get(&key).is_some() {
             continue;

@@ -4,7 +4,8 @@
 //! tinted collaboration hulls, legend and minimap.
 //!
 //! Interaction summary
-//! * drag an entity → move it; drop inside another device to re-host it
+//! * drag an entity → move it; drop inside another device to re-host it (the
+//!   main server carries its API endpoint, drawn as a docked "API" pill)
 //! * drag a device header → move the whole device
 //! * drag a worker pill onto a client → re-host the worker
 //! * Shift-drag (or link mode `L`) between entities → router link
@@ -175,10 +176,19 @@ impl Canvas {
         let conn = st.project.conn.clone().unwrap_or_default();
         let edges = conn.edges();
         let zoom = self.zoom;
+        // links that name apiServer attach to the main server's API pill
+        let shape_of = |n: &str| -> Option<Rect> {
+            if n == defs::API_SERVER {
+                scene.api
+            } else {
+                scene.node(n).map(ellipse_of)
+            }
+        };
         let link_points = |a: &str, b: &str| -> Option<(Pos2, Pos2)> {
-            let (ra, rb) = (ellipse_of(scene.node(a)?), ellipse_of(scene.node(b)?));
+            let (ra, rb) = (shape_of(a)?, shape_of(b)?);
             Some((paint::ellipse_boundary(ra, rb.center()), paint::ellipse_boundary(rb, ra.center())))
         };
+        let hit_api = |w: Pos2| scene.api.is_some_and(|r| r.contains(w));
         let hit_link = |w: Pos2| {
             edges.iter().find(|(a, b)| match link_points(a, b) {
                 Some((pa, pb)) => paint::sample(paint::curve(pa, pb), 16).windows(2).any(|s| seg_dist(w, s[0], s[1]) < 7.0 / zoom),
@@ -252,11 +262,13 @@ impl Canvas {
                                 match target {
                                     Some(t) => {
                                         dcm.assign_entity(&name, t);
-                                        st.toasts.info(format!("{name} moved to {}", dcm.devices[t].name));
+                                        let what = if name == defs::MAIN_SERVER { "The main server and its API endpoint" } else { &name };
+                                        st.toasts.info(format!("{what} moved to {}", dcm.devices[t].name));
                                     }
                                     None => {
                                         dcm.unassign_entity(&name);
-                                        st.toasts.warn(format!("{name} is no longer placed on a device"));
+                                        let what = if name == defs::MAIN_SERVER { "The main server and its API endpoint" } else { &name };
+                                        st.toasts.warn(format!("{what}: no longer placed on a device"));
                                     }
                                 }
                             }
@@ -301,6 +313,8 @@ impl Canvas {
                     st.selection = Selection::Collab(ci);
                 } else if let Some((_, wk)) = hit_chip(w) {
                     st.selection = Selection::Worker(wk);
+                } else if hit_api(w) {
+                    st.selection = Selection::Entity(defs::API_SERVER.to_string());
                 } else if let Some(n) = node {
                     st.selection = Selection::Entity(n);
                 } else if let Some((a, b)) = hit_link(w) {
@@ -322,6 +336,7 @@ impl Canvas {
             self.keys(ui, st);
         }
         let hovered_node = world_ptr.and_then(hit_node);
+        let hovered_api = world_ptr.is_some_and(hit_api);
         let hovered_chip = world_ptr.and_then(hit_chip).map(|(_, w)| w);
 
         // ---------- drawing ----------
@@ -399,6 +414,7 @@ impl Canvas {
                 pulse,
                 unreachable.contains(name),
                 hovered_chip.as_deref(),
+                hovered_api,
                 pointer,
             );
         }
@@ -452,10 +468,6 @@ impl Canvas {
             return;
         }
         let routers: Vec<String> = st.project.dc.as_ref().map(|d| d.routers.iter().map(|r| r.name.clone()).collect()).unwrap_or_default();
-        if a == defs::API_SERVER || b == defs::API_SERVER {
-            st.toasts.warn("The API server talks to the main server directly; it is not part of the connection map");
-            return;
-        }
         let cm = st.project.conn.get_or_insert_with(Default::default);
         match cm.connect(a, b, |n| routers.iter().any(|r| r == n)) {
             Ok(()) => {
@@ -542,6 +554,17 @@ impl Canvas {
             },
         );
         painter.hline((sr.min.x + 14.0 * z)..=(sr.max.x - 14.0 * z), sr.min.y + DEVICE_HEADER * z, Stroke::new(1.0, c.hairline));
+        // a file that put the main server's API endpoint here, away from the main server
+        if dc.api_split() && dc.api_device() == Some(i) {
+            let p = pos2(sr.center().x, sr.max.y - 18.0 * z);
+            painter.text(
+                p,
+                Align2::CENTER_CENTER,
+                format!("{} hosts the main server's API endpoint", icons::WARNING),
+                FontId::proportional((10.0 * z).max(5.0)),
+                palette::WARNING,
+            );
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -559,13 +582,15 @@ impl Canvas {
         pulse: f32,
         unreachable: bool,
         hovered_chip: Option<&str>,
+        hovered_api: bool,
         pointer: Option<Pos2>,
     ) {
         let Some(kind) = dc.entity_kind(name) else { return };
         let z = self.zoom;
         let er = self.rect_screen(origin, ellipse_of(r));
         let col = kind_color(kind);
-        let selected = st.selection == Selection::Entity(name.to_string()) || self.link_from.as_deref() == Some(name);
+        let api_selected = kind == EntityKind::MainServer && st.selection == Selection::Entity(defs::API_SERVER.to_string());
+        let selected = st.selection == Selection::Entity(name.to_string()) || self.link_from.as_deref() == Some(name) || api_selected;
         let unplaced = dc.device_of(name).is_none();
         // worker pills hang below the client capsule
         if let Some(cl) = dc.clients.iter().find(|x| x.name == name) {
@@ -627,8 +652,26 @@ impl Canvas {
                 zoom: z,
             },
         );
+        // the API endpoint is part of the main server: a pill docked below it
+        if kind == EntityKind::MainServer {
+            let split = dc.api_split();
+            let note = match (split, dc.api_device()) {
+                (true, Some(d)) => Some(format!("{} on {}", icons::WARNING, dc.devices[d].name)),
+                (true, None) => Some(format!("{} unplaced", icons::WARNING)),
+                _ => None,
+            };
+            let port = dc.api_endpoint().port.clone();
+            paint::api_port(
+                painter,
+                er,
+                self.rect_screen(origin, model::api_rect(r, split)),
+                c,
+                dark,
+                &paint::ApiPort { port: &port, note: note.as_deref(), warn: split, hover: hovered_api, selected: api_selected, zoom: z },
+            );
+        }
         // link anchor on the perimeter
-        if pointer.is_some_and(|p| er.expand(10.0).contains(p)) && kind != EntityKind::ApiServer {
+        if pointer.is_some_and(|p| er.expand(10.0).contains(p)) {
             let a = pos2(er.max.x, er.center().y);
             painter.circle(a, 5.5 * z.max(0.7), c.panel, Stroke::new(1.5, c.glow));
         }
@@ -714,7 +757,7 @@ impl Canvas {
         }
         let items: [(&str, Color32); 9] = [
             ("Main Server", palette::role::MAIN_SERVER),
-            ("API Server", palette::role::API_SERVER),
+            ("Main Server API", palette::role::API_SERVER),
             ("Router", palette::role::ROUTER),
             ("Source", palette::role::SOURCE),
             ("Client", palette::role::CLIENT),

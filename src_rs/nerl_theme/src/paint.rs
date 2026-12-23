@@ -198,6 +198,82 @@ pub fn capsule(painter: &Painter, rect: Rect, c: &Colors, dark: bool, n: &Capsul
     }
 }
 
+/// The main server's API endpoint, drawn as part of the main server node: a
+/// socket on the capsule's rim, a short stem and a docked pill with the port.
+pub struct ApiPort<'a> {
+    /// Port of the endpoint (shown as `:port`).
+    pub port: &'a str,
+    /// Extra note on the right of the pill (e.g. "on pc2" for a split file).
+    pub note: Option<&'a str>,
+    /// Draw in the warning colour (the endpoint is not with the main server).
+    pub warn: bool,
+    pub hover: bool,
+    pub selected: bool,
+    pub zoom: f32,
+}
+
+/// Where the API pill docks under a main server capsule `capsule` (same
+/// units as `capsule`; `zoom` scales the gap and height). The compact pill
+/// sits right of centre so links reaching the capsule from below stay clear;
+/// `wide` spans the capsule (room for a note).
+pub fn api_port_rect(capsule: Rect, zoom: f32, wide: bool) -> Rect {
+    let h = 21.0 * zoom;
+    let y = capsule.max.y + 6.0 * zoom;
+    let (x0, x1) = if wide {
+        let inset = capsule.width() * 0.09;
+        (capsule.min.x + inset, capsule.max.x - inset)
+    } else {
+        (capsule.center().x + 8.0 * zoom, capsule.max.x - 2.0 * zoom)
+    };
+    Rect::from_min_max(pos2(x0, y), pos2(x1, y + h))
+}
+
+/// Draw the API endpoint pill `pill` docked under the main server capsule
+/// `capsule` (both in screen coordinates).
+pub fn api_port(painter: &Painter, capsule: Rect, pill: Rect, c: &Colors, dark: bool, p: &ApiPort<'_>) {
+    let z = p.zoom;
+    let col = if p.warn { crate::palette::WARNING } else { crate::palette::role::API_SERVER };
+    // the socket sits on the capsule's rim straight above the pill
+    let (cx, rx, ry) = (capsule.center().x, capsule.width() / 2.0, capsule.height() / 2.0);
+    let sx = pill.center().x.clamp(capsule.min.x + rx * 0.2, capsule.max.x - rx * 0.2);
+    let socket = pos2(sx, capsule.center().y + ry * (1.0 - ((sx - cx) / rx).powi(2)).max(0.0).sqrt());
+    let stem = Stroke::new(1.4 * z.max(0.6), alpha(col, 170));
+    painter.line_segment([socket, pos2(socket.x, pill.min.y)], stem);
+    painter.circle(socket, 3.6 * z.max(0.6), if dark { c.panel } else { Color32::WHITE }, Stroke::new(1.3 * z.max(0.6), col));
+    let r = pill.height() / 2.0;
+    if p.selected || p.hover {
+        glow_rect(painter, pill, r, if p.selected { c.glow } else { col }, if p.selected { 1.0 } else { 0.5 });
+    }
+    let rr = CornerRadius::same(r.min(255.0) as u8);
+    painter.rect_filled(pill, rr, alpha(col, if dark { 34 } else { 30 }));
+    let border = if p.selected { c.glow } else { alpha(col, 190) };
+    painter.rect_stroke(pill, rr, Stroke::new(1.1, border), StrokeKind::Inside);
+    let fs = (10.5 * z).max(5.0);
+    let left = painter.text(
+        pill.left_center() + vec2(8.0 * z, 0.0),
+        Align2::LEFT_CENTER,
+        format!("{} API", crate::icons::PLUGS_CONNECTED),
+        FontId::proportional(fs),
+        col,
+    );
+    painter.text(
+        pos2(left.max.x + 5.0 * z, pill.center().y),
+        Align2::LEFT_CENTER,
+        format!(":{}", p.port),
+        FontId::monospace((10.0 * z).max(5.0)),
+        c.text,
+    );
+    if let Some(note) = p.note {
+        painter.text(
+            pill.right_center() - vec2(9.0 * z, 0.0),
+            Align2::RIGHT_CENTER,
+            note,
+            FontId::proportional((9.0 * z).max(5.0)),
+            if p.warn { col } else { c.text_faint },
+        );
+    }
+}
+
 /// Elliptical arc from `start` spanning `sweep` radians.
 pub fn arc(painter: &Painter, c: Pos2, rx: f32, ry: f32, start: f32, sweep: f32, stroke: Stroke) {
     let n = ((sweep.abs() / TAU) * 72.0).ceil().max(2.0) as usize;

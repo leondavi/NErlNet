@@ -1,5 +1,11 @@
 //! Federated-learning dashboard: global metrics per round, per-client loss
 //! fan chart, participation heatmap, round durations and bytes per round.
+//!
+//! Nerlnet's round records carry participants, samples, bytes, durations and
+//! update norms; global accuracy / loss and per-client losses appear only
+//! when a backend reports them. Without them the dashboard charts what is
+//! there (update norm, samples) and takes the global model's accuracy from
+//! the server worker's prediction results.
 
 use super::hud::{self, AMBER, CYAN, VIOLET};
 use super::widgets::{c, fmt_opt};
@@ -8,13 +14,20 @@ use crate::config::precision::human_bytes;
 use crate::results::fl::{
     by_collaboration, clients, collab_stats, percentile, series, FlRound, XAxis,
 };
+use crate::results::model::RunRecord;
 use egui::{CornerRadius, RichText, Sense, Ui, Vec2};
 use egui_plot::{Bar, BarChart, FilledArea, Legend, Line, Plot, PlotPoints};
 use nerl_theme::palette;
 use nerl_theme::widgets::card;
 
 /// Full dashboard for `rounds` (all collaborations; one selected at a time).
-pub fn dashboard(ui: &mut Ui, rounds: &[FlRound], collab: &mut Option<String>, axis: &mut XAxis) {
+pub fn dashboard(
+    ui: &mut Ui,
+    rounds: &[FlRound],
+    record: &RunRecord,
+    collab: &mut Option<String>,
+    axis: &mut XAxis,
+) {
     let col = c(ui);
     let groups = by_collaboration(rounds);
     if groups.is_empty() {
@@ -40,27 +53,58 @@ pub fn dashboard(ui: &mut Ui, rounds: &[FlRound], collab: &mut Option<String>, a
     });
     let rs = &groups[&selected];
     let st = collab_stats(rs);
+    let has_global = rs
+        .iter()
+        .any(|r| r.global_accuracy.is_some() || r.global_loss.is_some());
+    let server = rs
+        .iter()
+        .find(|r| !r.server.is_empty())
+        .map(|r| r.server.clone())
+        .unwrap_or_default();
+    let server_acc = record.worker_prediction_accuracy(&server);
+    let norms: Vec<f64> = rs.iter().filter_map(|r| r.update_norm).collect();
     ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
         hud::hud_tile(ui, "Rounds", &st.rounds.to_string(), "", VIOLET, &[]);
-        hud::hud_tile(
-            ui,
-            "Final accuracy",
-            &fmt_opt(st.final_accuracy, 3),
-            "",
-            palette::SUCCESS,
-            &rs.iter()
-                .filter_map(|r| r.global_accuracy)
-                .collect::<Vec<_>>(),
-        );
-        hud::hud_tile(
-            ui,
-            "Final loss",
-            &fmt_opt(st.final_loss, 4),
-            "",
-            AMBER,
-            &rs.iter().filter_map(|r| r.global_loss).collect::<Vec<_>>(),
-        );
+        match (st.final_accuracy, server_acc) {
+            (None, Some(acc)) => hud::hud_tile(
+                ui,
+                "Global model accuracy",
+                &fmt_opt(Some(acc), 3),
+                &format!("{server} · prediction"),
+                palette::SUCCESS,
+                &[],
+            ),
+            (final_acc, _) => hud::hud_tile(
+                ui,
+                "Final accuracy",
+                &fmt_opt(final_acc, 3),
+                "",
+                palette::SUCCESS,
+                &rs.iter()
+                    .filter_map(|r| r.global_accuracy)
+                    .collect::<Vec<_>>(),
+            ),
+        }
+        if st.final_loss.is_none() && !norms.is_empty() {
+            hud::hud_tile(
+                ui,
+                "Update norm",
+                &fmt_opt(norms.last().copied(), 3),
+                "last round",
+                AMBER,
+                &norms,
+            );
+        } else {
+            hud::hud_tile(
+                ui,
+                "Final loss",
+                &fmt_opt(st.final_loss, 4),
+                "",
+                AMBER,
+                &rs.iter().filter_map(|r| r.global_loss).collect::<Vec<_>>(),
+            );
+        }
         hud::hud_tile(
             ui,
             "Round p50 / p95",
@@ -104,55 +148,99 @@ pub fn dashboard(ui: &mut Ui, rounds: &[FlRound], collab: &mut Option<String>, a
     ui.add_space(8.0);
     let dark = ui.visuals().dark_mode;
     let x = *axis;
-    ui.columns(2, |cols| {
-        card(&mut cols[0], None, |ui| {
-            let pts = series(rs, x, |r| r.global_accuracy);
-            super::charts::series_chart(
-                ui,
-                &format!("fl_acc_{selected}"),
-                "Global accuracy",
-                x.label(),
-                "accuracy",
-                &[super::charts::Series {
-                    name: "global accuracy".into(),
-                    points: pts,
-                }],
-                &[],
-                220.0,
-                None,
-                true,
-            );
-        });
-        card(&mut cols[1], None, |ui| {
-            let pts = series(rs, x, |r| r.global_loss);
-            super::charts::series_chart(
-                ui,
-                &format!("fl_loss_{selected}"),
-                "Global loss",
-                x.label(),
-                "loss",
-                &[super::charts::Series {
-                    name: "global loss".into(),
-                    points: pts,
-                }],
-                &[],
-                220.0,
-                None,
-                true,
-            );
-        });
-    });
-    ui.add_space(8.0);
-    ui.columns(2, |cols| {
-        card(
-            &mut cols[0],
-            Some("Client loss spread (p10–p90 band, median line)"),
-            |ui| fan_chart(ui, rs, x),
+    if !has_global {
+        let acc = server_acc
+            .map(|a| format!(" (“{server}”: {a:.3}, see the Prediction tab)"))
+            .unwrap_or_default();
+        super::widgets::note(
+            ui,
+            palette::INFO,
+            &format!("These rounds carry no global accuracy or loss – the global model's accuracy is the server worker's prediction result{acc}. Charted below: what each round reports."),
         );
-        card(&mut cols[1], Some("Participation (client × round)"), |ui| {
+        ui.add_space(6.0);
+        ui.columns(2, |cols| {
+            card(&mut cols[0], None, |ui| {
+                super::charts::series_chart(
+                    ui,
+                    &format!("fl_norm_{selected}"),
+                    "Mean update norm per round",
+                    x.label(),
+                    "‖Δw‖",
+                    &[super::charts::Series {
+                        name: "mean update norm".into(),
+                        points: series(rs, x, |r| r.update_norm),
+                    }],
+                    &[],
+                    220.0,
+                    None,
+                    true,
+                );
+            });
+            card(
+                &mut cols[1],
+                Some("Samples and participants per round"),
+                |ui| {
+                    samples_chart(ui, rs, dark);
+                },
+            );
+        });
+    } else {
+        ui.columns(2, |cols| {
+            card(&mut cols[0], None, |ui| {
+                let pts = series(rs, x, |r| r.global_accuracy);
+                super::charts::series_chart(
+                    ui,
+                    &format!("fl_acc_{selected}"),
+                    "Global accuracy",
+                    x.label(),
+                    "accuracy",
+                    &[super::charts::Series {
+                        name: "global accuracy".into(),
+                        points: pts,
+                    }],
+                    &[],
+                    220.0,
+                    None,
+                    true,
+                );
+            });
+            card(&mut cols[1], None, |ui| {
+                let pts = series(rs, x, |r| r.global_loss);
+                super::charts::series_chart(
+                    ui,
+                    &format!("fl_loss_{selected}"),
+                    "Global loss",
+                    x.label(),
+                    "loss",
+                    &[super::charts::Series {
+                        name: "global loss".into(),
+                        points: pts,
+                    }],
+                    &[],
+                    220.0,
+                    None,
+                    true,
+                );
+            });
+        });
+    }
+    ui.add_space(8.0);
+    if rs.iter().any(|r| !r.client_loss.is_empty()) {
+        ui.columns(2, |cols| {
+            card(
+                &mut cols[0],
+                Some("Client loss spread (p10–p90 band, median line)"),
+                |ui| fan_chart(ui, rs, x),
+            );
+            card(&mut cols[1], Some("Participation (client × round)"), |ui| {
+                participation(ui, rs)
+            });
+        });
+    } else {
+        card(ui, Some("Participation (client × round)"), |ui| {
             participation(ui, rs)
         });
-    });
+    }
     ui.add_space(8.0);
     ui.columns(2, |cols| {
         card(&mut cols[0], Some("Bytes per round"), |ui| {
@@ -213,6 +301,39 @@ pub fn dashboard(ui: &mut Ui, rounds: &[FlRound], collab: &mut Option<String>, a
                 p.bar_chart(BarChart::new("duration", bars).color(series_color(0, dark)));
             });
     });
+}
+
+/// Samples aggregated per round (bars) and the number of participants (line, right scale in the hover).
+fn samples_chart(ui: &mut Ui, rs: &[FlRound], dark: bool) {
+    let bars: Vec<Bar> = rs
+        .iter()
+        .map(|r| {
+            Bar::new(r.round as f64, r.samples.unwrap_or(0.0))
+                .width(0.7)
+                .name(format!(
+                    "round {} · {} participant(s)",
+                    r.round,
+                    r.num_participants()
+                ))
+        })
+        .collect();
+    Plot::new("fl_samples")
+        .height(220.0)
+        .x_axis_label("Round")
+        .y_axis_label("samples")
+        .allow_scroll(false)
+        .show(ui, |p| {
+            p.bar_chart(BarChart::new("samples", bars).color(series_color(0, dark)));
+        });
+    let counts: Vec<String> = rs
+        .iter()
+        .map(|r| r.num_participants().to_string())
+        .collect();
+    ui.label(
+        RichText::new(format!("participants per round: {}", counts.join(" · ")))
+            .size(11.5)
+            .color(c(ui).text_weak),
+    );
 }
 
 fn fan_chart(ui: &mut Ui, rs: &[FlRound], x: XAxis) {

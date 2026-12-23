@@ -132,6 +132,65 @@ impl PhaseResults {
         mean(&self.performance_column(column))
     }
 
+    /// Workers of the performance table, sorted.
+    pub fn performance_workers(&self) -> Vec<String> {
+        let mut w: Vec<String> = self
+            .performance
+            .iter()
+            .filter_map(|r| r.get("Worker").and_then(Value::as_str).map(String::from))
+            .collect();
+        w.sort();
+        w.dedup();
+        w
+    }
+
+    /// Accuracy of one worker over all its samples: ΣTP / Σ(TP + FN) over the
+    /// classes (each sample is a positive of exactly one class). The per-class
+    /// "Accuracy" column is one-vs-rest – its mean overstates a multi-class
+    /// result (≈ 0.95 for a model that classifies 92 % right with 3 classes) –
+    /// so it is only the fallback when TP / FN are missing.
+    pub fn worker_accuracy(&self, worker: &str) -> Option<f64> {
+        let rows: Vec<_> = self
+            .performance
+            .iter()
+            .filter(|r| r.get("Worker").and_then(Value::as_str) == Some(worker))
+            .collect();
+        let count = |r: &IndexMap<String, Value>, k: &str| r.get(k).and_then(Value::as_f64);
+        let counts: Option<Vec<(f64, f64)>> = rows
+            .iter()
+            .map(|r| Some((count(r, "TP")?, count(r, "FN")?)))
+            .collect();
+        match counts {
+            Some(c) if !c.is_empty() => {
+                let tp: f64 = c.iter().map(|x| x.0).sum();
+                let n: f64 = c.iter().map(|x| x.0 + x.1).sum();
+                (n > 0.0).then(|| tp / n)
+            }
+            _ => mean(
+                &rows
+                    .iter()
+                    .filter_map(|r| count(r, "Accuracy"))
+                    .collect::<Vec<_>>(),
+            ),
+        }
+    }
+
+    /// Mean over workers of [`Self::worker_accuracy`].
+    ///
+    /// (See also [`RunRecord::worker_prediction_accuracy`].)
+    pub fn accuracy(&self) -> Option<f64> {
+        let workers = self.performance_workers();
+        if workers.is_empty() {
+            return self.mean_metric("Accuracy");
+        }
+        mean(
+            &workers
+                .iter()
+                .filter_map(|w| self.worker_accuracy(w))
+                .collect::<Vec<_>>(),
+        )
+    }
+
     /// Mean over workers of the last available loss value.
     pub fn final_loss_mean(&self) -> Option<f64> {
         let last: Vec<f64> = self
@@ -254,6 +313,18 @@ impl RunRecord {
                 self.phases.sort_by_key(|p| p.index);
             }
         }
+    }
+
+    /// Accuracy of `worker` in the first prediction phase that evaluated it –
+    /// for a federated server worker this is the global model's accuracy.
+    pub fn worker_prediction_accuracy(&self, worker: &str) -> Option<f64> {
+        if worker.is_empty() {
+            return None;
+        }
+        self.phases
+            .iter()
+            .filter(|p| p.is_prediction())
+            .find_map(|p| p.worker_accuracy(worker))
     }
 
     pub fn total_duration_s(&self) -> f64 {
@@ -409,7 +480,40 @@ mod tests {
         assert_eq!(train.comm_rows("routers")[0].0, "r1");
         let predict = &rec.phases[1];
         assert!((predict.mean_metric("Accuracy").unwrap() - 0.8).abs() < 1e-9);
+        // no TP / FN in the sample: the one-vs-rest column is the fallback
+        assert!((predict.accuracy().unwrap() - 0.8).abs() < 1e-9);
         assert_eq!(predict.confusion[0].counts(), Some((5.0, 1.0, 0.0, 4.0)));
+    }
+
+    #[test]
+    fn accuracy_counts_every_sample_once() {
+        // 3 classes, 100 samples per worker: w1 gets 90 right, w2 80.
+        let row = |w: &str, c: &str, tp: u32, fn_: u32, fp: u32| {
+            let tn = 100 - tp - fn_ - fp;
+            let acc = f64::from(tp + tn) / 100.0;
+            format!(
+                r#"{{"Worker": "{w}", "Class": "{c}", "TN": {tn}, "FP": {fp}, "FN": {fn_}, "TP": {tp}, "Accuracy": {acc}}}"#
+            )
+        };
+        let rows = [
+            row("w1", "a", 30, 3, 4),
+            row("w1", "b", 30, 4, 3),
+            row("w1", "c", 30, 3, 3),
+            row("w2", "a", 25, 8, 6),
+            row("w2", "b", 27, 7, 7),
+            row("w2", "c", 28, 5, 7),
+        ];
+        let p: PhaseResults = serde_json::from_str(&format!(
+            r#"{{"index": 1, "name": "p", "phase_type": "prediction", "performance": [{}]}}"#,
+            rows.join(",")
+        ))
+        .unwrap();
+        assert!((p.worker_accuracy("w1").unwrap() - 0.90).abs() < 1e-9);
+        assert!((p.worker_accuracy("w2").unwrap() - 0.80).abs() < 1e-9);
+        assert!((p.accuracy().unwrap() - 0.85).abs() < 1e-9);
+        // the one-vs-rest mean is higher than the real accuracy
+        assert!(p.mean_metric("Accuracy").unwrap() > 0.89);
+        assert_eq!(p.performance_workers(), vec!["w1", "w2"]);
     }
 
     #[test]

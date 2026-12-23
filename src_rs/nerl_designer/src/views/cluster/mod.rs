@@ -68,6 +68,11 @@ impl ClusterView {
         self.wizard = None;
     }
 
+    /// Fit the canvas to the cluster on the next frame.
+    pub fn request_fit(&mut self) {
+        self.canvas.fit_request = true;
+    }
+
     /// Open the federated / collaborative cluster wizard.
     pub fn open_wizard(&mut self, st: &State) {
         self.wizard = Some(wizard::Wizard::new(st));

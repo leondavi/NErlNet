@@ -8,6 +8,7 @@ use egui::Color32;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Role {
     MainServer,
+    /// The main server's API endpoint (drawn as part of the main server).
     ApiServer,
     Router,
     Source,
@@ -67,7 +68,7 @@ impl Role {
     pub fn label(self) -> &'static str {
         match self {
             Role::MainServer => "Main Server",
-            Role::ApiServer => "API Server",
+            Role::ApiServer => "Main Server API",
             Role::Router => "Router",
             Role::Source => "Source",
             Role::Client => "Client",
@@ -84,7 +85,7 @@ impl Role {
         let k: String = s.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase();
         Some(match k.as_str() {
             "mainserver" => Role::MainServer,
-            "apiserver" => Role::ApiServer,
+            "apiserver" | "mainserverapi" | "apiendpoint" => Role::ApiServer,
             "router" => Role::Router,
             "source" => Role::Source,
             "client" => Role::Client,

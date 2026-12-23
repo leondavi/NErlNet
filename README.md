@@ -102,8 +102,8 @@ compressed, ordered transport with per-class retries and live link statistics.
 
 **🖥️ Desktop apps, Python & Jupyter**<br>
 **NerlDesigner** designs and validates clusters; **NerlWorld** brings them up locally or over
-SSH, monitors them live and compares results; the Python `ApiServer` and Jupyter notebooks give
-full programmatic control.
+SSH, monitors them live and compares results; the Python `ApiServer` (the main server's API
+endpoint) and Jupyter notebooks give full programmatic control.
 
 </td>
 </tr>
@@ -113,16 +113,16 @@ full programmatic control.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/nerlnet-architecture-dark.svg">
-  <img alt="Nerlnet architecture: NerlDesigner writes the dc, conn and exp JSON files; NerlWorld drives the Python apiServer, which sends the JSONs and phase, data and casting requests to the mainServer. In the cluster, devices host entities: sources stream NerlTensor batches through routers to clients, whose workers (libtorch or ONNX Runtime, optionally federated clients and server) train and predict. Loss values, predictions and statistics flow back through the routers to the mainServer and the apiServer." src="docs/assets/nerlnet-architecture-light.svg" width="100%">
+  <img alt="Nerlnet architecture: NerlDesigner writes the dc, conn and exp JSON files; NerlWorld (or Jupyter) talks to the mainServer through its API endpoint, the apiServer, sending the JSONs and phase, data and casting requests. In the cluster, devices host entities: sources stream NerlTensor batches through routers to clients, whose workers (libtorch or ONNX Runtime, optionally federated clients and server) train and predict. Loss values, predictions and statistics flow back through the routers to the mainServer and out through its API endpoint." src="docs/assets/nerlnet-architecture-light.svg" width="100%">
 </picture>
 
-<sub><b>Legend:</b> dashed crimson = control (mainServer orchestrates every entity) · solid teal = data batches (sources → routers → clients → workers) · dark = results (loss, predictions, statistics) · dotted teal = federated weight exchange · gray = router links from <code>conn_*.json</code>. Every entity is an HTTP server and messages between entities travel through routers.</sub>
+<sub><b>Legend:</b> dashed crimson = control (mainServer orchestrates every entity) · solid teal = data batches (sources → routers → clients → workers) · dark = results (loss, predictions, statistics) · dotted teal = federated weight exchange · gray = router links from <code>conn_*.json</code>. Every entity is an HTTP server and messages between entities travel through routers. The API endpoint (<code>apiServer</code>) is part of the main server: a Python process with its own port on the main server's device, through which NerlWorld and Jupyter talk to the main server.</sub>
 
 An experiment is three JSON files:
 
 | File | Describes |
 |---|---|
-| `dc_<name>.json` — distributed config | devices and their entities (main server, routers, sources, clients), the workers each client hosts, model definitions and collaborations |
+| `dc_<name>.json` — distributed config | devices and their entities (the main server with its API endpoint, routers, sources, clients), the workers each client hosts, model definitions and collaborations |
 | `conn_<name>.json` — connection map | which entity talks to which router, plus optional per-link network emulation |
 | `exp_<name>.json` — experiment flow | the dataset, the phases (training / prediction) and which rows each source streams to which workers |
 
@@ -159,7 +159,7 @@ Prefer notebooks? `nerlnet jupyter` and open
 
 <table>
 <tr>
-<td width="50%" align="center"><img src="docs/assets/nerldesigner-cluster.png" alt="NerlDesigner cluster canvas: one device at 127.0.0.1 with main server, API server, router, two sources, two clients and four workers"><br><b>NerlDesigner</b> — cluster canvas with live validation</td>
+<td width="50%" align="center"><img src="docs/assets/nerldesigner-cluster.png" alt="NerlDesigner cluster canvas: one device at 127.0.0.1 with the main server and its API endpoint, a router, two sources, two clients and four workers"><br><b>NerlDesigner</b> — cluster canvas with live validation</td>
 <td width="50%" align="center"><img src="docs/assets/nerlworld-overview.png" alt="NerlWorld setup step: experiment files loaded, dataset settings and a ready-to-run validation"><br><b>NerlWorld</b> — prepare, run, monitor and compare experiments</td>
 </tr>
 </table>
@@ -262,7 +262,7 @@ Full reference: [docs/DistributedLearning.md](docs/DistributedLearning.md).
    or pass `--device-ip <its IPv4>`. `nerlnet run daemon enable` starts it at login / boot
    (launchd or a systemd user unit).
 4. Run the experiment from NerlWorld (it can also start the devices over SSH) or the Python API
-   on the apiServer machine.
+   on the machine that hosts the main server and its API endpoint.
 
 All devices of a cluster must run Nerlnet 1.7 (mixed 1.6 / 1.7 clusters are not supported).
 

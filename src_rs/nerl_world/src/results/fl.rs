@@ -14,6 +14,8 @@ use serde_json::Value;
 pub struct FlRound {
     pub collaboration: String,
     pub round: u64,
+    /// The aggregating (server) worker, when reported.
+    pub server: String,
     pub participants: Vec<String>,
     pub stragglers: Vec<String>,
     pub samples: Option<f64>,
@@ -70,6 +72,7 @@ const KNOWN: &[&str] = &[
     "name",
     "round",
     "round_id",
+    "server",
     "participants",
     "clients",
     "stragglers",
@@ -129,6 +132,10 @@ impl FlRound {
                 .unwrap_or("default")
                 .to_string(),
             round,
+            server: get(&["server"])
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
             participants: get(&["participants", "clients"])
                 .map(names)
                 .unwrap_or_default(),

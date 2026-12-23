@@ -476,7 +476,7 @@ fn hud_row(ui: &mut Ui, run: &ActiveRun, _t: f32) {
         hud::hud_tile(
             ui,
             "Accuracy",
-            &fmt_opt(pred.and_then(|p| p.mean_metric("Accuracy")), 3),
+            &fmt_opt(pred.and_then(|p| p.accuracy()), 3),
             "",
             palette::SUCCESS,
             &[],

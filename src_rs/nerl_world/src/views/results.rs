@@ -27,6 +27,23 @@ pub enum Tab {
     Reproducibility,
 }
 
+impl Tab {
+    /// `--tab NAME` (case-insensitive tab title).
+    pub fn from_name(name: &str) -> Option<Tab> {
+        let all = [
+            Tab::Overview,
+            Tab::Training,
+            Tab::Prediction,
+            Tab::Communication,
+            Tab::Federated,
+            Tab::Reproducibility,
+        ];
+        let n = name.trim().to_ascii_lowercase();
+        all.into_iter()
+            .find(|t| format!("{t:?}").to_ascii_lowercase() == n)
+    }
+}
+
 fn status_color(s: &str) -> egui::Color32 {
     match s {
         "completed" => palette::SUCCESS,
@@ -310,7 +327,7 @@ fn run_view(
                     .results
                     .fl_axis
                     .unwrap_or(crate::results::fl::XAxis::Round);
-                super::federated::dashboard(ui, &rounds, &mut collab, &mut axis);
+                super::federated::dashboard(ui, &rounds, record, &mut collab, &mut axis);
                 app.results.collab = collab;
                 app.results.fl_axis = Some(axis);
             }
@@ -325,7 +342,7 @@ fn overview(ui: &mut Ui, record: &RunRecord, manifest: &Manifest, rounds: &[FlRo
         .phases
         .iter()
         .filter(|p| p.is_prediction())
-        .filter_map(|p| p.mean_metric("Accuracy"))
+        .filter_map(|p| p.accuracy())
         .collect();
     let f1: Vec<f64> = record
         .phases
@@ -426,10 +443,7 @@ fn overview(ui: &mut Ui, record: &RunRecord, manifest: &Manifest, rounds: &[FlRo
                     if p.is_training() {
                         ui.label(format!("final loss {}", fmt_opt(p.final_loss_mean(), 4)));
                     } else {
-                        ui.label(format!(
-                            "accuracy {}",
-                            fmt_opt(p.mean_metric("Accuracy"), 3)
-                        ));
+                        ui.label(format!("accuracy {}", fmt_opt(p.accuracy(), 3)));
                     }
                     ui.label(RichText::new(p.warnings.len().to_string()).color(
                         if p.warnings.is_empty() {
@@ -648,14 +662,8 @@ fn prediction(app: &mut NerlWorldApp, ui: &mut Ui, record: &RunRecord) {
             });
     });
     ui.add_space(8.0);
-    // Mean accuracy / F1 per worker.
-    let mut workers: Vec<String> = p
-        .performance
-        .iter()
-        .filter_map(|r| r.get("Worker").and_then(Value::as_str).map(String::from))
-        .collect();
-    workers.sort();
-    workers.dedup();
+    // Accuracy (all samples) and macro F1 per worker.
+    let workers = p.performance_workers();
     if !workers.is_empty() {
         let metric = |w: &str, m: &str| {
             let v: Vec<f64> = p
@@ -666,22 +674,21 @@ fn prediction(app: &mut NerlWorldApp, ui: &mut Ui, record: &RunRecord) {
                 .collect();
             crate::results::model::mean(&v).unwrap_or(0.0)
         };
-        let acc: Vec<f64> = workers.iter().map(|w| metric(w, "Accuracy")).collect();
+        let acc: Vec<f64> = workers
+            .iter()
+            .map(|w| p.worker_accuracy(w).unwrap_or(0.0))
+            .collect();
         let f1: Vec<f64> = workers.iter().map(|w| metric(w, "F1")).collect();
-        card(
-            ui,
-            Some("Accuracy and F1 per worker (mean over classes)"),
-            |ui| {
-                grouped_bars(
-                    ui,
-                    "acc_bars",
-                    &workers,
-                    &[("accuracy", acc), ("F1", f1)],
-                    "score",
-                    220.0,
-                );
-            },
-        );
+        card(ui, Some("Accuracy and macro F1 per worker"), |ui| {
+            grouped_bars(
+                ui,
+                "acc_bars",
+                &workers,
+                &[("accuracy", acc), ("F1", f1)],
+                "score",
+                220.0,
+            );
+        });
         ui.add_space(8.0);
     }
     card(ui, Some("Confusion matrices"), |ui| {
