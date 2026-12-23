@@ -243,7 +243,8 @@ impl LinkEditor {
             let stored = routing::link_cost_text(cm, &cost_key);
             let mut buf = stored.clone().unwrap_or_default();
             let valid = buf.trim().is_empty() || buf.trim().parse::<i64>().is_ok_and(|c| (1..=routing::MAX_LINK_COST).contains(&c));
-            ui.horizontal(|ui| {
+            // wraps in a narrow inspector instead of cutting the button off
+            ui.horizontal_wrapped(|ui| {
                 if crate::widgets::text_field(ui, &mut buf, 90.0, valid, &format!("inherits {inherited_cost}")).changed() {
                     routing::set_link_cost(cm, &cost_key, &buf);
                 }

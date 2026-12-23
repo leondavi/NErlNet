@@ -35,8 +35,16 @@ fn typed(kind: FieldKind, text: &str) -> Value {
 pub fn section_editor(ui: &mut Ui, id: &str, name: &str, sections: &mut IndexMap<String, IndexMap<String, Value>>) {
     let fields = collab::section_fields(name);
     let present = sections.contains_key(name);
-    let title = format!("{} {}", if present { "●" } else { "○" }, name);
-    egui::CollapsingHeader::new(RichText::new(title).strong()).id_salt((id, name)).default_open(present).show(ui, |ui| {
+    let title = if present {
+        format!("{}  ·  set", collab::section_title(name))
+    } else {
+        format!("{}  ·  runtime defaults", collab::section_title(name))
+    };
+    egui::CollapsingHeader::new(RichText::new(title).strong())
+        .id_salt((id, name))
+        .default_open(present)
+        .show(ui, |ui| {
+        ui.label(RichText::new(format!("JSON section “{name}”")).small().weak());
         form_grid(ui, (id, name, "g"), |ui| {
             for f in fields {
                 crate::widgets::field_label(ui, f.key);
@@ -51,7 +59,8 @@ pub fn section_editor(ui: &mut Ui, id: &str, name: &str, sections: &mut IndexMap
                         }
                     }
                     FieldKind::Choice(opts) => {
-                        egui::ComboBox::from_id_salt((id, name, f.key)).selected_text(&shown).show_ui(ui, |ui| {
+                        let label = nerl_model::labels::value(f.key, &shown);
+                        egui::ComboBox::from_id_salt((id, name, f.key)).selected_text(label).truncate().show_ui(ui, |ui| {
                             for o in opts {
                                 if ui
                                     .selectable_label(shown == *o, nerl_model::labels::value(f.key, o))
@@ -85,7 +94,7 @@ pub fn section_editor(ui: &mut Ui, id: &str, name: &str, sections: &mut IndexMap
                 ui.end_row();
             }
         });
-        if present && ui.small_button("remove section (use runtime defaults)").clicked() {
+        if present && ui.small_button("Use the runtime defaults").on_hover_text(format!("Remove the “{name}” section from the file")).clicked() {
             sections.shift_remove(name);
         }
     });
@@ -97,7 +106,7 @@ pub fn strategy_editor(ui: &mut Ui, id: &str, paradigm: &str, strategy: &mut Opt
     let s = strategy.get_or_insert_with(|| Strategy { name: options[0].into(), ..Default::default() });
     form_grid(ui, (id, "strategy"), |ui| {
         row_label(ui, "Strategy", "How the server combines client updates");
-        egui::ComboBox::from_id_salt((id, "strat")).selected_text(nerl_model::labels::value("strategy", &s.name)).width(180.0).show_ui(
+        egui::ComboBox::from_id_salt((id, "strat")).selected_text(nerl_model::labels::value("strategy", &s.name)).width(ui.available_width().min(180.0)).truncate().show_ui(
             ui,
             |ui| {
                 for n in options {

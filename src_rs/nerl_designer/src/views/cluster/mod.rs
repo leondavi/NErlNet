@@ -114,7 +114,11 @@ impl ClusterView {
             .resizable(true)
             .frame(egui::Frame::new().fill(c.panel).inner_margin(14).stroke(egui::Stroke::new(1.0, c.border)))
             .show(ui, |ui| {
-                egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| self.inspector.ui(ui, st));
+                // vertical only: a horizontal scroll bar hides cut-off values; the forms size from the width instead
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    fit_forms_to_width(ui);
+                    self.inspector.ui(ui, st)
+                });
             });
         egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| {
             self.canvas.ui(ui, st, mode);
@@ -300,6 +304,23 @@ impl ClusterView {
             });
             ui.label(RichText::new(format!("{:.0}%", self.canvas.zoom * 100.0)).small().weak());
         });
+    }
+}
+
+/// Default widths of text fields and combo boxes that fit a two-column
+/// form (label column + control) into the inspector's width.
+pub fn fit_forms_to_width(ui: &mut Ui) {
+    let w = form_control_width(ui.available_width());
+    ui.spacing_mut().text_edit_width = w;
+    ui.spacing_mut().combo_width = w;
+}
+
+/// Width of a form control in the inspector's (narrow) form grid.
+pub fn form_control_width(panel_w: f32) -> f32 {
+    if panel_w < crate::widgets::NARROW_FORM {
+        crate::widgets::narrow_col_width(panel_w).min(220.0)
+    } else {
+        (panel_w - 120.0 - 14.0 - 4.0).clamp(90.0, 220.0)
     }
 }
 

@@ -11,8 +11,10 @@ use nerl_theme::palette;
 /// Unknown codes are shown as `? (code)` and preserved.
 pub fn enum_combo(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, map: EnumMap, code: &mut String) -> Response {
     let mut changed = false;
+    let shown = defs::label(map, code);
     let mut r = egui::ComboBox::from_id_salt(id)
-        .selected_text(defs::label(map, code))
+        .selected_text(shown.clone())
+        .truncate()
         .show_ui(ui, |ui| {
             for (name, c) in map {
                 if ui.selectable_label(code == c, format!("{name} ({c})")).clicked() && code != c {
@@ -25,7 +27,7 @@ pub fn enum_combo(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, map: 
     if changed {
         r.mark_changed();
     }
-    r
+    r.on_hover_text(shown)
 }
 
 /// A single-line text edit that turns its border orange-red when `valid` is false.
@@ -53,13 +55,33 @@ pub fn checked_field(ui: &mut Ui, value: &mut String, width: f32, check: fn(&str
 }
 
 /// A two-column form grid.
+///
+/// In a narrow container (the inspector) both columns are capped at half
+/// the width: labels wrap and controls shrink instead of running past the
+/// edge.
 pub fn form_grid(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, add: impl FnOnce(&mut Ui)) {
-    egui::Grid::new(id).num_columns(2).spacing([14.0, 8.0]).min_col_width(120.0).show(ui, add);
+    let w = ui.available_width();
+    let mut g = egui::Grid::new(id).num_columns(2).spacing([14.0, 8.0]);
+    if w < NARROW_FORM {
+        let col = narrow_col_width(w);
+        g = g.min_col_width(col.min(120.0)).max_col_width(col);
+    } else {
+        g = g.min_col_width(120.0);
+    }
+    g.show(ui, add);
+}
+
+/// Below this width [`form_grid`] caps its columns.
+pub const NARROW_FORM: f32 = 460.0;
+
+/// Width of each column of a narrow [`form_grid`].
+pub fn narrow_col_width(available: f32) -> f32 {
+    ((available - 14.0) / 2.0).max(60.0)
 }
 
 /// A form row label with optional tooltip.
 pub fn row_label(ui: &mut Ui, text: &str, tooltip: &str) {
-    let r = ui.label(RichText::new(text).color(ui.visuals().widgets.noninteractive.fg_stroke.color));
+    let r = ui.add(egui::Label::new(RichText::new(text).color(ui.visuals().widgets.noninteractive.fg_stroke.color)).wrap());
     if !tooltip.is_empty() {
         r.on_hover_text(tooltip);
     }
@@ -124,7 +146,7 @@ pub fn chip_multiselect(ui: &mut Ui, all: &[String], selected: &mut Vec<String>,
 pub fn field_label(ui: &mut Ui, key: &str) {
     let l = nerl_model::labels::field(key);
     let title = nerl_model::labels::title(key);
-    let r = ui.horizontal(|ui| {
+    let r = ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         ui.label(RichText::new(title).color(ui.visuals().widgets.noninteractive.fg_stroke.color));
         if !l.unit.is_empty() {
@@ -149,7 +171,8 @@ pub fn value_combo(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, fiel
     let mut changed = false;
     let shown = if value.is_empty() { "—".to_string() } else { nerl_model::labels::value(field, value) };
     let mut r = egui::ComboBox::from_id_salt(id)
-        .selected_text(shown)
+        .selected_text(shown.clone())
+        .truncate()
         .show_ui(ui, |ui| {
             for c in choices {
                 let label = nerl_model::labels::value(field, c);
@@ -163,7 +186,7 @@ pub fn value_combo(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, fiel
     if changed {
         r.mark_changed();
     }
-    r.on_hover_text(format!("JSON value: {value}"))
+    r.on_hover_text(format!("{shown}\nJSON value: {value}"))
 }
 
 /// Combo over an enum map (codes) displayed with friendly labels.

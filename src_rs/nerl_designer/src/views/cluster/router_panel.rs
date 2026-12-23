@@ -178,7 +178,7 @@ impl RouterPanel {
                         Some(v) => format!("? {v}"),
                     };
                     let text = if valid { RichText::new(shown) } else { RichText::new(shown).color(palette::ERROR) };
-                    egui::ComboBox::from_id_salt(("drop", name, *class)).selected_text(text).width(200.0).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt(("drop", name, *class)).selected_text(text).width(ui.available_width().min(200.0)).truncate().show_ui(ui, |ui| {
                         if ui.selectable_label(cur.is_none(), format!("Default ({})", labels::value("qos.dropPolicy", "tail"))).clicked() {
                             routing::set_qos(x, "dropPolicy", class, "");
                         }
@@ -242,7 +242,7 @@ impl RouterPanel {
                         let mut choice = hop.clone();
                         let valid = hops_for(dest).contains(hop);
                         let text = if valid { RichText::new(hop) } else { RichText::new(format!("? {hop}")).color(palette::ERROR) };
-                        egui::ComboBox::from_id_salt(("sr-hop", name, dest)).selected_text(text).width(130.0).show_ui(ui, |ui| {
+                        egui::ComboBox::from_id_salt(("sr-hop", name, dest)).selected_text(text).width(ui.available_width().min(130.0)).truncate().show_ui(ui, |ui| {
                             for n in hops_for(dest) {
                                 ui.selectable_value(&mut choice, n.clone(), n);
                             }
@@ -265,7 +265,7 @@ impl RouterPanel {
             }
             ui.horizontal_wrapped(|ui| {
                 let shown = if self.new_dest.is_empty() { "destination…".to_string() } else { self.new_dest.clone() };
-                egui::ComboBox::from_id_salt(("sr-new-dest", name)).selected_text(shown).width(130.0).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt(("sr-new-dest", name)).selected_text(shown).width(ui.available_width().min(130.0)).truncate().show_ui(ui, |ui| {
                     for d in &dests {
                         if ui.selectable_label(self.new_dest == *d, d).clicked() {
                             self.new_dest = d.clone();
@@ -280,7 +280,7 @@ impl RouterPanel {
                 }
                 let shown = if self.new_hop.is_empty() { "next hop…".to_string() } else { self.new_hop.clone() };
                 ui.add_enabled_ui(!hops.is_empty(), |ui| {
-                    egui::ComboBox::from_id_salt(("sr-new-hop", name)).selected_text(shown).width(130.0).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt(("sr-new-hop", name)).selected_text(shown).width(ui.available_width().min(130.0)).truncate().show_ui(ui, |ui| {
                         for n in &hops {
                             ui.selectable_value(&mut self.new_hop, n.clone(), n);
                         }

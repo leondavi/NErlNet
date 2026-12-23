@@ -172,6 +172,19 @@ pub fn sections_for(paradigm: &str) -> Vec<&'static str> {
     }
 }
 
+/// Plain title of a policy section (`round` → "Rounds").
+pub fn section_title(name: &str) -> &str {
+    match name {
+        "round" => "Rounds",
+        "participation" => "Participation",
+        "privacy" => "Privacy",
+        "compression" => "Compression",
+        "evaluation" => "Evaluation",
+        "topology" => "Gossip topology",
+        other => other,
+    }
+}
+
 /// Member lists of a collaboration. `None` = key absent.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Roles {
