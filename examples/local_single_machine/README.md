@@ -67,8 +67,9 @@ The example's only device is `127.0.0.1`, so tell Nerlnet that this machine is t
 "which device am I" lookup, which matches this machine's addresses against
 `config/subnets.nerlconfig` - no config file needs to be edited.
 
-Nerlnet runs one experiment per start: `./NerlnetRun.sh daemon restart --device-ip 127.0.0.1`
-before the next run.
+A running Nerlnet accepts several experiments in a row: sending new JSONs redeploys the
+cluster (and releases the previous experiment's models), so there is no need to restart the
+daemon between runs.
 
 ### 3. Run the experiment - pick one
 

@@ -8,7 +8,18 @@ The 1.7 line is named **Serotonin**, following the release-name convention (Epin
 Oxytocin, Vasopressin, Endorphins, Neuropeptide, Dopamine). The release name is kept in
 `RELEASE_NAME`; `nerlnet --version` prints it.
 
-- NerlWorld verified on real sweeps (variants across learning rate and wire precision, FedAvg).
+- NerlWorld verified on real sweeps (variants across wire precision and FL strategy / Dirichlet α);
+  sweeps no longer stall between runs, accuracy is the share of correctly classified samples,
+  the Federated tab shows the global model, and new `--sweep` / `--quit-when-done` flags.
+- **FedProx now works with libtorch workers**: the proximal term μ·(w − w_global) is applied per
+  optimizer update (w_global = the model received at the start of the round). Before 1.7.2,
+  `fedprox_mu` was ignored by libtorch workers and FedProx behaved exactly like FedAvg.
+- Communication statistics count bytes for sources, routers and the main server (they reported 0);
+  client performance statistics measure the Nerlnet VM instead of the whole machine.
+- Several experiments per start are supported (new JSONs redeploy the cluster); the previous
+  experiment's native models are now released on redeploy.
+- `NerlnetRun.sh` can start right after a previous node stopped (only a listening socket counts as
+  "port in use").
 - The API server is presented as part of the main server: NerlDesigner draws one Main Server
   node with its API endpoint, and placing or moving either one moves both. The DC format and
   the runtime are unchanged (`apiServer` keeps its section and port, and the Python ApiServer
