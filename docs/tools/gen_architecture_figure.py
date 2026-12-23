@@ -16,16 +16,16 @@ THEMES = {
         ink="#111114", ink2="#55585F", ink3="#868991",
         crimson_fill="#A90533", crimson="#A90533", crimson_line="#A90533", crimson_tint="#FBEBEF", crimson_tint_stroke="#EFC3CF",
         teal="#0D7C86", teal_tint="#E4F3F4", teal_tint_stroke="#B9DFE2",
-        result="#3A3D45", link="#B4B6BE", mark_dark="#111114", halo="#FFFFFF",
+        result="#3A3D45", link="#B4B6BE", mark_dark="#000000", halo="#FFFFFF",
         shadow_op="0.07",
     ),
     "dark": dict(
         bg="#0E1015", bg_stroke="#232733", panel="#151821", panel_stroke="#232835",
         card="#1B1F2A", card_stroke="#2D3342", chip="#222735", chip_stroke="#323949",
         ink="#F2F3F5", ink2="#A9AEBA", ink3="#7A8090",
-        crimson_fill="#C4123F", crimson="#F0577D", crimson_line="#EE4A73", crimson_tint="#33141E", crimson_tint_stroke="#6A2337",
+        crimson_fill="#A90533", crimson="#A90533", crimson_line="#A90533", crimson_tint="#2A0E16", crimson_tint_stroke="#A90533",
         teal="#45C3C9", teal_tint="#122B30", teal_tint_stroke="#1F4D54",
-        result="#C9CDD6", link="#4A5164", mark_dark="#F3EFE9", halo="#151821",
+        result="#C9CDD6", link="#4A5164", mark_dark="#000000", halo="#151821",
         shadow_op="0.35",
     ),
 }
@@ -93,7 +93,7 @@ def build(theme_name):
         'sends the JSONs and phase, data and casting requests over HTTP to the mainServer, which controls every '
         'entity of the cluster. Devices (machines identified by IPv4) host '
         'entities. Sources (CSV, synthetic, live sensors) stream NerlTensor batches through routers to clients, which '
-        'relay them to workers running OpenNN or libtorch models; federated clients exchange weights with a federated '
+        'relay them to workers running libtorch or ONNX Runtime models; federated clients exchange weights with a federated '
         'server. Loss values, predictions and statistics travel back through the routers to the mainServer and out '
         'through its API endpoint.</desc>')
 
@@ -156,15 +156,19 @@ def build(theme_name):
 
     # ------------------------------------------------------------ canvas & header
     add(rect(0.5, 0.5, W - 1, H - 1, "bg", rx=24))
-    # Nerlnet mark (vector re-drawing of NerlnetLogo.png)
+    # Nerlnet mark (vector re-drawing of src_rs/assets/nerlnet_logo.png) in its original
+    # colours: crimson N, black triangles, white gaps, on a white disk so the black
+    # triangles keep their outline on dark backgrounds.
+    add('<circle cx="67" cy="57" r="28.4" fill="#FFFFFF"/>')
     add(f'<g transform="translate(40 30) scale(0.54)" clip-path="url(#mk)">'
+        f'<rect x="-5" y="-5" width="110" height="110" fill="#FFFFFF"/>'
         f'<path fill="#A90533" d="M-5-5H6.8L82.1 100H74.3L18.6 21.6Q17.3 20.4 15.8 21.4Q14.4 22.6 14.4 24V105H-5Z"/>'
         f'<path fill="#A90533" d="M85.5-5H105V105H85.5Z"/>'
         f'<path fill="{c["mark_dark"]}" d="M13.7-5H79.7V86.7Z"/>'
         f'<path fill="{c["mark_dark"]}" d="M20.2 33.3L71 104.6H20.2Z"/></g>')
     add(f'<text x="110" y="58" class="h1"><tspan fill="{c["crimson"]}">Nerlnet</tspan> architecture</text>')
     add(t(110, 83, "Distributed machine learning on clusters of devices: Erlang/OTP entities over HTTP, "
-                   "ML workers as OpenNN / libtorch NIFs", "sub"))
+                   "ML workers as libtorch / ONNX Runtime NIFs", "sub"))
 
     # legend (right aligned)
     legend = [("ctl", "aR", "Control"), ("dat", "aT", "Data batches"), ("res", "aG", "Results"),
@@ -341,7 +345,7 @@ def build(theme_name):
     # ============================================================ cluster: clients band
     CY, CH = 604, 232
     clients = [
-        (900, 196, "c1", [("w1", "OpenNN", "tag"), ("w2", "libtorch", "tag")], "NIF backends per worker"),
+        (900, 196, "c1", [("w1", "ONNX", "tag"), ("w2", "libtorch", "tag")], "NIF backends per worker"),
         (1116, 180, "c2", [("w3", "fedClient", "tagT"), ("w4", "fedClient", "tagT")], "federated clients"),
         (1356, 192, "c3", [("w5", "fedServer", "tagT")], "averages weights, sends back"),
     ]
