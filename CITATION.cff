@@ -8,6 +8,6 @@ authors:
   given-names: "Yehuda"
   orcid: "https://orcid.org/0000-0002-4905-2085"
 title: "NErlNet"
-version: 1.7.1
+version: 1.7.2
 date-released: 2026-12-23
 url: "https://github.com/leondavi/NErlNet"

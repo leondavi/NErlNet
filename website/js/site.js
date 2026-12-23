@@ -6,7 +6,7 @@
    reveal-on-scroll and syntax highlighting.
    ========================================================================== */
 
-import { NERLNET_VERSION, NERLNET_RELEASED, NERLNET_LATEST } from './version.js';
+import { NERLNET_VERSION, NERLNET_RELEASED, NERLNET_LATEST, NERLNET_CODENAME } from './version.js';
 import { highlightAll } from './highlight.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -33,6 +33,7 @@ function initVersion() {
   const dev = NERLNET_VERSION !== NERLNET_LATEST;
   $$('[data-version]').forEach((el) => { el.textContent = NERLNET_VERSION; });
   $$('[data-latest]').forEach((el) => { el.textContent = NERLNET_LATEST; });
+  $$('[data-codename]').forEach((el) => { el.textContent = NERLNET_CODENAME; });
   $$('[data-released]').forEach((el) => { el.textContent = NERLNET_RELEASED; });
   $$('[data-version-status]').forEach((el) => { el.textContent = dev ? 'in development' : 'latest release'; });
   $$('[data-if-dev]').forEach((el) => { el.hidden = !dev; });

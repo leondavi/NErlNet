@@ -67,7 +67,7 @@ lifecycle() ->
   try
     Port = wait_initiator_port(),
     %% waiting for init
-    ?assertMatch({200, #{<<"state">> := <<"waiting_init">>, <<"version">> := <<"1.7.1">>}}, get_json(Port, "/status")),
+    ?assertMatch({200, #{<<"state">> := <<"waiting_init">>, <<"version">> := <<"1.7.2">>}}, get_json(Port, "/status")),
     %% unknown path -> 404 JSON
     ?assertEqual({404, #{<<"error">> => <<"no_route">>, <<"path">> => <<"/no/such/path">>,
                          <<"entity">> => <<"nerlnetInitiator">>}},

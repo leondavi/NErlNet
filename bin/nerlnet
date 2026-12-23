@@ -35,6 +35,7 @@ NERLNET_PATH="$_home"
 export NERLNET_HOME NERLNET_PATH
 
 nerlnet_version() { head -n 1 "$NERLNET_HOME/VERSION" 2>/dev/null | tr -d '[:space:]'; }
+nerlnet_release_name() { head -n 1 "$NERLNET_HOME/RELEASE_NAME" 2>/dev/null | tr -d '[:space:]'; }
 
 usage()
 {
@@ -89,7 +90,7 @@ case "$cmd" in
     jupyter)          run_script NerlnetJupyterLaunch.sh "$@" ;;
     planner)          run_script NerlnetPlanner.sh "$@" ;;
     --version|-V|version)
-        echo "nerlnet $(nerlnet_version)" ;;
+        NERLNET_RN="$(nerlnet_release_name)"; echo "nerlnet $(nerlnet_version)${NERLNET_RN:+ ($NERLNET_RN)}" ;;
     ""|-h|--help|help)
         usage ;;
     *)

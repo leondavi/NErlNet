@@ -2,9 +2,15 @@
 
 All notable changes to Nerlnet. Versions follow `VERSION` in the repository root.
 
-## 1.7.1 — unreleased
+## 1.7.2 — Serotonin (unreleased)
 
-Development continues on the 1.7.x line. Planned for this release:
+The 1.7 line is named **Serotonin**, following the release-name convention (Epinephrine,
+Oxytocin, Vasopressin, Endorphins, Neuropeptide, Dopamine). The release name is kept in
+`RELEASE_NAME`; `nerlnet --version` prints it.
+
+- NerlWorld verified on real sweeps (variants across learning rate and wire precision, FedAvg).
+
+## 1.7.1 — 2026-12-23
 
 - Transport: link senders close idle connections before the peer does, resend a request that
   hit a connection the peer had already closed, and keep per-destination order across retries;
