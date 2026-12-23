@@ -74,6 +74,25 @@ pub fn release_binary(repo: &Path) -> Option<PathBuf> {
     release_candidates(repo).into_iter().find(|p| p.is_file())
 }
 
+// Fix hints. Nerlnet installs per user and never needs sudo; system packages
+// (Erlang, compilers, ssh…) are the user's to install, and the installer prints
+// the exact package-manager command for this machine.
+
+/// Missing or too old Erlang/OTP: a system package.
+const FIX_ERLANG: &str = if cfg!(target_os = "macos") {
+    "./NerlnetInstall.sh --system-deps print   # prints the exact package command (Homebrew: brew install erlang)"
+} else {
+    "./NerlnetInstall.sh --system-deps print   # prints the exact package command; no root: ./NerlnetInstall.sh --erlang-from-source"
+};
+/// Missing rebar3: the per-user installer bootstraps it into `<prefix>/bin`.
+const FIX_REBAR3: &str = "./NerlnetInstall.sh   # or: nerlnet install – installs rebar3 for your user (<prefix>/bin), no sudo";
+/// No worker backend library: install (downloads the backend, then builds Nerlnet).
+const FIX_BACKENDS: &str =
+    "./NerlnetInstall.sh --infra torch   # or: --infra onnx | all – downloads the backend and builds Nerlnet";
+/// No ssh client: a system package Nerlnet does not install, so this one
+/// really is a root command the user runs themselves (macOS always has ssh).
+const FIX_SSH: &str = "sudo apt-get install -y openssh-client   # Fedora: sudo dnf install -y openssh-clients (a system package; Nerlnet itself needs no sudo)";
+
 /// The per-user install (`~/.nerlnet/install.conf`, no sudo needed).
 fn install_check() -> Check {
     use nerl_model::install;
@@ -159,11 +178,7 @@ pub fn run_all(input: &DoctorInput) -> Vec<Check> {
                 "Erlang/OTP",
                 st,
                 format!("OTP {} (Nerlnet needs 25+)", otp.trim()),
-                if n >= 25 {
-                    ""
-                } else {
-                    "sudo ./NerlnetInstall.sh"
-                },
+                if n >= 25 { "" } else { FIX_ERLANG },
             ));
         }
         _ => out.push(Check::new(
@@ -171,7 +186,7 @@ pub fn run_all(input: &DoctorInput) -> Vec<Check> {
             "Erlang/OTP",
             Fail,
             "erl not found in PATH",
-            "sudo ./NerlnetInstall.sh   (or: brew install erlang)",
+            FIX_ERLANG,
         )),
     }
     match version_of("rebar3", &["version"]) {
@@ -181,7 +196,7 @@ pub fn run_all(input: &DoctorInput) -> Vec<Check> {
             "rebar3",
             Fail,
             "rebar3 not found in PATH",
-            "sudo ./NerlnetInstall.sh   (or: brew install rebar3)",
+            FIX_REBAR3,
         )),
     }
 
@@ -200,8 +215,11 @@ pub fn run_all(input: &DoctorInput) -> Vec<Check> {
             "Build",
             "Worker backends",
             Fail,
-            format!("neither libnerlnet_torch nor libnerlnet_onnx in {}", build.display()),
-            "sudo ./NerlnetInstall.sh --torch && ./NerlnetBuild.sh --infra torch     # or --onnx / --infra onnx | all",
+            format!(
+                "neither libnerlnet_torch nor libnerlnet_onnx in {}",
+                build.display()
+            ),
+            FIX_BACKENDS,
         )),
         _ => {
             let mut names = Vec::new();
@@ -211,7 +229,13 @@ pub fn run_all(input: &DoctorInput) -> Vec<Check> {
             if onnx.is_some() {
                 names.push("ONNX Runtime");
             }
-            out.push(Check::new("Build", "Worker backends", Ok, names.join(" + "), ""));
+            out.push(Check::new(
+                "Build",
+                "Worker backends",
+                Ok,
+                names.join(" + "),
+                "",
+            ));
         }
     }
     for (name, title) in [
@@ -404,7 +428,7 @@ pub fn run_all(input: &DoctorInput) -> Vec<Check> {
             "ssh client",
             Info,
             "not found – remote launch over SSH is unavailable",
-            "sudo apt install openssh-client",
+            FIX_SSH,
         ),
     });
     out.push(match paths::which("ping") {
@@ -461,6 +485,30 @@ mod tests {
         assert_eq!(release_binary(repo), Some(second.clone()));
         touch(&first);
         assert_eq!(release_binary(repo), Some(first));
+    }
+
+    /// Nerlnet installs per user: no fix hint may tell the user to use sudo.
+    #[test]
+    fn fix_hints_never_ask_for_sudo() {
+        // the command part of a hint (its comment may say "no sudo")
+        let runs_sudo = |hint: &str| hint.split('#').next().unwrap_or("").contains("sudo");
+        for hint in [FIX_ERLANG, FIX_REBAR3, FIX_BACKENDS] {
+            assert!(!runs_sudo(hint), "{hint}");
+            assert!(hint.starts_with("./NerlnetInstall.sh"), "{hint}");
+        }
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .unwrap();
+        let checks = run_all(&DoctorInput {
+            repo,
+            python: PathBuf::from("/definitely/not/python3"),
+            local_ips: vec!["127.0.0.1".into()],
+        });
+        // only the ssh client (a system package outside Nerlnet) may need root
+        for c in checks.iter().filter(|c| c.title != "ssh client") {
+            assert!(!runs_sudo(&c.fix), "{c:?}");
+        }
     }
 
     #[test]

@@ -162,7 +162,7 @@ pub fn launch(kind: AppKind, args: &[OsString]) -> Result<Child, String> {
         detach(&mut cmd);
         return cmd.spawn().map_err(|e| format!("cannot run {}: {e}", script.display()));
     }
-    Err(format!("{} was not found. Build it with ./{} from the NErlNet folder.", kind.title(), kind.script()))
+    Err(format!("{} was not found. Build it with ./{} from the Nerlnet folder.", kind.title(), kind.script()))
 }
 
 #[cfg(test)]

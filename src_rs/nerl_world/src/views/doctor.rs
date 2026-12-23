@@ -177,7 +177,7 @@ fn settings_card(app: &mut NerlWorldApp, ui: &mut Ui) {
                 ui.end_row();
             });
         ui.label(
-            RichText::new("The venv is created by ./NerlnetJupyterLaunch.sh (or tests/set_env.sh); NERLNET_VENV_PATH and NERLNET_PYTHON are honoured.")
+            RichText::new("The venv is created by ./NerlnetInstall.sh (per user, no sudo). NerlWorld.sh --python wins for one session; NERLNET_VENV_PATH and NERLNET_PYTHON are honoured.")
                 .size(11.5)
                 .color(col.text_faint),
         );

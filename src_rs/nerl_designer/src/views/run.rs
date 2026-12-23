@@ -9,6 +9,15 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+/// Title of the Run page's card that holds the Nerlnet checkout folder (other
+/// pages point the user to it by this name).
+pub const NERLNET_FOLDER_CARD: &str = "Nerlnet folder";
+
+/// Overview hint shown when no Nerlnet folder is set: names the card exactly.
+pub fn examples_hint() -> String {
+    format!("Set the folder in Run › {NERLNET_FOLDER_CARD} to list the bundled examples.")
+}
+
 #[derive(Clone)]
 struct Probe {
     entity: String,
@@ -32,7 +41,7 @@ impl RunView {
 
     fn launch(&mut self, st: &mut State, title: &str, script: &str, args: &[&str]) {
         let Some(root) = Self::root(st) else {
-            st.toasts.error("Set a valid NErlNet folder first");
+            st.toasts.error("Set a valid Nerlnet folder first");
             return;
         };
         let path = root.join(script);
@@ -88,7 +97,7 @@ impl RunView {
     pub fn ui(&mut self, ui: &mut Ui, st: &mut State) {
         super::page(ui, "run", |ui| {
             tw::page_header(ui, "Run", "Build Nerlnet, run it with this project's files, and open JupyterLab");
-            tw::card(ui, Some("\u{E24A} NErlNet folder"), |ui| {
+            tw::card(ui, Some(format!("\u{E24A} {NERLNET_FOLDER_CARD}").as_str()), |ui| {
                 ui.horizontal(|ui| {
                     let ok = Self::root(st).is_some();
                     ui.add(egui::TextEdit::singleline(&mut st.settings.nerlnet_root).desired_width(420.0));
@@ -225,5 +234,19 @@ impl RunView {
                 }
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The Overview hint must name the Run card exactly as it is titled.
+    #[test]
+    fn examples_hint_names_the_run_card() {
+        let hint = examples_hint();
+        assert!(hint.contains(&format!("Run › {NERLNET_FOLDER_CARD}")), "{hint}");
+        assert!(!hint.contains("Settings"), "{hint}");
+        assert_eq!(NERLNET_FOLDER_CARD, "Nerlnet folder");
     }
 }

@@ -61,20 +61,14 @@ fn library_folders(repo: &Path) -> Vec<(PathBuf, [usize; 3])> {
         .collect()
 }
 
-/// Copy the dc/conn/exp files of `src` into a new workspace folder.
+/// Create a workspace folder, as a copy of the example / library folder `src`
+/// when given (see [`crate::workspace::copy_example`]).
 fn create_from(src: Option<&Path>, dir: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    if let Some(src) = src {
-        let found = discover(src);
-        for list in found.iter() {
-            if let Some(f) = list.first() {
-                let target = dir.join(f.file_name().unwrap_or_default());
-                std::fs::copy(f, &target)
-                    .map_err(|e| format!("cannot copy {}: {e}", f.display()))?;
-            }
-        }
+    match src {
+        Some(src) => crate::workspace::copy_example(src, dir),
+        None => std::fs::create_dir_all(dir)
+            .map_err(|e| format!("cannot create {}: {e}", dir.display())),
     }
-    Ok(())
 }
 
 pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
@@ -147,7 +141,7 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
         ui.add_space(12.0);
 
         card(ui, Some("Start from an example"), |ui| {
-            ui.label(RichText::new("Copies the example's JSON files into a new workspace so the repository stays clean.").color(col.text_weak));
+            ui.label(RichText::new("Copies the example folder (configs, nerlworld.json, data/, README) into a new workspace under ~/NerlWorld so the repository stays clean.").color(col.text_weak));
             ui.add_space(6.0);
             let list = examples(&app.repo);
             if list.is_empty() {

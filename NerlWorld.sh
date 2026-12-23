@@ -34,7 +34,8 @@ ${C_BOLD}NerlWorld.sh${C_RESET} - build (if needed) and launch NerlWorld, the Ne
 ${C_BOLD}Usage:${C_RESET} ./NerlWorld.sh [options] [--] [WORKSPACE_DIR] [app options]
 
 Options:
-      --python <path>    Python interpreter for the ApiServer bridge (sets NERLNET_PYTHON)
+      --python <path>    Python interpreter for the ApiServer bridge; wins over any detected
+                         virtualenv, NERLNET_VENV_PATH and the pick saved in NerlWorld (this session)
       --rebuild          Force a rebuild before launching
       --build-only       Build (if needed) and exit without launching
       --debug            Use the debug profile (faster to compile, slower to run)
@@ -43,19 +44,22 @@ $NERL_COMMON_FLAGS_HELP
 
 App options (passed to NerlWorld):
   WORKSPACE_DIR          Folder with dc_*.json / conn_*.json / exp_*.json to open
-  --page <name>          Start page: home|setup|variants|cluster|run|monitor|results|compare|doctor
+  --page <name>          Start page: workspace|setup|variants|doctor|cluster|machines|network|run|
+                         monitor|runs|results|compare|export
+  --card <section>       Open the status card of prepare|execution|results
   --run                  Start a run of the workspace immediately
   --size <WxH>           Initial window size (default 1440x900)
   --screenshot <png>     Render the start page, save a PNG and exit
 
 ${C_BOLD}Requirements:${C_RESET} Rust (cargo, https://rustup.rs) to build; for running experiments the
-Nerlnet Python environment (./NerlnetJupyterLaunch.sh --env-only creates it) and a built
+Nerlnet Python environment (./NerlnetInstall.sh creates it, per user, no sudo) and a built
 Nerlnet (./NerlnetBuild.sh). NerlWorld's Doctor page checks all of this and shows fix commands.
 
 ${C_BOLD}Examples:${C_RESET}
   ./NerlWorld.sh                                         # build on first use, then launch
   ./NerlWorld.sh examples/torch/s1_w4_syntetic           # open an experiment folder
   ./NerlWorld.sh -- ~/experiments/mnist --page monitor
+  ./NerlWorld.sh --python ~/venvs/nerl/bin/python3       # this interpreter, not the detected venv
   ./NerlWorld.sh --build-only --yes                      # CI / pre-build
 EOF
 }
@@ -72,8 +76,10 @@ parse_args()
             --python=*) PythonArg="${1#*=}" ;;
             -j|--jobs) nerl_need_value "$1" $# "${2:-}"; JobsNum="$2"; shift ;;
             --jobs=*) JobsNum="${1#*=}" ;;
-            --page|--screenshot|--size) nerl_need_value "$1" $# "${2:-}"; AppArgs[${#AppArgs[@]}]="$1"; AppArgs[${#AppArgs[@]}]="$2"; shift ;;
-            --run) AppArgs[${#AppArgs[@]}]="$1" ;;
+            # App options: passed through to NerlWorld unchanged.
+            --page|--card|--screenshot|--size) nerl_need_value "$1" $# "${2:-}"; AppArgs[${#AppArgs[@]}]="$1"; AppArgs[${#AppArgs[@]}]="$2"; shift ;;
+            --page=*|--card=*|--screenshot=*|--size=*) AppArgs[${#AppArgs[@]}]="${1%%=*}"; AppArgs[${#AppArgs[@]}]="${1#*=}" ;;
+            --run|-V|--version) AppArgs[${#AppArgs[@]}]="$1" ;;
             --) shift; while [ $# -gt 0 ]; do AppArgs[${#AppArgs[@]}]="$1"; shift; done; break ;;
             -*) nerl_parse_common_flag "$1" || nerl_unknown_arg "$1" ;;
             *) AppArgs[${#AppArgs[@]}]="$1" ;;
@@ -87,14 +93,19 @@ parse_args()
 }
 
 # Tell the user which interpreter the bridge will use (informational only:
-# NerlWorld lets them change it in the Doctor page).
+# NerlWorld lets them change it in the Doctor page). Same precedence as the app:
+# --python, then the detected venv (NERLNET_VENV_PATH -> install.conf ->
+# <prefix>/lib/nerlnet/venv -> <home>/.venv), then NERLNET_PYTHON.
 report_python()
 {
-    local py="${PythonArg:-${NERLNET_PYTHON:-}}"
-    local venv
-    if [ -z "$py" ] && venv="$(nerl_pyenv_find_venv)"; then py="$venv/bin/python3"; fi
+    local py="" venv
+    if [ -n "$PythonArg" ]; then
+        nerl_info "ApiServer bridge interpreter: $PythonArg (--python)"
+        return 0
+    fi
+    if venv="$(nerl_pyenv_find_venv)"; then py="$venv/bin/python3"; else py="${NERLNET_PYTHON:-}"; fi
     if [ -n "$py" ]; then
-        nerl_info "ApiServer bridge interpreter: $py"
+        nerl_info "ApiServer bridge interpreter: $py (unless another one is picked in NerlWorld → Doctor)"
     else
         nerl_warn "no Nerlnet virtualenv found - NerlWorld will fall back to the system python3"
         nerl_hint "Create it with: ./NerlnetInstall.sh (or ./NerlnetJupyterLaunch.sh --env-only), then pick it in NerlWorld → Doctor"
@@ -116,7 +127,12 @@ main()
     report_python
     # NERLNET_HOME / NERLNET_PATH (same value), build and state dirs for the app and its children.
     nerl_export_runtime_env
-    if [ -n "$PythonArg" ]; then export NERLNET_PYTHON="$PythonArg"; fi
+    # The app gets --python (it ranks NERLNET_PYTHON below the detected venvs);
+    # NERLNET_PYTHON is still exported for the scripts it starts.
+    if [ -n "$PythonArg" ]; then
+        export NERLNET_PYTHON="$PythonArg"
+        AppArgs=(--python "$PythonArg" ${AppArgs[@]+"${AppArgs[@]}"})
+    fi
     nerl_info "Launching NerlWorld${AppArgs[0]+ ${AppArgs[*]}}"
     if [ "$NERLNET_DRY_RUN" = 1 ]; then nerl_run "$bin" ${AppArgs[@]+"${AppArgs[@]}"}; return 0; fi
     exec "$bin" ${AppArgs[@]+"${AppArgs[@]}"}

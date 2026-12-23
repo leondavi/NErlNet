@@ -392,7 +392,7 @@ impl WorkersView {
             let r = if script.is_file() {
                 r.on_hover_text("Builds the model from the layer design and exports it to ONNX")
             } else {
-                r.on_disabled_hover_text("src_py/onnxTools/export_torch_to_onnx.py was not found in the NErlNet folder")
+                r.on_disabled_hover_text("src_py/onnxTools/export_torch_to_onnx.py was not found in the Nerlnet folder")
             };
             if r.clicked() {
                 if let Some(out) = rfd::FileDialog::new().set_file_name(format!("{label}.onnx")).add_filter("ONNX", &["onnx"]).save_file() {

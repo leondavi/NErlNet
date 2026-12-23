@@ -371,7 +371,7 @@ fn device_card(app: &mut NerlWorldApp, ui: &mut Ui, name: &str, selected: &mut O
                                 .hint_text("installed nerlnet command")
                                 .desired_width(240.0),
                         )
-                        .on_hover_text("NErlNet folder on the device; empty runs the per-user `nerlnet` command (~/.local/bin/nerlnet)")
+                        .on_hover_text("Nerlnet folder on the device; empty runs the per-user `nerlnet` command (~/.local/bin/nerlnet)")
                         .changed();
                 });
             }

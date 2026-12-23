@@ -45,6 +45,9 @@ pub struct LaunchOptions {
     pub network_tab: bool,
     /// `--card <section>`: open that section's status card (docs / screenshots).
     pub card: Option<Section>,
+    /// `--python <path>`: bridge interpreter for this session; wins over the
+    /// saved pick and every detected virtualenv (not persisted).
+    pub python: Option<PathBuf>,
 }
 
 /// A sweep being executed (one run per variant).
@@ -184,11 +187,8 @@ impl NerlWorldApp {
             .filter(|p| paths::is_repo_root(p))
             .or_else(paths::find_repo_root)
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
-        let python = settings
-            .python
-            .clone()
-            .filter(|p| p.is_file())
-            .unwrap_or_else(|| paths::default_python(&repo));
+        let python =
+            paths::startup_python(launch.python.as_deref(), settings.python.as_deref(), &repo);
         let mode = if settings.dark_mode {
             ThemeMode::Dark
         } else {

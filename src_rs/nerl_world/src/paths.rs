@@ -82,6 +82,18 @@ pub fn default_python(repo: &Path) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("python3"))
 }
 
+/// The bridge interpreter at start-up: an explicit `--python` wins over
+/// everything (the user's interpreter picked in Settings, `$NERLNET_VENV_PATH`
+/// and the detected venvs); then the saved pick; then [`default_python`].
+/// Saved picks that no longer exist are skipped.
+pub fn startup_python(explicit: Option<&Path>, saved: Option<&Path>, repo: &Path) -> PathBuf {
+    explicit
+        .filter(|p| p.is_file())
+        .or_else(|| saved.filter(|p| p.is_file()))
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| default_python(repo))
+}
+
 /// Path of the bridge script inside the checkout.
 pub fn bridge_script(repo: &Path) -> PathBuf {
     repo.join("src_py")
@@ -152,6 +164,39 @@ mod tests {
     fn display_uses_tilde() {
         let p = home_dir().join("x").join("y");
         assert_eq!(display(&p), "~/x/y");
+    }
+
+    /// `NerlWorld.sh --python` must win over a detected venv and the saved pick.
+    #[test]
+    fn explicit_python_wins_over_detection() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let touch = |p: &Path| {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "").unwrap();
+        };
+        let venv_py = repo.join(".venv/bin/python3");
+        let saved = tmp.path().join("saved/bin/python3");
+        let explicit = tmp.path().join("mine/bin/python3");
+        for p in [&venv_py, &saved, &explicit] {
+            touch(p);
+        }
+        // the repo venv is a detected candidate…
+        assert!(python_candidates(&repo).iter().any(|c| c.path == venv_py));
+        // …but the explicit interpreter wins, over the saved pick too
+        assert_eq!(
+            startup_python(Some(&explicit), Some(&saved), &repo),
+            explicit
+        );
+        assert_eq!(startup_python(Some(&explicit), None, &repo), explicit);
+        // then the saved pick, then detection
+        assert_eq!(startup_python(None, Some(&saved), &repo), saved);
+        let missing = tmp.path().join("gone/python3");
+        assert_eq!(startup_python(Some(&missing), Some(&saved), &repo), saved);
+        assert_eq!(
+            startup_python(None, Some(&missing), &repo),
+            default_python(&repo)
+        );
     }
 
     #[test]

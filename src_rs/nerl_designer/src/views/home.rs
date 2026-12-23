@@ -141,7 +141,7 @@ impl HomeView {
                 tw::card(&mut cols[1], Some("Examples & recent"), |ui| {
                     let ex = examples(&root);
                     if ex.is_empty() {
-                        ui.weak("Set the NErlNet folder in Run › Settings to list the bundled examples.");
+                        ui.weak(super::run::examples_hint());
                     }
                     for (name, path) in ex {
                         if ui.link(format!("\u{E24A} {name}")).on_hover_text(path.display().to_string()).clicked() {

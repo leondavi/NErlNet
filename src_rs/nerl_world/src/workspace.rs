@@ -290,9 +290,170 @@ impl Workspace {
     }
 }
 
+/// Entries of an example folder that are not copied into a new workspace:
+/// past runs, hidden files and Python caches.
+fn skip_when_copying(name: &str) -> bool {
+    name.starts_with('.') || name == "results" || name == "__pycache__"
+}
+
+fn copy_tree(src: &Path, dst: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dst).map_err(|e| format!("cannot create {}: {e}", dst.display()))?;
+    let entries =
+        std::fs::read_dir(src).map_err(|e| format!("cannot read {}: {e}", src.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("cannot read {}: {e}", src.display()))?;
+        let name = entry.file_name();
+        if skip_when_copying(&name.to_string_lossy()) {
+            continue;
+        }
+        // file_type() does not follow symlinks: links are skipped, never followed
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let (from, to) = (entry.path(), dst.join(&name));
+        if kind.is_dir() {
+            copy_tree(&from, &to)?;
+        } else if kind.is_file() {
+            std::fs::copy(&from, &to)
+                .map_err(|e| format!("cannot copy {}: {e}", from.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Start a workspace from an example (or library) folder: copy the whole
+/// folder – configs, `nerlworld.json`, `data/`, README… – into `dst`, so a
+/// relative `csvFilePath` or CSV override still resolves. Skips `results/`,
+/// hidden entries and `__pycache__`, and never follows symlinks. Paths of
+/// the copied `nerlworld.json` that pointed into `src` now point into `dst`,
+/// and its runs go to the new workspace.
+pub fn copy_example(src: &Path, dst: &Path) -> Result<(), String> {
+    let given = src.to_path_buf();
+    let src = src
+        .canonicalize()
+        .map_err(|e| format!("cannot open {}: {e}", src.display()))?;
+    if !src.is_dir() {
+        return Err(format!("{} is not a folder", src.display()));
+    }
+    std::fs::create_dir_all(dst).map_err(|e| format!("cannot create {}: {e}", dst.display()))?;
+    let dst = dst.canonicalize().unwrap_or_else(|_| dst.to_path_buf());
+    if dst.starts_with(&src) {
+        return Err(format!(
+            "cannot copy {} into its own subfolder {}",
+            src.display(),
+            dst.display()
+        ));
+    }
+    copy_tree(&src, &dst)?;
+    let file_path = dst.join(WORKSPACE_FILE);
+    if file_path.is_file() {
+        let Ok(mut file) = std::fs::read_to_string(&file_path)
+            .map_err(|e| e.to_string())
+            .and_then(|t| serde_json::from_str::<WorkspaceFile>(&t).map_err(|e| e.to_string()))
+        else {
+            return Ok(()); // an unreadable nerlworld.json is reported when it is opened
+        };
+        let rebase = |p: &mut Option<PathBuf>| {
+            let rest = p.as_ref().and_then(|p| {
+                p.strip_prefix(&src)
+                    .or_else(|_| p.strip_prefix(&given))
+                    .ok()
+            });
+            if let Some(rest) = rest {
+                *p = Some(rest.to_path_buf());
+            }
+        };
+        for p in [
+            &mut file.dc,
+            &mut file.conn,
+            &mut file.exp,
+            &mut file.csv_override,
+        ] {
+            rebase(p);
+        }
+        if file.results_dir.as_ref().is_some_and(|p| p.is_absolute()) {
+            file.results_dir = None; // runs of the copy stay in the copy
+        }
+        let text = serde_json::to_string_pretty(&file).map_err(|e| e.to_string())?;
+        crate::config::write_atomic(&file_path, &text)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// "Start from an example" copies the whole folder (nerlworld.json, data/,
+    /// README), not only the JSON configs, and leaves runs, hidden files and
+    /// symlinks behind.
+    #[test]
+    fn copy_example_copies_the_whole_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("examples/local");
+        let cfg = crate::config::tests::example_dir();
+        std::fs::create_dir_all(src.join("data")).unwrap();
+        for f in [
+            "dc_torch_s1_w4.json",
+            "conn_torch_s1_w4.json",
+            "exp_torch_s1_w4.json",
+        ] {
+            std::fs::copy(cfg.join(f), src.join(f)).unwrap();
+        }
+        std::fs::write(src.join("data/train.csv"), "1,2\n").unwrap();
+        std::fs::write(src.join("README.md"), "# example\n").unwrap();
+        let ws_file = WorkspaceFile {
+            exp: Some(src.join("exp_torch_s1_w4.json")), // absolute, inside the example
+            csv_override: Some("data/train.csv".into()),
+            results_dir: Some(src.join("results")),
+            ..Default::default()
+        };
+        std::fs::write(
+            src.join(WORKSPACE_FILE),
+            serde_json::to_string(&ws_file).unwrap(),
+        )
+        .unwrap();
+        std::fs::create_dir_all(src.join("results/run1")).unwrap();
+        std::fs::write(src.join("results/run1/stats.json"), "{}").unwrap();
+        std::fs::write(src.join(".hidden"), "x").unwrap();
+        std::fs::create_dir_all(src.join("__pycache__")).unwrap();
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), "x").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, src.join("linked")).unwrap();
+
+        let dst = tmp.path().join("NerlWorld/local");
+        copy_example(&src, &dst).unwrap();
+        for f in [
+            "dc_torch_s1_w4.json",
+            "conn_torch_s1_w4.json",
+            "exp_torch_s1_w4.json",
+            "data/train.csv",
+            "README.md",
+            WORKSPACE_FILE,
+        ] {
+            assert!(dst.join(f).is_file(), "{f} not copied");
+        }
+        for f in ["results", ".hidden", "__pycache__", "linked"] {
+            assert!(!dst.join(f).exists(), "{f} copied");
+        }
+        let ws = Workspace::open(&dst).unwrap();
+        assert_eq!(
+            ws.file.exp.as_deref(),
+            Some(Path::new("exp_torch_s1_w4.json"))
+        );
+        assert_eq!(ws.results_dir(), ws.dir.join("results"));
+        assert_eq!(ws.csv_override(), Some(ws.dir.join("data/train.csv")));
+        // a relative csvFilePath resolves against the copied experiment folder
+        let exp = ws.dir.join("exp_torch_s1_w4.json");
+        assert_eq!(
+            nerl_model::data_path::resolve_csv("data/train.csv", exp.parent(), None),
+            Some(ws.dir.join("data/train.csv"))
+        );
+        // never into itself
+        assert!(copy_example(&src, &src.join("data/copy")).is_err());
+    }
 
     #[test]
     fn legacy_remote_path_reads_as_auto() {

@@ -28,11 +28,12 @@ use std::path::PathBuf;
 fn print_help() {
     println!(
         "NerlWorld {} – prepare, launch and run Nerlnet experiments\n\n\
-         Usage: nerlworld [--page PAGE] [--run] [--screenshot FILE.png] [WORKSPACE_DIR]\n\n\
+         Usage: nerlworld [--page PAGE] [--card SECTION] [--run] [--python PATH] [--size WxH] [--screenshot FILE.png] [WORKSPACE_DIR]\n\n\
          WORKSPACE_DIR      folder with dc_*.json / conn_*.json / exp_*.json (opened at start-up)\n\
          --page PAGE        start on a step: workspace|setup|variants|doctor|cluster|machines|network|run|monitor|runs|results|compare|export\n\
          --card SECTION     open the status card of prepare|execution|results (docs)\n\
          --run              start a run of the workspace right away\n\
+         --python PATH      bridge interpreter for this session (wins over the saved pick and detected venvs)\n\
          --size WxH         initial window size (default 1440x900)\n\
          --screenshot FILE  render the start page, save a PNG and exit (docs / CI)\n\n\
          Environment:\n  NERLNET_HOME       NErlNet checkout (auto-detected otherwise; NERLNET_PATH is accepted too)\n  \
@@ -68,6 +69,7 @@ fn main() -> eframe::Result<()> {
             }
             "--screenshot" => launch.screenshot = args.next().map(PathBuf::from),
             "--run" => launch.start_run = true,
+            "--python" => launch.python = args.next().map(PathBuf::from),
             "--size" => size = args.next().and_then(|s| parse_size(&s)).or(size),
             "-h" | "--help" => {
                 print_help();
