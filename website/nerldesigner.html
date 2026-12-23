@@ -8,11 +8,17 @@
   <meta name="theme-color" content="#07070a">
   <meta name="color-scheme" content="dark light">
   <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
-  <link rel="apple-touch-icon" href="assets/nerlnet-splash.png">
+  <link rel="icon" href="assets/favicon-32.png" sizes="32x32" type="image/png">
+  <link rel="icon" href="assets/favicon-16.png" sizes="16x16" type="image/png">
+  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
   <meta property="og:type" content="article">
   <meta property="og:title" content="NerlDesigner guide — Nerlnet">
   <meta property="og:description" content="Design and validate Nerlnet clusters, worker models and experiments, step by step.">
-  <meta property="og:image" content="assets/nerlnet-splash.png">
+  <meta property="og:image" content="https://leondavi.github.io/NErlNet/assets/og-image.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta property="og:image:alt" content="The Nerlnet logo next to the words: Distributed machine learning, on real devices.">
   <link rel="preload" href="assets/fonts/Inter-Regular.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="assets/fonts/Inter-SemiBold.woff2" as="font" type="font/woff2" crossorigin>
   <script src="js/boot.js"></script>
@@ -25,8 +31,7 @@
 <!-- RAIL:start (generated from one template; keep identical across pages) -->
   <header class="topbar">
     <a class="brand" href="index.html" aria-label="Nerlnet home">
-      <img src="assets/nerlnet-mark.svg" alt="" width="30" height="30">
-      <span class="brand__text"><span class="brand__word">NERL<b>NET</b></span></span>
+      <span class="brand__badge"><img src="assets/nerlnet-lockup.svg" alt="" width="100" height="30"></span>
     </a>
     <span class="topbar__page">NerlDesigner guide</span>
     <span class="topbar__spacer"></span>
@@ -40,9 +45,9 @@
   <aside class="rail" id="rail" aria-label="Site">
     <div class="rail__brand">
       <a class="brand" href="index.html" aria-label="Nerlnet home">
-        <img src="assets/nerlnet-mark.svg" alt="" width="34" height="34">
-        <span class="brand__text"><span class="brand__word">NERL<b>NET</b></span><span class="brand__sub">distributed ML on the edge</span></span>
+        <span class="brand__badge"><img src="assets/nerlnet-lockup.svg" alt="" width="113" height="34"></span>
       </a>
+      <span class="brand__sub">distributed ML on the edge</span>
     </div>
     <div class="rail__scroll">
       <p class="rail__label" id="rail-pages">Pages</p>
@@ -82,6 +87,9 @@
       </nav>
       <p class="rail__label" id="rail-res">Resources</p>
       <ul class="pages" aria-labelledby="rail-res">
+        <li class="page"><a class="page__link" href="https://github.com/leondavi/NErlNet/wiki" rel="noopener">
+          <span class="page__icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3.5 4.5A1.5 1.5 0 015 3h4.2c.5 0 .8.2.8.6v12.9c0-.6-.5-1-1.1-1H5a1.5 1.5 0 01-1.5-1.5zM16.5 4.5A1.5 1.5 0 0015 3h-4.2c-.5 0-.8.2-.8.6v12.9c0-.6.5-1 1.1-1H15a1.5 1.5 0 001.5-1.5z" stroke-linejoin="round"/></svg></span>
+          <span class="page__text"><b>Wiki</b><small>Guides &amp; plain-language explainers</small></span></a></li>
         <li class="page"><a class="page__link" href="https://github.com/leondavi/NErlNet/blob/master/docs/Install.md" rel="noopener">
           <span class="page__icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M10 3v9M6 8.5l4 4 4-4M3.5 15.5h13" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
           <span class="page__text"><b>Install guide</b><small>docs/Install.md</small></span></a></li>
@@ -119,6 +127,7 @@
           <nav class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">Nerlnet</a><span aria-hidden="true">/</span><span>Guides</span><span aria-hidden="true">/</span><span>NerlDesigner</span></nav>
           <h1>NerlDesigner, <span class="grad">step by step.</span></h1>
           <p class="lede">NerlDesigner is the native desktop app for designing Nerlnet experiments: the cluster, the worker models and the experiment flow — validated as you edit. It reads and writes the same <code class="inline">dc_</code>, <code class="inline">conn_</code>, <code class="inline">exp_</code> and <code class="inline">worker_</code> JSON files as the rest of the platform, and hands a finished project to NerlWorld with one click.</p>
+          <div class="hero-note"><span class="hero-note__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5a2 2 0 012-2h12v16H6a2 2 0 00-2 2zM4 5v16M8 7h6"/></svg></span><p><b>Think of NerlDesigner as the drawing board.</b> You lay out devices and the entities they host, pick a model for every worker and plan what data goes where; it checks everything as you go and tells you how to fix what is wrong. When it looks right, one click takes the project to NerlWorld. New to the vocabulary? See the <a href="https://github.com/leondavi/NErlNet/wiki/Glossary" rel="noopener">glossary</a> and the <a href="https://github.com/leondavi/NErlNet/wiki/NerlDesigner" rel="noopener">NerlDesigner wiki page</a>.</p></div>
           <div class="page-hero__meta"><span class="tag tag--crimson">Rust · egui</span><span class="tag">Linux · macOS</span><span class="tag">src_rs/nerl_designer</span><span class="tag">replaces NerlPlanner</span></div>
         </div>
       </div>
@@ -507,8 +516,7 @@ nerldesigner exp_my.json --focus exp_my.json     # start on the page that matche
         <div class="footer__grid">
           <div class="footer__about">
             <a class="brand" href="index.html" aria-label="Nerlnet home">
-              <img src="assets/nerlnet-mark.svg" alt="" width="30" height="30">
-              <span class="brand__text"><span class="brand__word">NERL<b>NET</b></span></span>
+              <span class="brand__badge"><img src="assets/nerlnet-lockup.svg" alt="" width="100" height="30"></span>
             </a>
             <p>An open-source framework for researching and deploying distributed machine learning on IoT and edge devices. Version <span data-version></span>.</p>
           </div>
@@ -525,7 +533,9 @@ nerldesigner exp_my.json --focus exp_my.json     # start on the page that matche
             <h2>Docs</h2>
             <ul>
               <li><a href="https://github.com/leondavi/NErlNet/blob/master/docs/Install.md" rel="noopener">Install guide</a></li>
-              <li><a href="https://github.com/leondavi/NErlNet/blob/master/docs/DistributedLearning.md" rel="noopener">Distributed learning</a></li>
+              <li><a href="https://github.com/leondavi/NErlNet/wiki" rel="noopener">Wiki</a></li>
+              <li><a href="https://github.com/leondavi/NErlNet/wiki/Distributed-Machine-Learning-Explained" rel="noopener">Distributed ML, explained</a></li>
+              <li><a href="https://github.com/leondavi/NErlNet/blob/master/docs/DistributedLearning.md" rel="noopener">Distributed learning reference</a></li>
               <li><a href="https://github.com/leondavi/NErlNet/blob/master/docs/CHANGELOG.md" rel="noopener">Changelog</a></li>
               <li><a href="index.html#cite">Cite Nerlnet</a></li>
             </ul>

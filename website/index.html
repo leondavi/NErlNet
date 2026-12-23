@@ -8,12 +8,17 @@
   <meta name="theme-color" content="#07070a">
   <meta name="color-scheme" content="dark light">
   <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
-  <link rel="apple-touch-icon" href="assets/nerlnet-splash.png">
+  <link rel="icon" href="assets/favicon-32.png" sizes="32x32" type="image/png">
+  <link rel="icon" href="assets/favicon-16.png" sizes="16x16" type="image/png">
+  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
   <meta property="og:type" content="website">
   <meta property="og:title" content="Nerlnet — Distributed machine learning on real devices">
   <meta property="og:description" content="Design, deploy and measure distributed and federated ML clusters on one machine or across real IoT devices. Open source, GPL-3.0.">
-  <meta property="og:image" content="assets/nerlnet-splash.png">
-  <meta name="twitter:card" content="summary">
+  <meta property="og:image" content="https://leondavi.github.io/NErlNet/assets/og-image.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta property="og:image:alt" content="The Nerlnet logo next to the words: Distributed machine learning, on real devices.">
   <link rel="preload" href="assets/fonts/Inter-Regular.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="assets/fonts/Inter-SemiBold.woff2" as="font" type="font/woff2" crossorigin>
   <script src="js/boot.js"></script>
@@ -26,8 +31,7 @@
 <!-- RAIL:start (generated from one template; keep identical across pages) -->
   <header class="topbar">
     <a class="brand" href="index.html" aria-label="Nerlnet home">
-      <img src="assets/nerlnet-mark.svg" alt="" width="30" height="30">
-      <span class="brand__text"><span class="brand__word">NERL<b>NET</b></span></span>
+      <span class="brand__badge"><img src="assets/nerlnet-lockup.svg" alt="" width="100" height="30"></span>
     </a>
     <span class="topbar__page">Overview</span>
     <span class="topbar__spacer"></span>
@@ -41,9 +45,9 @@
   <aside class="rail" id="rail" aria-label="Site">
     <div class="rail__brand">
       <a class="brand" href="index.html" aria-label="Nerlnet home">
-        <img src="assets/nerlnet-mark.svg" alt="" width="34" height="34">
-        <span class="brand__text"><span class="brand__word">NERL<b>NET</b></span><span class="brand__sub">distributed ML on the edge</span></span>
+        <span class="brand__badge"><img src="assets/nerlnet-lockup.svg" alt="" width="113" height="34"></span>
       </a>
+      <span class="brand__sub">distributed ML on the edge</span>
     </div>
     <div class="rail__scroll">
       <p class="rail__label" id="rail-pages">Pages</p>
@@ -83,6 +87,9 @@
       </nav>
       <p class="rail__label" id="rail-res">Resources</p>
       <ul class="pages" aria-labelledby="rail-res">
+        <li class="page"><a class="page__link" href="https://github.com/leondavi/NErlNet/wiki" rel="noopener">
+          <span class="page__icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3.5 4.5A1.5 1.5 0 015 3h4.2c.5 0 .8.2.8.6v12.9c0-.6-.5-1-1.1-1H5a1.5 1.5 0 01-1.5-1.5zM16.5 4.5A1.5 1.5 0 0015 3h-4.2c-.5 0-.8.2-.8.6v12.9c0-.6.5-1 1.1-1H15a1.5 1.5 0 001.5-1.5z" stroke-linejoin="round"/></svg></span>
+          <span class="page__text"><b>Wiki</b><small>Guides &amp; plain-language explainers</small></span></a></li>
         <li class="page"><a class="page__link" href="https://github.com/leondavi/NErlNet/blob/master/docs/Install.md" rel="noopener">
           <span class="page__icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M10 3v9M6 8.5l4 4 4-4M3.5 15.5h13" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
           <span class="page__text"><b>Install guide</b><small>docs/Install.md</small></span></a></li>
@@ -120,14 +127,11 @@
       <div class="wrap">
         <div class="hero__copy">
           <a class="hero__announce" href="https://github.com/leondavi/NErlNet/blob/master/docs/CHANGELOG.md" rel="noopener">
-            <span class="tag tag--new">Nerlnet 1.7 · <span data-codename>Serotonin</span></span><span>One-line installer, NerlDesigner &amp; NerlWorld desktop apps</span>
+            <span class="tag tag--new">Nerlnet <span data-version></span> · <span data-codename>Serotonin</span></span><span>One-line installer, NerlDesigner &amp; NerlWorld desktop apps</span>
           </a>
           <h1 class="display" id="hero-title">Distributed machine learning, <span class="grad">on&nbsp;real&nbsp;devices.</span></h1>
-          <p class="lede">
-            Describe a cluster — devices, data sources, routers and the neural-network workers they host — and Nerlnet
-            deploys it on one machine or many, streams data through it, trains and predicts on every worker, and reports
-            what happened: loss, accuracy, messages, throughput and drops, per worker and per link.
-          </p>
+          <p class="lede">Nerlnet lets you build a small network of machine-learning models, on your laptop or across real edge devices, and watch them learn together. Draw the cluster, press run, and see exactly what happened: loss and accuracy for every worker, and every message, byte and dropped batch on every link.</p>
+          <p class="hero__hint">New to distributed learning? <a href="#plain">Start with the plain-language tour</a>: what it is, who it is for and what happens to your data.</p>
           <div class="hero__ctas">
             <a class="btn btn--primary" href="get-started.html">Get started
               <svg class="arrow" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -162,7 +166,7 @@
           <div class="lab__body">
             <div class="lab__screen">
               <div class="lab__stage" id="lab-stage">
-                <canvas id="lab-canvas" role="img" aria-label="Animated model of a Nerlnet cluster: devices host a main server with its API endpoint, routers, data sources and clients with neural-network workers. Data batches flow from sources through routers to workers. Use the controls to change the sending policy, add workers, or switch to federated averaging."></canvas>
+                <canvas id="lab-canvas" role="img" aria-label="Animated model of a Nerlnet cluster: devices host a main server with its API endpoint, three routers linked in a chain, data sources and clients with neural-network workers. Data batches hop from router to router on their way from the sources to the workers. Use the controls to change the sending policy, add workers, or switch to federated averaging."></canvas>
               </div>
               <p class="lab__narration" aria-hidden="true"><span class="lab__narration-dot"></span><span id="lab-narration">Main server sets the phase and tells sources to start casting.</span></p>
             </div>
@@ -226,12 +230,177 @@
       </div>
     </section>
 
+    <!-- ============================================================ In plain words -->
+    <section class="sec snap-start" id="plain" data-toc="In plain words" aria-labelledby="plain-title">
+      <div class="wrap">
+        <div class="plain">
+          <div class="plain__copy" data-reveal>
+            <span class="eyebrow"><span class="num">01</span> In plain words</span>
+            <h2 class="h2" id="plain-title">Many small models, <span class="grad">learning together.</span></h2>
+            <p class="lede">Distributed machine learning spreads the work of training over many computers instead of one. On the edge that is usually not about speed: the data already lives on cameras, phones, sensors and small boards, and moving all of it to one place is slow, costly or simply not allowed.</p>
+            <p class="plain__text">So each device learns from what it sees, and the devices share what they have learned. In federated learning they send model updates, never the raw data, and a server combines them into a better shared model. The network in between (how fast, how lossy, how many hops) quietly shapes the result. Nerlnet lets you build that kind of system on one laptop or on real devices, and see exactly what happened.</p>
+            <ul class="wiki-links" aria-label="Plain-language explainers on the wiki">
+              <li><a href="https://github.com/leondavi/NErlNet/wiki/Distributed-Machine-Learning-Explained" rel="noopener"><b>Distributed machine learning, explained</b><span>What it is, and why the edge needs it</span></a></li>
+              <li><a href="https://github.com/leondavi/NErlNet/wiki/Federated-Learning-Explained" rel="noopener"><b>Federated learning, explained</b><span>Sharing what was learned, not the data</span></a></li>
+              <li><a href="https://github.com/leondavi/NErlNet/wiki/Transport-Layer-Explained" rel="noopener"><b>The transport layer, explained</b><span>How messages cross a real network</span></a></li>
+              <li><a href="https://github.com/leondavi/NErlNet/wiki/Models-Collaborating-on-the-Edge" rel="noopener"><b>Models collaborating on the edge</b><span>Federated, hierarchical, gossip and fusion</span></a></li>
+            </ul>
+          </div>
+          <figure class="plain__art" data-reveal style="--d:.08s">
+            <svg viewBox="0 0 420 340" role="img" aria-labelledby="plain-art-cap">
+              <path class="pa-link" d="M162 92C190 120 196 150 200 162M162 268C190 240 196 210 200 198M258 92C230 120 224 150 220 162M258 268C230 240 224 210 220 198"/>
+              <path class="pa-flow" d="M162 92C190 120 196 150 200 162M258 268C230 240 224 210 220 198"/>
+              <path class="pa-flow pa-flow--back" d="M220 162C224 150 230 120 258 92M200 198C196 210 190 240 162 268"/>
+              <g class="pa-dev"><rect x="22" y="44" width="140" height="96" rx="16"/><text x="40" y="70">camera</text><g class="pa-net" transform="translate(52 82)"><circle cx="0" cy="22" r="6"/><circle cx="34" cy="8" r="6"/><circle cx="34" cy="36" r="6"/><circle cx="68" cy="22" r="6"/><path d="M6 22L28 8M6 22L28 36M40 8L62 22M40 36L62 22"/></g></g>
+              <g class="pa-dev"><rect x="258" y="44" width="140" height="96" rx="16"/><text x="276" y="70">robot</text><g class="pa-net" transform="translate(288 82)"><circle cx="0" cy="22" r="6"/><circle cx="34" cy="8" r="6"/><circle cx="34" cy="36" r="6"/><circle cx="68" cy="22" r="6"/><path d="M6 22L28 8M6 22L28 36M40 8L62 22M40 36L62 22"/></g></g>
+              <g class="pa-dev"><rect x="22" y="220" width="140" height="96" rx="16"/><text x="40" y="246">sensor board</text><g class="pa-net" transform="translate(52 258)"><circle cx="0" cy="22" r="6"/><circle cx="34" cy="8" r="6"/><circle cx="34" cy="36" r="6"/><circle cx="68" cy="22" r="6"/><path d="M6 22L28 8M6 22L28 36M40 8L62 22M40 36L62 22"/></g></g>
+              <g class="pa-dev"><rect x="258" y="220" width="140" height="96" rx="16"/><text x="276" y="246">phone</text><g class="pa-net" transform="translate(288 258)"><circle cx="0" cy="22" r="6"/><circle cx="34" cy="8" r="6"/><circle cx="34" cy="36" r="6"/><circle cx="68" cy="22" r="6"/><path d="M6 22L28 8M6 22L28 36M40 8L62 22M40 36L62 22"/></g></g>
+              <g class="pa-hub"><circle cx="210" cy="180" r="22"/><path d="M200 180h20M210 170v20"/></g>
+              <text class="pa-note" x="210" y="22" text-anchor="middle">data stays on each device · updates travel</text>
+              <text class="pa-cap" x="210" y="336" text-anchor="middle">a shared model in the middle</text>
+            </svg>
+            <figcaption id="plain-art-cap" class="visually-hidden">Four devices, a camera, a robot, a sensor board and a phone, each train their own small model and exchange model updates with a shared model in the middle; the data stays on each device.</figcaption>
+          </figure>
+        </div>
+
+        <h3 class="h3 paths__title" data-reveal>What can I do with Nerlnet?</h3>
+        <div class="paths">
+          <article class="path" data-reveal>
+            <div class="path__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 9L12 4.5 21.5 9 12 13.5z"/><path d="M6.5 11v4.2c1.6 1.4 3.5 2.1 5.5 2.1s3.9-.7 5.5-2.1V11M21.5 9v5"/></svg></div>
+            <span class="kicker">Students</span>
+            <h4>Learn by watching it happen</h4>
+            <ul class="checks">
+              <li>Run a whole cluster on your laptop, no lab required</li>
+              <li>Change how a source deals out batches and see who gets what</li>
+              <li>Turn on federated averaging and watch the rounds go by</li>
+            </ul>
+            <a class="path__cta" href="get-started.html">Start with the get-started guide <span aria-hidden="true">→</span></a>
+          </article>
+          <article class="path" data-reveal style="--d:.06s">
+            <div class="path__icon path__icon--teal" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6M10 3v6L4.5 18.5A1.7 1.7 0 006 21h12a1.7 1.7 0 001.5-2.5L14 9V3"/><path d="M7.5 15h9"/></svg></div>
+            <span class="kicker">Researchers</span>
+            <h4>Make the network a variable</h4>
+            <ul class="checks">
+              <li>Compare FedAvg, FedProx, Krum, median and more on the same data</li>
+              <li>Add latency, jitter, loss or a bandwidth cap to any link</li>
+              <li>Split data non-IID and keep every run with its configuration</li>
+            </ul>
+            <a class="path__cta" href="examples.html">Browse the examples <span aria-hidden="true">→</span></a>
+          </article>
+          <article class="path" data-reveal style="--d:.12s">
+            <div class="path__icon path__icon--amber" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="14" rx="2.5"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/></svg></div>
+            <span class="kicker">Engineers</span>
+            <h4>Run it on real devices</h4>
+            <ul class="checks">
+              <li>Move entities between devices by editing one JSON file</li>
+              <li>libtorch or ONNX Runtime workers, FP16 or INT8 on the wire</li>
+              <li>Feed live sensors over TCP, UDP or HTTP; start devices over SSH</li>
+            </ul>
+            <a class="path__cta" href="nerlworld.html">See the NerlWorld guide <span aria-hidden="true">→</span></a>
+          </article>
+        </div>
+
+        <div class="ten" data-reveal>
+          <div class="ten__head">
+            <span class="kicker">After the one-line install</span>
+            <h3 class="h3">Your first ten minutes</h3>
+            <p class="muted small">All on your own computer, with the single-machine example that ships with Nerlnet.</p>
+          </div>
+          <ol class="ten__list">
+            <li><b>Start Nerlnet</b><span>in the background, as device <code class="inline">127.0.0.1</code></span></li>
+            <li><b>Open the example</b><span>in NerlWorld: one router, two sources, four workers</span></li>
+            <li><b>Press Run experiment</b><span>training, then prediction, phase by phase</span></li>
+            <li><b>Read what happened</b><span>loss per worker, confusion matrices, messages and drops</span></li>
+          </ol>
+          <a class="btn btn--primary btn--sm ten__cta" href="get-started.html">Show me how <svg class="arrow" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================ A batch's journey -->
+    <section class="sec snap-start" id="journey" data-toc="A batch's journey" aria-labelledby="journey-title">
+      <div class="wrap">
+        <div class="sec__head" data-reveal>
+          <span class="eyebrow"><span class="num">02</span> A batch's journey</span>
+          <h2 class="h2" id="journey-title">Follow one batch, <span class="grad">from a sensor to a result.</span></h2>
+          <p class="lede">Every part of Nerlnet is a small, independent program that passes messages to the others. This is what happens to one batch of data, in order.</p>
+        </div>
+        <div class="journey-wrap">
+        <ol class="journey">
+          <li class="journey__step" data-reveal>
+            <span class="journey__icon journey__icon--amber" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="2"/><path d="M8.5 16.5a5 5 0 010-7M15.5 9.5a5 5 0 010 7M5.6 19.4a9 9 0 010-12.8M18.4 6.6a9 9 0 010 12.8"/></svg></span>
+            <div class="journey__body">
+              <span class="journey__where">sensor or dataset</span>
+              <h3>Data is produced</h3>
+              <p>A camera, a robot or any program produces readings, or a CSV file is read row by row. Live sensors reach Nerlnet over TCP, UDP, HTTP, a C plugin or the Python SDK.</p>
+            </div>
+          </li>
+          <li class="journey__step" data-reveal>
+            <span class="journey__icon journey__icon--amber" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><path d="M14 16.5h6M17 13.5l3 3-3 3"/></svg></span>
+            <div class="journey__body">
+              <span class="journey__where">source</span>
+              <h3>A source cuts it into batches</h3>
+              <p>The source packs rows into batches (NerlTensors) and sends them at its set frequency. Its policy decides who gets each batch: every worker, the next one in turn, or a random one.</p>
+            </div>
+          </li>
+          <li class="journey__step" data-reveal>
+            <span class="journey__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3.5l4 2.3v4.6l-4 2.3-4-2.3V5.8zM17 11.3l4 2.3v4.6l-4 2.3-4-2.3v-4.6z"/><path d="M10.5 10.2l3 2"/></svg></span>
+            <div class="journey__body">
+              <span class="journey__where">routers</span>
+              <h3>The batch hops from router to router</h3>
+              <p>Each router knows the next hop towards every destination, worked out from the connection map. With equal-cost multipath (ECMP), different destinations can take different, equally short paths.</p>
+            </div>
+          </li>
+          <li class="journey__step" data-reveal>
+            <span class="journey__icon journey__icon--crimson" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="12" r="2.2"/><circle cx="18" cy="6" r="2.2"/><circle cx="18" cy="18" r="2.2"/><path d="M8.1 11l7.8-4M8.1 13l7.8 4"/></svg></span>
+            <div class="journey__body">
+              <span class="journey__where">client · worker · NIF bridge</span>
+              <h3>A worker learns from it</h3>
+              <p>The client on the worker's device hands the batch over, and the worker trains on it (or predicts) by calling its C++ model, libtorch or ONNX Runtime, through the NIF bridge. If the worker is still busy with the previous batch, this one is dropped, and the drop is counted.</p>
+            </div>
+          </li>
+          <li class="journey__step" data-reveal>
+            <span class="journey__icon journey__icon--violet" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><circle cx="4.5" cy="5" r="1.8"/><circle cx="19.5" cy="5" r="1.8"/><circle cx="4.5" cy="19" r="1.8"/><circle cx="19.5" cy="19" r="1.8"/><path d="M6 6.4l3.8 3.4M18 6.4l-3.8 3.4M6 17.6l3.8-3.4M18 17.6l-3.8-3.4"/></svg></span>
+            <div class="journey__body">
+              <span class="journey__where">federated server · optional</span>
+              <h3>Models share what they learned</h3>
+              <p>In a federated run, after a set number of batches the workers send their model updates to a server worker, which combines them with the chosen strategy and sends the new model back.</p>
+            </div>
+          </li>
+          <li class="journey__step" data-reveal>
+            <span class="journey__icon journey__icon--mint" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg></span>
+            <div class="journey__body">
+              <span class="journey__where">main server · API endpoint</span>
+              <h3>You see what happened</h3>
+              <p>When the phase ends, every entity reports its statistics to the main server, which hands them to NerlWorld or your notebook: loss curves, accuracy, confusion matrices, and messages, bytes and drops per worker and per link.</p>
+            </div>
+          </li>
+        </ol>
+          <aside class="journey__map" aria-hidden="true">
+            <svg viewBox="0 0 240 560">
+              <path class="jm-line" id="jm-route" d="M120 40V112V196L120 280V364M120 364L120 448V520"/>
+              <path class="jm-fed" d="M120 364C190 364 200 420 196 448"/>
+              <circle class="jm-dot" r="6"/>
+              <g class="jm-node jm-node--amber"><circle cx="120" cy="40" r="20"/><text x="150" y="44">camera</text></g>
+              <g class="jm-node jm-node--amber"><circle cx="120" cy="112" r="20"/><text x="150" y="116">source_1</text></g>
+              <g class="jm-node"><path d="M120 176l18 10v20l-18 10-18-10v-20z"/><text x="150" y="200">router_1</text></g>
+              <g class="jm-node"><path d="M120 260l18 10v20l-18 10-18-10v-20z"/><text x="150" y="284">router_2</text></g>
+              <g class="jm-node jm-node--crimson"><rect x="98" y="344" width="44" height="40" rx="10"/><text x="150" y="360">client_1</text><text class="jm-sub" x="150" y="376">worker_1</text></g>
+              <g class="jm-node jm-node--violet"><circle cx="196" cy="460" r="14"/><text class="jm-sub" x="196" y="490" text-anchor="middle">fed_server</text></g>
+              <g class="jm-node jm-node--mint"><rect x="90" y="500" width="60" height="40" rx="10"/><text class="jm-sub" x="24" y="525">results</text></g>
+            </svg>
+            <p class="jm-cap">One batch, hop by hop. Names as in the examples.</p>
+          </aside>
+        </div>
+      </div>
+    </section>
+
     <!-- ============================================================ Why -->
     <section class="sec snap-start" id="why" data-toc="Why Nerlnet" aria-labelledby="why-title">
       <div class="wrap">
         <div class="sec__head sec__head--split" data-reveal>
           <div style="display:grid;gap:18px">
-            <span class="eyebrow"><span class="num">01</span> Why Nerlnet</span>
+            <span class="eyebrow"><span class="num">03</span> Why Nerlnet</span>
             <h2 class="h2" id="why-title">A laboratory for distributed ML <span class="grad">that behaves like the real thing.</span></h2>
           </div>
           <p class="lede">Every entity is a real Erlang process exchanging messages over HTTP, whether the whole cluster runs on your laptop or is spread over a lab of edge boards. Throughput, dropped batches, loss and accuracy come from an actual running system.</p>
@@ -281,108 +450,245 @@
     <section class="sec snap-start" id="architecture" data-toc="Architecture" aria-labelledby="arch-title">
       <div class="wrap">
         <div class="sec__head" data-reveal>
-          <span class="eyebrow"><span class="num">02</span> Architecture</span>
+          <span class="eyebrow"><span class="num">04</span> Architecture</span>
           <h2 class="h2" id="arch-title">A handful of entities. <span class="grad">One cluster you can reason about.</span></h2>
           <p class="lede">Select any block to see its role, where it lives in the source tree and how it is configured.</p>
         </div>
 
         <div class="arch" data-reveal>
-          <div class="arch__diagram">
-            <svg viewBox="0 0 960 484" id="arch-svg" role="group" aria-label="Nerlnet architecture diagram">
+          <div class="arch__diagram" id="arch-diagram">
+            <svg class="arch__svg arch__svg--wide" viewBox="0 0 960 560" role="group" aria-label="Nerlnet architecture diagram">
               <defs>
                 <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
                   <path class="ad-arrow" d="M0 0L10 5L0 10z"/>
                 </marker>
               </defs>
-              <path class="ad-group" d="M28 128H932Q950 128 950 146V452Q950 470 932 470H280Q262 470 262 452V398Q262 380 244 380H28Q10 380 10 362V146Q10 128 28 128Z"/>
-              <text class="ad-group-t" x="28" y="152">Nerlnet cluster · Erlang/OTP · one or many devices</text>
-              <path class="ad-edge" data-edge="designer json" d="M224 63H252" marker-end="url(#arrow)"/>
-              <path class="ad-edge" data-edge="json control" d="M454 63H482" marker-end="url(#arrow)"/>
-              <path class="ad-edge" data-edge="control api main" d="M590 96C590 122 540 122 540 148"/>
-              <path class="ad-edge" data-edge="main router" d="M480 226V254"/>
-              <path class="ad-edge" data-edge="source router" d="M240 298H436"/>
-              <path class="ad-edge" data-edge="router client" d="M524 298H690"/>
-              <path class="ad-edge" data-edge="worker ps" d="M757 256V290M869 256V290"/>
-              <path class="ad-edge" data-edge="client nif" d="M812 356V392"/>
-              <path class="ad-edge" data-edge="sensors source" d="M135 404V336" marker-end="url(#arrow)"/>
-              <path class="ad-flow ad-flow--ctl" d="M590 96C590 122 540 122 540 148"/>
-              <path class="ad-flow ad-flow--ctl" d="M480 226V254"/>
-              <path class="ad-flow ad-flow--data" d="M240 298H436"/>
-              <path class="ad-flow ad-flow--data" d="M524 298H690"/>
-              <path class="ad-flow ad-flow--w" d="M757 256V290"/>
-              <path class="ad-flow ad-flow--w" d="M869 290V256"/>
-              <path class="ad-flow ad-flow--data" d="M135 404V336"/>
-              <text class="ad-edge-t" x="596" y="128">HTTP</text>
-              <text class="ad-edge-t" x="258" y="288">NerlTensor batches · HTTP</text>
-              <text class="ad-edge-t" x="540" y="288">routing table</text>
-              <text class="ad-edge-t" x="822" y="380">NIF</text>
-              <text class="ad-edge-t" x="146" y="364">sensor drivers</text>
-              <text class="ad-edge-t" x="770" y="278">w2wCom</text>
+              <path class="ad-group" d="M28 124H932Q950 124 950 142V530Q950 548 932 548H318Q300 548 300 530V374Q300 356 282 356H28Q10 356 10 338V142Q10 124 28 124Z"/>
+              <text class="ad-group-t" x="28" y="148">Nerlnet cluster · Erlang/OTP · one or many devices</text>
+              <path class="ad-edge" data-edge="designer json" d="M220 57H248" marker-end="url(#arrow)"/>
+              <path class="ad-edge" data-edge="json world" d="M430 57H458" marker-end="url(#arrow)"/>
+              <path class="ad-edge" data-edge="world api main" d="M560 90V137"/>
+              <path class="ad-edge" data-edge="python api main" d="M831 90C831 128 660 150 610 150"/>
+              <path class="ad-edge ad-edge--dash" data-edge="world" d="M500 90V124"/>
+              <path class="ad-edge" data-edge="main router" d="M440 212V252"/>
+              <path class="ad-edge" data-edge="source router" d="M216 291H255"/>
+              <path class="ad-edge" data-edge="router" d="M325 291H405M475 291H555"/>
+              <path class="ad-edge" data-edge="router client" d="M625 291H690"/>
+              <path class="ad-edge" data-edge="worker ps" d="M757 268V286M869 268V286"/>
+              <path class="ad-edge" data-edge="client worker nif" d="M812 348V386"/>
+              <path class="ad-edge" data-edge="nif cpp" d="M632 442V464"/>
+              <path class="ad-edge" data-edge="sensors source" d="M121 380V326" marker-end="url(#arrow)"/>
+              <path class="ad-flow ad-flow--ctl" d="M560 90V137"/>
+              <path class="ad-flow ad-flow--ctl" d="M440 212V252"/>
+              <path class="ad-flow ad-flow--data" d="M216 291H255M325 291H405M475 291H555M625 291H690"/>
+              <path class="ad-flow ad-flow--w" d="M757 268V286"/>
+              <path class="ad-flow ad-flow--w" d="M869 286V268"/>
+              <path class="ad-flow ad-flow--data" d="M121 380V326"/>
+              <text class="ad-edge-t" x="568" y="118">HTTP</text>
+              <text class="ad-edge-t" x="492" y="113" text-anchor="end">brings devices up · local or SSH · LAN discovery</text>
+              <text class="ad-edge-t" x="228" y="350">batches hop router to router · shortest path or ECMP</text>
+              <text class="ad-edge-t" x="822" y="372">NIF calls</text>
+              <text class="ad-edge-t" x="132" y="364">sensor drivers</text>
+              <text class="ad-edge-t" x="770" y="281">w2wCom</text>
               <g class="ad-node ad-node--new" data-entity="designer" tabindex="0" role="button" aria-label="NerlDesigner">
-                <rect class="ad-box" x="24" y="30" width="200" height="66" rx="12"/>
-                <text class="ad-title" x="40" y="58">NerlDesigner</text>
-                <text class="ad-sub" x="40" y="80">Rust desktop app</text>
+                <rect class="ad-box" x="14" y="24" width="206" height="66" rx="12"/>
+                <text class="ad-title" x="30" y="52">NerlDesigner</text>
+                <text class="ad-sub" x="30" y="74">desktop app · design</text>
               </g>
               <g class="ad-node" data-entity="json" tabindex="0" role="button" aria-label="Experiment JSON files">
-                <rect class="ad-box" x="254" y="30" width="200" height="66" rx="12"/>
-                <text class="ad-title" x="270" y="58">JSON configs</text>
-                <text class="ad-sub" x="270" y="80">dc_ · conn_ · exp_</text>
+                <rect class="ad-box" x="250" y="24" width="180" height="66" rx="12"/>
+                <text class="ad-title" x="266" y="52">JSON configs</text>
+                <text class="ad-sub" x="266" y="74">dc_ · conn_ · exp_</text>
               </g>
-              <g class="ad-node" data-entity="control" tabindex="0" role="button" aria-label="Experiment control: NerlWorld or Jupyter">
-                <rect class="ad-box" x="484" y="30" width="212" height="66" rx="12"/>
-                <text class="ad-title" x="500" y="58">NerlWorld · Jupyter</text>
-                <text class="ad-sub" x="500" y="80">experiment control</text>
+              <g class="ad-node ad-node--new" data-entity="world" tabindex="0" role="button" aria-label="NerlWorld">
+                <rect class="ad-box" x="460" y="24" width="226" height="66" rx="12"/>
+                <text class="ad-title" x="476" y="52">NerlWorld</text>
+                <text class="ad-sub" x="476" y="74">desktop app · run &amp; compare</text>
+              </g>
+              <g class="ad-node" data-entity="python" tabindex="0" role="button" aria-label="Python API and Jupyter">
+                <rect class="ad-box" x="716" y="24" width="230" height="66" rx="12"/>
+                <text class="ad-title" x="732" y="52">Python API · Jupyter</text>
+                <text class="ad-sub" x="732" y="74">scripts &amp; notebooks</text>
               </g>
               <g class="ad-node" data-entity="main" tabindex="0" role="button" aria-label="Main Server, with its API endpoint">
-                <rect class="ad-box" x="380" y="162" width="200" height="64" rx="12"/>
-                <text class="ad-title" x="396" y="194">Main Server</text>
-                <text class="ad-sub" x="396" y="214">gen_server + API</text>
+                <rect class="ad-box" x="330" y="150" width="220" height="62" rx="12"/>
+                <text class="ad-title" x="346" y="180">Main Server</text>
+                <text class="ad-sub" x="346" y="200">gen_server · orchestrates</text>
               </g>
               <g class="ad-node" data-entity="api" tabindex="0" role="button" aria-label="API endpoint, part of the Main Server">
-                <rect class="ad-box" x="486" y="148" width="108" height="28" rx="14"/>
-                <text class="ad-sub" x="540" y="166" text-anchor="middle">API endpoint</text>
+                <rect class="ad-box" x="502" y="137" width="108" height="28" rx="14"/>
+                <text class="ad-sub" x="556" y="155" text-anchor="middle">API endpoint</text>
               </g>
               <g class="ad-node" data-entity="source" tabindex="0" role="button" aria-label="Source">
-                <rect class="ad-box" x="30" y="262" width="210" height="72" rx="12"/>
-                <text class="ad-title" x="46" y="291">Source</text>
-                <text class="ad-sub" x="46" y="313">gen_statem · CSV / stream</text>
+                <rect class="ad-box" x="26" y="256" width="190" height="70" rx="12"/>
+                <text class="ad-title" x="42" y="285">Source</text>
+                <text class="ad-sub" x="42" y="307">gen_statem · CSV / stream</text>
               </g>
-              <g class="ad-node" data-entity="router" tabindex="0" role="button" aria-label="Router">
-                <path class="ad-box" d="M480 252L520 275V321L480 344L440 321V275Z"/>
-                <text class="ad-title" x="480" y="303" text-anchor="middle">Router</text>
+              <g class="ad-node" data-entity="router" tabindex="0" role="button" aria-label="Router router_1">
+                <path class="ad-box" d="M290 251L325 271V311L290 331L255 311V271Z"/>
+                <text class="ad-title" x="290" y="288" text-anchor="middle" style="font-size:13px">Router</text>
+                <text class="ad-sub" x="290" y="305" text-anchor="middle" style="font-size:10px">router_1</text>
+              </g>
+              <g class="ad-node" data-entity="router" tabindex="0" role="button" aria-label="Router router_2">
+                <path class="ad-box" d="M440 251L475 271V311L440 331L405 311V271Z"/>
+                <text class="ad-title" x="440" y="288" text-anchor="middle" style="font-size:13px">Router</text>
+                <text class="ad-sub" x="440" y="305" text-anchor="middle" style="font-size:10px">router_2</text>
+              </g>
+              <g class="ad-node" data-entity="router" tabindex="0" role="button" aria-label="Router router_3">
+                <path class="ad-box" d="M590 251L625 271V311L590 331L555 311V271Z"/>
+                <text class="ad-title" x="590" y="288" text-anchor="middle" style="font-size:13px">Router</text>
+                <text class="ad-sub" x="590" y="305" text-anchor="middle" style="font-size:10px">router_3</text>
               </g>
               <g class="ad-node" data-entity="client" tabindex="0" role="button" aria-label="Client">
-                <rect class="ad-box" x="690" y="166" width="244" height="190" rx="14"/>
-                <text class="ad-title" x="706" y="192">Client</text>
-                <text class="ad-sub" x="760" y="192">gen_statem · host</text>
+                <rect class="ad-box" x="690" y="176" width="244" height="172" rx="14"/>
+                <text class="ad-title" x="706" y="202">Client</text>
+                <text class="ad-sub" x="760" y="202">gen_statem · host</text>
               </g>
-              <g class="ad-node" data-entity="worker" tabindex="0" role="button" aria-label="Worker w1">
-                <rect class="ad-box" x="706" y="206" width="102" height="50" rx="10"/>
-                <text class="ad-title" x="720" y="229" style="font-size:13.5px">Worker</text>
-                <text class="ad-sub" x="720" y="246">w1 · NN</text>
+              <g class="ad-node" data-entity="worker" tabindex="0" role="button" aria-label="Worker worker_1">
+                <rect class="ad-box" x="706" y="218" width="102" height="50" rx="10"/>
+                <text class="ad-title" x="720" y="241" style="font-size:13.5px">Worker</text>
+                <text class="ad-sub" x="720" y="258">worker_1</text>
               </g>
-              <g class="ad-node" data-entity="worker" tabindex="0" role="button" aria-label="Worker w2">
-                <rect class="ad-box" x="818" y="206" width="102" height="50" rx="10"/>
-                <text class="ad-title" x="832" y="229" style="font-size:13.5px">Worker</text>
-                <text class="ad-sub" x="832" y="246">w2 · NN</text>
+              <g class="ad-node" data-entity="worker" tabindex="0" role="button" aria-label="Worker worker_2">
+                <rect class="ad-box" x="818" y="218" width="102" height="50" rx="10"/>
+                <text class="ad-title" x="832" y="241" style="font-size:13.5px">Worker</text>
+                <text class="ad-sub" x="832" y="258">worker_2</text>
               </g>
               <g class="ad-node" data-entity="ps" tabindex="0" role="button" aria-label="Federated server worker">
-                <rect class="ad-box" x="706" y="290" width="214" height="50" rx="10"/>
-                <text class="ad-title" x="720" y="313" style="font-size:13.5px">Federated server</text>
-                <text class="ad-sub" x="720" y="330">ws · collaboration</text>
+                <rect class="ad-box" x="706" y="286" width="214" height="48" rx="10"/>
+                <text class="ad-title" x="720" y="308" style="font-size:13.5px">Federated server</text>
+                <text class="ad-sub" x="720" y="325">a worker · collaboration</text>
               </g>
-              <g class="ad-node" data-entity="nif" tabindex="0" role="button" aria-label="C++ NIF workers">
-                <rect class="ad-box" x="330" y="392" width="604" height="62" rx="12"/>
-                <text class="ad-title" x="346" y="419">C++ NIF bridge</text>
-                <text class="ad-sub" x="346" y="440">src_cpp · NerlTensor</text>
-                <rect class="ad-chip" x="560" y="407" width="104" height="32" rx="8"/><text class="ad-chip-t" x="612" y="427" text-anchor="middle">libtorch</text>
-                <rect class="ad-chip" x="674" y="407" width="124" height="32" rx="8"/><text class="ad-chip-t" x="736" y="427" text-anchor="middle">ONNX Runtime</text>
-                <rect class="ad-chip" x="808" y="407" width="112" height="32" rx="8"/><text class="ad-chip-t" x="864" y="427" text-anchor="middle">FP16 · INT8</text>
+              <g class="ad-node" data-entity="nif" tabindex="0" role="button" aria-label="NIF bridge between Erlang workers and C++">
+                <rect class="ad-box" x="330" y="386" width="604" height="56" rx="12"/>
+                <text class="ad-title" x="346" y="410">NIF bridge</text>
+                <text class="ad-sub" x="346" y="430">Erlang workers ⇄ C++ models · NerlTensors cross here</text>
+              </g>
+              <g class="ad-node" data-entity="cpp" tabindex="0" role="button" aria-label="C++ AI backends: libtorch and ONNX Runtime">
+                <rect class="ad-box" x="330" y="464" width="604" height="68" rx="12"/>
+                <text class="ad-title" x="346" y="492">C++ AI backends</text>
+                <text class="ad-sub" x="346" y="514">src_cpp</text>
+                <rect class="ad-chip" x="560" y="482" width="104" height="32" rx="8"/><text class="ad-chip-t" x="612" y="502" text-anchor="middle">libtorch</text>
+                <rect class="ad-chip" x="674" y="482" width="124" height="32" rx="8"/><text class="ad-chip-t" x="736" y="502" text-anchor="middle">ONNX Runtime</text>
+                <rect class="ad-chip" x="808" y="482" width="112" height="32" rx="8"/><text class="ad-chip-t" x="864" y="502" text-anchor="middle">FP16 · INT8</text>
               </g>
               <g class="ad-node ad-node--new" data-entity="sensors" tabindex="0" role="button" aria-label="Live sensors">
-                <rect class="ad-box" x="30" y="404" width="210" height="62" rx="12"/>
-                <text class="ad-title" x="46" y="430">Live sensors</text>
-                <text class="ad-sub" x="46" y="450">cameras · robots · streams</text>
+                <rect class="ad-box" x="26" y="380" width="210" height="62" rx="12"/>
+                <text class="ad-title" x="42" y="406">Live sensors</text>
+                <text class="ad-sub" x="42" y="426">cameras · robots · streams</text>
+              </g>
+            </svg>
+            <svg class="arch__svg arch__svg--tall" viewBox="0 0 400 800" role="group" aria-label="Nerlnet architecture diagram">
+              <defs>
+                <marker id="arrow-t" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                  <path class="ad-arrow" d="M0 0L10 5L0 10z"/>
+                </marker>
+              </defs>
+              <path class="ad-group" d="M18 196H382Q394 196 394 208V776Q394 788 382 788H18Q6 788 6 776V574H190V472H6V208Q6 196 18 196Z"/>
+              <text class="ad-group-t" x="18" y="216">Nerlnet cluster · Erlang/OTP</text>
+              <path class="ad-edge" data-edge="designer json" d="M190 42H206" marker-end="url(#arrow-t)"/>
+              <path class="ad-edge" data-edge="json world" d="M297 72V82Q297 88 291 88H109Q103 88 103 94V96" marker-end="url(#arrow-t)"/>
+              <path class="ad-edge" data-edge="world api main" d="M103 156V170Q103 176 109 176H262Q268 176 268 182V230"/>
+              <path class="ad-edge" data-edge="python api main" d="M297 156V230"/>
+              <path class="ad-edge" data-edge="main router" d="M200 288V306"/>
+              <path class="ad-edge" data-edge="router" d="M124 340H166M234 340H276"/>
+              <path class="ad-edge" data-edge="source router" d="M90 412V374"/>
+              <path class="ad-edge" data-edge="router client" d="M310 374V412"/>
+              <path class="ad-edge" data-edge="worker ps" d="M248 498V510M336 498V510"/>
+              <path class="ad-edge" data-edge="client worker nif" d="M292 568V598"/>
+              <path class="ad-edge" data-edge="nif cpp" d="M200 654V672"/>
+              <path class="ad-edge" data-edge="sensors source" d="M90 488V472" marker-end="url(#arrow-t)"/>
+              <path class="ad-flow ad-flow--ctl" d="M297 156V230"/>
+              <path class="ad-flow ad-flow--ctl" d="M200 288V306"/>
+              <path class="ad-flow ad-flow--data" d="M90 412V374"/>
+              <path class="ad-flow ad-flow--data" d="M124 340H166M234 340H276"/>
+              <path class="ad-flow ad-flow--data" d="M310 374V412"/>
+              <path class="ad-flow ad-flow--w" d="M248 498V510"/>
+              <path class="ad-flow ad-flow--w" d="M336 510V498"/>
+              <text class="ad-edge-t" x="18" y="192">NerlWorld also starts devices · SSH</text>
+              <text class="ad-edge-t" x="302" y="588">NIF calls</text>
+              <g class="ad-node ad-node--new" data-entity="designer" tabindex="0" role="button" aria-label="NerlDesigner">
+                <rect class="ad-box" x="10" y="12" width="180" height="60" rx="12"/>
+                <text class="ad-title" x="24" y="38">NerlDesigner</text>
+                <text class="ad-sub" x="24" y="58">design</text>
+              </g>
+              <g class="ad-node" data-entity="json" tabindex="0" role="button" aria-label="Experiment JSON files">
+                <rect class="ad-box" x="208" y="12" width="182" height="60" rx="12"/>
+                <text class="ad-title" x="222" y="38">JSON configs</text>
+                <text class="ad-sub" x="222" y="58">dc_ · conn_ · exp_</text>
+              </g>
+              <g class="ad-node ad-node--new" data-entity="world" tabindex="0" role="button" aria-label="NerlWorld">
+                <rect class="ad-box" x="10" y="96" width="180" height="60" rx="12"/>
+                <text class="ad-title" x="24" y="122">NerlWorld</text>
+                <text class="ad-sub" x="24" y="142">run &amp; compare</text>
+              </g>
+              <g class="ad-node" data-entity="python" tabindex="0" role="button" aria-label="Python API and Jupyter">
+                <rect class="ad-box" x="208" y="96" width="182" height="60" rx="12"/>
+                <text class="ad-title" x="222" y="122">Python · Jupyter</text>
+                <text class="ad-sub" x="222" y="142">scripts &amp; notebooks</text>
+              </g>
+              <g class="ad-node" data-entity="main" tabindex="0" role="button" aria-label="Main Server, with its API endpoint">
+                <rect class="ad-box" x="70" y="236" width="260" height="52" rx="12"/>
+                <text class="ad-title" x="84" y="260">Main Server</text>
+                <text class="ad-sub" x="84" y="278">orchestrates</text>
+              </g>
+              <g class="ad-node" data-entity="api" tabindex="0" role="button" aria-label="API endpoint, part of the Main Server">
+                <rect class="ad-box" x="232" y="226" width="106" height="26" rx="13"/>
+                <text class="ad-sub" x="285" y="243" text-anchor="middle">API endpoint</text>
+              </g>
+              <g class="ad-node" data-entity="router" tabindex="0" role="button" aria-label="Router router_1">
+                <path class="ad-box" d="M90 306L124 323V357L90 374L56 357V323Z"/>
+                <text class="ad-sub" x="90" y="344" text-anchor="middle">router_1</text>
+              </g>
+              <g class="ad-node" data-entity="router" tabindex="0" role="button" aria-label="Router router_2">
+                <path class="ad-box" d="M200 306L234 323V357L200 374L166 357V323Z"/>
+                <text class="ad-sub" x="200" y="344" text-anchor="middle">router_2</text>
+              </g>
+              <g class="ad-node" data-entity="router" tabindex="0" role="button" aria-label="Router router_3">
+                <path class="ad-box" d="M310 306L344 323V357L310 374L276 357V323Z"/>
+                <text class="ad-sub" x="310" y="344" text-anchor="middle">router_3</text>
+              </g>
+              <g class="ad-node" data-entity="source" tabindex="0" role="button" aria-label="Source">
+                <rect class="ad-box" x="14" y="412" width="164" height="56" rx="12"/>
+                <text class="ad-title" x="28" y="436">Source</text>
+                <text class="ad-sub" x="28" y="455">CSV / stream</text>
+              </g>
+              <g class="ad-node" data-entity="client" tabindex="0" role="button" aria-label="Client">
+                <rect class="ad-box" x="200" y="412" width="186" height="156" rx="14"/>
+                <text class="ad-title" x="214" y="434">Client</text>
+              </g>
+              <g class="ad-node" data-entity="worker" tabindex="0" role="button" aria-label="Worker worker_1">
+                <rect class="ad-box" x="210" y="448" width="78" height="50" rx="10"/>
+                <text class="ad-title" x="220" y="470" style="font-size:13px">Worker</text>
+                <text class="ad-sub" x="220" y="487" style="font-size:10px">worker_1</text>
+              </g>
+              <g class="ad-node" data-entity="worker" tabindex="0" role="button" aria-label="Worker worker_2">
+                <rect class="ad-box" x="298" y="448" width="78" height="50" rx="10"/>
+                <text class="ad-title" x="308" y="470" style="font-size:13px">Worker</text>
+                <text class="ad-sub" x="308" y="487" style="font-size:10px">worker_2</text>
+              </g>
+              <g class="ad-node" data-entity="ps" tabindex="0" role="button" aria-label="Federated server worker">
+                <rect class="ad-box" x="210" y="510" width="166" height="46" rx="10"/>
+                <text class="ad-title" x="220" y="531" style="font-size:13px">Federated server</text>
+                <text class="ad-sub" x="220" y="547" style="font-size:10px">collaboration</text>
+              </g>
+              <g class="ad-node ad-node--new" data-entity="sensors" tabindex="0" role="button" aria-label="Live sensors">
+                <rect class="ad-box" x="14" y="488" width="164" height="62" rx="12"/>
+                <text class="ad-title" x="28" y="514">Live sensors</text>
+                <text class="ad-sub" x="28" y="534">cameras · robots</text>
+              </g>
+              <g class="ad-node" data-entity="nif" tabindex="0" role="button" aria-label="NIF bridge between Erlang workers and C++">
+                <rect class="ad-box" x="14" y="598" width="372" height="56" rx="12"/>
+                <text class="ad-title" x="28" y="622">NIF bridge</text>
+                <text class="ad-sub" x="28" y="642">Erlang workers ⇄ C++ models</text>
+              </g>
+              <g class="ad-node" data-entity="cpp" tabindex="0" role="button" aria-label="C++ AI backends: libtorch and ONNX Runtime">
+                <rect class="ad-box" x="14" y="672" width="372" height="104" rx="12"/>
+                <text class="ad-title" x="28" y="698">C++ AI backends</text>
+                <text class="ad-sub" x="28" y="716">src_cpp</text>
+                <rect class="ad-chip" x="28" y="730" width="96" height="30" rx="8"/><text class="ad-chip-t" x="76" y="749" text-anchor="middle">libtorch</text>
+                <rect class="ad-chip" x="132" y="730" width="124" height="30" rx="8"/><text class="ad-chip-t" x="194" y="749" text-anchor="middle">ONNX Runtime</text>
+                <rect class="ad-chip" x="264" y="730" width="108" height="30" rx="8"/><text class="ad-chip-t" x="318" y="749" text-anchor="middle">FP16 · INT8</text>
               </g>
             </svg>
           </div>
@@ -395,96 +701,130 @@
           </aside>
         </div>
 
-        <div style="margin-top:clamp(40px,6vw,64px);display:grid;gap:18px" data-reveal>
-          <div style="display:grid;gap:8px;max-width:680px">
-            <h3 class="h3" style="font-size:1.35rem">A cluster in three files</h3>
-            <p class="muted">The complete configuration of the single-machine example shipped with the repository: one device on <code class="inline">127.0.0.1</code>, one router, two sources and two clients hosting four libtorch workers.</p>
+        <div class="ring-ex" data-reveal>
+          <div class="ring-ex__intro">
+            <div class="ring-ex__copy">
+              <span class="kicker">A cluster in three files</span>
+              <h3 class="h3" style="font-size:1.45rem">Four routers on a ring, one machine</h3>
+              <p class="muted">The complete configuration of the <a class="link" href="https://github.com/leondavi/NErlNet/tree/master/examples/routing_ring" rel="noopener">routing_ring example</a>: one device on <code class="inline">127.0.0.1</code> and four routers linked in a ring (router_1, router_2, router_3, router_4 and back to router_1). The main server with its API endpoint and the single source, <code class="inline">source_1</code>, sit on router_1; the two clients, hosting four libtorch workers between them, sit on router_3, on the far side of the ring.</p>
+              <p class="muted">Every router runs policy <code class="inline">"1"</code>, equal-cost multipath (ECMP): both ways round the ring are equally short, so router_1 sends the batches for <span class="ring-key ring-key--a">client_1</span> through router_2 and those for <span class="ring-key ring-key--b">client_2</span> through router_4. Each destination keeps its path for the whole run, so batches still arrive in order.</p>
+              <p class="small"><a class="link" href="https://github.com/leondavi/NErlNet/wiki/Router-Policies" rel="noopener">How router policies work (wiki)</a> · <a class="link" href="https://github.com/leondavi/NErlNet/blob/master/examples/routing_ring/README.md" rel="noopener">Run it and read the route statistics</a></p>
+            </div>
+            <figure class="ring-ex__fig">
+              <svg class="ring" viewBox="0 0 400 392" role="img" aria-labelledby="ring-title ring-desc">
+                <title id="ring-title">The routing_ring example</title>
+                <desc id="ring-desc">Four routers on a ring: router_1 at the top with the main server, its API endpoint and source_1; router_2 on the left; router_4 on the right; router_3 at the bottom with client_1 and client_2. With ECMP, batches for client_1 travel through router_2 and batches for client_2 through router_4.</desc>
+                <path class="ring__link" d="M200 104L110 196M200 104L290 196M110 196L200 288M290 196L200 288M200 74V52M174 90H122M200 288L132 334M200 288L268 334"/>
+                <path class="ring__path ring__path--a" d="M120 90H174M200 104L110 196L200 288L110 334"/>
+                <path class="ring__path ring__path--b" d="M200 104L290 196L200 288L290 334"/>
+                <g class="ring__box"><rect x="120" y="14" width="160" height="38" rx="10"/><text x="200" y="38" text-anchor="middle">mainServer · API</text></g>
+                <g class="ring__box ring__box--src"><rect x="14" y="72" width="108" height="36" rx="18"/><text x="68" y="95" text-anchor="middle">source_1</text></g>
+                <g class="ring__router"><path d="M227.7 106.0L200.0 122.0L172.3 106.0L172.3 74.0L200.0 58.0L227.7 74.0Z"/><text x="200" y="94" text-anchor="middle">router_1</text></g>
+                <g class="ring__router"><path d="M137.7 212.0L110.0 228.0L82.3 212.0L82.3 180.0L110.0 164.0L137.7 180.0Z"/><text x="110" y="200" text-anchor="middle">router_2</text></g>
+                <g class="ring__router"><path d="M317.7 212.0L290.0 228.0L262.3 212.0L262.3 180.0L290.0 164.0L317.7 180.0Z"/><text x="290" y="200" text-anchor="middle">router_4</text></g>
+                <g class="ring__router"><path d="M227.7 304.0L200.0 320.0L172.3 304.0L172.3 272.0L200.0 256.0L227.7 272.0Z"/><text x="200" y="292" text-anchor="middle">router_3</text></g>
+                <g class="ring__box ring__box--a"><rect x="30" y="334" width="160" height="46" rx="10"/><text x="110" y="353" text-anchor="middle">client_1</text><text class="ring__sub" x="110" y="370" text-anchor="middle">worker_1 · worker_2</text></g>
+                <g class="ring__box ring__box--b"><rect x="210" y="334" width="160" height="46" rx="10"/><text x="290" y="353" text-anchor="middle">client_2</text><text class="ring__sub" x="290" y="370" text-anchor="middle">worker_3 · worker_4</text></g>
+              </svg>
+              <figcaption class="faint small">Paths chosen by ECMP from router_1. The <code class="inline">route.*</code> statistics of a run show the same split.</figcaption>
+            </figure>
           </div>
           <div class="vswitch" data-vswitch>
             <div class="vswitch__list" role="tablist" aria-orientation="vertical" aria-label="Configuration files">
-              <button class="vswitch__opt" role="tab" id="tab-dc" aria-controls="panel-dc" aria-selected="true"><b>Distributed config</b><span>dc_local_1d_2s_2c_4w.json</span></button>
-              <button class="vswitch__opt" role="tab" id="tab-conn" aria-controls="panel-conn" aria-selected="false" tabindex="-1"><b>Connection map</b><span>conn_local_1d_2s_2c_4w.json</span></button>
-              <button class="vswitch__opt" role="tab" id="tab-exp" aria-controls="panel-exp" aria-selected="false" tabindex="-1"><b>Experiment flow</b><span>exp_local_1d_2s_2c_4w.json</span></button>
+              <button class="vswitch__opt" role="tab" id="tab-dc" aria-controls="panel-dc" aria-selected="true"><b>Distributed config</b><span>dc_ring4_ecmp.json</span></button>
+              <button class="vswitch__opt" role="tab" id="tab-conn" aria-controls="panel-conn" aria-selected="false" tabindex="-1"><b>Connection map</b><span>conn_ring4.json</span></button>
+              <button class="vswitch__opt" role="tab" id="tab-exp" aria-controls="panel-exp" aria-selected="false" tabindex="-1"><b>Experiment flow</b><span>exp_ring4.json</span></button>
             </div>
             <div class="vswitch__panels">
               <div class="vswitch__panel" role="tabpanel" id="panel-dc" aria-labelledby="tab-dc">
                 <div class="code">
-                  <div class="code__head"><span class="file">Devices, entities, workers and the model</span><span class="src">examples/local_single_machine/</span>
+                  <div class="code__head"><span class="file">Device, routers, entities, workers and the model</span><span class="src">examples/routing_ring/</span>
                     <button class="copy-btn" type="button"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="2"/><path d="M11 5V3.5A1.5 1.5 0 009.5 2h-6A1.5 1.5 0 002 3.5v6A1.5 1.5 0 003.5 11H5"/></svg><span>Copy</span></button></div>
 <pre class="hl" data-lang="json" tabindex="0"><code>{
-  "nerlnetSettings": { "frequency": "100", "batchSize": "50" },
-  "mainServer": { "port": "8081", "args": "" },
-  "apiServer":  { "port": "8082", "args": "" },
+  "nerlnetSettings": {"frequency": "100", "batchSize": "50", "routing": {"ttl": "16", "routeStats": "true"}},
+  "mainServer": {"port": "8081", "args": ""},
+  "apiServer":  {"port": "8082", "args": ""},
   "devices": [
     { "name": "local", "ipv4": "127.0.0.1",
-      "entities": "mainServer,apiServer,r1,s1,s2,c1,c2" }
+      "entities": "mainServer,apiServer,router_1,router_2,router_3,router_4,source_1,client_1,client_2" }
   ],
-  "routers": [ { "name": "r1", "port": "8086", "policy": "0" } ],
+  "routers": [
+    {"name": "router_1", "port": "8086", "policy": "1"},
+    {"name": "router_2", "port": "8088", "policy": "1"},
+    {"name": "router_3", "port": "8089", "policy": "1"},
+    {"name": "router_4", "port": "8090", "policy": "1"}
+  ],
   "sources": [
-    { "name": "s1", "port": "8087", "frequency": "100", "policy": "1", "epochs": "1", "type": "0" },
-    { "name": "s2", "port": "8088", "frequency": "100", "policy": "0", "epochs": "1", "type": "0" }
+    {"name": "source_1", "port": "8087", "frequency": "100", "policy": "1", "epochs": "1", "type": "0"}
   ],
   "clients": [
-    { "name": "c1", "port": "8083", "workers": "w1,w2" },
-    { "name": "c2", "port": "8084", "workers": "w3,w4" }
+    {"name": "client_1", "port": "8083", "workers": "worker_1,worker_2"},
+    {"name": "client_2", "port": "8084", "workers": "worker_3,worker_4"}
   ],
   "workers": [
-    { "name": "w1", "model_sha": "local_mlp_torch" },
-    { "name": "w2", "model_sha": "local_mlp_torch" },
-    { "name": "w3", "model_sha": "local_mlp_torch" },
-    { "name": "w4", "model_sha": "local_mlp_torch" }
+    {"name": "worker_1", "model_sha": "local_mlp_torch"},
+    {"name": "worker_2", "model_sha": "local_mlp_torch"},
+    {"name": "worker_3", "model_sha": "local_mlp_torch"},
+    {"name": "worker_4", "model_sha": "local_mlp_torch"}
   ],
   "model_sha": {
     "local_mlp_torch": {
       "infraType": "torch",
       "distributedSystemType": "0",
+      "distributedSystemArgs": "",
+      "distributedSystemToken": "none",
       "torch_model_spec": "linear(in=5,out=32); relu(); linear(in=32,out=16); relu(); linear(in=16,out=3); log_softmax(dim=1)",
       "train_params": {
-        "lr": "0.01", "epochs": "1", "optimizer": "adam", "loss": "nll", "batch_size": "50",
-        "input_tensor_shape": [50, 5], "labels_shape": [50, 3], "seed": "7", "device": "cpu"
+        "lr": "0.01", "epochs": "1", "optimizer": "adam", "loss": "nll",
+        "batch_size": "50", "input_tensor_shape": [50, 5], "labels_shape": [50, 3], "labels_offset": "default",
+        "seed": "7", "device": "cpu", "num_threads": "1"
       }
     }
   }
 }</code></pre>
                 </div>
+                <p class="flow__note" style="margin-top:12px">Shown without the file's <code class="inline">_doc_*</code> comment keys. <code class="inline">dc_ring4_policy0.json</code> is the same cluster with shortest-path routing (policy <code class="inline">"0"</code>), for comparison.</p>
               </div>
               <div class="vswitch__panel" role="tabpanel" id="panel-conn" aria-labelledby="tab-conn" hidden>
                 <div class="code">
-                  <div class="code__head"><span class="file">Which entity talks to which router</span><span class="src">examples/local_single_machine/</span>
+                  <div class="code__head"><span class="file">The ring, and who hangs off which router</span><span class="src">examples/routing_ring/</span>
                     <button class="copy-btn" type="button"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="2"/><path d="M11 5V3.5A1.5 1.5 0 009.5 2h-6A1.5 1.5 0 002 3.5v6A1.5 1.5 0 003.5 11H5"/></svg><span>Copy</span></button></div>
 <pre class="hl" data-lang="json" tabindex="0"><code>{
   "connectionsMap": {
-    "r1": ["mainServer", "s1", "s2", "c1", "c2"]
+    "router_1": ["mainServer", "source_1", "router_2"],
+    "router_2": ["router_3"],
+    "router_3": ["client_1", "client_2", "router_4"],
+    "router_4": ["router_1"]
   }
 }</code></pre>
                 </div>
-                <p class="flow__note" style="margin-top:12px">Optional per-link network emulation (latency, jitter, bandwidth, loss, queue length) lives in the same file under <code class="inline">linksProperties</code> — NerlDesigner edits it on each link.</p>
+                <p class="flow__note" style="margin-top:12px">Links are undirected: <code class="inline">"router_4": ["router_1"]</code> closes the ring. Optional per-link network emulation (latency, jitter, bandwidth, loss, queue length) lives in the same file under <code class="inline">linksProperties</code>; NerlDesigner edits it on each link.</p>
               </div>
               <div class="vswitch__panel" role="tabpanel" id="panel-exp" aria-labelledby="tab-exp" hidden>
                 <div class="code">
-                  <div class="code__head"><span class="file">Dataset, phases and which rows each source streams</span><span class="src">examples/local_single_machine/</span>
+                  <div class="code__head"><span class="file">Dataset, phases and which rows the source streams</span><span class="src">examples/routing_ring/</span>
                     <button class="copy-btn" type="button"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="2"/><path d="M11 5V3.5A1.5 1.5 0 009.5 2h-6A1.5 1.5 0 002 3.5v6A1.5 1.5 0 003.5 11H5"/></svg><span>Copy</span></button></div>
 <pre class="hl" data-lang="json" tabindex="0"><code>{
-  "experimentName": "local_blobs_mlp",
+  "experimentName": "ring4_routing",
   "experimentType": "classification",
   "batchSize": 50,
-  "csvFilePath": "data/local_blobs_5f_3c.csv",
+  "csvFilePath": "../local_single_machine/data/local_blobs_5f_3c.csv",
   "numOfFeatures": "5",
   "numOfLabels": "3",
   "headersNames": "class_0,class_1,class_2",
   "Phases": [
     { "phaseName": "training_phase", "phaseType": "training",
       "sourcePieces": [
-        { "sourceName": "s1", "startingSample": "0",    "numOfBatches": "120", "workers": "w1,w2", "nerltensorType": "float" },
-        { "sourceName": "s2", "startingSample": "6000", "numOfBatches": "60",  "workers": "w3,w4", "nerltensorType": "float" }
+        {"sourceName": "source_1", "startingSample": "0", "numOfBatches": "120", "workers": "worker_1,worker_2,worker_3,worker_4", "nerltensorType": "float"}
       ] },
     { "phaseName": "prediction_phase", "phaseType": "prediction",
       "sourcePieces": [
-        { "sourceName": "s2", "startingSample": "9000", "numOfBatches": "60", "workers": "w1,w2,w3,w4", "nerltensorType": "float" }
+        {"sourceName": "source_1", "startingSample": "9000", "numOfBatches": "60", "workers": "worker_1,worker_2,worker_3,worker_4", "nerltensorType": "float"}
       ] }
   ]
 }</code></pre>
                 </div>
+                <p class="flow__note" style="margin-top:12px">The dataset is the one committed with the single-machine example; <code class="inline">source_1</code> deals the batches round robin over the four workers.</p>
               </div>
             </div>
           </div>
@@ -496,7 +836,7 @@
     <section class="sec snap-start" id="workflow" data-toc="Workflow" aria-labelledby="flow-title">
       <div class="wrap">
         <div class="sec__head" data-reveal>
-          <span class="eyebrow"><span class="num">03</span> Workflow</span>
+          <span class="eyebrow"><span class="num">05</span> Workflow</span>
           <h2 class="h2" id="flow-title">From a cluster design to analysed results, <span class="grad">in four steps.</span></h2>
           <p class="lede">The same loop serves a quick single-machine baseline and a multi-device study. Use the desktop apps, or drive every step from Python.</p>
         </div>
@@ -580,7 +920,7 @@ train_stats.get_fl_rounds_df()                                   # federated rou
       <div class="wrap">
         <div class="sec__head sec__head--split" data-reveal>
           <div style="display:grid;gap:18px">
-            <span class="eyebrow"><span class="num">04</span> Capabilities</span>
+            <span class="eyebrow"><span class="num">06</span> Capabilities</span>
             <h2 class="h2" id="cap-title">Knobs a distributed-systems <span class="grad">researcher actually wants.</span></h2>
           </div>
           <p class="lede">Everything below is selectable in the JSON configuration — and therefore scriptable, comparable and reproducible across runs.</p>
@@ -634,7 +974,7 @@ train_stats.get_fl_rounds_df()                                   # federated rou
     <section class="sec snap-start" id="apps" data-toc="Desktop apps" aria-labelledby="apps-title">
       <div class="wrap">
         <div class="sec__head" data-reveal>
-          <span class="eyebrow"><span class="num">05</span> Desktop apps</span>
+          <span class="eyebrow"><span class="num">07</span> Desktop apps</span>
           <h2 class="h2" id="apps-title">Design it. Run it. <span class="grad">Compare it.</span></h2>
           <p class="lede">Two native Rust apps for Linux and macOS cover the whole loop. They read and write the same JSON files as the Python API, so you can switch between GUI and code at any time.</p>
         </div>
@@ -682,12 +1022,12 @@ train_stats.get_fl_rounds_df()                                   # federated rou
       <div class="wrap">
         <div class="sec__head sec__head--split" data-reveal>
           <div style="display:grid;gap:18px">
-            <span class="eyebrow"><span class="num">06</span> Examples</span>
+            <span class="eyebrow"><span class="num">08</span> Examples</span>
             <h2 class="h2" id="ex-title">Start from a working <span class="grad">experiment.</span></h2>
           </div>
           <p class="lede">The repository ships experiments from a seconds-long single-machine baseline to 13-device studies. Each one is three JSON files you can open in NerlDesigner and run in NerlWorld.</p>
         </div>
-        <div class="grid grid--3">
+        <div class="grid grid--4">
           <a class="card" href="examples.html#local" data-reveal>
             <span class="tag tag--mint" style="justify-self:start">start here</span>
             <h3 class="h3">Single machine</h3>
@@ -698,8 +1038,13 @@ train_stats.get_fl_rounds_df()                                   # federated rou
             <h3 class="h3">FedAvg on one machine</h3>
             <p>A server worker and three clients with label-skewed (Dirichlet) data, declared as a collaboration.</p>
           </a>
-          <a class="card" href="examples.html#onnx" data-reveal style="--d:.12s">
-            <span class="tag tag--teal" style="justify-self:start">backends</span>
+          <a class="card" href="examples.html#routing" data-reveal style="--d:.12s">
+            <span class="tag tag--teal" style="justify-self:start">routing</span>
+            <h3 class="h3">Four routers on a ring</h3>
+            <p>Equal-cost multipath against shortest path, with per-route statistics to check where every batch went.</p>
+          </a>
+          <a class="card" href="examples.html#onnx" data-reveal style="--d:.18s">
+            <span class="tag tag--amber" style="justify-self:start">backends</span>
             <h3 class="h3">libtorch, ONNX &amp; FP16</h3>
             <p>Layer-spec and TorchScript workers, ONNX Runtime workers and float16 batches on the wire.</p>
           </a>
@@ -713,7 +1058,7 @@ train_stats.get_fl_rounds_df()                                   # federated rou
     <section class="sec snap-start" id="start" data-toc="Get started" aria-labelledby="start-title">
       <div class="wrap">
         <div class="sec__head" data-reveal>
-          <span class="eyebrow"><span class="num">07</span> Get started</span>
+          <span class="eyebrow"><span class="num">09</span> Get started</span>
           <h2 class="h2" id="start-title">One command to install. <span class="grad">Three steps to a first result.</span></h2>
           <p class="lede">macOS, Ubuntu or Debian. Nerlnet installs per user under <code class="inline">~/.local</code>; the only <code class="inline">sudo</code> is an optional, confirmed <code class="inline nowrap">apt-get</code> for missing system packages on Ubuntu and Debian. For a first experiment, one machine is enough.</p>
         </div>
@@ -742,7 +1087,7 @@ train_stats.get_fl_rounds_df()                                   # federated rou
             <li class="is-key">
               <div class="vsteps__body">
                 <h3>Run your first experiment</h3>
-                <p>A router, two sources and four libtorch workers. NerlWorld opens the example; press <b>▶ Run experiment</b>.</p>
+                <p>A router, two sources and four libtorch workers. NerlWorld opens the example; press <b>▶&#xFE0E; Run experiment</b>.</p>
                 <div class="code"><div class="code__head"><span class="file">Terminal</span>
                   <button class="copy-btn" type="button" data-copy="cd ~/NErlNet && nerlnet world examples/local_single_machine"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="2"/><path d="M11 5V3.5A1.5 1.5 0 009.5 2h-6A1.5 1.5 0 002 3.5v6A1.5 1.5 0 003.5 11H5"/></svg><span>Copy</span></button></div>
 <pre class="hl" data-lang="bash" tabindex="0"><code>cd ~/NErlNet && nerlnet world examples/local_single_machine</code></pre></div>
@@ -785,7 +1130,7 @@ train_stats.get_fl_rounds_df()                                   # federated rou
       <div class="wrap">
         <div class="cite">
           <div class="cite__copy" data-reveal>
-            <span class="eyebrow"><span class="num">08</span> Research &amp; citation</span>
+            <span class="eyebrow"><span class="num">10</span> Research &amp; citation</span>
             <h2 class="h2" id="cite-title">Free for academic research. <span class="grad">Please cite it.</span></h2>
             <blockquote class="quote">“Academic researchers can use Nerlnet for free, provided they cite this repository.”</blockquote>
             <p class="lede" style="font-size:1.04rem">Nerlnet is developed by David Leon, Dr. Yehuda Ben-Shimol, and the community of Nerlnet open-source contributors. The citation is generated from the repository's <code class="inline">CITATION.cff</code>.</p>
@@ -828,7 +1173,7 @@ train_stats.get_fl_rounds_df()                                   # federated rou
     <section class="sec snap-start" id="community" data-toc="Community" aria-labelledby="comm-title">
       <div class="wrap">
         <div class="sec__head" data-reveal>
-          <span class="eyebrow"><span class="num">09</span> Community</span>
+          <span class="eyebrow"><span class="num">11</span> Community</span>
           <h2 class="h2" id="comm-title">Built in the open, <span class="grad">with its contributors.</span></h2>
           <p class="lede">Questions, experiments, bug reports and pull requests are welcome. Read the contribution guide and code of conduct before opening a PR.</p>
         </div>
@@ -884,8 +1229,7 @@ train_stats.get_fl_rounds_df()                                   # federated rou
         <div class="footer__grid">
           <div class="footer__about">
             <a class="brand" href="index.html" aria-label="Nerlnet home">
-              <img src="assets/nerlnet-mark.svg" alt="" width="30" height="30">
-              <span class="brand__text"><span class="brand__word">NERL<b>NET</b></span></span>
+              <span class="brand__badge"><img src="assets/nerlnet-lockup.svg" alt="" width="100" height="30"></span>
             </a>
             <p>An open-source framework for researching and deploying distributed machine learning on IoT and edge devices. Version <span data-version></span>.</p>
           </div>
@@ -902,7 +1246,9 @@ train_stats.get_fl_rounds_df()                                   # federated rou
             <h2>Docs</h2>
             <ul>
               <li><a href="https://github.com/leondavi/NErlNet/blob/master/docs/Install.md" rel="noopener">Install guide</a></li>
-              <li><a href="https://github.com/leondavi/NErlNet/blob/master/docs/DistributedLearning.md" rel="noopener">Distributed learning</a></li>
+              <li><a href="https://github.com/leondavi/NErlNet/wiki" rel="noopener">Wiki</a></li>
+              <li><a href="https://github.com/leondavi/NErlNet/wiki/Distributed-Machine-Learning-Explained" rel="noopener">Distributed ML, explained</a></li>
+              <li><a href="https://github.com/leondavi/NErlNet/blob/master/docs/DistributedLearning.md" rel="noopener">Distributed learning reference</a></li>
               <li><a href="https://github.com/leondavi/NErlNet/blob/master/docs/CHANGELOG.md" rel="noopener">Changelog</a></li>
               <li><a href="index.html#cite">Cite Nerlnet</a></li>
             </ul>

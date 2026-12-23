@@ -20,12 +20,20 @@ export const ENTITIES = {
     config: 'JSON directories: ~/.nerlnet/settings.json "json_dirs" (defaults inputJsonsFiles/ and ~/.nerlnet/json)',
     talks: 'NerlWorld or Jupyter, which send them through the main server\'s API endpoint (ApiServer.setJsons / getUserJsons)',
   },
-  control: {
-    title: 'NerlWorld · Jupyter',
-    tags: [['Rust', ''], ['Python', ''], ['experiment control', '']],
-    body: 'Where experiments are driven: NerlWorld, the desktop app that brings clusters up, runs them and compares results, or Jupyter notebooks and scripts. Both reach the cluster through the main server\'s API endpoint, on the machine that hosts the main server.',
-    where: ['src_rs/nerl_world/', 'src_py/apiServer/', 'examples/'],
-    config: 'Pick a dc_ / conn_ / exp_ set (NerlWorld workspace or ApiServer.initialization)',
+  world: {
+    title: 'NerlWorld',
+    tags: [['Rust', ''], ['desktop app', 'new'], ['experiment control', '']],
+    body: 'The desktop app where experiments are prepared, run, monitored and compared. It checks the workspace, brings the devices up (on this machine or over SSH) and finds the Nerlnet hosts of the LAN, drives the main server through its API endpoint, shows live progress and alerts, and keeps every run with its configuration for side-by-side comparison and export.',
+    where: ['src_rs/nerl_world/', 'src_rs/nerl_model/'],
+    config: 'A workspace folder with a dc_ / conn_ / exp_ set (nerlworld.json)',
+    talks: 'The main server, through its API endpoint; devices over SSH; Nerlnet hosts on the LAN (discovery)',
+  },
+  python: {
+    title: 'Python API · Jupyter',
+    tags: [['Python', ''], ['scripts & notebooks', '']],
+    body: 'The same control from code: ApiServer.initialization() picks the three JSON files, send_jsons_to_devices() deploys them and run_all_experiment_phases() runs every phase and returns statistics objects for loss, confusion matrices, communication and federated rounds.',
+    where: ['src_py/apiServer/', 'examples/'],
+    config: 'ApiServer.initialization(name, dc, conn, exp, csv)',
     talks: 'The main server, through its API endpoint',
   },
   api: {
@@ -47,9 +55,9 @@ export const ENTITIES = {
   router: {
     title: 'Router',
     tags: [['Erlang', ''], ['gen_server', '']],
-    body: 'Forwards messages between entities. Routes are derived from the connection map (routing-table policy), so the topology — and therefore the number of hops a batch travels — is part of the experiment.',
-    where: ['src_erl/NerlnetApp/src/Router/routerGenserver.erl', 'src_erl/NerlnetApp/src/Router/routingHandler.erl'],
-    config: '"routers": [{ "name", "port", "policy": "0" }] + connectionsMap',
+    body: 'Forwards messages between entities. Routers link to each other, and every router keeps a table of next hops derived from the connection map: policy "0" takes the shortest path, policy "1" (ECMP) spreads destinations over equal-cost paths. The topology, and therefore the number of hops a batch travels, is part of the experiment.',
+    where: ['src_erl/NerlnetApp/src/Router/routerGenserver.erl', 'src_erl/NerlnetApp/src/Router/routingHandler.erl', 'docs/Routing.md'],
+    config: '"routers": [{ "name", "port", "policy": "0" | "1" }] + connectionsMap',
     talks: 'Neighbouring routers, sources, clients, main server',
   },
   source: {
@@ -93,12 +101,20 @@ export const ENTITIES = {
     talks: 'Federated client workers',
   },
   nif: {
-    title: 'C++ NIF bridge',
-    tags: [['C++', ''], ['nifpp', '']],
-    body: 'Native worker implementations loaded into the Erlang VM as NIFs. LibTorch workers (default) build models from a layer spec or load TorchScript files and run on CPU, CUDA or Apple MPS; ONNX Runtime workers load ONNX models; a Wolfram Engine bridge is an optional extension. Tensors cross the boundary as nerlTensors, including quantized float16/bfloat16/uint8/int8.',
-    where: ['src_cpp/torchBridge/', 'src_cpp/onnxBridge/', 'src_cpp/nerltensor/', 'src_cpp/common/'],
-    config: '"infraType" per model (torch | onnx | wolfengine; legacy opennn converts to torch)',
-    talks: 'Worker state machines',
+    title: 'NIF bridge',
+    tags: [['Erlang', ''], ['C++', ''], ['nifpp', '']],
+    body: 'Connects every worker on the Erlang side to its C++ model. A worker state machine calls native functions (train, predict, get and set weights) loaded into the Erlang VM as NIFs; batches and weights cross the boundary as NerlTensors, including quantized float16, bfloat16, uint8 and int8.',
+    where: ['src_cpp/torchBridge/', 'src_cpp/onnxBridge/', 'src_cpp/nerltensor/', 'src_erl/NerlnetApp/src/Bridge/'],
+    config: '"infraType" per model selects the bridge (torch | onnx)',
+    talks: 'Worker state machines (Erlang) and the C++ backends',
+  },
+  cpp: {
+    title: 'C++ AI backends',
+    tags: [['C++', ''], ['libtorch', ''], ['ONNX Runtime', '']],
+    body: 'The implementations that actually train and predict. libtorch workers (the default) build models from a layer spec or load TorchScript files and run on CPU, CUDA or Apple MPS; ONNX Runtime workers load ONNX models on CPU, CoreML or CUDA, with on-device training on training builds. A Wolfram Engine bridge is an optional extension.',
+    where: ['src_cpp/torchBridge/', 'src_cpp/onnxBridge/', 'src_cpp/common/'],
+    config: '"infraType" (torch | onnx | wolfengine; legacy opennn converts to torch), torch_model_spec or a model file',
+    talks: 'The NIF bridge',
   },
 };
 
@@ -122,10 +138,11 @@ function renderPanel(panel, key) {
     </dl>`;
 }
 
-export function initArchitecture(svg, panel) {
-  if (!svg || !panel) return;
-  const nodes = [...svg.querySelectorAll('.ad-node')];
-  const edges = [...svg.querySelectorAll('.ad-edge[data-edge]')];
+export function initArchitecture(root, panel) {
+  if (!root || !panel) return;
+  // the diagram exists twice (wide and tall layouts); both stay in step
+  const nodes = [...root.querySelectorAll('.ad-node')];
+  const edges = [...root.querySelectorAll('.ad-edge[data-edge]')];
 
   const select = (key, focusNode) => {
     nodes.forEach((n) => {

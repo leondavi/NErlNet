@@ -4,7 +4,9 @@
    What it shows (mirrors the real control flow in src_erl/NerlnetApp):
      1. The main server sets the phase on clients and tells sources to start.
      2. Sources split data into batches and send them, by policy
-        (casting / round-robin / random), through routers to workers.
+        (casting / round-robin / random), through routers to workers. Three
+        routers are linked in a chain and sources and clients hang off
+        different routers, so routes are multi-hop.
      3. A worker that receives a batch while it is still busy (or waiting for
         federated weights) drops it — exactly what Nerlnet counts as dropped.
      4. Federated mode: every SYNC_MAX_COUNT trained batches, fedClientAvg
@@ -54,7 +56,7 @@ const ROLES = {
   },
   router: {
     type: 'Router', tag: 'gen_server',
-    role: 'Forwards every message one hop closer to its destination, using routes derived from the connection map.',
+    role: 'Forwards every message one hop closer to its destination, using routes derived from the connection map. Routers link to each other, so a batch may cross several of them on its way to a worker.',
     file: 'src_erl/NerlnetApp/src/Router/routerGenserver.erl',
   },
   source: {
@@ -83,7 +85,8 @@ const DEVICES = {
   gw: 'gateway',
   sa: 'sensor-a',
   sb: 'sensor-b',
-  hub: 'edge-hub',
+  hub: 'edge-hub-a',
+  hub2: 'edge-hub-b',
   d1: 'rpi-1',
   d2: 'rpi-2',
   d3: 'rpi-3',
@@ -143,16 +146,20 @@ export class NerlnetSim {
     add('mainServer', 'mainServer', 0.34, 0.07, 'gw');
     // the API endpoint is part of the main server: docked to it, on its device
     add('apiServer', 'apiServer', 0.34, 0.07, 'gw', { dock: 'mainServer' });
+    // three routers on separate devices, linked in a chain: sources and clients
+    // hang off different routers, so most routes cross two or three routers
     add('r1', 'router', 0.34, 0.47, 'gw', { forwarded: 0 });
     add('s1', 'source', 0.05, 0.40, 'sa', { sent: 0, budget: 0, acc: 0, rr: 0 });
     add('s2', 'source', 0.05, 0.86, 'sb', { sent: 0, budget: 0, acc: 0, rr: 0 });
-    add('r2', 'router', 0.57, 0.62, 'hub', { forwarded: 0 });
+    add('r2', 'router', 0.58, 0.30, 'hub', { forwarded: 0 });
+    add('r3', 'router', 0.47, 0.82, 'hub2', { forwarded: 0 });
     add('c1', 'client', 0.80, 0.11, 'd1');
     add('c2', 'client', 0.80, 0.50, 'd2');
     add('c3', 'client', 0.80, 0.88, 'd3');
     this.edges = [
-      ['mainServer', 'r1'], ['s1', 'r1'], ['s2', 'r1'],
-      ['r1', 'r2'], ['r2', 'c1'], ['r2', 'c2'], ['r2', 'c3'],
+      ['mainServer', 'r1'], ['s1', 'r1'],
+      ['r1', 'r2'], ['r2', 'c1'], ['r2', 'c2'],
+      ['r2', 'r3'], ['s2', 'r3'], ['r3', 'c3'],
     ];
     [['w1', 'c1'], ['w2', 'c1'], ['w3', 'c2'], ['w4', 'c2'], ['w5', 'c3']].forEach(([w, c]) => this._addWorker(w, c));
     if (this.mode === 'federated') this._addPs();
@@ -348,7 +355,7 @@ export class NerlnetSim {
         : 'Next phase: the <b>main server</b> switches clients to <b>prediction</b> and restarts the sources.');
     } else if (stage === 'casting') {
       const pol = { casting: 'casting — every batch to every one of their workers', roundRobin: 'round-robin — batches cycle across their workers', random: 'random — each batch to a random worker' }[this.policy];
-      this._narrate(`<b>Sources</b> stream data batches through <b>routers</b> by ${pol}.`);
+      this._narrate(`<b>Sources</b> stream data batches by ${pol}; each batch hops from <b>router</b> to router until it reaches its worker.`);
     } else if (stage === 'stats') {
       this.pendingStats = 0;
       const reporters = [...this.sources(), ...this.clients(), ...[...this.nodes.values()].filter((n) => n.kind === 'router')];
@@ -556,15 +563,15 @@ export class NerlnetSim {
     let state = '';
     if (n.kind === 'worker') {
       const st = n.waiting ? 'wait (federated sync)' : n.busy > 0 ? (this.phaseType === 'training' ? 'train' : 'predict') : 'idle';
-      state = `state ${st} · ${this.phaseType === 'training' ? 'trained' : 'processed'} ${n.trained} · dropped ${n.dropped} · fed by ${n.source}`;
+      state = `state ${st} · ${this.phaseType === 'training' ? 'trained' : 'processed'} ${n.trained} · dropped ${n.dropped} · fed by ${this._name(n.source)}`;
       if (this.mode === 'federated') state += ` · fedClientAvg · sync ${n.syncCount}/${SYNC_MAX_COUNT}`;
     } else if (n.kind === 'source') {
-      const ws = this.sourceWorkers(n.id).map((w) => w.id).join(',');
+      const ws = this.sourceWorkers(n.id).map((w) => this._name(w.id)).join(', ');
       state = `policy ${this.policy} · ${this.freq.toFixed(1)} batches/s · ${BATCHES_PER_PHASE - Math.max(0, n.budget)}/${BATCHES_PER_PHASE} batches · workers ${ws || '—'}`;
     } else if (n.kind === 'router') {
-      state = `forwarded ${n.forwarded} messages · neighbours ${(this.adj.get(n.id) || []).join(', ')}`;
+      state = `forwarded ${n.forwarded} messages · neighbours ${(this.adj.get(n.id) || []).map((x) => this._name(x)).join(', ')}`;
     } else if (n.kind === 'client') {
-      state = `device ${DEVICES[n.device]} · phase ${this.phaseType} · workers ${this.workersOf(n.id).map((w) => w.id).join(',')}`;
+      state = `device ${DEVICES[n.device]} · phase ${this.phaseType} · workers ${this.workersOf(n.id).map((w) => this._name(w.id)).join(', ')}`;
     } else if (n.kind === 'ps') {
       state = `SyncMaxCount=${SYNC_MAX_COUNT} · weights received ${n.inbox.size}/${this.workers().length} · syncs ${this.counters.sync}`;
     } else if (n.kind === 'mainServer') {
@@ -577,8 +584,16 @@ export class NerlnetSim {
 
   _label(n) {
     if (n.kind === 'apiServer') return 'mainServer · API';
-    if (n.kind === 'mainServer') return 'mainServer';
-    return n.id;
+    return this._name(n.id);
+  }
+
+  /** Readable entity names, as in the examples (s1 → source_1, w3 → worker_3);
+   *  the canvas keeps the short ids inside the small shapes. */
+  _name(id) {
+    if (id === 'ws') return 'fed_server';
+    const m = /^([srcw])(\d+)$/.exec(id || '');
+    if (!m) return id;
+    return `${{ s: 'source', r: 'router', c: 'client', w: 'worker' }[m[1]]}_${m[2]}`;
   }
 
   /* ------------------------------------------------------------ geometry */

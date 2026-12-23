@@ -8,7 +8,7 @@ no CDN and no analytics — the folder can be served as-is.
 
 | Page | What it shows |
 |---|---|
-| `index.html` | Overview: hero with the interactive cluster model, why Nerlnet, architecture explorer, workflow, capabilities, desktop apps, examples teaser, get started in three steps (one-line installer), citation and community |
+| `index.html` | Overview: hero with the interactive cluster model, a plain-language introduction to distributed learning (who it is for, paths for students, researchers and engineers, the first ten minutes), a batch's journey from a sensor to a result, why Nerlnet, the architecture explorer (NerlWorld and several routers included; a stacked layout on phones) with the routing_ring example as "a cluster in three files", workflow, capabilities, desktop apps, examples teaser, get started, citation and community |
 | `get-started.html` | From zero to a first result: the one-line installer (OS detected in the browser pre-selects the macOS / Ubuntu / Debian notes; what the guided installer asks; non-interactive and manual variants), starting Nerlnet, the first experiment in NerlWorld, what's next, uninstall and troubleshooting |
 | `examples.html` | Gallery of the repository's examples — what each shows, its files, how to run it (NerlWorld, Python/Jupyter, NerlDesigner) and documented results only |
 | `nerldesigner.html` | Step-by-step NerlDesigner guide with annotated screenshots |
@@ -53,7 +53,13 @@ website/
 ├── assets/
 │   ├── fonts/            # Inter + JetBrains Mono (Latin subset woff2, SIL OFL; from src_rs/assets/fonts)
 │   ├── shots/            # app screenshots (WebP, 1440×872, status bars cropped)
-│   ├── nerlnet-mark.svg · favicon.svg · nerlnet-splash.png (social preview)
+│   ├── nerlnet-mark.svg          # the mark, original colours, white gaps, transparent outside the circle
+│   ├── nerlnet-mark-on-dark.svg  # the same mark on a white disk with a margin, for dark backgrounds
+│   ├── nerlnet-logo.svg          # mark + wordmark (NERL black, NET crimson), stacked like the raster logo
+│   ├── nerlnet-logo-on-dark.svg  # the whole logo on a white card, for dark backgrounds
+│   ├── nerlnet-lockup.svg        # mark + wordmark side by side (site header and footer, always on white)
+│   ├── favicon.svg · favicon-16.png · favicon-32.png · apple-touch-icon.png · icon-512.png
+│   └── og-image.png              # 1200×630 social preview
 └── .nojekyll
 ```
 
@@ -141,3 +147,13 @@ under a project sub-path.
   documents measured numbers.
 - **Brand colours** — Nerlnet crimson `#A90533` (hover `#C4123F`, pressed `#8A0429`) and
   the role colours of `src_rs/nerl_theme/src/palette.rs`; tokens at the top of `css/styles.css`.
+
+## The logo
+
+The SVG mark is a vector re-drawing of `src_rs/assets/nerlnet_logo.png` in its original
+colours only: crimson `#A90533` N strokes, black triangles, white gaps. It was traced from
+the raster and checked against it (rendered at the PNG's size, per-colour intersection over
+union of at least 0.98 for the crimson and the black regions). Never recolour it: on dark
+backgrounds use `nerlnet-mark-on-dark.svg` or put the logo on a white card (the site header
+does that with `nerlnet-lockup.svg`). The faint mark behind every page is the same
+`nerlnet-mark.svg` at a few percent opacity (`html::before` in `css/styles.css`).
