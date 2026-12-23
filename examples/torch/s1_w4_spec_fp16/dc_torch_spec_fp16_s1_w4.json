@@ -1,0 +1,108 @@
+{
+  "nerlnetSettings": {
+    "frequency": "60",
+    "batchSize": "50"
+  },
+  "mainServer": {
+    "port": "8081",
+    "args": ""
+  },
+  "apiServer": {
+    "port": "8082",
+    "args": ""
+  },
+  "devices": [
+    {
+      "name": "pc1",
+      "ipv4": "x.x.x.x",
+      "entities": "c1,c2,r1,s1,apiServer,mainServer"
+    }
+  ],
+  "routers": [
+    {
+      "name": "r1",
+      "port": "28086",
+      "policy": "0"
+    }
+  ],
+  "sources": [
+    {
+      "name": "s1",
+      "port": "28085",
+      "frequency": "60",
+      "policy": "0",
+      "epochs": "1",
+      "type": "0"
+    }
+  ],
+  "clients": [
+    {
+      "name": "c1",
+      "port": "28083",
+      "workers": "w1,w2"
+    },
+    {
+      "name": "c2",
+      "port": "28084",
+      "workers": "w3,w4"
+    }
+  ],
+  "workers": [
+    {
+      "name": "w1",
+      "model_sha": "torch_spec_fp16_v170"
+    },
+    {
+      "name": "w2",
+      "model_sha": "torch_spec_fp16_v170"
+    },
+    {
+      "name": "w3",
+      "model_sha": "torch_spec_fp16_v170"
+    },
+    {
+      "name": "w4",
+      "model_sha": "torch_spec_fp16_v170"
+    }
+  ],
+  "model_sha": {
+    "torch_spec_fp16_v170": {
+      "infraType": "torch",
+      "_doc_infraType": " torch:2 | onnx:3 |",
+      "distributedSystemType": "0",
+      "distributedSystemArgs": "",
+      "distributedSystemToken": "none",
+      "torch_model_spec": "linear(in=5,out=32); relu(); dropout(p=0.1); linear(in=32,out=16); relu(); linear(in=16,out=3)",
+      "_doc_torch_model_spec": "layer-spec DSL - see src_cpp/torchBridge/Readme.md (no TorchScript file needed)",
+      "train_params": {
+        "lr": "0.005",
+        "epochs": "1",
+        "optimizer": "adamw",
+        "optimizer_args": "weight_decay=1e-4",
+        "loss": "cross_entropy",
+        "batch_size": "50",
+        "input_tensor_shape": [
+          50,
+          5
+        ],
+        "labels_shape": [
+          50,
+          3
+        ],
+        "labels_offset": "default",
+        "seed": "42",
+        "device": "cpu",
+        "num_threads": "1",
+        "model_dtype": "match_input",
+        "_doc_model_dtype": "auto | float32 | float16 | bfloat16 | match_input - batches arrive as float16 (see the experiment flow)",
+        "lr_scheduler": "cosine",
+        "lr_scheduler_args": "t_max=200,eta_min=1e-4",
+        "warmup_steps": "10",
+        "max_grad_norm": "1.0",
+        "label_smoothing": "0.05",
+        "init": "kaiming_uniform",
+        "_doc_lr_scheduler": "none | step | multistep | exponential | cosine | cosine_warm_restarts | onecycle | plateau | linear_warmup (one step per optimizer update)"
+      }
+    }
+  }
+}

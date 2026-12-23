@@ -1,0 +1,4 @@
+results/
+.ipynb_checkpoints/
+# the example dataset is small and deterministic - keep it in the repository (*.csv is ignored at the root)
+!data/*.csv

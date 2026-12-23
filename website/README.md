@@ -1,0 +1,139 @@
+# Nerlnet website
+
+The project website for [Nerlnet](https://github.com/leondavi/NErlNet): a static,
+dependency-free site (HTML + CSS + vanilla ES modules). There is no build step,
+no CDN and no analytics — the folder can be served as-is.
+
+## Pages
+
+| Page | What it shows |
+|---|---|
+| `index.html` | Overview: hero with the interactive cluster model, why Nerlnet, architecture explorer, workflow, capabilities, desktop apps, examples teaser, installation (sudo-free installer), citation and community |
+| `examples.html` | Gallery of the repository's examples — what each shows, its files, how to run it (NerlWorld, Python/Jupyter, NerlDesigner) and documented results only |
+| `nerldesigner.html` | Step-by-step NerlDesigner guide with annotated screenshots |
+| `nerlworld.html` | Step-by-step NerlWorld guide with annotated screenshots |
+
+## Navigation model
+
+Navigation is **vertical everywhere** — there are no horizontal tab strips:
+
+- A sticky **left rail** lists the pages; the current page expands into its table of
+  contents (generated from `main [data-toc]` sections) with a moving thumb, and a
+  section **stepper** (↑ / ↓) moves between sections. Below 1080 px the rail becomes a
+  drawer that drops down from the top bar.
+- Moving between pages uses **vertical cross-document view transitions** — content slides
+  up when you go to a page lower in the list and down when you go back (`js/boot.js`
+  sets the direction; browsers without support get a vertical entrance animation).
+- Alternatives (configuration files, run methods, citation formats, workflow steps) use a
+  **vertical switcher** (`[data-vswitch]`, ARIA tabs with `aria-orientation="vertical"`)
+  whose panels slide in vertically; longer optional content uses `<details class="acc">`.
+- The landing page snaps sections gently (`scroll-snap-type: y proximity`, desktop only).
+
+All motion is disabled when the visitor prefers reduced motion (the cluster model then
+starts paused).
+
+## Structure
+
+```
+website/
+├── index.html · examples.html · nerldesigner.html · nerlworld.html
+├── css/styles.css        # design system: tokens (dark + light), rail, components, pages
+├── js/
+│   ├── version.js        # THE version shown on the site (see below)
+│   ├── boot.js           # blocking: theme before first paint, view-transition direction
+│   ├── site.js           # every page: rail/TOC/stepper, drawer, theme, vertical switchers,
+│   │                     #   copy buttons, screenshot lightbox, reveal, highlighting
+│   ├── main.js           # landing page: citation, policy matrix, architecture, cluster model
+│   ├── hero-sim.js       # interactive canvas model of a Nerlnet cluster (loaded when idle)
+│   ├── architecture.js   # interactive architecture explorer (SVG + details panel)
+│   ├── highlight.js      # tiny syntax highlighter (python, bash, json, yaml, bibtex)
+│   └── citation.js       # BibTeX / APA / CFF generated from CITATION.cff data
+├── assets/
+│   ├── fonts/            # Inter + JetBrains Mono (Latin subset woff2, SIL OFL; from src_rs/assets/fonts)
+│   ├── shots/            # app screenshots (WebP, 1440×872, status bars cropped)
+│   ├── nerlnet-mark.svg · favicon.svg · nerlnet-splash.png (social preview)
+└── .nojekyll
+```
+
+## Version
+
+`js/version.js` is the single place to edit:
+
+```js
+export const NERLNET_VERSION = '1.7.1';   // mirrors VERSION / CITATION.cff
+export const NERLNET_RELEASED = '2026-12-23';
+export const NERLNET_LATEST = '1.7.0';    // latest published release
+```
+
+When `NERLNET_VERSION` differs from `NERLNET_LATEST` the site labels the version
+“in development” and shows the latest release next to it. HTML never hard-codes the
+version: elements with `data-version`, `data-latest`, `data-released` and
+`data-version-status` are filled at load time, and the citation formats are generated
+from the same values.
+
+## Shared rail and footer
+
+The rail and footer markup is identical on every page (between the
+`<!-- RAIL:start -->` / `<!-- RAIL:end -->` and `<!-- FOOTER:start -->` /
+`<!-- FOOTER:end -->` markers). When you change it, change all four pages the same way.
+The current page and its table of contents are set by `site.js` from
+`<body data-page="…">` and the page's `data-toc` sections.
+
+## Screenshots
+
+`assets/shots/` holds WebP captures of the release builds of the desktop apps, taken
+on a scratch copy of `examples/local_single_machine`:
+
+- NerlDesigner: `NERLDESIGNER_SIZE=1440x900 NERLDESIGNER_SNAPSHOT=<dir> nerldesigner <project>`
+  (optionally `NERLDESIGNER_SNAPSHOT_ONLY=02,07,…` to pick steps; see `src_rs/nerl_designer/src/snapshot.rs`).
+- NerlWorld: `nerlworld --size 1440x900 --page <step> [--card prepare] --screenshot <file.png> <workspace>`
+  (use a separate `XDG_CONFIG_HOME` to keep your recent-workspace list clean; `{"dark_mode": false}`
+  in its `nerlworld/settings.json` gives the light theme).
+
+Then crop the bottom status bar (it shows local paths and IP addresses), blur any LAN
+address, and encode with `cwebp -q 80 -m 6 -sharp_yuv`. Keep each image well under
+300 KB. The Runs / Results / Compare screenshots of the NerlWorld guide use
+demonstration run data and are labelled as such on the page.
+
+Annotated screenshots place numbered `.pin` elements with `--x` / `--y` percentages over
+the image and explain them in a matching `.legend-list`.
+
+## The hero simulation
+
+`js/hero-sim.js` is an illustrative model of the real control flow in
+`src_erl/NerlnetApp`: the main server sets the phase and starts the sources; sources send
+batches by policy (casting / round-robin / random) through routers to workers; a worker
+that receives a batch while busy (or while waiting for federated weights) drops it; in
+federated mode client workers send weights to the server worker and wait for the
+average; entities then report statistics. Counters are simulated and labelled as such.
+It is `devicePixelRatio`-aware, pauses when off-screen or hidden, and starts paused when
+the visitor prefers reduced motion.
+
+## Preview locally
+
+ES modules need HTTP (not `file://`):
+
+```bash
+cd website
+python3 -m http.server 8000
+# open http://localhost:8000
+```
+
+## Deploy to GitHub Pages
+
+Either publish a branch whose root (or `/docs`) contains these files
+(**Settings → Pages → Deploy from a branch**), or use a workflow that uploads the
+`website/` folder with `actions/upload-pages-artifact` and deploys it with
+`actions/deploy-pages`. All paths are relative, so the site works at a domain root or
+under a project sub-path.
+
+## Keeping content in sync
+
+- **Version / citation** — `js/version.js` and `js/citation.js` (mirrors `CITATION.cff`).
+- **Install commands** — from `README.md` and `docs/Install.md`.
+- **Guides** — every statement is based on `src_rs/nerl_designer`, `src_rs/nerl_world`,
+  `src_rs/nerl_model` and `src_rs/README.md`; re-check labels and shortcuts when the apps change.
+- **Examples** — from `examples/**` and their READMEs; show results only where a README
+  documents measured numbers.
+- **Brand colours** — Nerlnet crimson `#A90533` (hover `#C4123F`, pressed `#8A0429`) and
+  the role colours of `src_rs/nerl_theme/src/palette.rs`; tokens at the top of `css/styles.css`.

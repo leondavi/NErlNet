@@ -1,96 +1,151 @@
+/*****************************************************
+ * Authors: David Leon
+ *
+ * NerlWorkerTorch - a Nerlnet worker backed by libtorch.
+ *
+ * Owns the model (layer-spec DSL or TorchScript, see TorchModel.h), its
+ * optimizer and the batch layout, and implements the worker operations used by
+ * the NIFs: train / predict a NerlTensor batch, federated weights exchange
+ * (flat float32 vector), checkpoints and runtime train params updates.
+ *
+ * Batch layout: a Nerlnet batch is a matrix with one sample per row,
+ * [inputs | labels] (labels at labels_offset). input_tensor_shape and
+ * labels_shape are batch first ([batch, d1, ...]); every sample is reshaped to
+ * them before the forward pass (train and predict alike).
+ *
+ * Quantized inputs: batches may arrive in any NerlTensor type (float16,
+ * bfloat16, uint8, int8, ...). Integer inputs are converted to float32 and
+ * scaled by input_scale; the model dtype follows the model_dtype policy
+ * (TorchTrainConfig.h). Losses are computed in float32.
+ *
+ * Training: local epochs over every received batch, optional mini-batches,
+ * gradient accumulation across calls (grad_accum_steps), gradient clipping,
+ * a learning rate schedule (TorchLrScheduler) and closure based optimizers
+ * (lbfgs). set_weights / load_model drop accumulated gradients; the optimizer
+ * state is reset on load_model, on set_weights for lbfgs or fl_reset_optimizer.
+ *
+ * Thread safety: every public operation locks the worker (NIFs of the same
+ * worker may run concurrently on different dirty schedulers).
+ *
+ * Copyright (c) 2021 Nerlnet
+ *****************************************************/
 #pragma once
 
-#include <torch/torch.h>
-#include <torch/script.h>
-#include <torch/optim.h>
-#include <Logger.h>
-#include <string>
-#include <map>
-#include <initializer_list>
 #include <memory>
+#include <mutex>
+#include <string>
 #include <vector>
 
 #include "../common/nerlWorker.h"
-#include "worker_definitions_ag.h"
-#include "nerltensorTorchDefs.h"
+#include "TorchLrScheduler.h"
+#include "TorchModel.h"
+#include "TorchTrainConfig.h"
 
-namespace nerlnet
+namespace nerlnet::torchbridge
 {
 
 class NerlWorkerTorch : public NerlWorker
 {
 public:
-    using TrainingParams = std::map<std::string, std::string>;
+    struct TrainResult
+    {
+        float loss{0.0F};
+        bool finite{true}; // false: loss was NaN / inf, the optimizer step was skipped
+    };
 
-	NerlWorkerTorch(int distributed_system_type,
-					std::string distributed_system_args_str,
-					TrainingParams training_params);
+    struct Info
+    {
+        std::string kind;   // spec | torchscript
+        std::string device; // e.g. "cpu", "mps", "cuda:0"
+        std::string dtype;  // model parameters dtype
+        std::string model_dtype_policy;
+        std::string optimizer;
+        std::string loss;
+        double lr{0.0};               // learning rate of the next optimizer update
+        std::string lr_scheduler;
+        int64_t optimizer_steps{0};   // optimizer updates since creation
+        int64_t scheduler_steps{0};
+        int64_t param_count{0};
+        int64_t weights_count{0}; // get_weights() length (params + exchanged buffers)
+        size_t layers{0};
+        std::vector<int64_t> output_shape; // dry run output, batch dim included (empty if unknown)
+    };
 
-	TorchTensor train_batch(const TorchTensor &batch);
-	TorchTensor predict_batch(const TorchTensor &batch);
-	TorchTensor last_loss() const { return _last_loss; }
+    NerlWorkerTorch(int distributed_system_type, std::string distributed_system_args_str, TrainParamsMap train_params);
+    ~NerlWorkerTorch() override = default;
+
+    /// Trains on a batch ([samples, inputs | labels], any NerlTensor dtype) for `epochs` local passes.
+    TrainResult train_batch(const TorchTensor &batch);
+
+    /// Predicts a batch (rows of inputs, or inputs | labels). Returns a CPU tensor (N, out...).
+    TorchTensor predict_batch(const TorchTensor &batch);
+
+    /// NerlTensor type of predictions for inputs of type input_type (output_type or float / double).
+    NerlTensorType prediction_type(NerlTensorType input_type) const;
+
+    /// Flat float32 CPU vector: parameters in named_parameters order, then floating buffers.
+    TorchTensor get_weights();
+    /// Inverse of get_weights (any floating dtype). Throws TorchBridgeError on a size mismatch / non finite values.
+    void set_weights(const TorchTensor &flat);
+    /// Number of trainable parameter elements.
+    int64_t param_count();
+    /// Length of get_weights().
+    int64_t weights_count();
+
+    /// Merges train params (lr, epochs, optimizer, optimizer_args, loss, device, ...) and applies them.
+    void update_train_params(const TrainParamsMap &updates);
+
+    void save_model(const std::string &path);
+    void load_model(const std::string &path);
+
+    Info info();
+
+    /// Per class label counts of the last trained batch (weighted federated averaging).
+    std::shared_ptr<std::vector<int>> get_distributed_system_train_labels_count() override;
 
 private:
-	struct BatchLayout
-	{
-		std::vector<int64_t> input_shape;
-		std::vector<int64_t> label_shape;
-		int64_t labels_offset{0};
-		int64_t input_elem_count{0};
-		int64_t label_elem_count{0};
-		int64_t expected_batch_size{0};
-		int64_t input_sample_span{0};
-		int64_t label_sample_span{0};
-		int64_t sample_elem_span{0};
-		int64_t required_elements() const;
-		bool valid() const;
-	};
+    struct BatchLayout
+    {
+        std::vector<int64_t> input_shape;  // batch first
+        std::vector<int64_t> label_shape;  // batch first
+        int64_t input_span{0};             // elements per sample
+        int64_t label_span{0};
+        int64_t labels_offset{0};
+        int64_t sample_span{0};            // row width of a training batch
+        bool valid{false};
+    };
 
-	struct TrainingSlices
-	{
-		TorchTensor inputs;
-		TorchTensor labels;
-	};
+    void build_model();
+    void init_layout();
+    void rebuild_optimizer();
+    void rebuild_scheduler();
+    void apply_scheduled_lr();
+    void after_optimizer_step(const TorchTensor &loss);
+    void apply_threads() const;
+    void set_mode(bool training);
+    c10::ScalarType target_model_dtype(c10::ScalarType input_dtype) const;
+    void ensure_model_dtype(c10::ScalarType dtype);
+    TorchTensor prepare_inputs(const TorchTensor &raw, int64_t samples);
+    TorchTensor prediction_features(const TorchTensor &batch, int64_t &samples) const;
+    std::vector<TorchTensor> weight_tensors() const;
+    int64_t count_params() const;
+    void record_label_counts(const TorchTensor &labels);
+    static std::vector<int64_t> with_batch(const std::vector<int64_t> &shape, int64_t batch);
 
-	void load_script_module();
-	TorchTensor forward_or_clone(const TorchTensor &input, bool training_mode);
-	TorchTensor ensure_training_dtype(const TorchTensor &batch) const;
-	void initialize_training_config();
-	void initialize_optimizer();
-	void initialize_batch_layout();
-	TrainingSlices split_training_batch(const TorchTensor &prepared) const;
-	std::vector<int64_t> parse_shape_param(const std::initializer_list<const char *> &keys) const;
-	static std::vector<int64_t> parse_shape_spec(const std::string &text);
-	static int64_t count_elements(const std::vector<int64_t> &dims);
-	static int64_t count_suffix_elements(const std::vector<int64_t> &dims);
-	int64_t resolve_labels_offset(const std::string &value, int64_t default_offset) const;
-	std::string get_param_or_default(const std::initializer_list<const char *> &keys,
-									const std::string &fallback) const;
-	float get_float_param(const std::initializer_list<const char *> &keys,
-						  float fallback) const;
-	int get_int_param(const std::initializer_list<const char *> &keys,
-					 int fallback) const;
-	bool get_bool_param(const std::initializer_list<const char *> &keys,
-					   bool fallback) const;
-	void maybe_randomize_module_weights();
-	static std::string to_lower_copy(std::string value);
-
-	TorchTensor _last_prediction;
-	TorchTensor _last_loss;
-	torch::jit::script::Module _script_module;
-	bool _has_script_module{false};
-	std::string _model_path;
-	TrainingParams _training_params;
-	float _configured_learning_rate{0.0F};
-	int _configured_epochs{0};
-	std::string _optimizer_name;
-	std::vector<torch::Tensor> _trainable_parameters;
-	BatchLayout _batch_layout;
-	bool _has_batch_layout{false};
-	bool _randomize_weights_on_load{false};
-	bool _weights_randomized{false};
-	std::unique_ptr<torch::optim::Optimizer> _optimizer;
-	bool _has_optimizer{false};
+    std::mutex _mutex;
+    TrainParamsMap _train_params;
+    TorchTrainConfig _config;
+    std::unique_ptr<TorchModel> _model;
+    std::unique_ptr<torch::optim::Optimizer> _optimizer;
+    std::unique_ptr<LrScheduler> _scheduler;
+    int64_t _accum_count{0};     // micro-batches accumulated since the last optimizer update
+    int64_t _optimizer_steps{0};
+    torch::Device _device{torch::kCPU};
+    c10::ScalarType _model_dtype{torch::kFloat};
+    bool _training_mode{true};
+    BatchLayout _layout;
+    std::vector<int64_t> _output_shape; // dry run output (batch dim included)
+    std::vector<float> _label_counts;
 };
 
-} // namespace nerlnet
+} // namespace nerlnet::torchbridge

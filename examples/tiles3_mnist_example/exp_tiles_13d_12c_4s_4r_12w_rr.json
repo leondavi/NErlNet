@@ -2,7 +2,7 @@
     "experimentName": "tiles_rr",
     "experimentType": "classification",
     "batchSize": 20,
-    "csvFilePath": "/tmp/nerlnet/data/NerlnetData-master/nerlnet/Tiles_Mnist_sorted/mnist_tiles_sorted.csv",
+    "csvFilePath": "$NERLNET_DATA_DIR/NerlnetData-master/nerlnet/Tiles_Mnist_sorted/mnist_tiles_sorted.csv",
     "numOfFeatures": "252",
     "numOfLabels": "10",
     "headersNames": "0,1,2,3,4,5,6,7,8,9",

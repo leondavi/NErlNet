@@ -1,0 +1,258 @@
+//! Self-screenshots for documentation and visual checks.
+//!
+//! `NERLDESIGNER_SNAPSHOT=<dir> nerldesigner <project>` walks through the
+//! pages, saves one PNG per page into `<dir>` and exits. It uses the
+//! renderer's own frame capture, so no screen-recording permission is needed.
+//! `NERLDESIGNER_SNAPSHOT_ONLY=19,22` limits the walk to steps whose name
+//! starts with one of the given prefixes.
+
+use crate::state::{ModelTarget, Selection, State, View};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+/// One page to capture.
+pub struct Step {
+    pub name: &'static str,
+    pub view: View,
+    pub dark: bool,
+    pub prepare: fn(&mut State),
+    pub wizard: bool,
+}
+
+pub struct Snapshots {
+    dir: PathBuf,
+    steps: Vec<Step>,
+    idx: usize,
+    frames: u32,
+    done: Arc<AtomicBool>,
+    requested: bool,
+}
+
+fn first_worker(st: &mut State) {
+    st.model_target = st.project.dc.as_ref().and_then(|d| d.workers.first().map(|w| ModelTarget::Dc(w.name.clone())));
+}
+
+fn torch_worker(st: &mut State) {
+    let w = (nerl_model::presets::PRESETS.iter().find(|p| p.name.contains("CNN image")).expect("preset").build)();
+    st.project.workers.push(nerl_model::WorkerDoc { file: "worker_torch_cnn.json".into(), worker: w });
+    st.model_target = Some(ModelTarget::File(st.project.workers.len() - 1));
+}
+
+fn onnx_worker(st: &mut State) {
+    st.project.workers.push(nerl_model::WorkerDoc { file: "worker_onnx.json".into(), worker: nerl_model::Worker::new_onnx_default() });
+    st.model_target = Some(ModelTarget::File(st.project.workers.len() - 1));
+}
+
+fn legacy_worker(st: &mut State) {
+    let w = (nerl_model::presets::PRESETS.iter().find(|p| p.name.contains("LeNet")).expect("preset").build)();
+    st.project.workers.push(nerl_model::WorkerDoc { file: "worker_legacy_lenet.json".into(), worker: w });
+    st.model_target = Some(ModelTarget::File(st.project.workers.len() - 1));
+}
+
+fn select_collab(st: &mut State) {
+    if st.project.dc.as_ref().is_some_and(|d| !d.collaborations.is_empty()) {
+        st.selection = Selection::Collab(0);
+    } else if let Some(d) = st.project.dc.as_ref() {
+        if let Some(c) = d.clients.first() {
+            st.selection = Selection::Entity(c.name.clone());
+        }
+    }
+}
+
+fn nothing(_: &mut State) {}
+
+/// Two entities of one device on the same port, the second one selected.
+fn port_conflict(st: &mut State) {
+    if let Some(dc) = st.project.dc.as_mut() {
+        if let (Some(r), Some(c)) = (dc.routers.first().map(|r| r.name.clone()), dc.clients.first().map(|c| c.port.clone())) {
+            dc.set_entity_port(&r, &c);
+            st.selection = Selection::Entity(r);
+        }
+    }
+}
+
+fn select_device(st: &mut State) {
+    if st.project.dc.as_ref().is_some_and(|d| !d.devices.is_empty()) {
+        st.selection = Selection::Device(0);
+    }
+}
+
+/// An ONNX worker with a training artifacts folder and an FP16 model.
+fn onnx_artifacts_dir(st: &mut State) {
+    let mut w = nerl_model::Worker::new_onnx_default();
+    w.onnx_fp16_path = "models/model_fp16.onnx".into();
+    w.train_params.insert("model_dtype".into(), "match_input".into());
+    w.onnx_training_artifacts = Some(nerl_model::OnnxArtifacts::Directory("models/artifacts".into()));
+    st.project.workers.push(nerl_model::WorkerDoc { file: "worker_onnx_training.json".into(), worker: w });
+    st.model_target = Some(ModelTarget::File(st.project.workers.len() - 1));
+}
+
+/// The advanced cluster settings with a few values changed.
+fn advanced_settings(st: &mut State) {
+    use nerl_model::nerl_settings as ns;
+    if let Some(dc) = st.project.dc.as_mut() {
+        for (path, v) in [
+            (&["transport", "wire"][..], "frame"),
+            (&["transport", "queueLimits", "fl"][..], "32"),
+            (&["flowControl", "enabled"][..], "true"),
+        ] {
+            if let Some(spec) = ns::spec_of(path) {
+                ns::set(&mut dc.settings.extras, spec, v);
+            }
+        }
+    }
+    st.reveal_advanced_settings = true;
+}
+
+/// A router link with emulated latency and loss, selected.
+fn link_properties(st: &mut State) {
+    let Some(dc) = st.project.dc.as_ref() else { return };
+    let (Some(r), Some(c)) = (dc.routers.first().map(|r| r.name.clone()), dc.clients.first().map(|c| c.name.clone())) else { return };
+    let cm = st.project.conn.get_or_insert_with(|| nerl_model::ConnectionMap::star(dc));
+    nerl_model::links::set_number(cm, "default", "latencyMs", "2");
+    let key = nerl_model::links::link_key(&r, &c, true);
+    nerl_model::links::set_number(cm, &key, "latencyMs", "20");
+    nerl_model::links::set_number(cm, &key, "jitterMs", "5");
+    nerl_model::links::set_number(cm, &key, "lossPct", "1.5");
+    st.selection = Selection::Link(r, c);
+}
+
+/// Experiment page sections and the Auto-plan dialog.
+fn exp_mapping(st: &mut State) {
+    st.experiment_request = Some("mapping");
+}
+
+fn exp_review(st: &mut State) {
+    st.experiment_request = Some("review");
+}
+
+fn exp_phases(st: &mut State) {
+    st.experiment_request = Some("phases");
+}
+
+fn exp_autoplan(st: &mut State) {
+    st.experiment_request = Some("autoplan");
+}
+
+/// The template picker over the worker designer.
+fn templates(st: &mut State) {
+    st.open_templates = true;
+}
+
+/// The Training tab of a libtorch worker.
+fn training_tab(st: &mut State) {
+    torch_worker(st);
+    st.request_worker_tab = Some(2);
+}
+
+/// Replace the project with a generated federated cluster (FedAvg preset).
+fn federated(st: &mut State) {
+    let spec = (nerl_model::generate::COLLAB_PRESETS[0].build)();
+    let p = nerl_model::generate::generate(&spec);
+    st.project.dc = p.dc;
+    st.project.conn = p.conn;
+    st.project.exp = p.exp;
+    st.layout.positions.clear();
+    st.selection = Selection::Collab(0);
+}
+
+impl Snapshots {
+    pub fn from_env() -> Option<Snapshots> {
+        let dir = PathBuf::from(std::env::var_os("NERLDESIGNER_SNAPSHOT")?);
+        let _ = std::fs::create_dir_all(&dir);
+        let steps = vec![
+            Step { name: "01_overview", view: View::Home, dark: true, prepare: nothing, wizard: false },
+            Step { name: "02_cluster", view: View::Cluster, dark: true, prepare: select_collab, wizard: false },
+            Step { name: "03_workers_first", view: View::Workers, dark: true, prepare: first_worker, wizard: false },
+            Step { name: "04_workers_torch", view: View::Workers, dark: true, prepare: torch_worker, wizard: false },
+            Step { name: "05_experiment", view: View::Experiment, dark: true, prepare: nothing, wizard: false },
+            Step { name: "05b_experiment_mapping", view: View::Experiment, dark: true, prepare: exp_mapping, wizard: false },
+            Step { name: "05c_experiment_review", view: View::Experiment, dark: true, prepare: exp_review, wizard: false },
+            Step { name: "05d_experiment_light", view: View::Experiment, dark: false, prepare: exp_phases, wizard: false },
+            Step { name: "05e_experiment_autoplan", view: View::Experiment, dark: true, prepare: exp_autoplan, wizard: false },
+            Step { name: "06_validation", view: View::Validation, dark: true, prepare: nothing, wizard: false },
+            Step { name: "07_config", view: View::Config, dark: true, prepare: nothing, wizard: false },
+            Step { name: "08_run", view: View::Run, dark: true, prepare: nothing, wizard: false },
+            Step { name: "09_wizard", view: View::Cluster, dark: true, prepare: nothing, wizard: true },
+            Step { name: "10_cluster_federated", view: View::Cluster, dark: true, prepare: federated, wizard: false },
+            Step { name: "11_cluster_federated_light", view: View::Cluster, dark: false, prepare: select_collab, wizard: false },
+            Step { name: "12_workers_light", view: View::Workers, dark: false, prepare: torch_worker, wizard: false },
+            Step { name: "13_workers_onnx", view: View::Workers, dark: true, prepare: onnx_worker, wizard: false },
+            Step { name: "16_config_light", view: View::Config, dark: false, prepare: nothing, wizard: false },
+            Step { name: "17_training", view: View::Workers, dark: true, prepare: training_tab, wizard: false },
+            Step { name: "18_templates", view: View::Workers, dark: true, prepare: templates, wizard: false },
+            Step { name: "15_overview_light", view: View::Home, dark: false, prepare: nothing, wizard: false },
+            Step { name: "14_workers_legacy", view: View::Workers, dark: true, prepare: legacy_worker, wizard: false },
+            Step { name: "19_port_conflict", view: View::Cluster, dark: true, prepare: port_conflict, wizard: false },
+            Step { name: "20_device_this_host", view: View::Cluster, dark: true, prepare: select_device, wizard: false },
+            Step { name: "21_onnx_artifacts", view: View::Workers, dark: true, prepare: onnx_artifacts_dir, wizard: false },
+            Step { name: "22_config_advanced", view: View::Config, dark: true, prepare: advanced_settings, wizard: false },
+            Step { name: "23_link_properties", view: View::Cluster, dark: true, prepare: link_properties, wizard: false },
+        ];
+        // NERLDESIGNER_SNAPSHOT_ONLY=19,22 keeps the steps whose name starts with one of the prefixes
+        let mut steps = steps;
+        if let Ok(only) = std::env::var("NERLDESIGNER_SNAPSHOT_ONLY") {
+            let prefixes: Vec<&str> = only.split(',').map(str::trim).filter(|p| !p.is_empty()).collect();
+            steps.retain(|s| prefixes.iter().any(|p| s.name.starts_with(p)));
+        }
+        Some(Snapshots { dir, steps, idx: 0, frames: 0, done: Arc::new(AtomicBool::new(false)), requested: false })
+    }
+
+    /// The step to show now; `None` when finished.
+    pub fn current(&self) -> Option<&Step> {
+        self.steps.get(self.idx)
+    }
+
+    /// Advance; returns `true` when the step just started (prepare it).
+    pub fn tick(&mut self, ctx: &egui::Context) -> bool {
+        ctx.request_repaint();
+        if self.done.swap(false, Ordering::SeqCst) {
+            self.idx += 1;
+            self.frames = 0;
+            self.requested = false;
+        }
+        let started = self.frames == 0;
+        if started {
+            // enforce NERLDESIGNER_SIZE even if the OS restored another frame
+            if let Some((w, h)) = std::env::var("NERLDESIGNER_SIZE").ok().and_then(|s| {
+                let (w, h) = s.split_once('x')?;
+                Some((w.trim().parse::<f32>().ok()?, h.trim().parse::<f32>().ok()?))
+            }) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w, h)));
+            }
+        }
+        if self.frames == 29 {
+            // record the logical window size and scale next to the images
+            let r = ctx.content_rect();
+            let line = format!(
+                "{}: {:.0}x{:.0} points @ {:.2} px/pt\n",
+                self.steps.get(self.idx).map(|s| s.name).unwrap_or("?"),
+                r.width(),
+                r.height(),
+                ctx.pixels_per_point()
+            );
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(self.dir.join("sizes.txt")) {
+                let _ = f.write_all(line.as_bytes());
+            }
+        }
+        self.frames += 1;
+        if self.frames > 30 && !self.requested {
+            if let Some(step) = self.steps.get(self.idx) {
+                let path = self.dir.join(format!("{}.png", step.name));
+                let done = self.done.clone();
+                ctx.request_screenshot(move |img| {
+                    let [w, h] = img.resolution();
+                    let bytes: Vec<u8> = img.pixels().iter().flat_map(|c| c.to_array()).collect();
+                    if let Some(buf) = image::RgbaImage::from_raw(w as u32, h as u32, bytes) {
+                        let _ = buf.save(&path);
+                    }
+                    done.store(true, Ordering::SeqCst);
+                });
+                self.requested = true;
+            }
+        }
+        started
+    }
+}

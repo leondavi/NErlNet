@@ -38,8 +38,9 @@ SourcePolicyDict = {
 
 SOURCE_TYPE_DICT_DEFAULT_SOURCE_TYPE = "csv"
 SourceTypeDict = {
-    "csv" : '0',
-    "camDummy" : '1'
+    "csv" : '0',      # data shipped by the API server (experiment flow CSV)
+    "camDummy" : '1', # synthetic stream (test signals / camera stand-in)
+    "sensor" : '2'    # live stream from a sensor driver, configured by the source "args" field
 }
 
 def get_inv_dict(in_dict):

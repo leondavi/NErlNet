@@ -1,137 +1,77 @@
-#!/bin/bash
+#!/usr/bin/env bash
+# -----------------------------------------------------------------------------
+# NerlnetFullFlowTorchTest.sh - end-to-end test with libtorch workers that load
+# a TorchScript model (pt_path): starts NerlnetApp, runs the synthetic
+# distributed experiment through the apiServer and compares with
+# tests/inputTorchJsonsFiles/baseline. Uses the tracked TorchScript model
+# (the DC re-initialises its weights with a seed); --regen-model generates a
+# fresh one into the temporary work directory instead.
+# No system link, no edits to config/* or tracked files (see testing.sh).
+# -----------------------------------------------------------------------------
 
-DEFAULT_NERLNET_PATH="/usr/local/lib/nerlnet-lib/NErlNet"
-if [ -z "$NERLNET_PATH" ]; then
-    if [ -d "$PWD/src_erl" ]; then
-        export NERLNET_PATH="$PWD"
-    else
-        export NERLNET_PATH="$DEFAULT_NERLNET_PATH"
-    fi
+_nerl_src="${BASH_SOURCE[0]}"
+while [ -L "$_nerl_src" ]; do
+    _nerl_dir="$(cd -P "$(dirname "$_nerl_src")" && pwd)"
+    _nerl_src="$(readlink "$_nerl_src")"
+    case "$_nerl_src" in /*) ;; *) _nerl_src="$_nerl_dir/$_nerl_src" ;; esac
+done
+NERLNET_REPO="$(cd -P "$(dirname "$_nerl_src")/.." && pwd)"
+NERLNET_COMPONENT="NERLNET-FULL-FLOW-TORCH-TEST"
+# shellcheck source=../scripts/lib/nerlnet_common.sh
+. "$NERLNET_REPO/scripts/lib/nerlnet_common.sh"
+# shellcheck source=../scripts/lib/testing.sh
+. "$NERLNET_REPO/scripts/lib/testing.sh"
+
+usage()
+{
+    cat <<EOF
+${C_BOLD}NerlnetFullFlowTorchTest.sh${C_RESET} - end-to-end Nerlnet experiment with libtorch (TorchScript) workers.
+
+${C_BOLD}Usage:${C_RESET} ./tests/NerlnetFullFlowTorchTest.sh [options]
+
+      --regen-model      Generate a fresh TorchScript model into the work directory (needs a
+                         python with torch: NERLNET_TEST_PYTHON or 'source tests/set_env.sh --torch')
+$NERL_TEST_FULL_FLOW_HELP
+
+Requires build/torch_env.sh (./NerlnetInstall.sh --infra torch) and libnerlnet_torch.so
+(./NerlnetBuild.sh --infra torch|all).
+EOF
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -h|--help) usage; exit 0 ;;
+        --regen-model) NERL_TEST_REGEN_MODEL=1 ;;   # read by nerl_test_full_flow
+        *)
+            if nerl_test_full_flow_option "$1" $# "${2:-}"; then shift "$NERL_TEST_SHIFT"; continue; fi
+            nerl_parse_common_flag "$1" || nerl_unknown_arg "$1" ;;
+    esac
+    shift
+done
+
+nerl_strict
+nerl_banner "Nerlnet full-flow test (libtorch)"
+nerl_test_init
+[ -f "$NERLNET_TORCH_ENV_FILE" ] || nerl_die "missing $NERLNET_TORCH_ENV_FILE" "Run ./NerlnetInstall.sh --infra torch first."
+# shellcheck disable=SC1090
+. "$NERLNET_TORCH_ENV_FILE"
+if [ -z "${NERLNET_MANUAL_START:-}" ]; then
+    nerl_built_lib nerlnet_torch >/dev/null || nerl_die "libnerlnet_torch.so is not built in $NERLNET_BUILD_DIR" \
+        "Build it with ./NerlnetBuild.sh --infra torch (or all), or pass --build-dir"
+    nerl_require_built_libs
 fi
 
-export TESTS_PATH="$NERLNET_PATH/tests"
-export NERLNET_RUNNING_TIMEOUT_SEC="30"
-
-NERLNET_CONFIG_DIR=$NERLNET_PATH/config
-NERLNET_CONFIG_JSONS_DIR=$NERLNET_CONFIG_DIR/jsonsDir.nerlconfig
-NERLNET_CONFIG_JSONS_DIR_BACKUP=$NERLNET_CONFIG_DIR/jsonsDir.nerlconfig.bac
-NERLNET_CONFIG_SUBNETS_DIR=$NERLNET_CONFIG_DIR/subnets.nerlconfig
-NERLNET_CONFIG_SUBNETS_BACKUP=$NERLNET_CONFIG_DIR/subnets.nerlconfig.bac
-
-TORCH_ENV_FILE="$NERLNET_PATH/build/torch_env.sh"
-TEST_INPUT_TORCH_DIR="$TESTS_PATH/inputTorchJsonsFiles"
-export TEST_BASELINE_DIR="$TEST_INPUT_TORCH_DIR/baseline"
+INPUT_DIR="$TESTS_PATH/inputTorchJsonsFiles"
+export TEST_BASELINE_DIR="$INPUT_DIR/baseline"
 export TEST_BASELINE_MODEL_FILENAME="model_perf_synt_1d_2c_4r_4w.csv"
 export TEST_BASELINE_MODEL_STATS="$TEST_BASELINE_DIR/$TEST_BASELINE_MODEL_FILENAME"
 export TEST_BASELINE_LOSS_MIN_FILENAME="min_loss_dict_synt_1d_2c_4r_4w.json"
 export TEST_BASELINE_LOSS_MIN="$TEST_BASELINE_DIR/$TEST_BASELINE_LOSS_MIN_FILENAME"
-export TEST_BASELINE_MODEL_PICKLE="model_perf_synt_1d_2c_4r_4w.pickle"
-TEST_DC_JSON_NOIP=$TEST_INPUT_TORCH_DIR/dc_torch_synt_1d_2c_1s_4r_4w.json.noip
-TEST_DC_JSON=$TEST_INPUT_TORCH_DIR/dc_torch_synt_1d_2c_1s_4r_4w.json
+export TEST_BASELINE_META="$TEST_BASELINE_DIR/baseline_meta.json"
 
-function replace_ip_in_json()
-{
-    IN_JSON_NOIP=$1
-    OUT_JSON=$2
-    NEW_IP=$3
-    cp $IN_JSON_NOIP $OUT_JSON
-    sed -i -e "s/x.x.x.x/$NEW_IP/g" $OUT_JSON
-}
-
-function print()
-{
-    echo "[NERLNET-FULL-FLOW-TORCH-TEST] $1"
-}
-
-MANUAL_START=false
-
-while [[ $# -gt 0 ]]; do
-    case "$1" in
-        --manual-start)
-            MANUAL_START=true
-            shift
-            ;;
-        *)
-            print "Unknown argument: $1"
-            exit 1
-            ;;
-    esac
-done
-
-if $MANUAL_START; then
-    export NERLNET_MANUAL_START=1
-    print "Manual start mode enabled - make sure NerlnetApp is already running"
-else
-    unset NERLNET_MANUAL_START 2>/dev/null
-fi
-
-if [ ! -f "$TORCH_ENV_FILE" ]; then
-    print "Missing $TORCH_ENV_FILE. Run NerlnetInstall.sh --torch first."
-    exit 1
-fi
-
-source $TORCH_ENV_FILE
-
-DEFAULT_TEST_PYTHON="/tmp/nerlnet/virtualenv/bin/python"
-if [ -n "$NERLNET_TEST_PYTHON" ]; then
-    PYTHON_BIN="$NERLNET_TEST_PYTHON"
-elif [ -x "$DEFAULT_TEST_PYTHON" ]; then
-    PYTHON_BIN="$DEFAULT_TEST_PYTHON"
-else
-    PYTHON_BIN="python3"
-fi
-
-if ! command -v "$PYTHON_BIN" >/dev/null 2>&1; then
-    print "Python executable $PYTHON_BIN not found. Run tests/set_env.sh --torch first or set NERLNET_TEST_PYTHON."
-    exit 1
-fi
-
-MODEL_GENERATOR="$NERLNET_PATH/tests/scripts/generate_torch_test_model.py"
-MODEL_PERCEPTRON_OUTPUT="$NERLNET_PATH/tests/inputTorchJsonsFiles/models/placeholder_perceptron.pt"
-if [ -x "$MODEL_GENERATOR" ] || [ -f "$MODEL_GENERATOR" ]; then
-    print "Generating TorchScript test model at $MODEL_PERCEPTRON_OUTPUT"
-    # Ensure the Python wheel-provided libtorch is used instead of the system libtorch
-    # by clearing LD_LIBRARY_PATH for this invocation only.
-    if ! env LD_LIBRARY_PATH= "$PYTHON_BIN" "$MODEL_GENERATOR" --output "$MODEL_PERCEPTRON_OUTPUT"; then
-        print "Failed to generate TorchScript model"
-        exit 1
-    fi
-else
-    print "Model generator script not found at $MODEL_GENERATOR"
-fi
-
-cp $NERLNET_CONFIG_SUBNETS_DIR $NERLNET_CONFIG_SUBNETS_BACKUP
-CURRENT_MACHINE_IPV4_ADD="$(ip addr | grep -m 2 -E -o "([0-9]{1,3}[\.]){3}[0-9]{1,3}" | head -n 2 | grep -v "127.0.0.1")"
-print "This machine ipv4 is: $CURRENT_MACHINE_IPV4_ADD"
-sed -i '$a\' $NERLNET_CONFIG_SUBNETS_DIR
-echo "$CURRENT_MACHINE_IPV4_ADD" >> $NERLNET_CONFIG_SUBNETS_DIR
-replace_ip_in_json $TEST_DC_JSON_NOIP $TEST_DC_JSON $CURRENT_MACHINE_IPV4_ADD
-
-source $TESTS_PATH/set_env.sh
-print "Loaded Virtual Environment: $VIRTUAL_ENV"
-
-cd $NERLNET_PATH
-
-print "Create backup of $NERLNET_CONFIG_JSONS_DIR"
-mv $NERLNET_CONFIG_JSONS_DIR $NERLNET_CONFIG_JSONS_DIR_BACKUP
-echo $TEST_INPUT_TORCH_DIR > $NERLNET_CONFIG_JSONS_DIR
-
-print "Execute Python - experiment_flow_test.py"
-python3 src_py/apiServer/experiment_flow_test.py
-env_rc=$?
-
-rm $NERLNET_CONFIG_JSONS_DIR
-print "Restore backup of $NERLNET_CONFIG_JSONS_DIR"
-cp $NERLNET_CONFIG_JSONS_DIR_BACKUP $NERLNET_CONFIG_JSONS_DIR
-rm $NERLNET_CONFIG_JSONS_DIR_BACKUP
-print "Restore backup of $NERLNET_CONFIG_SUBNETS_DIR"
-cp $NERLNET_CONFIG_SUBNETS_BACKUP $NERLNET_CONFIG_SUBNETS_DIR
-rm $NERLNET_CONFIG_SUBNETS_BACKUP
-rm $TEST_DC_JSON
-
-if [[ -z "$RUNNING_IN_DOCKER" ]]; then
-    deactivate
-fi
-
-print "Torch full flow test finished with status: $env_rc"
-exit $env_rc
+rc=0
+nerl_test_full_flow torchfullflow "$INPUT_DIR" \
+    "$INPUT_DIR/dc_torch_synt_1d_2c_1s_4r_4w.json.noip" \
+    "$INPUT_DIR/conn_torch_synt_1d_2c_1s_4r_4w.json" \
+    "$INPUT_DIR/exp_torch_synt_1d_2c_1s_4r_4w.json" || rc=$?
+nerl_test_finish "$rc" "Full-flow test (libtorch)"

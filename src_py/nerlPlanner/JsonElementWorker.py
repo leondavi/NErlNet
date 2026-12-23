@@ -1,6 +1,4 @@
 from hashlib import sha256
-import graphviz as gviz
-import pydot
 import json
 from collections import OrderedDict
 
@@ -9,6 +7,60 @@ from JsonElements import Epochs
 from JsonElements import Arguments
 from JsonElementsDefinitions import *
 from JsonElementWorkerDefinitions import *
+
+if __package__:  # imported as nerlPlanner.JsonElementWorker
+    from ._autogen import load_autogen_module
+else:            # imported (or run) with src_py/nerlPlanner on sys.path
+    from _autogen import load_autogen_module
+
+legacy_worker_converter = load_autogen_module('legacy_worker_converter')
+
+USE_NERLDESIGNER_HINT = "open it with NerlDesigner (./NerlDesigner.sh)"
+DEPRECATION_BANNER = ("NerlPlanner (classic) is deprecated since 1.7.0 and edits legacy OpenNN-format files only; "
+                      "use NerlDesigner")
+
+# legacy (OpenNN-format) worker keys; "_doc_*" keys are documentation the planner regenerates
+LEGACY_WORKER_KNOWN_KEYS = (KEY_MODEL_TYPE, KEY_MODEL_ARGS, KEY_LAYER_SIZES_LIST, KEY_LAYER_TYPES_LIST,
+                            KEY_LAYERS_FUNCTIONS, KEY_LOSS_METHOD, KEY_LOSS_ARGS, KEY_LEARNING_RATE, KEY_EPOCHS,
+                            KEY_OPTIMIZER_TYPE, KEY_OPTIMIZER_ARGS, KEY_INFRA_TYPE, KEY_DISTRIBUTED_SYSTEM_TYPE,
+                            KEY_DISTRIBUTED_SYSTEM_ARGS, KEY_DISTRIBUTED_SYSTEM_TOKEN)
+
+
+def is_doc_key(key) -> bool:
+    return isinstance(key, str) and key.startswith(KEY_DOC_PREFIX)
+
+
+def unknown_legacy_worker_keys(worker_dict : dict) -> list:
+    return [k for k in worker_dict if k not in LEGACY_WORKER_KNOWN_KEYS and not is_doc_key(k)]
+
+
+def is_legacy_worker_dict(worker_dict) -> bool:
+    """True for a legacy OpenNN-format worker NerlPlanner (classic) can load (1.7.0 native workers: False)."""
+    if not isinstance(worker_dict, dict) or not legacy_worker_converter.is_legacy_model(worker_dict):
+        return False
+    try:
+        return Worker.load_from_dict(worker_dict) is not None
+    except (TypeError, ValueError, KeyError, AttributeError):
+        return False
+
+
+def load_legacy_worker_file(path : str):
+    """
+    (worker dict, '') of a legacy OpenNN-format worker json file, or (None, reason) - never raises.
+    """
+    try:
+        with open(path) as json_file:
+            worker_dict = json.load(json_file)
+    except (OSError, UnicodeDecodeError, ValueError) as err:
+        return None, f"Cannot read {path}: {err}"
+    if not is_legacy_worker_dict(worker_dict):
+        return None, (f"{path} is not a legacy OpenNN-format worker (1.7.0 torch / onnx workers are not supported "
+                      f"by NerlPlanner classic); {USE_NERLDESIGNER_HINT}.")
+    unknown = unknown_legacy_worker_keys(worker_dict)
+    if unknown:
+        return None, (f"{path} has keys NerlPlanner (classic) would drop: {', '.join(map(str, unknown))}; "
+                      f"{USE_NERLDESIGNER_HINT}.")
+    return worker_dict, ''
 
 class Optimizer(JsonElement):
     NAME = "optimizer"
@@ -136,6 +188,7 @@ class Worker(JsonElement):
         self.lengths_validation = all([x == list_of_lengths[0] for x in list_of_lengths])
 
     def generate_graphviz(self):
+        import graphviz as gviz  # GUI-only dependency: imported on use so the library loads without it
         self.layers_graph = gviz.Digraph()   
         self.layers_graph.graph_attr['fontname'] = "helvetica"
         self.layers_graph.node_attr['fontname'] = "helvetica"
@@ -163,6 +216,9 @@ class Worker(JsonElement):
         return self.layers_graph
 
     def save_graphviz(self,path):
+        import os
+        import pydot  # GUI-only dependency: imported on use so the library loads without it
+        os.makedirs(path, exist_ok=True)
         filename_dot = f"{path}/worker_graph_{self.get_sha()}.dot"
         filename_png = f"{path}/worker_graph_{self.get_sha()}.png"
 
@@ -175,8 +231,8 @@ class Worker(JsonElement):
 
     def copy(self, name):
         # Update here when adding new fields to the worker
-        newWorker =  Worker(name, self.LayersSizesListStr, self.ModelTypeStr, self.ModelType , self.ModelArgs , self.Optimizer.get_val_str(), self.Optimizer.get_args(),
-                 self.LossMethodStr, self.LossMethod, self.LearningRate, self.Epochs.get_value_str(), self.LayersFunctionsCodesListStr, self.LayerTypesListStr, self.Infra.get_val_str(),
+        newWorker =  Worker(name, self.LayersSizesListStr, self.ModelTypeStr, self.ModelType , self.ModelArgs , self.optimizer.get_val_str(), self.optimizer.get_args(),
+                 self.LossMethodStr, self.LossMethod, self.LossArgs, self.LearningRate, self.Epochs.get_value_str(), self.LayersFunctionsCodesListStr, self.LayerTypesListStr, self.Infra.get_val_str(),
                  self.distributedSystemType.get_val_str(), self.distributedSystemType.get_args(), self.distributedSystemToken.get_val_str())
         return newWorker
 
@@ -245,11 +301,21 @@ class Worker(JsonElement):
 
     def load_from_dict(worker_dict : dict, name = '', get_params = False):
         # Update here when adding new fields to the worker
-        required_keys = [KEY_LAYER_SIZES_LIST, KEY_MODEL_TYPE, KEY_MODEL_ARGS,KEY_OPTIMIZER_TYPE, KEY_OPTIMIZER_ARGS,
-                         KEY_LOSS_METHOD, KEY_LOSS_ARGS, KEY_LEARNING_RATE, KEY_EPOCHS, KEY_LAYERS_FUNCTIONS,
+        # Returns None when worker_dict is not a legacy (OpenNN-format) worker: 1.7.0 native workers
+        # (torch / onnx, train_params, torch_model_spec, ...) are edited with NerlDesigner.
+        if not isinstance(worker_dict, dict):
+            return None
+        required_keys = [KEY_LAYER_SIZES_LIST, KEY_MODEL_TYPE, KEY_OPTIMIZER_TYPE, KEY_OPTIMIZER_ARGS,
+                         KEY_LOSS_METHOD, KEY_LEARNING_RATE, KEY_EPOCHS, KEY_LAYERS_FUNCTIONS,
                          KEY_LAYER_TYPES_LIST, KEY_EPOCHS, KEY_INFRA_TYPE, KEY_DISTRIBUTED_SYSTEM_TYPE, KEY_DISTRIBUTED_SYSTEM_ARGS, KEY_DISTRIBUTED_SYSTEM_TOKEN]
+        # older legacy files omit these two; an empty string is what the planner writes for "no arguments"
+        optional_keys_defaults = {KEY_MODEL_ARGS: "", KEY_LOSS_ARGS: ""}
 
         all_keys_exist = all([key in worker_dict for key in required_keys])
+        if all_keys_exist:
+            worker_dict = dict(worker_dict)
+            for key, default in optional_keys_defaults.items():
+                worker_dict.setdefault(key, default)
 
         if all_keys_exist:
             # Update here when adding new fields to the worker

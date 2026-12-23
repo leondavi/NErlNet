@@ -1,0 +1,121 @@
+# Changelog
+
+All notable changes to Nerlnet. Versions follow `VERSION` in the repository root.
+
+## 1.7.1 — unreleased
+
+Development continues on the 1.7.x line. Planned for this release:
+
+- Transport: link senders close idle connections before the peer does, resend a request that
+  hit a connection the peer had already closed, and keep per-destination order across retries;
+  data links keep two requests in flight.
+- Full-flow tests run without the system link and never touch `config/` or tracked files;
+  baselines re-recorded on libtorch with a fixed seed and one-sided comparisons.
+- `NerlnetRun.sh --device-ip`, `nerlnet doctor`, desktop app installation (`.desktop` on
+  Linux, `.app` bundles on macOS) and the NerlPlanner launcher redirect to NerlDesigner.
+- Website: dedicated pages for examples, NerlDesigner and NerlWorld.
+
+## 1.7.0 — 2026-12-23
+
+### Highlights
+
+- **NerlDesigner** (`./NerlDesigner.sh`, `nerldesigner`) — native desktop app (Rust) to design
+  clusters, workers, connection maps, experiment flows and federated / collaborative setups
+  visually, with validation.
+- **NerlWorld** (`./NerlWorld.sh`, `nerlworld`) — native desktop app to prepare and run
+  experiments, bring clusters up locally or over SSH, monitor them live and analyse results
+  (replaces NerlMonitor).
+- **Federated & collaborative learning** — FedAvg, FedAvgM, FedAdam / FedYogi / FedAdagrad,
+  FedProx, robust aggregation (median, trimmed mean, Krum), differential privacy, compressed
+  updates, hierarchical, gossip and fusion topologies, non-IID data partitioning
+  ([DistributedLearning.md](DistributedLearning.md)).
+- **Backends** — libtorch workers (any layer stack incl. transformers; CPU, CUDA, Apple MPS) and
+  ONNX Runtime workers (CPU, CoreML, CUDA; on-device training with training builds).
+  **OpenNN was removed**: legacy worker definitions are converted to libtorch models
+  automatically.
+- **Live sensors** — cameras, robots and any data producer stream into Nerlnet sources over
+  TCP / UDP / HTTP, an in-process C plugin API, or the Python SDK (`src_py/nerlSensors`).
+- **Quantized wire formats** — NerlTensors in `float16`, `bfloat16`, `uint8` and `int8`.
+- **macOS** (Apple Silicon) is a supported platform.
+
+### Installation: per user, no sudo
+
+- `./NerlnetInstall.sh` installs into `~/.local` (`--prefix`) and never calls `sudo`. System
+  packages are detected by capability; when some are missing the installer prints the one
+  command to run (apt, dnf, pacman, zypper) and exits with code 2. On macOS
+  `--system-deps install` uses Homebrew.
+- New `nerlnet` command (`install`, `doctor [--deep] [--json]`, `status`, `upgrade`,
+  `uninstall`, `prune`, `env`, `migrate`, plus `run`, `build`, `test`, `designer`, `world`,
+  `jupyter`).
+- Every created file is recorded in `~/.local/share/nerlnet/manifest.tsv`; `nerlnet uninstall`
+  removes exactly those files (`--purge` also removes settings, state and caches).
+- Downloads (libtorch, ONNX Runtime, CMake, OTP sources, rebar3) are verified against pinned
+  SHA-256 checksums; cached archives are re-verified; `--require-checksums` refuses unpinned
+  archives. A lock, a plan screen with a disk-space check, and a dry-run that writes nothing.
+- Python virtual environment in `~/.local/lib/nerlnet/venv` (uv when available), with extras
+  `jupyter`, `torch`, `onnx`, `dev`.
+- NerlDesigner / NerlWorld are installed with Linux desktop entries or macOS `.app` bundles.
+- Shell startup files are edited only with consent (`--modify-path ask|yes|no`).
+- See [Install.md](Install.md).
+
+**Migration.** The `/usr/local/lib/nerlnet-lib/NErlNet` link (and `/usr/local/bin/rebar3`) of
+earlier versions is no longer used by any component — there is no fallback to it. The installer
+and `nerlnet migrate` detect it, remove it when it is writable by you, and otherwise print the
+`sudo` commands to remove it yourself; `nerlnet doctor` warns while it exists. Deprecated
+installer options (`--deps`, `--torch-dir`, `--onnx-dir`, `--torch-uninstall`,
+`--onnx-uninstall`, `--no-link`) still work in 1.7 with a warning.
+
+### Runtime
+
+- **Private runtime directory.** Transient files (received JSONs, uploaded models, results,
+  temporary data, logs) moved from the shared `/tmp/nerlnet` to `$NERLNET_RUNTIME_DIR`, else
+  `~/.cache/nerlnet/run` (Linux) / `~/Library/Caches/nerlnet/run` (macOS). The directory is
+  created `0700`, every component below it must be owned by the user and not group/other
+  writable, and files are written with exclusive create + rename, so other local users can no
+  longer plant or swap files and symlinks. The ONNX Runtime workers export temporary models into
+  a private `mkdtemp` directory instead of a predictable `/tmp` path.
+- **Logical wire paths.** The apiServer sends file paths relative to the receiving device's
+  runtime directory (`jsons/dc.json`, `torch/models/pt/<sha>/<file>`, …); receivers map them to
+  their own directory and still accept the legacy `/tmp/nerlnet/` prefix as a name. Paths with
+  `..` and other absolute paths are rejected. **Mixed 1.6 / 1.7 clusters are not supported** —
+  upgrade every device.
+- **Datasets** default to `~/.cache/nerlnet/data` (`$NERLNET_DATA_DIR`); `csvFilePath` accepts
+  `~`, `$NERLNET_DATA_DIR` and paths relative to the experiment file, and maps the old
+  `/tmp/nerlnet/data/...` prefix.
+- **Device IP override.** `NERLNET_DEVICE_IP` or `./NerlnetRun.sh --device-ip IP` selects this
+  device in the distributed config (validated: a local IPv4 address or `127.0.0.1`), before the
+  `device_ip` application value and `config/subnets.nerlconfig`. Subnet matching now considers
+  every IPv4 address of an interface and prefers non-loopback ones; an unresolvable device is a
+  clear startup error listing the addresses tried. Single-machine experiments no longer need
+  edits to `config/subnets.nerlconfig`.
+- Paths are resolved without the link everywhere: Erlang NIF loaders and config files, Python,
+  the Rust apps and the scripts share one precedence (`NERLNET_HOME` / `NERLNET_PATH`, the
+  enclosing checkout, `~/.nerlnet/install.conf`); rebar3 builds into `<checkout>/build/rebar`.
+
+### Transport and results
+
+- Link senders close idle keep-alive connections after about 4 s (below the request timeout of
+  any peer) and Nerlnet listeners keep idle connections for 300 s, fixing messages lost when a
+  peer had closed a reused connection.
+- A request that fails on a reused connection before any response byte is re-sent once, for
+  every message class (a duplicate is possible in rare cases).
+- Per-destination ordering is preserved across retries: no new request is issued to a peer
+  while a control / federated message to it awaits a retry, and re-queued messages keep their
+  issue order. Data / bulk requests are pipelined (window 2); control / federated requests are
+  never overtaken.
+- Results chunks (NRES) carry a per-phase-run tag chosen by the apiServer, so a second
+  `send_jsons_to_devices()` or a device restart in the same session no longer marks the next
+  phase's results as stale.
+- The sender refuses to compress / send frames above the receiver's inflated-size limit.
+
+### Tools and documentation
+
+- **NerlPlanner is deprecated.** `./NerlnetPlanner.sh` now opens NerlDesigner;
+  `./NerlnetPlanner.sh --classic` still runs the classic Python planner for legacy
+  OpenNN-format files only.
+- CI runs per user on Ubuntu 24.04 (Erlang/OTP 28) and macOS 14, with a job that fails if
+  anything calls `sudo`, a Rust job (tests + clippy) and a guard against the legacy link path.
+- The Docker image is based on `ubuntu:24.04` with Erlang/OTP 28 from a key-verified apt
+  repository and an unprivileged user; it does not run the installer.
+- New [Install.md](Install.md); README rewritten; examples use `--device-ip 127.0.0.1` and
+  `$NERLNET_DATA_DIR`.

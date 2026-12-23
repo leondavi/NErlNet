@@ -1,0 +1,17 @@
+[package]
+name = "nerl_theme"
+description = "Nerlnet brand theme (colors, egui visuals, logo assets, widgets) shared by NerlDesigner and NerlWorld"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+nerl_model = { path = "../nerl_model" }
+egui.workspace = true
+egui_extras.workspace = true
+image.workspace = true
+egui-phosphor.workspace = true
+
+[dev-dependencies]
+ttf-parser = "0.25"

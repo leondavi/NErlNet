@@ -1,0 +1,945 @@
+//! Application state, background-task plumbing and the top-level layout.
+//!
+//! Every page lives in `views/`; they receive `&mut NerlWorldApp`. Nothing
+//! slow runs on the UI thread: CSV scans, doctor checks, reachability,
+//! history scans and the experiment itself run on threads or child
+//! processes and report back through channels polled in [`NerlWorldApp::tick`].
+
+use crate::buildinfo::BuildInfo;
+use crate::cluster::ClusterManager;
+use crate::config::csv_info::{self, CsvInfo};
+use crate::config::exec_checks::{self, effective_csv, ExecEnv};
+use crate::config::{ConfigSet, Finding, Kind};
+use crate::console::LogBuffer;
+use crate::doctor::{self, Check, DoctorInput};
+use crate::paths;
+use crate::proc::Waker;
+use crate::results::history::{self, RunEntry};
+use crate::run::prepare::{prepare, PrepareInput};
+use crate::run::sweep::Variant;
+use crate::run::{Outcome, RunController, RunNotice};
+use crate::settings::AppSettings;
+use crate::task::{take_done, Task};
+use crate::views;
+use crate::views::toasts::Toasts;
+use crate::workspace::{LaunchMode, Workspace};
+use nerl_theme::ThemeMode;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+pub use crate::nav::{Page, Section};
+
+/// Command-line start-up options.
+#[derive(Clone, Debug, Default)]
+pub struct LaunchOptions {
+    pub page: Option<Page>,
+    /// Save a PNG of the first rendered frames to this path, then quit.
+    pub screenshot: Option<PathBuf>,
+    /// Start a run of the opened workspace immediately.
+    pub start_run: bool,
+    /// Requested window size (`--size`), re-applied after start-up because some
+    /// window managers ignore the initial size.
+    pub size: Option<[f32; 2]>,
+    /// `--page network`: open the Network tab of Machines & network.
+    pub network_tab: bool,
+    /// `--card <section>`: open that section's status card (docs / screenshots).
+    pub card: Option<Section>,
+    /// `--python <path>`: bridge interpreter for this session; wins over the
+    /// saved pick and every detected virtualenv (not persisted).
+    pub python: Option<PathBuf>,
+}
+
+/// A sweep being executed (one run per variant).
+pub struct SweepRun {
+    pub id: String,
+    pub variants: Vec<Variant>,
+    pub next: usize,
+    pub done: Vec<(String, PathBuf, Outcome)>,
+    /// Waiting for managed devices to come back after a restart.
+    pub restarting_since: Option<Instant>,
+    pub cancelled: bool,
+}
+
+impl SweepRun {
+    pub fn remaining(&self) -> usize {
+        self.variants.len().saturating_sub(self.next)
+    }
+}
+
+/// Result of loading a run folder in the background: (folder, record + manifest or error).
+pub type LoadedRun = (
+    PathBuf,
+    Result<
+        (
+            crate::results::model::RunRecord,
+            crate::results::model::Manifest,
+        ),
+        String,
+    >,
+);
+
+/// UI state of the Results page.
+#[derive(Default)]
+pub struct ResultsState {
+    pub selected: Option<PathBuf>,
+    pub record: Option<crate::results::model::RunRecord>,
+    pub manifest: Option<crate::results::model::Manifest>,
+    pub load_error: Option<String>,
+    pub tab: views::results::Tab,
+    pub phase: usize,
+    pub filter: String,
+    pub collab: Option<String>,
+    pub comm_group: String,
+    pub fl_axis: Option<crate::results::fl::XAxis>,
+    /// Background load of the selected run (results.json can be large).
+    pub load_task: Option<Task<LoadedRun>>,
+}
+
+/// UI state of the Compare page.
+pub struct CompareState {
+    pub selected: Vec<PathBuf>,
+    pub rows: Vec<crate::results::compare::CompareRow>,
+    pub target_accuracy: f64,
+    pub x_axis: crate::results::fl::XAxis,
+    pub dirty: bool,
+    /// The latest sweep was pre-selected once (so "Clear" really clears).
+    pub auto_selected: bool,
+}
+
+impl Default for CompareState {
+    fn default() -> Self {
+        CompareState {
+            selected: Vec::new(),
+            rows: Vec::new(),
+            target_accuracy: 0.8,
+            x_axis: crate::results::fl::XAxis::Round,
+            dirty: true,
+            auto_selected: false,
+        }
+    }
+}
+
+/// The whole application.
+pub struct NerlWorldApp {
+    pub settings: AppSettings,
+    pub repo: PathBuf,
+    pub python: PathBuf,
+    pub mode: ThemeMode,
+    pub page: Page,
+    pub workspace: Option<Workspace>,
+    pub configs: ConfigSet,
+    pub findings: Vec<Finding>,
+    findings_dirty: bool,
+    pub csv_info: Option<CsvInfo>,
+    pub csv_error: Option<String>,
+    csv_task: Option<Task<(PathBuf, Result<CsvInfo, String>)>>,
+    csv_for: Option<PathBuf>,
+    pub local_ips: Vec<String>,
+    ips_task: Option<Task<Vec<String>>>,
+    pub build: BuildInfo,
+    build_task: Option<Task<BuildInfo>>,
+    pub cluster: ClusterManager,
+    pub monitor: crate::monitor::MonitorState,
+    /// Daemon / reset commands started from the Monitor page.
+    pub control_tasks: Vec<Task<(String, Result<String, String>)>>,
+    monitor_stats_seen: u64,
+    pub runs: RunController,
+    pub sweep: Option<SweepRun>,
+    pub history: Vec<RunEntry>,
+    history_task: Option<Task<Vec<RunEntry>>>,
+    pub results: ResultsState,
+    pub compare: CompareState,
+    pub doctor_checks: Vec<Check>,
+    doctor_task: Option<Task<Vec<Check>>>,
+    pub doctor_ran_at: Option<Instant>,
+    pub toasts: Toasts,
+    pub app_log: LogBuffer,
+    pub splash_until: Option<Instant>,
+    pub show_about: bool,
+    pub ui: views::UiState,
+    pub waker: Waker,
+    theme_applied: Option<ThemeMode>,
+    autoshot: Option<(PathBuf, u32)>,
+    pending_size: Option<[f32; 2]>,
+    frame_count: u64,
+    /// When each status LED last changed colour (for "since 14:32 · 3 min").
+    pub led_since: std::collections::HashMap<String, (crate::nav::Led, Instant, String)>,
+    /// Last thing exported from the Export step (drives its LED).
+    pub last_export: Option<PathBuf>,
+    /// Section whose status card is opened at start-up (`--card`).
+    pub demo_card: Option<Section>,
+}
+
+impl NerlWorldApp {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        open: Option<PathBuf>,
+        launch: LaunchOptions,
+    ) -> NerlWorldApp {
+        nerl_theme::install(&cc.egui_ctx);
+        let ctx = cc.egui_ctx.clone();
+        let waker: Waker = Arc::new(move || ctx.request_repaint());
+        let settings = AppSettings::load();
+        let repo = settings
+            .repo_path
+            .clone()
+            .filter(|p| paths::is_repo_root(p))
+            .or_else(paths::find_repo_root)
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+        let python =
+            paths::startup_python(launch.python.as_deref(), settings.python.as_deref(), &repo);
+        let mode = if settings.dark_mode {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        };
+        let splash_until =
+            (settings.show_splash && launch.screenshot.is_none() && launch.page.is_none())
+                .then(|| Instant::now() + Duration::from_millis(1600));
+        let repo_for_build = repo.clone();
+        let mut app = NerlWorldApp {
+            mode,
+            page: Page::Home,
+            workspace: None,
+            configs: ConfigSet::default(),
+            findings: Vec::new(),
+            findings_dirty: true,
+            csv_info: None,
+            csv_error: None,
+            csv_task: None,
+            csv_for: None,
+            local_ips: vec!["127.0.0.1".into()],
+            ips_task: Some(Task::spawn(
+                waker.clone(),
+                crate::cluster::netinfo::local_ipv4s,
+            )),
+            build: BuildInfo::default(),
+            build_task: Some(Task::spawn(waker.clone(), move || {
+                BuildInfo::collect(&repo_for_build)
+            })),
+            cluster: ClusterManager::new(waker.clone()),
+            monitor: crate::monitor::MonitorState::new(waker.clone()),
+            control_tasks: Vec::new(),
+            monitor_stats_seen: 0,
+            runs: RunController::default(),
+            sweep: None,
+            history: Vec::new(),
+            history_task: None,
+            results: ResultsState::default(),
+            compare: CompareState::default(),
+            doctor_checks: Vec::new(),
+            doctor_task: None,
+            doctor_ran_at: None,
+            toasts: Toasts::default(),
+            app_log: LogBuffer::default(),
+            splash_until,
+            show_about: false,
+            ui: views::UiState::default(),
+            waker,
+            theme_applied: None,
+            autoshot: launch.screenshot.clone().map(|p| (p, 0)),
+            pending_size: launch.size,
+            frame_count: 0,
+            led_since: std::collections::HashMap::new(),
+            last_export: None,
+            demo_card: launch.card,
+            settings,
+            repo,
+            python,
+        };
+        app.app_log.info(
+            "nerlworld",
+            format!(
+                "NerlWorld {} · repo {}",
+                crate::buildinfo::NERLWORLD_VERSION,
+                app.repo.display()
+            ),
+        );
+        let target = open.or_else(|| {
+            app.settings
+                .recent_workspaces
+                .first()
+                .cloned()
+                .filter(|d| d.is_dir())
+        });
+        if let Some(dir) = target {
+            app.open_workspace(&dir);
+        }
+        app.run_doctor();
+        if let Some(p) = launch.page {
+            app.page = p;
+        }
+        if launch.network_tab {
+            app.ui.machines_tab = views::machines::Tab::Network;
+        }
+        if launch.start_run {
+            let v = app.base_variant();
+            app.start_run(&v, "");
+        }
+        app
+    }
+
+    // ------------------------------------------------------------------
+    // Workspace & configs
+    // ------------------------------------------------------------------
+
+    /// Open (or create) a workspace folder and load its configs.
+    pub fn open_workspace(&mut self, dir: &Path) {
+        match Workspace::open(dir) {
+            Ok(ws) => {
+                self.settings.remember_workspace(ws.dir.clone());
+                self.persist_settings();
+                self.app_log
+                    .info("workspace", format!("opened {}", ws.dir.display()));
+                self.toasts
+                    .info(format!("Workspace “{}” opened", ws.name()));
+                self.monitor.rules = ws.file.alerts.clone();
+                self.workspace = Some(ws);
+                self.reload_configs();
+                self.refresh_history();
+                self.results = ResultsState::default();
+                self.compare = CompareState::default();
+                if self.page == Page::Home && self.configs.is_complete() {
+                    self.page = Page::Setup;
+                }
+            }
+            Err(e) => self.toasts.error(e),
+        }
+    }
+
+    /// Reload dc/conn/exp from the paths stored in the workspace.
+    pub fn reload_configs(&mut self) {
+        let Some(ws) = &self.workspace else { return };
+        let dc = ws.config_path(Kind::Dc);
+        let conn = ws.config_path(Kind::Conn);
+        let exp = ws.config_path(Kind::Exp);
+        self.configs = ConfigSet::load(dc.as_deref(), conn.as_deref(), exp.as_deref());
+        for (k, e) in &self.configs.load_errors {
+            self.app_log.error("config", format!("{}: {e}", k.label()));
+        }
+        self.configs_changed();
+    }
+
+    /// Call after any edit of the configs or the CSV override.
+    pub fn configs_changed(&mut self) {
+        self.findings_dirty = true;
+        if let Some(dc) = &self.configs.dc {
+            self.cluster.sync_from_dc(&dc.value, &self.local_ips);
+            self.monitor.sync_from_dc(&dc.value);
+        }
+        let csv = effective_csv(
+            &self.configs,
+            self.workspace
+                .as_ref()
+                .and_then(Workspace::csv_override)
+                .as_deref(),
+            self.workspace.as_ref().map(|w| w.dir.as_path()),
+        );
+        if csv != self.csv_for {
+            self.csv_for = csv.clone();
+            self.csv_info = None;
+            self.csv_error = None;
+            if let Some(path) = csv.filter(|p| p.is_file()) {
+                self.csv_task = Some(Task::spawn(self.waker.clone(), move || {
+                    let r = csv_info::scan(&path);
+                    (path, r)
+                }));
+            }
+        }
+    }
+
+    pub fn save_workspace(&mut self) {
+        if let Some(ws) = &self.workspace {
+            if let Err(e) = ws.save() {
+                self.toasts.error(format!("cannot save workspace: {e}"));
+            }
+        }
+    }
+
+    pub fn persist_settings(&mut self) {
+        self.settings.dark_mode = self.mode.is_dark();
+        if let Err(e) = self.settings.save() {
+            self.app_log.warn("settings", e);
+        }
+    }
+
+    fn recompute_findings(&mut self) {
+        let mut f = self.configs.model_findings();
+        let csv_path = self.csv_for.clone();
+        let env = ExecEnv {
+            local_ips: &self.local_ips,
+            csv_path: csv_path.as_deref(),
+            csv: self.csv_info.as_ref(),
+            repo: &self.repo,
+        };
+        if self.configs.is_loaded(Kind::Dc) || self.configs.is_loaded(Kind::Exp) {
+            f.extend(exec_checks::check(&self.configs, &env));
+        }
+        if let Some(e) = &self.csv_error {
+            f.push(Finding::new(
+                nerl_model::Severity::Error,
+                "CSV",
+                e.clone(),
+                "",
+            ));
+        }
+        f.sort_by_key(|x| x.severity);
+        self.findings = f;
+        self.findings_dirty = false;
+    }
+
+    pub fn error_count(&self) -> usize {
+        self.findings
+            .iter()
+            .filter(|f| f.severity == nerl_model::Severity::Error)
+            .count()
+    }
+
+    // ------------------------------------------------------------------
+    // Background jobs
+    // ------------------------------------------------------------------
+
+    pub fn refresh_history(&mut self) {
+        let Some(ws) = &self.workspace else { return };
+        let root = ws.results_dir();
+        self.history_task = Some(Task::spawn(self.waker.clone(), move || {
+            history::scan(&root)
+        }));
+    }
+
+    pub fn run_doctor(&mut self) {
+        if self.doctor_task.is_some() {
+            return;
+        }
+        let input = DoctorInput {
+            repo: self.repo.clone(),
+            python: self.python.clone(),
+            local_ips: self.local_ips.clone(),
+        };
+        self.doctor_task = Some(Task::spawn(self.waker.clone(), move || {
+            doctor::run_all(&input)
+        }));
+    }
+
+    pub fn doctor_running(&self) -> bool {
+        self.doctor_task.is_some()
+    }
+
+    pub fn set_python(&mut self, p: PathBuf) {
+        self.python = p.clone();
+        self.settings.python = Some(p);
+        self.persist_settings();
+        self.run_doctor();
+    }
+
+    pub fn set_repo(&mut self, p: PathBuf) {
+        if !paths::is_repo_root(&p) {
+            self.toasts
+                .error(format!("{} is not a NErlNet checkout", p.display()));
+            return;
+        }
+        self.repo = p.clone();
+        self.settings.repo_path = Some(p);
+        self.persist_settings();
+        let repo = self.repo.clone();
+        self.build_task = Some(Task::spawn(self.waker.clone(), move || {
+            BuildInfo::collect(&repo)
+        }));
+        self.run_doctor();
+    }
+
+    // ------------------------------------------------------------------
+    // Runs
+    // ------------------------------------------------------------------
+
+    /// The variant described by the Variants page (no sweep).
+    pub fn base_variant(&self) -> Variant {
+        let ws = self.workspace.as_ref();
+        Variant::new(
+            ws.map(|w| w.file.precision.clone()).unwrap_or_default(),
+            ws.map(|w| w.file.fl.clone()).unwrap_or_default(),
+        )
+    }
+
+    /// Prepare and start one run of `variant`.
+    pub fn start_run(&mut self, variant: &Variant, sweep_id: &str) -> bool {
+        if self.runs.is_busy() {
+            self.toasts.warn("A run is already in progress");
+            return false;
+        }
+        let Some(ws) = &self.workspace else {
+            self.toasts.error("Open a workspace first");
+            return false;
+        };
+        if self.configs.any_dirty() {
+            self.toasts
+                .info("Running with your unsaved edits (the originals are not modified)");
+        }
+        let results_root = ws.results_dir();
+        let options = ws.file.run.clone();
+        let input = PrepareInput {
+            set: &self.configs,
+            results_root: &results_root,
+            experiment_name: &options.experiment_name,
+            // the resolved dataset: the run's config copies live elsewhere, so a
+            // relative csvFilePath would no longer resolve from there
+            csv: ws
+                .csv_override()
+                .or_else(|| self.csv_for.clone().filter(|p| p.is_file())),
+            variant,
+            sweep_id,
+            python: &self.python,
+            build: &self.build,
+        };
+        match prepare(&input) {
+            Ok(prepared) => {
+                let preflight = if options.preflight {
+                    let mut v: Vec<(String, String)> = Vec::new();
+                    for d in &prepared.dc.devices {
+                        if !v.iter().any(|(_, ip)| *ip == d.ipv4) {
+                            v.push((d.name.clone(), d.ipv4.clone()));
+                        }
+                    }
+                    v
+                } else {
+                    Vec::new()
+                };
+                self.app_log
+                    .info("run", format!("prepared {}", prepared.dir.display()));
+                let spec = crate::bridge::BridgeSpec {
+                    python: self.python.clone(),
+                    repo: self.repo.clone(),
+                };
+                self.runs
+                    .start(prepared, spec, options, preflight, self.waker.clone());
+                self.page = Page::Run;
+                true
+            }
+            Err(e) => {
+                self.toasts.error(format!("Cannot prepare the run: {e}"));
+                false
+            }
+        }
+    }
+
+    /// Start a sweep over `variants`.
+    pub fn start_sweep(&mut self, variants: Vec<Variant>) {
+        if variants.is_empty() || self.runs.is_busy() {
+            return;
+        }
+        let id = format!("sweep-{}", chrono::Local::now().format("%Y%m%d-%H%M%S"));
+        self.toasts
+            .info(format!("Sweep started: {} runs", variants.len()));
+        self.sweep = Some(SweepRun {
+            id: id.clone(),
+            variants,
+            next: 0,
+            done: Vec::new(),
+            restarting_since: None,
+            cancelled: false,
+        });
+        self.advance_sweep();
+    }
+
+    fn advance_sweep(&mut self) {
+        let Some(sw) = &mut self.sweep else { return };
+        if sw.cancelled || sw.next >= sw.variants.len() {
+            let n = sw.done.len();
+            let ok = sw.done.iter().filter(|d| d.2 == Outcome::Completed).count();
+            let dirs: Vec<PathBuf> = sw.done.iter().map(|d| d.1.clone()).collect();
+            self.sweep = None;
+            self.toasts
+                .info(format!("Sweep finished: {ok}/{n} runs completed"));
+            self.compare.selected = dirs;
+            self.compare.dirty = true;
+            self.page = Page::Compare;
+            return;
+        }
+        let variant = sw.variants[sw.next].clone();
+        let id = sw.id.clone();
+        sw.next += 1;
+        sw.restarting_since = None;
+        if !self.start_run(&variant, &id) {
+            if let Some(sw) = &mut self.sweep {
+                sw.cancelled = true;
+            }
+            self.advance_sweep();
+        }
+    }
+
+    pub fn cancel_sweep(&mut self) {
+        if let Some(sw) = &mut self.sweep {
+            sw.cancelled = true;
+        }
+        self.runs.cancel();
+    }
+
+    /// Restart every managed device (between sweep variants).
+    fn restart_managed_devices(&mut self) -> usize {
+        let Some(ws) = &self.workspace else { return 0 };
+        let mut n = 0;
+        let names: Vec<String> = self
+            .cluster
+            .devices
+            .iter()
+            .map(|d| d.name.clone())
+            .collect();
+        for name in names {
+            let cfg = ws.device_ref(&name);
+            if cfg.mode != LaunchMode::Manual {
+                self.cluster.restart(&name, &cfg, &self.repo);
+                n += 1;
+            }
+        }
+        n
+    }
+
+    fn on_run_finished(&mut self, dir: PathBuf, outcome: Outcome) {
+        match outcome {
+            Outcome::Completed => self.toasts.ok("Run completed – results saved"),
+            Outcome::Failed => self
+                .toasts
+                .error("Run failed – see the Run page for the cause and fix"),
+            Outcome::Cancelled => self.toasts.warn("Run cancelled"),
+        }
+        self.refresh_history();
+        self.results.selected = Some(dir.clone());
+        self.results.record = None;
+        self.compare.dirty = true;
+        let restart = self
+            .workspace
+            .as_ref()
+            .map(|w| w.file.run.restart_between_variants)
+            .unwrap_or(true);
+        let Some(sw) = &mut self.sweep else { return };
+        let label = self
+            .runs
+            .run
+            .as_ref()
+            .map(|r| r.prepared.variant.label.clone())
+            .unwrap_or_default();
+        sw.done.push((label, dir, outcome));
+        if outcome == Outcome::Cancelled {
+            sw.cancelled = true;
+        }
+        if sw.cancelled || sw.remaining() == 0 {
+            self.advance_sweep();
+            return;
+        }
+        if restart && self.restart_managed_devices() > 0 {
+            if let Some(sw) = &mut self.sweep {
+                sw.restarting_since = Some(Instant::now());
+            }
+            self.toasts.info("Restarting Nerlnet for the next variant…");
+        } else {
+            self.advance_sweep();
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Frame
+    // ------------------------------------------------------------------
+
+    /// Drain every channel; called once per frame before drawing.
+    fn tick(&mut self) {
+        if let Some(ips) = take_done(&mut self.ips_task) {
+            self.local_ips = ips;
+            self.configs_changed();
+        }
+        if let Some(b) = take_done(&mut self.build_task) {
+            self.build = b;
+        }
+        if let Some((path, r)) = take_done(&mut self.csv_task) {
+            if Some(&path) == self.csv_for.as_ref() {
+                match r {
+                    Ok(info) => {
+                        self.csv_info = Some(info);
+                        self.csv_error = None;
+                    }
+                    Err(e) => self.csv_error = Some(e),
+                }
+                self.findings_dirty = true;
+            }
+        }
+        if let Some(h) = take_done(&mut self.history_task) {
+            self.history = h;
+        }
+        if let Some(c) = take_done(&mut self.doctor_task) {
+            self.doctor_checks = c;
+            self.doctor_ran_at = Some(Instant::now());
+        }
+        if self.findings_dirty {
+            self.recompute_findings();
+        }
+        let ready = self.cluster.tick(&self.repo);
+        for name in ready {
+            self.toasts.ok(format!("Nerlnet is ready on {name}"));
+        }
+        for notice in self.runs.tick() {
+            let RunNotice::Finished { dir, outcome } = notice;
+            self.on_run_finished(dir, outcome);
+        }
+        // Monitoring: probes, telemetry, alerts, control commands.
+        if self.workspace.is_some() {
+            if let Some((n, data)) = self.runs.run.as_ref().and_then(|r| r.live_stats.clone()) {
+                if n != self.monitor_stats_seen {
+                    self.monitor_stats_seen = n;
+                    self.monitor.ingest_bridge_stats(&data);
+                }
+            }
+            for a in self.monitor.tick(self.runs.run.as_ref()) {
+                self.toasts.warn(format!("Alert · {}", a.message));
+                if self.monitor.rules.desktop_notifications {
+                    crate::monitor::alerts::desktop_notify("NerlWorld alert", &a.message);
+                }
+            }
+        }
+        let mut finished = Vec::new();
+        self.control_tasks.retain(|t| match t.poll() {
+            Some(r) => {
+                finished.push(r);
+                false
+            }
+            None => true,
+        });
+        for (label, r) in finished {
+            match r {
+                Ok(out) => {
+                    self.toasts.ok(format!("{label}: done"));
+                    self.monitor.event(
+                        "control",
+                        "",
+                        format!("{label}: {}", out.lines().last().unwrap_or("ok")),
+                        crate::console::Level::Ok,
+                    );
+                }
+                Err(e) => {
+                    self.toasts.error(format!("{label}: {e}"));
+                    self.monitor.event(
+                        "control",
+                        "",
+                        format!("{label} failed: {e}"),
+                        crate::console::Level::Error,
+                    );
+                }
+            }
+            self.monitor.probe_now();
+        }
+        // Sweep: wait for restarted devices, then continue.
+        let waiting = self.sweep.as_ref().and_then(|s| s.restarting_since);
+        if let Some(since) = waiting {
+            let managed_ready = self.workspace.as_ref().is_some_and(|ws| {
+                self.cluster
+                    .devices
+                    .iter()
+                    .filter(|d| ws.device_ref(&d.name).mode != LaunchMode::Manual)
+                    .all(|d| d.is_ready())
+            });
+            if managed_ready || since.elapsed() > Duration::from_secs(300) {
+                self.advance_sweep();
+            }
+        }
+    }
+
+    /// `--screenshot`: let background jobs settle, capture, then close the window.
+    fn autoshot_step(&mut self, ctx: &egui::Context) {
+        let Some((path, frames)) = &mut self.autoshot else {
+            return;
+        };
+        *frames += 1;
+        ctx.request_repaint_after(Duration::from_millis(50));
+        if *frames == 60 {
+            let path = path.clone();
+            ctx.request_screenshot(move |img| {
+                let [w, h] = img.resolution();
+                let bytes: Vec<u8> = img.pixels().iter().flat_map(|p| p.to_array()).collect();
+                if let Some(buf) = image::RgbaImage::from_raw(w as u32, h as u32, bytes) {
+                    let _ = buf.save(&path);
+                }
+            });
+        } else if *frames == 90 {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    /// Facts the status LEDs are derived from.
+    pub fn nav_facts(&self) -> crate::nav::NavFacts {
+        use crate::nav::RunFact;
+        use crate::run::RunState;
+        let sev =
+            |s: nerl_model::Severity| self.findings.iter().filter(|f| f.severity == s).count();
+        let run = match self.runs.run.as_ref().map(|r| &r.state) {
+            None => RunFact::None,
+            Some(
+                RunState::Preflight
+                | RunState::Starting
+                | RunState::Initializing
+                | RunState::SendingJsons,
+            ) => RunFact::Starting,
+            Some(RunState::PreflightFailed(_)) => RunFact::Failed,
+            Some(RunState::Running | RunState::Finishing) => RunFact::Running,
+            Some(RunState::Paused) => RunFact::Paused,
+            Some(RunState::Finished(Outcome::Completed)) => RunFact::Completed,
+            Some(RunState::Finished(Outcome::Failed)) => RunFact::Failed,
+            Some(RunState::Finished(Outcome::Cancelled)) => RunFact::Cancelled,
+        };
+        let has_phases = self
+            .results
+            .record
+            .as_ref()
+            .is_some_and(|r| !r.phases.is_empty());
+        let completed = self
+            .results
+            .manifest
+            .as_ref()
+            .is_some_and(|m| m.status == "completed");
+        use crate::cluster::DeviceStatus;
+        crate::nav::NavFacts {
+            workspace_open: self.workspace.is_some(),
+            configs_complete: self.configs.is_complete(),
+            config_errors: sev(nerl_model::Severity::Error),
+            config_warnings: sev(nerl_model::Severity::Warning),
+            variant: self.base_variant().label,
+            doctor_ran: !self.doctor_checks.is_empty(),
+            doctor_fail: self
+                .doctor_checks
+                .iter()
+                .filter(|c| c.status == crate::doctor::CheckStatus::Fail)
+                .count(),
+            doctor_warn: self
+                .doctor_checks
+                .iter()
+                .filter(|c| c.status == crate::doctor::CheckStatus::Warn)
+                .count(),
+            devices: self.cluster.devices.len(),
+            devices_starting: self
+                .cluster
+                .devices
+                .iter()
+                .filter(|d| matches!(d.status, DeviceStatus::Starting | DeviceStatus::Stopping))
+                .count()
+                + self
+                    .monitor
+                    .devices
+                    .iter()
+                    .filter(|d| d.health == crate::monitor::Health::Starting)
+                    .count(),
+            devices_listening: self
+                .cluster
+                .devices
+                .iter()
+                .filter(|d| {
+                    matches!(d.status, DeviceStatus::Ready | DeviceStatus::Busy)
+                        || matches!(
+                            self.monitor.health_of(&d.name),
+                            crate::monitor::Health::Waiting | crate::monitor::Health::Running
+                        )
+                })
+                .count(),
+            devices_failed: self
+                .cluster
+                .devices
+                .iter()
+                .filter(|d| matches!(d.status, DeviceStatus::Failed(_)))
+                .count(),
+            machines_probed: self
+                .monitor
+                .devices
+                .iter()
+                .any(|d| d.health != crate::monitor::Health::Unknown),
+            machines_up: self
+                .monitor
+                .devices
+                .iter()
+                .filter(|d| {
+                    !matches!(
+                        d.health,
+                        crate::monitor::Health::Down | crate::monitor::Health::Unknown
+                    )
+                })
+                .count(),
+            run,
+            active_alerts: self.monitor.active_alerts(),
+            runs_total: self.history.len(),
+            selected_has_results: has_phases && completed,
+            selected_partial: has_phases && !completed,
+            partial_reason: self
+                .results
+                .record
+                .as_ref()
+                .map(|r| r.partial_reasons())
+                .filter(|v| !v.is_empty())
+                .map(|v| v.join("; ")),
+            compare_rows: self.compare.rows.len(),
+            exported: self.last_export.is_some(),
+        }
+    }
+
+    /// Record LED colour changes; returns ("14:32", elapsed) since the last change of `key`.
+    pub fn led_since(&mut self, key: &str, led: crate::nav::Led) -> (String, Duration) {
+        let now = Instant::now();
+        let entry = self
+            .led_since
+            .entry(key.to_string())
+            .or_insert_with(|| (led, now, chrono::Local::now().format("%H:%M").to_string()));
+        if entry.0 != led {
+            *entry = (led, now, chrono::Local::now().format("%H:%M").to_string());
+        }
+        (entry.2.clone(), now.duration_since(entry.1))
+    }
+
+    fn apply_theme(&mut self, ctx: &egui::Context) {
+        if self.theme_applied != Some(self.mode) {
+            nerl_theme::apply(ctx, self.mode);
+            self.theme_applied = Some(self.mode);
+        }
+    }
+
+    pub fn toggle_theme(&mut self) {
+        self.mode = self.mode.toggled();
+        self.persist_settings();
+    }
+}
+
+impl eframe::App for NerlWorldApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.apply_theme(&ctx);
+        nerl_theme::anim::set_reduce_motion(&ctx, self.settings.reduce_motion);
+        self.tick();
+        views::shell::show(self, ui);
+        self.frame_count += 1;
+        if self.frame_count == 2 {
+            if let Some([w, h]) = self.pending_size.take() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w, h)));
+            }
+        }
+        self.autoshot_step(&ctx);
+        // Keep animating while something is in flight (elapsed timers, spinners).
+        if self.runs.is_busy()
+            || self.cluster.any_starting()
+            || self.doctor_running()
+            || self.splash_until.is_some()
+            || !self.toasts.is_empty()
+            || !self.control_tasks.is_empty()
+        {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        } else if self.workspace.is_some() && self.monitor.auto_refresh {
+            // Wake up for the next probe round (rate is capped inside the monitor).
+            ctx.request_repaint_after(
+                self.monitor
+                    .next_probe_in()
+                    .unwrap_or(Duration::from_secs(1))
+                    .max(Duration::from_millis(500)),
+            );
+        }
+    }
+
+    fn on_exit(&mut self) {
+        self.runs.cancel();
+        self.cluster.shutdown_all();
+        self.save_workspace();
+        self.persist_settings();
+    }
+}

@@ -1,291 +1,99 @@
+%%%-------------------------------------------------------------------
+%%% @author David Leon
+%%%
+%%% nerlNIF - DEPRECATED compatibility facade.
+%%%
+%%% The OpenNN workers bridge (libnerlnet_onn.so) was removed in Nerlnet 1.7.0.
+%%% Workers run on libtorch (nerlTorchNIF) or ONNX Runtime (nerlOnnxNIF); legacy
+%%% OpenNN style worker definitions are converted to libtorch by nerlLegacyModel.
+%%%
+%%% This module keeps the old NerlTensor helpers working by delegating to the
+%%% backend independent nerlTensorNIF / nerlTensor modules (no native library of
+%%% its own). Worker NIF functions return {error, opennn_removed}.
+%%% Use nerlTensorNIF / nerlTensor directly in new code.
+%%%-------------------------------------------------------------------
 -module(nerlNIF).
--include_lib("kernel/include/logger.hrl").
+-author("David Leon").
+
 -include("../nerlTensor.hrl").
 
--export([init/0,nif_preload/0,get_active_models_ids_list/0, train_nif/3,update_nerlworker_train_params_nif/6,call_to_train/4,predict_nif/3,call_to_predict/4,get_weights_nif/1,printTensor/2]).
--export([call_to_get_weights/1,call_to_set_weights/2]).
--export([decode_nif/2, nerltensor_binary_decode/2]).
--export([encode_nif/2, nerltensor_encode/5, nerltensor_conversion/2, get_all_binary_types/0, get_all_nerltensor_list_types/0]).
--export([erl_type_conversion/1]).
--import(nerl,[even/1, odd/1, string_format/2]).
+-define(OPENNN_REMOVED, {error, opennn_removed}).
 
--on_load(init/0).
+%% NerlTensor helpers (delegated)
+-export([encode_nif/2, decode_nif/2, nerltensor_binary_decode/2, nerltensor_encode/5, nerltensor_conversion/2]).
+-export([get_all_binary_types/0, get_all_nerltensor_list_types/0, erl_type_conversion/1, validate_nerltensor_erl/1]).
+-export([nerltensor_sum_nif/3, nerltensor_scalar_multiplication_nif/3, nerltensor_scalar_multiplication_erl/2]).
+-export([nif_preload/0]).
 
-% validation
--export([validate_nerltensor_erl/1]).
+%% removed OpenNN worker API (always {error, opennn_removed})
+-export([new_nerlworker_nif/14, test_nerlworker_nif/14, remove_nerlworker_nif/1, train_nif/3, predict_nif/3]).
+-export([update_nerlworker_train_params_nif/6, get_weights_nif/1, set_weights_nif/3, get_param_count_nif/1]).
+-export([call_to_get_weights/1, call_to_set_weights/2, get_distributed_system_train_labels_count_nif/1]).
+-export([get_active_models_ids_list/0]).
 
-% math of nerltensors
--export([nerltensor_sum_nif/3]).
--export([nerltensor_scalar_multiplication_nif/3, nerltensor_scalar_multiplication_erl/2]).
+nif_preload() -> nerlTensorNIF:nif_preload().
 
-% nerlworker nif methods
--export([new_nerlworker_nif/14, remove_nerlworker_nif/1, test_nerlworker_nif/14,get_distributed_system_train_labels_count_nif/1]).
+%%% ------------------------------------------------------------------
+%%% NerlTensor helpers
+%%% ------------------------------------------------------------------
 
-% negotiators for train and predict
--export([start_train_negotiator/2, stop_train_negotiator/0, start_predict_negotiator/2, stop_predict_negotiator/0]).
--export([train_negotiator/4, predict_negotiator/4]).
+%% [X,Y,Z|Data], BinaryType -> {Binary, BinaryType}
+encode_nif(XYZListForm, BinaryType) -> nerlTensorNIF:encode_nif(XYZListForm, BinaryType).
 
+%% Binary, BinaryType -> {[X,Y,Z|Data], erl_float | erl_int}
+decode_nif(Binary, BinaryType) -> nerlTensorNIF:decode_nif(Binary, BinaryType).
 
-init() ->
-      NELNET_LIB_PATH = ?NERLNET_PATH++?BUILD_TYPE_RELEASE++"/"++?NERLNET_LIB,
-      % io:format("PATH: ~p~n",[NELNET_LIB_PATH]),
-      RES = erlang:load_nif(NELNET_LIB_PATH, 0), %% CRASHES HERE
-      RES.
+nerltensor_binary_decode(Binary, BinaryType) -> nerlTensorNIF:decode_nif(Binary, BinaryType).
 
-%% make sure nif can be loaded (activates on_load)
-nif_preload() -> done.
+%% X, Y, Z, Data, Type -> {[X,Y,Z|Data], erl_float | erl_int} for list types, else {Binary, Type}
+nerltensor_encode(X, Y, Z, List, Type) when is_number(X), is_number(Y), is_number(Z), is_list(List), is_atom(Type) ->
+    case trunc(X * Y * Z) =:= length(List) of
+        true -> ok;
+        false -> throw(nerl:string_format("encode failure due to incorrect dimension declaring X*Y*Z not equal to tensor data length! ~p ",
+                                          [{{X, Y, Z}, List}]))
+    end,
+    case Type of
+        erl_float -> {[X, Y, Z] ++ List, erl_float};
+        erl_int -> {[X, Y, Z] ++ List, erl_int};
+        _BinaryType -> nerlTensorNIF:encode_nif([X, Y, Z] ++ List, Type)
+    end.
 
-
-%% Returns a list of active models ids
-get_active_models_ids_list() ->
-       exit(nif_library_not_loaded).
-
-% Input:
-% ModelId - a valid model id (of an already created model) - otherwise nif exception is raised!
-% Return
-% ok - if model destroyed
-
-train_nif(_ModelID,_DataTensor,_Type) ->
-      exit(nif_library_not_loaded).
-
-update_nerlworker_train_params_nif(_ModelID,_LearningRate,_Epochs,_OptimizerType,_OptimizerArgs,_LossMethod) ->
-      exit(nif_library_not_loaded).
-
-
-% Train Negotiator process - to handle train requests without spawning for each batch
-% This process is spawned once per phase by the worker statem
-% ModelID - the model to use for training
-% WorkerPid - the pid of the worker statem to send back the results
-start_train_negotiator(ModelID, WorkerPid) ->
-      put(nerlnif_train_negotiator_pid, spawn(fun() -> nerlNIF:train_negotiator(ModelID, WorkerPid, none, none) end)).
-
-stop_train_negotiator() ->
-      TrainNegotiatorPID = get(nerlnif_train_negotiator_pid),
-      TrainNegotiatorPID ! {nerlnif_stop_train},
-      put(nerlnif_train_negotiator_pid, undefined),
-      ok.
-
-train_negotiator(ModelID, WorkerPid, BatchID, SourceName) ->
-      receive
-            {start_train , CurrentSourceName, CurrentBatchID, ModelID, DataTensor, Type} ->
-                  ok = train_nif(ModelID, DataTensor, Type), train_negotiator(ModelID, WorkerPid, CurrentBatchID, CurrentSourceName);
-            {nerlnif, nan, TrainTime} -> 
-                  gen_statem:cast(WorkerPid,{loss, nan , TrainTime , BatchID , SourceName}), train_negotiator(ModelID, WorkerPid, BatchID, SourceName);
-            {nerlnif , LossTensor, LossTensorType , TrainTime}-> % TrainTime is in microseconds
-                  gen_statem:cast(WorkerPid,{loss, {LossTensor, LossTensorType} , TrainTime , BatchID , SourceName}), train_negotiator(ModelID, WorkerPid, BatchID, SourceName);
-            {nerlnif_stop_train} ->
-                  ok
-            % after ?TRAIN_TIMEOUT ->  %TODO inspect this timeout 
-            %       ?LOG_ERROR("Worker train timeout reached! bid:~p s:~p",[BatchID , SourceName]),
-            %       gen_statem:cast(WorkerPid,{loss, timeout , BatchID , SourceName}),
-            %       train_negotiator(ModelID, WorkerPid, BatchID, SourceName)
-      end.
-
-call_to_train(ModelID, {DataTensor, Type} , BatchID , SourceName) ->
-      TrainNegotiatorPID = get(nerlnif_train_negotiator_pid),
-      % send the batch to the nif for training
-      TrainNegotiatorPID ! {start_train , SourceName, BatchID, ModelID, DataTensor, Type},
-      ok.
-
-% Predict Negotiator process - to handle predict requests without spawning for each batch
-% This process is spawned once per phase by the worker statem
-% ModelID - the model to use for prediction
-% WorkerPid - the pid of the worker statem to send back the results
-start_predict_negotiator(ModelID, WorkerPid) ->
-      put(nerlnif_predict_negotiator_pid, spawn(fun() -> nerlNIF:predict_negotiator(ModelID, WorkerPid, none, none) end)).
-
-stop_predict_negotiator() ->
-      PredictNegotiatorPID = get(nerlnif_predict_negotiator_pid),
-      PredictNegotiatorPID ! {nerlnif_stop_predict},
-      put(nerlnif_predict_negotiator_pid, undefined),
-      ok.
-
-predict_negotiator(ModelID, WorkerPid, BatchID, SourceName) ->
-      receive
-            {start_predict, CurrentSourceName, CurrentBatchID, ModelID, DataTensor, Type} ->
-                  ok = predict_nif(ModelID, DataTensor, Type),
-                  predict_negotiator(ModelID, WorkerPid, CurrentBatchID, CurrentSourceName); % here we update the current batch id and source name
-            {nerlnif , PredNerlTensor, PredNerlTensorType, TimeNif}-> %% nerlnif atom means a message from the nif implementation
-                  gen_statem:cast(WorkerPid,{predictRes,PredNerlTensor, PredNerlTensorType, TimeNif, BatchID , SourceName}), % here we use the already updated batch id and source name
-                  predict_negotiator(ModelID, WorkerPid, BatchID, SourceName); 
-            {nerlnif_stop_predict} ->
-                  ok
-            % after ?PREDICT_TIMEOUT ->
-            %       % worker miss predict batch  TODO - inspect this code
-            %       ?LOG_ERROR("Worker prediction timeout reached! ~n "),
-            %       gen_statem:cast(WorkerPid,{predictRes, timeout, BatchID , SourceName}),
-            %       predict_negotiator(ModelID, WorkerPid, BatchID, SourceName)
-      end.
-
-call_to_predict(ModelID, {BatchTensor, Type} , BatchID , SourceName)-> 
-      PredictNegotiatorPID = get(nerlnif_predict_negotiator_pid),
-      % send the batch to the nif for prediction
-      PredictNegotiatorPID ! {start_predict, SourceName, BatchID, ModelID, BatchTensor, Type},
-      ok.
-
-save_to_file([]) -> 
-      file:write_file("/tmp/nerlnet/predict_error.csv", io_lib:fwrite("~n", []), [append]);
-save_to_file(List) ->
-      file:write_file("/tmp/nerlnet/predict_error.csv", io_lib:fwrite("~p,", [hd(List)]), [append]),
-      save_to_file(tl(List)).
-
-% This function calls to get_weights_nif() and waits for the result using receive block
-% Returns {NerlTensorWeights , BinaryType} 
-call_to_get_weights(ModelID)->
-      try   
-            ?LOG_INFO("Calling get weights in model ~p~n",{ModelID}),
-            _RetVal = get_weights_nif(ModelID),
-            recv_call_loop()
-      catch Err:E -> ?LOG_ERROR("Couldnt get weights from worker~n~p~n",{Err,E}),
-            []
-      end.
-
-%% sometimes the receive loop gets OTP calls that its not supposed to in high freq. wait for nerktensor of weights
-recv_call_loop() ->
-      receive
-            {'$gen_cast', _Any} -> ?LOG_WARNING("Missed batch in call of get_weigths"),
-                  recv_call_loop();
-            NerlTensorWeights -> NerlTensorWeights
-      end.
-
-call_to_set_weights(ModelID,{WeightsNerlTensor, Type})->
-      _RetVal = set_weights_nif(ModelID, WeightsNerlTensor, Type).
-
-predict_nif(_ModelID, _BatchTensor, _Type) ->
-      exit(nif_library_not_loaded).
-
-get_weights_nif(_ModelID) ->
-      exit(nif_library_not_loaded).
-
-set_weights_nif(_ModelID, _Weights, _Type) ->
-      exit(nif_library_not_loaded).
-
-printTensor(List,_Type) when is_list(List) -> 
-      exit(nif_library_not_loaded).
-
-
-validate_nerltensor_erl(NerlTensorErl) when is_list(NerlTensorErl) ->
-      {[X,Y,Z], NerlTensorRest} = lists:split(?NUMOF_DIMS, NerlTensorErl),
-      TensorExpectedLength = trunc(X*Y*Z),
-      % io:format("{X,Y,Z} = ~p, TensorLen (X*Y*Z)= ~p~n",[{X,Y,Z}, length(NerlTensorRest)]),
-      if
-            TensorExpectedLength == length(NerlTensorRest) -> true;
-            true -> false
-      end.
-
-%% return {Binary, BinaryType}
-nerltensor_encode(X,Y,Z,List,Type) when is_number(X) and is_number(Y) and
-                                        is_number(Z) and is_list(List) and is_atom(Type)->
-      TensorExpectedLength = trunc(X*Y*Z),
-      if
-            TensorExpectedLength /= length(List) ->
-                  throw(nerl:string_format("encode failure due to incorrect dimension declaring X*Y*Z not equal to tensor data length! ~p ",[{{X,Y,Z}, List}]));
-            true -> ok
-      end,
-      case Type of
-            erl_float -> {[X,Y,Z] ++ List, erl_float}; % Make sure list of float
-            erl_int -> {[X,Y,Z] ++ List, erl_int}; % make sure list of integers
-            _COMPRESSED_TYPE -> encode_nif([X,Y,Z] ++ List, Type) % returns {Binary, Type}
-      end.
-
-% Input: List and the type of the encoded binary (atom from the group ?BINARY_GROUP_NERLTENSOR_TYPE)
-% Output: {Binary,BinaryType}
-% Warning - if _XYZ_LIST_FORM type is double it can be cast to integer if binaryType is an integer
-encode_nif(_XYZ_LIST_FORM, _BinaryType)  when erlang:is_list(_XYZ_LIST_FORM) and erlang:is_atom(_BinaryType) ->
-      exit(nif_library_not_loaded). 
-
-% Input: Binary and Binary Type (atom from the group ?BINARY_GROUP_NERLTENSOR_TYPE)
-% Output: {List, ListType} (ListType is an atom from the group ?LIST_GROUP_NERLTENSOR_TYPE)
-decode_nif(_Binary, _BinaryType) when erlang:is_binary(_Binary) and erlang:is_atom(_BinaryType) ->
-      exit(nif_library_not_loaded). % returns {List,ListType}
-
-% Only float/double types are supported
-nerltensor_sum_nif(_BinaryA, _BinaryB, _Mutual_Binary_Type) -> 
-      exit(nif_library_not_loaded). % returns {Binary, Type}
-
-% Only float/double types are supported
-nerltensor_scalar_multiplication_nif(_NerlTensorBinary, _BinaryType, _ScalarValue) -> 
-      exit(nif_library_not_loaded). % returns {Binary, Type}
-
-%---------- nerlTensor -----------%
-nerltensor_binary_decode(Binary, Type) when erlang:is_binary(Binary) and erlang:is_atom(Type) ->
-      NerlTensorListForm = decode_nif(Binary, Type),
-      NerlTensorListForm.
-
-% return the merged list of all supported binary types
-get_all_binary_types() -> ?LIST_BINARY_FLOAT_NERLTENSOR_TYPE ++ ?LIST_BINARY_INT_NERLTENSOR_TYPE.
+nerltensor_conversion(NerlTensorWithType, ResType) -> nerlTensor:nerltensor_conversion(NerlTensorWithType, ResType).
+get_all_binary_types() -> nerlTensor:get_all_binary_types().
 get_all_nerltensor_list_types() -> ?LIST_GROUP_NERLTENSOR_TYPE.
-% nerltensor_conversion:
-% Type is Binary then: Binary (Compressed Form) --> Erlang List
-% Type is list then: Erlang List --> Binary
-nerltensor_conversion({NerlTensor, Type}, ResType) ->
-      TypeListGroup = lists:member(Type, get_all_nerltensor_list_types()),
-      ResTypeListGroup = lists:member(ResType, get_all_nerltensor_list_types()),
+erl_type_conversion(BinType) -> nerlTensor:erl_type_conversion(BinType).
+validate_nerltensor_erl(NerlTensorErl) -> nerlTensor:validate_nerltensor_erl(NerlTensorErl).
 
-      {Operation, ErlType, BinType} = 
-                  case {TypeListGroup, ResTypeListGroup} of 
-                  {true, false} -> {encode, Type, ResType};
-                  {false, true} -> {decode, ResType, Type};
-                  _ -> throw("invalid types combination")
-                  end,
-      BinTypeInteger = lists:member(BinType, ?LIST_BINARY_INT_NERLTENSOR_TYPE),
-      BinTypeFloat = lists:member(BinType, ?LIST_BINARY_FLOAT_NERLTENSOR_TYPE),
-      % Wrong combination guard
-      case ErlType of 
-            erl_float when BinTypeFloat -> ok;
-            erl_int when BinTypeInteger -> ok;
-            _ -> throw("invalid types combination")
-      end,
-      
-      case Operation of 
-            encode -> Validated = validate_nerltensor_erl(NerlTensor),
-                  if
-                        Validated -> encode_nif(NerlTensor, BinType);
-                        true -> io:format("Wrong NerlTensor size!~n"), {<<>>, BinType}
-                        % true -> throw(nerl:string_format("encode failure due to incorrect dimension declaring X*Y*Z not equal to tensor data length! ~p ",[NerlTensor]))
-                  end;
-            decode -> 
-                  if 
-                        is_binary(NerlTensor) -> decode_nif(NerlTensor, BinType);
-                        true -> throw("Given non-binary NerlTensor for decoding!")
-                  end;
-            _ -> throw("wrong operation")
-      end.
+nerltensor_sum_nif(BinaryA, BinaryB, MutualBinaryType) -> nerlTensorNIF:sum_nif(BinaryA, BinaryB, MutualBinaryType).
 
-%% get BinType (float, double...) -> ErlType (erl_float / erl_int)
-erl_type_conversion(BinType) ->
-      {_, ErlType} = lists:keyfind(BinType, 1, ?NERL_TYPES),
-      % TODO Throw exception if wrong type
-      ErlType.
+nerltensor_scalar_multiplication_nif(Binary, BinaryType, Scalar) -> nerlTensorNIF:scalar_multiplication_nif(Binary, BinaryType, Scalar).
 
-nerltensor_scalar_multiplication_erl({NerlTensorErl, Type}, ScalarValue) -> 
-      ListGroup = lists:member(Type, get_all_nerltensor_list_types()),
-      if 
-            ListGroup ->
-                  Dims = lists:sublist(NerlTensorErl, 1, ?NUMOF_DIMS),
-                  NerlTensorErl_NODIMS = lists:sublist(NerlTensorErl, ?NUMOF_DIMS + 1, length(NerlTensorErl) - ?NUMOF_DIMS),
-                  Dims ++ lists:map(fun(X) -> X * ScalarValue end, NerlTensorErl_NODIMS);
-            true -> throw("Bad Type")
-      end.
+nerltensor_scalar_multiplication_erl({NerlTensorErl, Type}, ScalarValue) ->
+    case lists:member(Type, ?LIST_GROUP_NERLTENSOR_TYPE) of
+        true ->
+            {Dims, Data} = lists:split(?NUMOF_DIMS, NerlTensorErl),
+            Dims ++ [X * ScalarValue || X <- Data];
+        false -> throw("Bad Type")
+    end.
 
+%%% ------------------------------------------------------------------
+%%% Removed OpenNN worker API
+%%% ------------------------------------------------------------------
 
-
-%%%%%% NerlWorker NIF Methods %%%%%%
-
-new_nerlworker_nif(_ModelId,_ModelType, _ModelArgs , _LayersSizes, _LayersTypes, _LayersFunctionalityCodes, _LearningRate, _Epochs, _OptimizerType,
-_OptimizerArgs, _LossMethod, _LossArgs, _DistributedSystemType, _DistributedSystemArgs) ->
-      exit(nif_library_not_loaded).
-
-remove_nerlworker_nif(_ModelId) ->
-      exit(nif_library_not_loaded).
-
-%% All of inputs must be binary strings! except for _ModelId which is an integer
-test_nerlworker_nif(_ModelId,_ModelType, _ModelArgs, _LayersSizes, _LayersTypes, _LayersFunctionalityCodes, _LearningRate, _Epochs, _OptimizerType,
-                _OptimizerArgs, _LossMethod, _LossArgs, _DistributedSystemType, _DistributedSystemArgs) ->
-      exit(nif_library_not_loaded).
-
-%  input -  unsigned long modelId 
-%  output - nerltensor that is the acc sum of each label in the last training data_set
-% distributed system type should be FedClientWeightedAvgClassification
-get_distributed_system_train_labels_count_nif(_ModelId) ->
-       exit(nif_library_not_loaded).
+new_nerlworker_nif(_ModelId, _ModelType, _ModelArgs, _LayersSizes, _LayersTypes, _LayersFunctions, _LearningRate, _Epochs,
+                   _OptimizerType, _OptimizerArgs, _LossMethod, _LossArgs, _DistributedSystemType, _DistributedSystemArgs) ->
+    ?OPENNN_REMOVED.
+test_nerlworker_nif(_ModelId, _ModelType, _ModelArgs, _LayersSizes, _LayersTypes, _LayersFunctions, _LearningRate, _Epochs,
+                    _OptimizerType, _OptimizerArgs, _LossMethod, _LossArgs, _DistributedSystemType, _DistributedSystemArgs) ->
+    ?OPENNN_REMOVED.
+remove_nerlworker_nif(_ModelId) -> ?OPENNN_REMOVED.
+train_nif(_ModelId, _DataTensor, _Type) -> ?OPENNN_REMOVED.
+predict_nif(_ModelId, _BatchTensor, _Type) -> ?OPENNN_REMOVED.
+update_nerlworker_train_params_nif(_ModelId, _LearningRate, _Epochs, _OptimizerType, _OptimizerArgs, _LossMethod) -> ?OPENNN_REMOVED.
+get_weights_nif(_ModelId) -> ?OPENNN_REMOVED.
+set_weights_nif(_ModelId, _Weights, _Type) -> ?OPENNN_REMOVED.
+get_param_count_nif(_ModelId) -> ?OPENNN_REMOVED.
+call_to_get_weights(_ModelId) -> ?OPENNN_REMOVED.
+call_to_set_weights(_ModelId, _WeightsWithType) -> ?OPENNN_REMOVED.
+get_distributed_system_train_labels_count_nif(_ModelId) -> ?OPENNN_REMOVED.
+get_active_models_ids_list() -> [].

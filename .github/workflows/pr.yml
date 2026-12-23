@@ -1,70 +1,409 @@
-name: NerlnetInstall
+name: NerlnetCI
+
+# Per-user (sudo-free) install, build and tests on Linux and macOS.
+# The only root step is installing system packages with apt on the Linux runners;
+# NerlnetInstall.sh itself never calls sudo (the no-sudo job proves it).
+
 on:
   pull_request:
     branches: [ master ]
+  push:
+    branches: [ 'release/**' ]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
 
 env:
-  RUNNING_IN_DOCKER: true
+  # libtorch downloaded by the installer and the Python torch in its venv must match
+  NERLNET_TORCH_VERSION: "2.5.1"
+  NERLNET_ONNX_VERSION: "1.32.0"
+  NERLNET_ASSUME_YES: "1"
+  NERLNET_BUILD_DIR: ${{ github.workspace }}/build/release
+  REBAR_BASE_DIR: ${{ github.workspace }}/build/rebar
+  # timing assertions in the transport / link-emulation EUnit tests get 2x slack on shared runners
+  NERLNET_TIMING_TOLERANCE: "2"
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
-    container: leondavi/nerlnet:latest
+  # ---------------------------------------------------------------------------
+  # Fast static checks
+  # ---------------------------------------------------------------------------
+  guard:
+    name: Legacy path guard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+      - name: No /usr/local/lib/nerlnet-lib references
+        # Nerlnet <= 1.6 linked the checkout to /usr/local/lib/nerlnet-lib with sudo.
+        # 1.7 has no fallback to it. Allowed: release notes, the install guide's
+        # migration section, the legacy-migration detection (installer, nerlnet
+        # dispatcher, scripts/lib, NerlWorld workspace migration) and their tests.
+        run: |
+          if git grep -n -I -F '/usr/local/lib/nerlnet-lib' -- . \
+              ':(exclude)docs/CHANGELOG.md' \
+              ':(exclude)docs/Install.md' \
+              ':(exclude)NerlnetInstall.sh' \
+              ':(exclude)bin/nerlnet' \
+              ':(exclude)scripts/lib/**' \
+              ':(exclude)src_rs/nerl_world/src/workspace.rs' \
+              ':(exclude)tests/install/**' \
+              ':(exclude)tests/NerlnetInstall*Test.sh' \
+              ':(exclude).github/workflows/pr.yml'; then
+            echo "::error::the legacy /usr/local/lib/nerlnet-lib path is referenced above (see docs/Install.md#path-resolution)"
+            exit 1
+          fi
+          echo "no legacy link references"
+
+  # ---------------------------------------------------------------------------
+  # Linux: full install (libtorch + ONNX Runtime + venv), build and every test suite
+  # ---------------------------------------------------------------------------
+  linux:
+    name: Linux (ubuntu-24.04, OTP 28)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
         with:
           submodules: recursive
-      - name: Install
+
+      - name: System packages (apt - the only root step)
         run: |
-          ./NerlnetInstall.sh --torch
-      - name: Install Python Torch dependency
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential cmake git curl unzip tar pkg-config \
+            python3 python3-venv python3-pip iproute2 libncurses-dev libssl-dev
+
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: '28'
+          rebar3-version: '3.25'
+
+      - name: Cache libtorch / ONNX Runtime
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.local/lib/nerlnet/libtorch
+            ~/.local/lib/nerlnet/onnxruntime
+          key: nerlnet-deps-${{ runner.os }}-${{ runner.arch }}-t${{ env.NERLNET_TORCH_VERSION }}-o${{ env.NERLNET_ONNX_VERSION }}-${{ hashFiles('scripts/lib/checksums.txt') }}
+
+      - name: Cache pip and rebar3 packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/pip
+            ~/.cache/rebar3
+          key: nerlnet-pkgs-${{ runner.os }}-${{ hashFiles('src_py/requirements*.txt', 'src_erl/NerlnetApp/rebar.config') }}
+          restore-keys: nerlnet-pkgs-${{ runner.os }}-
+
+      - name: Install Nerlnet (per user, no sudo)
         run: |
-          python3 -m pip install --no-input --no-cache-dir --break-system-packages \
-            torch==2.2.1 --extra-index-url https://download.pytorch.org/whl/cpu
+          ./NerlnetInstall.sh install \
+            --infra all --torch cpu --onnx cpu \
+            --system-deps skip --no-apps --no-build \
+            --extras torch,dev --require-checksums --modify-path no --yes
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "NERLNET_TEST_VENV_PATH=$HOME/.local/lib/nerlnet/venv" >> "$GITHUB_ENV"
+          test ! -e /usr/local/lib/nerlnet-lib || { echo "::error::the installer created the legacy link"; exit 1; }
+
       - name: Build
         id: build
+        run: ./NerlnetBuild.sh --infra all --yes
+
+      - name: nerlnet doctor --deep
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
-          ./NerlnetBuild.sh  --infra all
-      - name: Run NIF unit tests
-        id: nif
-        if: steps.build.outcome == 'success'
+          nerlnet status
+          nerlnet doctor --deep
+
+      - name: Native bridge tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 20
         run: |
-          ./tests/NerlnetNifTest.sh
+          cmake --build "$NERLNET_BUILD_DIR" --target torch_bridge_tests onnx_bridge_tests -j "$(nproc)"
+          "$NERLNET_BUILD_DIR/src_cpp/torchBridge/torch_bridge_tests"
+          "$NERLNET_BUILD_DIR/src_cpp/onnxBridge/onnx_bridge_tests"
+
+      - name: Source NIF tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 15
-      - name: Source NIF unit tests
-        id: sourcenif
-        if: steps.build.outcome == 'success'
-        run: |
-          ./tests/NerlnetSourceNifTest.sh
+        run: ./tests/NerlnetSourceNifTest.sh --build-dir "$NERLNET_BUILD_DIR"
+
+      - name: Legacy (OpenNN-format) model tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 15
-      - name: Torch NIF unit tests
-        id: torchnif
-        if: steps.nif.outcome == 'success'
-        run: |
-          ./tests/NerlnetNIFTorchTest.sh
+        run: ./tests/NerlnetLegacyModelTest.sh --build-dir "$NERLNET_BUILD_DIR"
+
+      - name: ONNX NIF tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 15
-      - name: Run FullFlow test
+        run: ./tests/NerlnetNIFOnnxTest.sh --build-dir "$NERLNET_BUILD_DIR"
+
+      - name: Torch NIF tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 15
+        run: ./tests/NerlnetNIFTorchTest.sh --build-dir "$NERLNET_BUILD_DIR"
+
+      - name: Erlang EUnit
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 30
+        working-directory: src_erl/NerlnetApp
+        run: rebar3 eunit
+
+      - name: Python tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        working-directory: src_py
+        run: |
+          "$NERLNET_TEST_VENV_PATH/bin/python" -m pytest -q \
+            tests apiServer/tests nerlWorldBridge/tests nerlSensors/tests
+
+      - name: FullFlow (legacy workers)
         id: fullflow
-        if: steps.nif.outcome == 'success'
-        run: |
-          ./tests/NerlnetFullFlowTest.sh
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        # baseline: tests/inputJsonsFiles/baseline/ (libtorch, seed 42, one-sided
+        # tolerances in baseline_meta.json; re-record with --record-baseline)
         timeout-minutes: 20
-      - name: Post FullFlow test
-        id: fullflowpost
-        if: steps.fullflow.outcome == 'success'
-        run: |
-          ./tests/NerlnetFullFlowTestPost.sh
-        timeout-minutes: 5
-      - name: Torch FullFlow test
+        run: ./tests/NerlnetFullFlowTest.sh --build-dir "$NERLNET_BUILD_DIR"
+
+      - name: FullFlow log
+        if: ${{ always() && steps.fullflow.outcome == 'failure' }}
+        run: ./tests/NerlnetFullFlowTestPost.sh
+
+      - name: Torch FullFlow
         id: torchfullflow
-        if: steps.fullflow.outcome == 'success'
-        run: |
-          ./tests/NerlnetFullFlowTorchTest.sh
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 20
-      - name: Torch Post FullFlow test
-        id: torchfullflowpost
-        if: steps.torchfullflow.outcome == 'success'
+        run: ./tests/NerlnetFullFlowTorchTest.sh --build-dir "$NERLNET_BUILD_DIR"
+
+      - name: Torch FullFlow log
+        if: ${{ always() && steps.torchfullflow.outcome == 'failure' }}
+        run: ./tests/NerlnetFullFlowTorchTestPost.sh
+
+      - name: Collect logs
+        if: ${{ always() }}
         run: |
-          ./tests/NerlnetFullFlowTorchTestPost.sh
-        timeout-minutes: 5
+          mkdir -p ci-logs
+          cp -R build/test/logs ci-logs/test 2>/dev/null || true
+          cp -R "${XDG_STATE_HOME:-$HOME/.local/state}/nerlnet" ci-logs/state 2>/dev/null || true
+          cp "$HOME/.local/share/nerlnet/install.log" ci-logs/ 2>/dev/null || true
+          cp "$HOME/.local/share/nerlnet/manifest.tsv" ci-logs/ 2>/dev/null || true
+          cp /tmp/nerlnet_run_log.txt ci-logs/ 2>/dev/null || true
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: nerlnet-linux-logs
+          path: ci-logs
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # ---------------------------------------------------------------------------
+  # Linux, non-root, with a fake sudo first on PATH: the installer, the build and
+  # doctor must never call sudo (its log must stay empty).
+  # ---------------------------------------------------------------------------
+  linux-no-sudo:
+    name: Linux non-root (sudo never called)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: System packages (apt, before the fake sudo is installed)
+        run: |
+          /usr/bin/sudo apt-get update
+          /usr/bin/sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential cmake git curl unzip tar pkg-config \
+            python3 python3-venv python3-pip iproute2
+
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: '28'
+          rebar3-version: '3.25'
+
+      - name: Fake sudo first on PATH
+        run: |
+          mkdir -p "$RUNNER_TEMP/fakesudo"
+          : > "$RUNNER_TEMP/sudo.log"
+          cat > "$RUNNER_TEMP/fakesudo/sudo" <<'EOF'
+          #!/bin/sh
+          printf '%s\n' "$*" >> "${RUNNER_TEMP:?}/sudo.log"
+          echo "fake sudo: refusing '$*'" >&2
+          exit 1
+          EOF
+          chmod +x "$RUNNER_TEMP/fakesudo/sudo"
+          echo "$RUNNER_TEMP/fakesudo" >> "$GITHUB_PATH"
+
+      - name: Check the environment
+        run: |
+          test "$(id -u)" != 0
+          test "$(command -v sudo)" = "$RUNNER_TEMP/fakesudo/sudo"
+
+      - name: Dry run writes nothing
+        run: |
+          ./NerlnetInstall.sh install --infra onnx --onnx cpu --no-apps --dry-run --yes
+          test ! -e "$HOME/.local/share/nerlnet/manifest.tsv"
+          test ! -e "$HOME/.nerlnet/install.conf"
+          test -z "$(git status --porcelain --ignored -- build)"
+
+      - name: Install (system deps checked, not installed)
+        run: |
+          ./NerlnetInstall.sh install \
+            --infra onnx --onnx cpu --no-apps --extras dev \
+            --require-checksums --modify-path no --yes
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Status, doctor and ONNX NIF tests
+        run: |
+          nerlnet status
+          nerlnet doctor --deep
+          ./tests/NerlnetNIFOnnxTest.sh --build-dir "$NERLNET_BUILD_DIR"
+
+      - name: Re-run is idempotent
+        run: |
+          cp "$HOME/.local/share/nerlnet/manifest.tsv" "$RUNNER_TEMP/manifest.before"
+          ./NerlnetInstall.sh install \
+            --infra onnx --onnx cpu --no-apps --extras dev \
+            --require-checksums --modify-path no --yes
+          diff "$RUNNER_TEMP/manifest.before" "$HOME/.local/share/nerlnet/manifest.tsv"
+
+      - name: Uninstall
+        run: |
+          nerlnet uninstall --yes
+          test ! -e "$HOME/.local/bin/nerlnet"
+          test ! -e "$HOME/.local/share/nerlnet/manifest.tsv"
+
+      - name: sudo was never called
+        if: ${{ always() }}
+        run: |
+          if [ -s "$RUNNER_TEMP/sudo.log" ]; then
+            echo "::error::sudo was called:"; cat "$RUNNER_TEMP/sudo.log"; exit 1
+          fi
+          test ! -e /usr/local/lib/nerlnet-lib
+          echo "sudo log is empty"
+
+      - name: Collect logs
+        if: ${{ failure() }}
+        run: |
+          mkdir -p ci-logs
+          cp "$RUNNER_TEMP/sudo.log" ci-logs/ 2>/dev/null || true
+          cp "$HOME/.local/share/nerlnet/install.log" ci-logs/ 2>/dev/null || true
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ failure() }}
+        with:
+          name: nerlnet-no-sudo-logs
+          path: ci-logs
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # ---------------------------------------------------------------------------
+  # macOS (Apple Silicon): Homebrew system packages through the installer
+  # ---------------------------------------------------------------------------
+  macos:
+    name: macOS 14 (arm64)
+    runs-on: macos-14
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Cache libtorch / ONNX Runtime
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.local/lib/nerlnet/libtorch
+            ~/.local/lib/nerlnet/onnxruntime
+          key: nerlnet-deps-${{ runner.os }}-${{ runner.arch }}-t${{ env.NERLNET_TORCH_VERSION }}-o${{ env.NERLNET_ONNX_VERSION }}-${{ hashFiles('scripts/lib/checksums.txt') }}
+
+      - name: Install Nerlnet (brew system packages, per user)
+        run: |
+          ./NerlnetInstall.sh install \
+            --infra all --torch cpu --onnx cpu \
+            --system-deps install --no-apps --no-build \
+            --extras torch,dev --require-checksums --modify-path no --yes
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "NERLNET_TEST_VENV_PATH=$HOME/.local/lib/nerlnet/venv" >> "$GITHUB_ENV"
+
+      - name: Build
+        id: build
+        run: ./NerlnetBuild.sh --infra all --yes
+
+      - name: nerlnet doctor --deep
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          nerlnet status
+          nerlnet doctor --deep
+
+      - name: Source NIF tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 15
+        run: ./tests/NerlnetSourceNifTest.sh --build-dir "$NERLNET_BUILD_DIR"
+
+      - name: Torch NIF tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 15
+        run: ./tests/NerlnetNIFTorchTest.sh --build-dir "$NERLNET_BUILD_DIR"
+
+      - name: Collect logs
+        if: ${{ failure() }}
+        run: |
+          mkdir -p ci-logs
+          cp "$HOME/.local/share/nerlnet/install.log" ci-logs/ 2>/dev/null || true
+          cp -R build/test/logs ci-logs/test 2>/dev/null || true
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ failure() }}
+        with:
+          name: nerlnet-macos-logs
+          path: ci-logs
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # ---------------------------------------------------------------------------
+  # Rust workspace (NerlDesigner, NerlWorld, nerl_model, nerl_theme)
+  # ---------------------------------------------------------------------------
+  rust:
+    name: Rust (src_rs)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: src_rs
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: GUI system libraries (eframe / wgpu / winit)
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            pkg-config libxkbcommon-dev libwayland-dev libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libgl1-mesa-dev libgtk-3-dev libssl-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            src_rs/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('src_rs/**/Cargo.toml') }}
+          restore-keys: cargo-${{ runner.os }}-
+
+      - name: cargo test
+        run: cargo test --workspace
+
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings

@@ -11,24 +11,19 @@
 
 -include("../nerl_tools.hrl").
 -include("../source_definitions_ag.hrl").
+-include("sourceDefs.hrl").
 
 %% API
--export([start_link/1]).
+-export([start_link/1, get_source_nif_ref/1, inflate_csv/1, inflate_csv/2]).
 %% gen_statem callbacks
 -export([state_name/3, handle_event/4, terminate/3, code_change/4, callback_mode/0]).
 %% states and misc
--export([init/1,  idle/3, castingData/3, transmitter/7]).
+-export([init/1,  idle/3, castingData/3, transmitter/8]).
 %% utils
 
 
 %% imports
 -import(sourceSendingPolicies, [send_method_casting/5, send_method_round_robin/5, send_method_random/5]).
-
-%% defintions
--define(SENDING_FREQUENCY_OVERHEAD_FIX_FACTOR_PERC, 0.75).
-
--define(PHASE_TRAINING_ATOM, training).
--define(PHASE_PREDICTION_ATOM, prediction).
 
 -record(source_statem_state, {ets_ref, batchesList = [], castingTo=[], myName, source_pid, transmitter_pid = none,csvName="", nerlTensorType}).
 
@@ -46,6 +41,12 @@ start_link(SourceStatemArgs) ->
     {ok,Pid} = gen_statem:start_link(?MODULE, SourceStatemArgs, []),
     Pid.
 
+%% Native stream handle of a sensor/camDummy source ({ok, Ref} | {error, Reason}).
+%% Used by the HTTP /pushSamples handler to push NRLS frames without passing
+%% the payload through the state machine.
+get_source_nif_ref(SourcePid) ->
+    gen_statem:call(SourcePid, get_source_nif_ref, ?SOURCE_PUSH_CALL_TIMEOUT_MS).
+
 %%%===================================================================
 %%% gen_statem callbacks
 %%%===================================================================
@@ -55,7 +56,7 @@ start_link(SourceStatemArgs) ->
 %% gen_statem:start_link/[3,4], this function is called by the new
 %% process to initialize.
 %%initialize and go to state - idle
-init({MyName, WorkersMap, NerlnetGraph, Policy, BatchSize, Frequency , Epochs, Type}) ->
+init({MyName, WorkersMap, NerlnetGraph, Policy, BatchSize, Frequency , Epochs, Type, SourceArgs}) ->
   nerl_tools:setup_logger(?MODULE),
   inets:start(),
   ?LOG_INFO("Source ~p is connected to: ~p~n",[MyName, [digraph:vertex(NerlnetGraph,Vertex) || Vertex <- digraph:out_neighbours(NerlnetGraph,MyName)]]),
@@ -76,7 +77,8 @@ init({MyName, WorkersMap, NerlnetGraph, Policy, BatchSize, Frequency , Epochs, T
   ets:insert(EtsRef, {method, Policy}),
   ets:insert(EtsRef, {epochs, Epochs}),
   ets:insert(EtsRef, {num_of_batches, 0}),
-  ets:insert(EtsRef, {type, Type}), %% CSV/Camera
+  ets:insert(EtsRef, {type, Type}), %% csv / camDummy / sensor (DC code)
+  ets:insert(EtsRef, {source_args, SourceArgs}),
   ets:insert(EtsRef, {sample_size, none}),
   ets:insert(EtsRef, {workers_list, []}),
   ets:insert(EtsRef, {csv_name, ""}), % not in use
@@ -90,6 +92,24 @@ init({MyName, WorkersMap, NerlnetGraph, Policy, BatchSize, Frequency , Epochs, T
   put(nerlnetGraph, NerlnetGraph),
   put(source_ets, EtsRef),
   put(source_stats_ets, EtsStatsRef),
+  %% Live sources open their driver now (sockets listen, capture starts)
+  SourceNifRef = case sourceStream:is_stream_source_type(Type) of
+    true ->
+      case sourceStream:create_source(MyName, Type, BatchSize, SourceArgs) of
+        {ok, Ref} -> Ref;
+        {error, Reason} ->
+          ?LOG_ERROR("Source ~p failed to open its stream (args: ~p): ~p", [MyName, SourceArgs, Reason]),
+          none
+      end;
+    false -> none
+  end,
+  ets:insert(EtsRef, {source_nif_ref, SourceNifRef}),
+  %% flow control (K12): credits per client, written by this process, taken by the transmitter
+  ets:insert(EtsRef, {credits_ets, ets:new(source_credits, [set, public])}),
+  ets:insert(EtsRef, {flow_control, nerlSettings:get(flowControl)}),
+  %% batches leave through this source's link senders (per-link stats, K11)
+  nerlTransport:register_entity(MyName, #{graph => NerlnetGraph, stats_ets => EtsStatsRef}),
+  nerlTransport:set_origin(MyName),
   {ok, idle, #source_statem_state{ets_ref = EtsRef, castingTo = []}}.
 
 %% @private
@@ -109,14 +129,21 @@ state_name(_EventType, _EventContent, State = #source_statem_state{}) ->
 
 
 %% This cast receive a list of samples to load to the records batchList
-idle(cast, {batchList, WorkersList, Phase, NumOfBatches, NerlTensorType, CompressedData}, State) ->
+%% (CsvBinary: the CSV piece inflated by castingHandler with inflate_csv/1)
+idle(cast, {batchList, WorkersList, Phase, NumOfBatches, NerlTensorType, CsvBinary}, State) ->
   EtsRef = get(source_ets),
   StatsEtsRef = get(source_stats_ets),
   MyName = ets:lookup_element(EtsRef, my_name, ?DATA_IDX),
   BatchSize = ets:lookup_element(EtsRef, batch_size, ?DATA_IDX),
-  ?LOG_NOTICE("Source ~p, Receiving and parsing data", [MyName]),
-  UncompressedData = binary_to_list(zlib:uncompress(CompressedData)),
-  {NerlTensorBatchesList, SampleSize} = parser:parseCSV(MyName, BatchSize, NerlTensorType, UncompressedData), % TODO this is slow and heavy policy! pre parse in ETS a possible solution
+  {NerlTensorBatchesList, SampleSize} =
+    case ets:lookup_element(EtsRef, source_nif_ref, ?DATA_IDX) of
+      none -> parse_csv_data(MyName, BatchSize, NerlTensorType, CsvBinary);
+      SourceNifRef ->
+        %% live source: the CSV piece is ignored, data comes from the sensor driver
+        ?LOG_NOTICE("Source ~p (stream) phase ~p: ~p batches of type ~s", [MyName, Phase, NumOfBatches, NerlTensorType]),
+        sourceStream:configure_phase(SourceNifRef, NerlTensorType, BatchSize, MyName),
+        {[], maps:get(sample_size, sourceNIF:source_info_nif(SourceNifRef))}
+    end,
   ets:update_element(EtsRef, workers_list, [{?DATA_IDX, WorkersList}]),
   ets:update_element(EtsRef, num_of_batches, [{?DATA_IDX, NumOfBatches}]),
   ets:update_element(EtsRef, current_phase, [{?DATA_IDX, Phase}]),
@@ -150,7 +177,10 @@ idle(cast, {startCasting,_Body}, State = #source_statem_state{batchesList = Batc
 
   %% UserLimitNumberOfBatchesToSendInt = list_to_integer(UserLimitNumberOfBatchesToSend),
   %% BatchesToSend = min(length(BatchesList), UserLimitNumberOfBatchesToSendInt),
-  BatchesToSend = length(BatchesList),
+  BatchesToSend = case ets:lookup_element(EtsRef, source_nif_ref, ?DATA_IDX) of
+                    none -> length(BatchesList);
+                    _StreamRef -> ets:lookup_element(EtsRef, num_of_batches, ?DATA_IDX)
+                  end,
   BatchesListFinal = lists:sublist(BatchesList, BatchesToSend), % Batches list with respect of constraint UserLimitNumberOfBatchesToSendInt
 
   % TODO consider add offset value from API
@@ -165,18 +195,17 @@ idle(cast, {startCasting,_Body}, State = #source_statem_state{batchesList = Batc
     true -> ok
   end,
 
-  TransmitterPID =  spawnTransmitter(EtsRef, WorkersList, BatchesListFinal),
+  TransmitterPID =  spawnTransmitter(EtsRef, WorkersList, BatchesListFinal, BatchesToSend),
   {next_state, castingData, State#source_statem_state{transmitter_pid = TransmitterPID}};
 
 idle(cast, {startCasting}, State) ->
   ?LOG_ERROR("Should not get start casting in idle - start casting is only after setting the phase type"),
-  EtsRef = get(source_ets),
   StatsEtsRef = get(source_stats_ets),
   stats:increment_messages_received(StatsEtsRef),
+  {keep_state, State};
 
-  MyName = ets:lookup_element(EtsRef, my_name, ?DATA_IDX),
-  ?LOG_WARNING("Source ~p receives message during casting!",[MyName]),
-  {next_state, castingData, State};
+idle({call, From}, get_source_nif_ref, State) ->
+  {keep_state, State, [{reply, From, source_nif_ref_reply()}]};
 
 
 idle(cast, {stopCasting}, State) ->
@@ -185,17 +214,12 @@ idle(cast, {stopCasting}, State) ->
   {next_state, idle, State};
 
 idle(cast, {statistics}, State) ->
-  EtsRef = get(source_ets),
-  StatsEtsRef = get(source_stats_ets),
-  stats:increment_messages_received(StatsEtsRef),
-
-  MyName = ets:lookup_element(EtsRef, my_name, ?DATA_IDX),
-  StatsEtsStr = stats:encode_ets_to_http_bin_str(StatsEtsRef),
-  StatisticsBody = {MyName , StatsEtsStr}, 
-  {RouterHost,RouterPort} = ets:lookup_element(EtsRef, my_router, ?DATA_IDX),
-  nerl_tools:http_router_request(RouterHost, RouterPort, [?MAIN_SERVER_ATOM], atom_to_list(statistics), StatisticsBody),
-  stats:increment_messages_sent(StatsEtsRef),
+  send_statistics(),
   {next_state, idle, State#source_statem_state{}};
+
+idle(cast, {credit, Body}, State) ->
+  add_credits(Body),
+  {keep_state, State};
 
 idle(cast, _EventContent, State) ->
   EtsRef = get(source_ets),
@@ -209,9 +233,13 @@ idle(cast, _EventContent, State) ->
 castingData(cast, {stopCasting}, State = #source_statem_state{transmitter_pid = TransmitterPID}) ->
   StatsEtsRef = get(source_stats_ets),
   stats:increment_messages_received(StatsEtsRef),
-  ?LOG_ERROR("Unsupported yet"),
-  TransmitterPID ! {stopCasting}, % TODO - kill transmitter on stop casting
-  {next_state, idle, State#source_statem_state{transmitter_pid = none}};
+  %% The transmitter stops before its next batch, sends end_stream to the workers
+  %% and reports finishedCasting, which returns the source to idle (sourceDone).
+  TransmitterPID ! {stopCasting},
+  {keep_state, State};
+
+castingData({call, From}, get_source_nif_ref, State) ->
+  {keep_state, State, [{reply, From, source_nif_ref_reply()}]};
 
 castingData(cast, {startCasting}, State) ->
   EtsRef = get(source_ets),
@@ -241,6 +269,15 @@ castingData(cast, {finishedCasting, BatchesSent}, State) ->
   nerl_tools:http_router_request(RouterHost, RouterPort, [?MAIN_SERVER_ATOM], atom_to_list(sourceDone), MyName),
   stats:increment_messages_sent(StatsEtsRef),
   {next_state, idle, State#source_statem_state{transmitter_pid = none}};
+
+%% statistics are answered while casting too (the main server waits for every entity)
+castingData(cast, {statistics}, State) ->
+  send_statistics(),
+  {keep_state, State};
+
+castingData(cast, {credit, Body}, State) ->
+  add_credits(Body),
+  {keep_state, State};
 
 castingData(cast, _EventContent, State = #source_statem_state{ets_ref = EtsRef}) ->
   StatsEtsRef = get(source_stats_ets),
@@ -276,7 +313,19 @@ code_change(_OldVsn, StateName, State = #source_statem_state{}, _Extra) ->
 
 %%% spawnTransmitter - creates a transmitter process to send batches
 %%% Flow: transmitter -> transmit_func -> send_policy_<policy> -> prepare_send -> sendBatch
-spawnTransmitter(SourceEtsRef, WorkersListOfNames, BatchesListToSend)->
+%% statistics of the source to the main server
+send_statistics() ->
+  EtsRef = get(source_ets),
+  StatsEtsRef = get(source_stats_ets),
+  stats:increment_messages_received(StatsEtsRef),
+  MyName = ets:lookup_element(EtsRef, my_name, ?DATA_IDX),
+  StatsEtsStr = stats:encode_ets_to_http_bin_str(StatsEtsRef),
+  StatisticsBody = {MyName , StatsEtsStr},
+  {RouterHost,RouterPort} = ets:lookup_element(EtsRef, my_router, ?DATA_IDX),
+  nerl_tools:http_router_request(RouterHost, RouterPort, [?MAIN_SERVER_ATOM], atom_to_list(statistics), StatisticsBody),
+  stats:increment_messages_sent(StatsEtsRef).
+
+spawnTransmitter(SourceEtsRef, WorkersListOfNames, BatchesListToSend, NumOfBatches)->
   WorkersMap = ets:lookup_element(SourceEtsRef, workers_map, ?DATA_IDX),
   Method = ets:lookup_element(SourceEtsRef, method , ?DATA_IDX),
   TimeInterval_ms = ets:lookup_element(SourceEtsRef, time_interval_ms, ?DATA_IDX), % frequency to time interval duration in milliseconds between each send
@@ -286,14 +335,14 @@ spawnTransmitter(SourceEtsRef, WorkersListOfNames, BatchesListToSend)->
   Epochs = case Phase of
     ?PHASE_TRAINING_ATOM -> ets:lookup_element(SourceEtsRef, epochs, ?DATA_IDX);
     ?PHASE_PREDICTION_ATOM -> 1; % In prediction phase, we send only a single epoch always!
-    _ -> ?LOG_ERROR("Source ~p has an unknown phase: ~p",[MyName, Phase])
+    _ -> ?LOG_ERROR("Source ~p has an unknown phase: ~p - sending a single epoch",[MyName, Phase]), 1
   end,
   ?LOG_NOTICE("Source ~p # of epochs ~p", [MyName, Epochs]),
   SourcePid = self(),
   TimeIntervalWithOverheadFactor = TimeInterval_ms * ?SENDING_FREQUENCY_OVERHEAD_FIX_FACTOR_PERC,
-  spawn_link(?MODULE,transmitter,[TimeIntervalWithOverheadFactor,SourceEtsRef, SourcePid ,Epochs, ClientWorkerPairs, BatchesListToSend, Method]).
+  spawn_link(?MODULE,transmitter,[TimeIntervalWithOverheadFactor,SourceEtsRef, SourcePid ,Epochs, ClientWorkerPairs, BatchesListToSend, Method, NumOfBatches]).
 
-transmitter(TimeInterval_ms, SourceEtsRef, SourcePid, Epochs ,ClientWorkerPairs, BatchesListToSend, Method) ->
+transmitter(TimeInterval_ms, SourceEtsRef, SourcePid, Epochs ,ClientWorkerPairs, BatchesListToSend, Method, NumOfBatches) ->
   MyName = ets:lookup_element(SourceEtsRef, my_name, ?DATA_IDX),
   TransmitterEts = ets:new(transmitter_ets, [set]), % allow transmitter process to edit
   {SourceRouterHost,SourceRouterPort} = ets:lookup_element(SourceEtsRef, my_router, ?DATA_IDX),
@@ -303,24 +352,39 @@ transmitter(TimeInterval_ms, SourceEtsRef, SourcePid, Epochs ,ClientWorkerPairs,
   ets:insert(TransmitterEts, {batches_issue, 0}),
   ets:insert(TransmitterEts, {batches_skipped, 0}),
   ets:insert(TransmitterEts, {current_batch_id, 0}),
+  nerlTransport:set_origin(MyName), % this process sends on behalf of the source
+  init_flow_control(SourceEtsRef, TransmitterEts, ClientWorkerPairs),
+  ets:insert(TransmitterEts, {batch_multi, batch_multi_enabled(Method, ClientWorkerPairs)}),
   % Message to all workrers : "start_stream" , TRANSFER TO FUNCTIONS
   {RouterHost, RouterPort} = ets:lookup_element(TransmitterEts, my_router, ?DATA_IDX),
+  %% the pairs hold workers of the experiment only (nerl_tools:get_client_worker_pairs/3): existing atoms
   FuncStart = fun({ClientName, WorkerNameStr}) ->
-    ToSend = {MyName, ClientName, list_to_atom(WorkerNameStr)},
+    ToSend = {MyName, ClientName, list_to_existing_atom(WorkerNameStr)},
     nerl_tools:http_router_request(RouterHost, RouterPort, [ClientName], atom_to_list(start_stream), ToSend)
   end,
   lists:foreach(FuncStart, ClientWorkerPairs),
   TransmissionStart = erlang:timestamp(),
-  case integer_to_list(Method) of % Method is given as an integer
-    ?SOURCE_POLICY_CASTING_IDX -> sourceSendingPolicies:send_method_casting(TransmitterEts, Epochs, TimeInterval_ms, ClientWorkerPairs, BatchesListToSend);
-    ?SOURCE_POLICY_ROUNDROBIN_IDX -> sourceSendingPolicies:send_method_round_robin(TransmitterEts, Epochs, TimeInterval_ms, ClientWorkerPairs, BatchesListToSend);
-    ?SOURCE_POLICY_RANDOM_IDX ->  sourceSendingPolicies:send_method_random(TransmitterEts, Epochs, TimeInterval_ms, ClientWorkerPairs, BatchesListToSend);
-    _Default -> sourceSendingPolicies:send_method_casting(TransmitterEts, Epochs, TimeInterval_ms, ClientWorkerPairs, BatchesListToSend)
+  SendFunc = case ets:lookup_element(SourceEtsRef, source_nif_ref, ?DATA_IDX) of
+    none ->
+      fun() ->
+        case integer_to_list(Method) of % Method is given as an integer
+          ?SOURCE_POLICY_CASTING_IDX -> sourceSendingPolicies:send_method_casting(TransmitterEts, Epochs, TimeInterval_ms, ClientWorkerPairs, BatchesListToSend);
+          ?SOURCE_POLICY_ROUNDROBIN_IDX -> sourceSendingPolicies:send_method_round_robin(TransmitterEts, Epochs, TimeInterval_ms, ClientWorkerPairs, BatchesListToSend);
+          ?SOURCE_POLICY_RANDOM_IDX ->  sourceSendingPolicies:send_method_random(TransmitterEts, Epochs, TimeInterval_ms, ClientWorkerPairs, BatchesListToSend);
+          _Default -> sourceSendingPolicies:send_method_casting(TransmitterEts, Epochs, TimeInterval_ms, ClientWorkerPairs, BatchesListToSend)
+        end
+      end;
+    SourceNifRef ->
+      fun() -> sourceStream:transmit(TransmitterEts, SourceNifRef, NumOfBatches, TimeInterval_ms, ClientWorkerPairs, Method) end
+  end,
+  try SendFunc()
+  catch
+    throw:stop_casting -> ?LOG_NOTICE("Source ~p stopped casting on request", [MyName])
   end,
   TransmissionTimeTook_sec = timer:now_diff(erlang:timestamp(), TransmissionStart) / 1000000,
   % Message to workers : "end_stream"
   FuncEnd = fun({ClientName, WorkerNameStr}) ->
-    ToSend = {MyName, ClientName, list_to_atom(WorkerNameStr)},
+    ToSend = {MyName, ClientName, list_to_existing_atom(WorkerNameStr)},
     nerl_tools:http_router_request(RouterHost, RouterPort, [ClientName], atom_to_list(end_stream), ToSend)
   end,
   lists:foreach(FuncEnd, ClientWorkerPairs),
@@ -329,18 +393,96 @@ transmitter(TimeInterval_ms, SourceEtsRef, SourcePid, Epochs ,ClientWorkerPairs,
   BatchesSent = ets:lookup_element(TransmitterEts, batches_sent, ?DATA_IDX),
 
   if 
-    SkippedBatches > 0 -> ?LOG_WARNING("Source ~p skipped ~P Batches", [MyName, SkippedBatches]);
+    SkippedBatches > 0 -> ?LOG_WARNING("Source ~p skipped ~p Batches", [MyName, SkippedBatches]);
     true -> ok
   end,
 
   if 
-    ErrorBatches > 0 -> ?LOG_ERROR("Source ~p had ~P Batches with errors", [MyName, ErrorBatches]);
+    ErrorBatches > 0 -> ?LOG_ERROR("Source ~p had ~p Batches with errors", [MyName, ErrorBatches]);
     true -> ok
   end,
 
   gen_statem:cast(SourcePid,{finishedCasting,BatchesSent}),
-  ActualFrequency = 1/(TransmissionTimeTook_sec/BatchesSent),
+  ActualFrequency = if
+    BatchesSent > 0, TransmissionTimeTook_sec > 0 -> BatchesSent / TransmissionTimeTook_sec;
+    true -> 0.0
+  end,
   ?LOG_INFO("Source ~p Actual Frequency: ~p [B/Sec]",[MyName, ActualFrequency]),
   StatsEtsRef = ets:lookup_element(SourceEtsRef, stats_ets, ?DATA_IDX),
   stats:set_value(StatsEtsRef, actual_frequency, ActualFrequency),
   ets:delete(TransmitterEts).
+
+%% Flow control (K12): every {client, worker} batch takes a credit of the
+%% client; clients return creditBatch credits after creditBatch batches. A CSV
+%% source without credit waits up to creditWaitMs and then sends anyway
+%% (credit_timeouts); a sensor stream drops the batch (batches_dropped_no_credit).
+init_flow_control(SourceEtsRef, TransmitterEts, ClientWorkerPairs) ->
+  FlowControl = ets:lookup_element(SourceEtsRef, flow_control, ?DATA_IDX),
+  CreditsEts = ets:lookup_element(SourceEtsRef, credits_ets, ?DATA_IDX),
+  StatsEts = ets:lookup_element(SourceEtsRef, stats_ets, ?DATA_IDX),
+  Mode = case {maps:get(enabled, FlowControl, false), ets:lookup_element(SourceEtsRef, source_nif_ref, ?DATA_IDX)} of
+           {false, _} -> off;
+           {true, none} -> wait;   % CSV source
+           {true, _Stream} -> drop % sensor stream
+         end,
+  case Mode of
+    off -> ok;
+    _ ->
+      Initial = maps:get(initialCredits, FlowControl),
+      %% a new casting starts with fresh credits (credits of the former phase are void)
+      [ets:insert(CreditsEts, {Client, Initial}) || Client <- lists:usort([C || {C, _W} <- ClientWorkerPairs])]
+  end,
+  ets:insert(TransmitterEts, {flow_control, Mode, FlowControl, CreditsEts, StatsEts}).
+
+%% {ClientName, SourceName, N} from a client
+add_credits(Body) ->
+  EtsRef = get(source_ets),
+  CreditsEts = ets:lookup_element(EtsRef, credits_ets, ?DATA_IDX),
+  StatsEts = get(source_stats_ets),
+  stats:increment_messages_received(StatsEts),
+  case nerl_tools:safe_binary_to_term(Body) of
+    {ok, {ClientName, _SourceName, N}} when is_atom(ClientName), is_integer(N), N > 0 ->
+      ets:update_counter(CreditsEts, ClientName, N, {ClientName, 0});
+    Other ->
+      stats:increment_bad_messages(StatsEts),
+      ?LOG_WARNING("Source ~p: bad credit message ~p", [get(myName), Other])
+  end.
+
+%% casting policy over the frame wire: one batchMulti message per batch for all
+%% clients (routers regroup it by next hop) instead of one message per worker
+batch_multi_enabled(Method, ClientWorkerPairs) ->
+  integer_to_list(Method) =:= ?SOURCE_POLICY_CASTING_IDX andalso length(ClientWorkerPairs) > 1
+    andalso nerlSettings:get([transport, wire], legacy) =:= frame.
+
+%% Reply for get_source_nif_ref calls
+source_nif_ref_reply() ->
+  case ets:lookup_element(get(source_ets), source_nif_ref, ?DATA_IDX) of
+    none -> {error, not_a_stream_source};
+    Ref -> {ok, Ref}
+  end.
+
+%% @doc CSV of a zlib CSV piece from the main server. Remote input: the
+%% inflated size is bounded by ?CSV_PIECE_MAX_INFLATED_BYTES (zip bomb) and a
+%% corrupt piece is an error (castingHandler answers 400), never a crash.
+-spec inflate_csv(term()) -> {ok, binary()} | {error, term()}.
+inflate_csv(CompressedData) -> inflate_csv(CompressedData, ?CSV_PIECE_MAX_INFLATED_BYTES).
+
+-spec inflate_csv(term(), pos_integer()) -> {ok, binary()} | {error, term()}.
+inflate_csv(CompressedData, MaxBytes) when is_binary(CompressedData) ->
+  case nerl_tools:bounded_inflate(CompressedData, MaxBytes) of
+    {ok, CsvBinary} -> {ok, CsvBinary};
+    {error, too_large} -> {error, {csv_piece_too_large, MaxBytes}};
+    {error, {bad_zlib, Reason}} -> {error, {bad_csv_piece, Reason}}
+  end;
+inflate_csv(_CompressedData, _MaxBytes) -> {error, {bad_csv_piece, not_a_binary}}.
+
+%% CSV piece from the API server (inflated, inflate_csv/1) -> NerlTensor batches.
+%% Native parser (sourceNIF, binaries end to end); falls back to the Erlang parser.
+parse_csv_data(MyName, BatchSize, NerlTensorType, CsvBinary) ->
+  ?LOG_NOTICE("Source ~p, Receiving and parsing data", [MyName]),
+  case catch sourceNIF:parse_csv(CsvBinary, BatchSize, NerlTensorType) of
+    {ok, Batches, SampleSize, _NumOfSamples} -> {Batches, SampleSize};
+    Other ->
+      ?LOG_WARNING("Source ~p native CSV parser unavailable (~p) - using the Erlang parser", [MyName, Other]),
+      parser:parseCSV(MyName, BatchSize, NerlTensorType, binary_to_list(CsvBinary))
+  end.

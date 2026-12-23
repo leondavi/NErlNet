@@ -11,7 +11,7 @@
         "Label1",
         "Label2"
     ],
-    "csv_db_path": "/tmp/nerlnet/data/example.csv",
+    "csv_db_path": "$NERLNET_DATA_DIR/example.csv",
     "batch_size": 20,
     "training_dbs": [
         {

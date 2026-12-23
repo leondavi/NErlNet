@@ -1,0 +1,14 @@
+{
+    "connectionsMap": {
+        "r1": [
+            "mainServer",
+            "c1",
+            "c2",
+            "c3",
+            "s1",
+            "s2",
+            "s3",
+            "s4"
+        ]
+    }
+}

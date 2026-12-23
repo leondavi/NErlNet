@@ -1,8 +1,10 @@
 
 from Definitions import *
-PySimpleGUI_License = PYSIMPLEGUI_5_LICENSE
 
-import PySimpleGUI as sg
+try:
+    import FreeSimpleGUI as sg  # maintained LGPL fork of PySimpleGUI 4 (no license key)
+except ImportError:
+    import PySimpleGUI as sg
 from Handlers import *
 
 from WinWorkerDialog import WinWorkerDialog
@@ -18,12 +20,14 @@ import sys
 sg.theme('LightGray4')
 
 print_banner()
+LOG_WARNING(DEPRECATION_BANNER)
 
 # Resolution Care
 screen_width, screen_height = get_screen_resolution()
 LOG_INFO(f"Screen resolution: {screen_width}x{screen_height}")
+window_width = min(WINDOW_FIXED_WIDTH, int(screen_width))
 if int(screen_width) < WINDOW_FIXED_WIDTH:
-    sys.exit(f"ERROR - Minimum resolution width of {WINDOW_FIXED_WIDTH} is required!")
+    LOG_WARNING(f"The screen is narrower than {WINDOW_FIXED_WIDTH} pixels; the window is scrollable instead.")
 
 sg.popup_animated(NERLNET_SPLASH_LOGO_PATH) # start splash
 DEFAULT_HOST_IP = get_this_host_ip()
@@ -189,17 +193,19 @@ jsonCtrlFrameWithSettingsAndSpecialEntities = sg.Frame("",layout = [[jointSettin
 
 overall_layout = [[sg.Image(NERLNET_LOGO_PATH, expand_x=True)],
                                                      [sg.Text(f'Nerlnet Planner v-{VERSION}')],
+                                                     [sg.Text(DEPRECATION_BANNER, text_color='dark red')],
                                                     [jsonCtrlFrameWithSettingsAndSpecialEntities],
                                                     [EntitiesFrame],
                                                     [workersFrame, devicesFrame ]
                                                     ]
 
-scrollable_enable = False if WINDOW_MAX_SUPPORTED_HEIGHT < int(screen_height) else True
+narrow_screen = window_width < WINDOW_FIXED_WIDTH
+scrollable_enable = narrow_screen or not (WINDOW_MAX_SUPPORTED_HEIGHT < int(screen_height))
 height_size = min(int(int(screen_height) * WINDOW_HEIGHT_MULTIPLICATION_FACTOR), WINDOW_MAX_SUPPORTED_HEIGHT)
-overall_column = [[sg.Column(layout=overall_layout, scrollable=scrollable_enable, size = (WINDOW_FIXED_WIDTH,height_size), vertical_scroll_only=True, expand_x=True)]]
+overall_column = [[sg.Column(layout=overall_layout, scrollable=scrollable_enable, size = (window_width,height_size), vertical_scroll_only=not narrow_screen, expand_x=True)]]
 
 # Main Windows
-main_window  = sg.Window(title=WINDOW_TITLE, layout=overall_column, size = (WINDOW_FIXED_WIDTH,height_size))
+main_window  = sg.Window(title=WINDOW_TITLE, layout=overall_column, size = (window_width,height_size))
 
 os.makedirs(os.path.dirname(NERLNET_TMP_PATH), exist_ok=True)
 

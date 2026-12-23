@@ -44,7 +44,7 @@ encode_ets_to_http_bin_str(StatsEts) ->
     StatsList = ets:tab2list(StatsEts),
     Func = fun({Key , Value}) ->
                 Type = get_numeric_type(Value),
-                KeyStr = lists:flatten(io_lib:format("~p" , [Key])),
+                KeyStr = key_to_str(Key),
                 ValueStr = lists:flatten(io_lib:format("~p" , [Value])),
                 TypeStr = lists:flatten(io_lib:format("~p" , [Type])),
                 %% StatsKey:StatsValue:StatsType#StatsKey:StatsValue:StatsType#...
@@ -57,7 +57,7 @@ encode_workers_ets_to_http_bin_str(StatsEts) ->
     StatsList = ets:tab2list(StatsEts),
     Func = fun({Key , Value}) ->
                 Type = get_numeric_type(Value),
-                KeyStr = lists:flatten(io_lib:format("~p" , [Key])),
+                KeyStr = key_to_str(Key),
                 ValueStr = lists:flatten(io_lib:format("~p" , [Value])),
                 TypeStr = lists:flatten(io_lib:format("~p" , [Type])),
                 %% StatsKey:StatsValue:StatsType#StatsKey:StatsValue:StatsType#...
@@ -82,6 +82,10 @@ decode_http_bin_str_to_ets(EncodedStr) ->
     ReturnedEts.
     
 
+%% atom keys as plain text (per-link keys such as 'link.r1.msgs_sent' must not be quoted)
+key_to_str(Key) when is_atom(Key) -> atom_to_list(Key);
+key_to_str(Key) -> lists:flatten(io_lib:format("~p" , [Key])).
+
 generate_stats_ets() -> %% sources, clients , routers , mainserver...
     StatsEts = ets:new(stats_ets , [set, public]),
     ets:insert(StatsEts, {messages_received , 0}),
@@ -101,7 +105,7 @@ generate_stats_ets() -> %% sources, clients , routers , mainserver...
 
 start_apps_if_not_started(Apps) ->
     lists:foreach(fun(App) ->
-        case lists:keymember(Apps, 1, application:which_applications()) of
+        case lists:keymember(App, 1, application:which_applications()) of
         true ->
             ok;  % Already running
         false ->
@@ -169,6 +173,12 @@ generate_workers_stats_ets() -> %% workers..
     ets:insert(WorkersStatsEts, {acc_time_training , 0}),
     ets:insert(WorkersStatsEts, {acc_time_prediction , 0}),
     ets:insert(WorkersStatsEts, {nan_loss_count , 0}),
+    % collaborative learning (federated / gossip / fusion) traffic and buffering
+    ets:insert(WorkersStatsEts, {fl_bytes_sent , 0}),
+    ets:insert(WorkersStatsEts, {fl_bytes_received , 0}),
+    ets:insert(WorkersStatsEts, {fl_messages_sent , 0}),
+    ets:insert(WorkersStatsEts, {fl_messages_received , 0}),
+    ets:insert(WorkersStatsEts, {batches_buffered , 0}), % batches kept while waiting for a global model
     WorkersStatsEts.
 
 %% ---- Workers Stats ETS Methods ----%%
@@ -249,6 +259,19 @@ communication_stats_reset(ComStatsEts) ->
     ets:update_element(ComStatsEts, ?STATS_ATOM_BATCHES_DROPPED, {?STATS_KEYVAL_VAL_IDX, 0}), % related with client only
     ets:update_element(ComStatsEts, ?STATS_ATOM_BATCHES_SENT, {?STATS_KEYVAL_VAL_IDX, 0}), % related with source only
     ets:update_element(ComStatsEts, ?STATS_ATOM_ACTUAL_FREQUENCY, {?STATS_KEYVAL_VAL_IDX, 0}), % related with source only
+    link_stats_reset(ComStatsEts),
+    ok.
+
+%% per-link transport statistics ('link.<peer>.<stat>', K11) restart with the phase
+link_stats_reset(ComStatsEts) ->
+    LinkKeys = ets:foldl(fun({Key, _}, Acc) when is_atom(Key) ->
+                                 case atom_to_list(Key) of
+                                     ?STATS_LINK_PREFIX ++ _ -> [Key | Acc];
+                                     _ -> Acc
+                                 end;
+                            (_, Acc) -> Acc
+                         end, [], ComStatsEts),
+    [ets:update_element(ComStatsEts, Key, {?STATS_KEYVAL_VAL_IDX, 0}) || Key <- LinkKeys],
     ok.
 
 performance_stats_reset(PerfStatsEts) ->
@@ -303,17 +326,15 @@ toc(StatsEts, TimerID) ->
 
 %% Performance Stats Query Methods
 query_memory_usage() ->
-    %% Get the memory usage of the Erlang VM
-    [{system_total_memory,SystemTotalMemory},
-    {free_memory, FreeMemory},
-    {total_memory, _TotalMemory},
-    {buffered_memory, _BufferedMemory},
-    {cached_memory, _CachedMemory},
-    {total_swap, _TotalSwap},
-    {free_swap, _FreeSwap},
-    {available_memory, _AvailableMemory}] = memsup:get_system_memory_data(),
-    %% Calculate the used memory
-    SystemTotalMemory - FreeMemory.
+    %% Used system memory in bytes. memsup reports a platform dependent set of
+    %% fields (e.g. no buffered/cached memory on macOS): look them up by key.
+    Data = try memsup:get_system_memory_data() catch _:_ -> [] end,
+    Total = proplists:get_value(system_total_memory, Data, proplists:get_value(total_memory, Data, 0)),
+    Free = case proplists:get_value(available_memory, Data) of
+               undefined -> proplists:get_value(free_memory, Data, Total);
+               Available -> Available
+           end,
+    max(Total - Free, 0).
 
 reset_query_cpu_util_cores() ->
     %% Reset the CPU utilization data

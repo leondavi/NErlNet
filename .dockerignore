@@ -1,0 +1,17 @@
+# Build outputs and caches (re-created inside the container)
+build/
+src_rs/target/
+src_erl/**/_build/
+**/__pycache__/
+**/.ipynb_checkpoints/
+*.beam
+*.so
+*.dump
+*.crashdump
+.venv/
+.nerldesigner_env
+
+# Editor / OS files
+.idea/
+.vscode/
+.DS_Store

@@ -1,0 +1,44 @@
+{
+    "experimentName": "local_blobs_mlp",
+    "experimentType": "classification",
+    "batchSize": 50,
+    "csvFilePath": "data/local_blobs_5f_3c.csv",
+    "numOfFeatures": "5",
+    "numOfLabels": "3",
+    "headersNames": "class_0,class_1,class_2",
+    "Phases": [
+        {
+            "phaseName": "training_phase",
+            "phaseType": "training",
+            "sourcePieces": [
+                {
+                    "sourceName": "s1",
+                    "startingSample": "0",
+                    "numOfBatches": "120",
+                    "workers": "w1,w2",
+                    "nerltensorType": "float"
+                },
+                {
+                    "sourceName": "s2",
+                    "startingSample": "6000",
+                    "numOfBatches": "60",
+                    "workers": "w3,w4",
+                    "nerltensorType": "float"
+                }
+            ]
+        },
+        {
+            "phaseName": "prediction_phase",
+            "phaseType": "prediction",
+            "sourcePieces": [
+                {
+                    "sourceName": "s2",
+                    "startingSample": "9000",
+                    "numOfBatches": "60",
+                    "workers": "w1,w2,w3,w4",
+                    "nerltensorType": "float"
+                }
+            ]
+        }
+    ]
+}

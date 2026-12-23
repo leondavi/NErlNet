@@ -1,0 +1,30 @@
+[package]
+name = "nerl_world"
+description = "NerlWorld: prepare, launch and run Nerlnet experiments and explore their results"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "nerlworld"
+path = "src/main.rs"
+
+[dependencies]
+nerl_model = { path = "../nerl_model" }
+nerl_theme = { path = "../nerl_theme" }
+eframe.workspace = true
+egui.workspace = true
+egui_extras.workspace = true
+image.workspace = true
+rfd.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+indexmap.workspace = true
+sha2.workspace = true
+egui_plot = "0.39"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

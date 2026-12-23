@@ -1,0 +1,57 @@
+{
+    "experimentName": "local_blobs_fedavg_dirichlet",
+    "experimentType": "classification",
+    "batchSize": 50,
+    "csvFilePath": "../data/local_blobs_5f_3c.csv",
+    "numOfFeatures": "5",
+    "numOfLabels": "3",
+    "headersNames": "class_0,class_1,class_2",
+    "partitioning": {
+        "method": "dirichlet",
+        "alpha": 1.0,
+        "label_columns": "auto",
+        "seed": 2026
+    },
+    "Phases": [
+        {
+            "phaseName": "training_phase",
+            "phaseType": "training",
+            "sourcePieces": [
+                {
+                    "sourceName": "s1",
+                    "startingSample": "0",
+                    "numOfBatches": "60",
+                    "workers": "w1",
+                    "nerltensorType": "float"
+                },
+                {
+                    "sourceName": "s2",
+                    "startingSample": "3000",
+                    "numOfBatches": "60",
+                    "workers": "w2",
+                    "nerltensorType": "float"
+                },
+                {
+                    "sourceName": "s3",
+                    "startingSample": "6000",
+                    "numOfBatches": "60",
+                    "workers": "w3",
+                    "nerltensorType": "float"
+                }
+            ]
+        },
+        {
+            "phaseName": "prediction_phase",
+            "phaseType": "prediction",
+            "sourcePieces": [
+                {
+                    "sourceName": "s1",
+                    "startingSample": "9000",
+                    "numOfBatches": "60",
+                    "workers": "w1,w2,w3,ws",
+                    "nerltensorType": "float"
+                }
+            ]
+        }
+    ]
+}

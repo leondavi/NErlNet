@@ -4,14 +4,15 @@
 %% @end
 %%%-----------------------------------------------------------------------------------------------------------------------------------------------------------
 %%%-----------------------------------------------------------------------------------------------------------------------------------------------------------
-%%    http_NerlServer - generic http server for federated work environment based on http requests.
-%%                      This server acquires its architecture from a JSON file found in input folder.
-%%                      After parsing JSON, the following Cowboy-based machines will be initiated:
-%%                               *Main Server - a cowboy server wrapped with a gen_server - controlling the creation and the operation of all Nerlnet
-%%                               *NerlClient - a cowboy server wrapped with gen_stateM - serving as a client for cppSANN's handlers
-%%                               *Source_server - a cowboy server wrapped with gen_stateM - feeding data to all listed nodes in Nerlnet
-%%                               *Router - a cowboy server wrapped with gen_server - connecting listed nodes in the network - all http requests are routed
-%%                                                                                   through this Server.
+%%    nerlnetApp - Nerlnet device application.
+%%                 start/2 sets up logging, verifies the NIF libraries, checks that the
+%%                 initiator port is free and starts the supervision tree:
+%%                   nerlnetApp_sup (rest_for_one)
+%%                     nerlnetEntitiesSup - entities of this device (clients, routers, sources,
+%%                                          main server), started by nerlnetDeploy
+%%                     nerlnetInitiator   - port 8484 (/sendJsons, /isNerlnetDevice, /reset, /status),
+%%                                          receives the JSONs and deploys/resets this device
+%%                 Each entity is a gen_server/gen_statem wrapped by a cowboy listener.
 %%%-----------------------------------------------------------------------------------------------------------------------------------------------------------
 %%%-----------------------------------------------------------------------------------------------------------------------------------------------------------
 
@@ -20,23 +21,32 @@
 -behaviour(application).
 -include("nerl_tools.hrl").
 
--define(NERLNET_APP_VERSION, "1.6.0").
--define(NERLPLANNER_TESTED_VERSION,"1.0.4").
--define(START_LOG, "/tmp/nerlnet/logs/start/nerlnet_start.log").
+-include("nerlnetApp.hrl").
 
 -export([start/2, stop/1]).
+-export([start_log/2]).
 
+%% Start log: logs/start/nerlnet_start.log in the private runtime root
+%% (nerl_paths:start_log/0). Logging never fails: a log that cannot be written
+%% is reported on stdout.
 start_log(Tag, Data) ->
-    ok = ensure_start_log_dir(),
-    file:write_file(?START_LOG, io_lib:format("~p: ~p~n", [Tag, Data]), [append]).
+    try
+        Log = nerl_paths:start_log(),
+        case nerl_paths:ensure_private_dir(filename:dirname(Log)) of
+            ok -> file:write_file(Log, io_lib:format("~p: ~p~n", [Tag, Data]), [append]);
+            {error, Reason} ->
+                io:format("Start log ~ts not written: ~p~n", [Log, Reason]),
+                ok
+        end
+    catch Class:Exception ->
+        io:format("Start log not written: ~p:~p~n", [Class, Exception]),
+        ok
+    end.
 
-ensure_start_log_dir() ->
-    case filelib:ensure_dir(?START_LOG) of
-        ok -> ok;
-        {error, Reason} ->
-            %% Logging must never fail; fall back to stdout if we cannot create directories.
-            io:format("Failed creating start log dir (~p): ~p~n", [?START_LOG, Reason]),
-            ok
+%% a new start log for every start of the application
+reset_start_log() ->
+    try file:delete(nerl_paths:start_log())
+    catch _:_ -> ok
     end.
 
 
@@ -88,7 +98,7 @@ legal_print() ->
     io:format("You must cite Nerlnet if you use any of its tools for academic/commercial/any purpose.~n~n").
 
 start(_StartType, _StartArgs) ->
-    _ = file:delete(?START_LOG),
+    _ = reset_start_log(),
     start_log(starting, ok),
     safe_call(fun legal_print/0, after_legal_print),
     safe_call(fun welcome_print/0, after_welcome_print),
@@ -97,331 +107,120 @@ start(_StartType, _StartArgs) ->
     ?LOG_INFO("Logger initialized for release start", []),
     %% make sure nif can be loaded:
     start_log(loading_nifs, start),
-    ensure_nif_loaded(nerlNIF),
+    ensure_worker_nifs_loaded(),
+    ensure_nif_loaded(nerlTensorNIF),
     ensure_nif_loaded(sourceNIF),
     start_log(nifs_ready, ok),
-    ThisDeviceIP = nerl_tools:getdeviceIP(),
-    start_log(device_ip, ThisDeviceIP),
+    case runtime_dir_check() of
+        ok -> start_with_device_ip();
+        {error, _} = RuntimeError -> RuntimeError
+    end.
+
+%% the private runtime root (uploads, staged models, logs) must be usable
+runtime_dir_check() ->
+    try nerl_paths:runtime_dir() of
+        Root ->
+            start_log(runtime_dir, Root),
+            ?LOG_INFO("Runtime directory: ~ts", [Root]),
+            ok
+    catch error:{nerlnet_runtime_dir_unusable, Root, Reason} ->
+        ?LOG_ERROR("Nerlnet cannot start: runtime directory ~ts is not private to this user (~p). "
+                   "Fix its owner/mode or set NERLNET_RUNTIME_DIR", [Root, Reason]),
+        {error, {runtime_dir_unusable, Root, Reason}}
+    end.
+
+start_with_device_ip() ->
+    case nerl_tools:device_ip() of
+        {ok, ThisDeviceIP, Source} ->
+            start_log(device_ip, {ThisDeviceIP, Source}),
+            start_device(ThisDeviceIP);
+        {error, Reason} ->
+            start_log(device_ip_failed, Reason),
+            ?LOG_ERROR("Nerlnet cannot start: the IP of this device is unknown (~p). "
+                       "Pass it with NerlnetRun.sh --device-ip IP (env NERLNET_DEVICE_IP) "
+                       "or add its subnet to the subnets file", [Reason]),
+            {error, {device_ip, Reason}}
+    end.
+
+start_device(ThisDeviceIP) ->
     ?LOG_INFO("Nerlnet version ~s",[?NERLNET_APP_VERSION]),
     ?LOG_INFO("Nerlplanner tested version ~s",[?NERLPLANNER_TESTED_VERSION]),
     ?LOG_INFO("Installed Erlang OTP: ~s (Supported from 25)",[erlang:system_info(otp_release)]),
     ?LOG_INFO("This device IP: ~p~n", [ThisDeviceIP]),
     ?LOG_INFO("About to create initiator on port ~p", [?NERLNET_INIT_PORT]),
-    os:cmd("nohup sh -c 'sleep 5 && echo hey > /tmp/detached.txt' &"), %% ** FOR FUTURE RESET FUNCTIONALITY **
-    %Create a listener that waits for a message from python about the adresses of the wanted json
-
-    createNerlnetInitiator(ThisDeviceIP),
-    ?LOG_INFO("Initiator listener started", []),
-    start_log(initiator_ready, ok),
-    {ArchitectureAdderess,CommunicationMapAdderess} = waitForInit(),
-    ?LOG_INFO("Init payload received", []),
-    start_log(init_received, {ArchitectureAdderess, CommunicationMapAdderess}),
-
-    %Parse json and start nerlnet:
-    ?LOG_INFO("DC file local path: ~p",[binary_to_list(ArchitectureAdderess)]),
-    ?LOG_INFO("Communication map file local path: ~p",[binary_to_list(CommunicationMapAdderess)]),
-
-    parseJsonAndStartNerlnet(ThisDeviceIP),
-    start_log(parsing_done, ok),
-    nerlnetApp_sup:start_link().
-
-waitForInit() ->
-    receive 
-        {jsonAddress, MSG} -> {_ArchitectureAdderess,_CommunicationMapAdderess} = MSG; % TODO GUY this is the case for main server which spread the message using http direct requests to devices
-        Other -> ?LOG_WARNING(?LOG_HEADER++"Got bad message: ~p,~ncontinue listening for init Json~n",[Other]), waitForInit()
-        after ?PYTHON_SERVER_WAITING_TIMEOUT_MS -> waitForInit()
-    end.
-
-createNerlnetInitiator(HostName) ->
-    DefaultPort = ?NERLNET_INIT_PORT,
-    start_log(initiator_probe, {HostName, DefaultPort}),
-    PortAvailable = nerl_tools:port_available(DefaultPort),
-    if
-        PortAvailable ->
-            start_log(initiator_port_available, DefaultPort),
-            NerlnetInitiatorDispatch = cowboy_router:compile([
-                {'_', [
-
-                    {"/sendJsons",jsonHandler, [self()]}, % ApiServer triggers sendJsons action by sending a request to the main server device
-                    {"/isNerlnetDevice",iotHandler, [self()]}
-                ]}
-            ]),
-            %% cowboy:start_clear(Name, TransOpts, ProtoOpts) - an http_listener
-            %% An ok tuple is returned on success. It contains the pid of the top-level supervisor for the listener.
-            try init_cowboy_start_clear(nerlnetInitiator, {HostName,DefaultPort},NerlnetInitiatorDispatch) of
-                {ok, _} ->
-                    start_log(initiator_listener_ready, {HostName, DefaultPort}),
-                    ok
-            catch
-                Class:Reason ->
-                    start_log(initiator_listener_failed, {DefaultPort, {Class, Reason}}),
-                    erlang:error({initiator_listener_failed, DefaultPort, {Class, Reason}})
+    %% start/2 returns once the supervision tree is up: the initiator opens port
+    %% 8484 and deploys the entities when the init JSONs arrive (nerlnetInitiator).
+    case check_initiator_port(ThisDeviceIP, ?NERLNET_INIT_PORT) of
+        ok ->
+            case nerlnetApp_sup:start_link(#{device_ip => ThisDeviceIP, port => ?NERLNET_INIT_PORT}) of
+                {ok, SupPid} ->
+                    start_log(supervisor_ready, SupPid),
+                    {ok, SupPid};
+                {error, Reason} = Error ->
+                    start_log(supervisor_failed, Reason),
+                    ?LOG_ERROR("Nerlnet supervision tree failed to start: ~p", [Reason]),
+                    Error
             end;
+        {error, _} = PortError ->
+            PortError
+    end.
+
+%% Probe with reuseaddr like ranch: a real listener is still detected, but
+%% connections of a previous run in TIME_WAIT do not block a quick restart.
+port_available(Port) ->
+    case gen_tcp:listen(Port, [{reuseaddr, true}]) of
+        {ok, Socket} ->
+            ok = gen_tcp:close(Socket),
+            true;
+        {error, Reason} ->
+            ?LOG_ERROR("Port ~p availability probe failed: ~p", [Port, Reason]),
+            false
+    end.
+
+%% Fails fast with {error, {port_in_use, Port}} instead of hanging when
+%% another Nerlnet (or any process) already listens on the initiator port.
+check_initiator_port(HostName, Port) ->
+    start_log(initiator_probe, {HostName, Port}),
+    case port_available(Port) of
         true ->
-            start_log(initiator_port_conflict, DefaultPort),
-            ?LOG_NOTICE("Nerlnet uses port ~p and it has to be unused before running Nerlnet server!", [DefaultPort]),
-            ?LOG_NOTICE("Find the process that uses port ~p using the command: sudo fuser -k ~p/tcp",[DefaultPort, DefaultPort]),
-            ?LOG_ERROR("Port ~p is being used - can not start (definition NERLNET_INIT_PORT in nerl_tools.hrl)", [DefaultPort])
-    end.
-
-
-
-parseJsonAndStartNerlnet(ThisDeviceIP) ->
-    %% Entities to open on device from reading arch.json: 
-    {ok, DCJsonFileBytes} = file:read_file(?JSON_ADDR++?LOCAL_DC_FILE_NAME),
-    {ok, CommunicationMapFileBytes} = file:read_file(?JSON_ADDR++?LOCAL_COMM_FILE_NAME),
-
-    %%TODO: ADD CHECK FOR VALID INPUT:  
-    % ?LOG_NOTICE("IS THIS A JSON? ~p~n",[jsx:is_json(ArchitectureAdderessData)]),
-
-    %%Decode Json to architecute map and Connection map:
-    DCMap = jsx:decode(DCJsonFileBytes,[]),
-    CommunicationMap = jsx:decode(CommunicationMapFileBytes,[]),
-    
-    jsonParser:parseJsons(DCMap,CommunicationMap,ThisDeviceIP), % we use nerlnet_data ETS from this point
-
-    %%    Creating a Dispatcher for each Server from JSONs architecture - this dispatchers will rout http requests to the right handler.
-    %%    Each dispatcher will be listening to a different PORT
-    %%    Handling http requests will be managed by *Handler.erl and additional information given inside.
-    %%    these are the handler for any kind of request.
-    %%    {HostMatch, list({PathMatch, Handler, InitialState})}
-    %%    The last arg becomes the State
-    %%    arg in the *Handler's init() method.
-    %%    {"/req_name/:arg1/:arg2",[{arg1,constrains}, {arg2,int}], addHandler,[]}
-    %%    each server gets the port map he will need inorder to make http requests. all requests are delivered via the router only
-
-    Routers = ets:lookup_element(nerlnet_data, routers, ?DATA_IDX), % router map format: {RouterName => RouterPort,RouterRouting,RouterFiltering}
-    BatchSize = ets:lookup_element(nerlnet_data, batchSize,?DATA_IDX),
-    % DefaultFrequency = ets:lookup_element(nerlnet_data, frequency, ?DATA_IDX), TODO nerlplanner already assigns default frequency to sources that demand it.
-
-    createClientsAndWorkers(), % TODO extract all of this args from ETS
-    createRouters(Routers,ThisDeviceIP), % TODO extract all of this args from ETS
-    createSources(BatchSize, ThisDeviceIP), % TODO extract all of this args from ETS
-
-    HostOfMainServer = ets:member(nerlnet_data, mainServer),
-    ThisDeviceName = maps:get(ThisDeviceIP , ets:lookup_element(nerlnet_data , ipv4_to_devices , ?DATA_IDX)),
-    DevicesMap = ets:lookup_element(nerlnet_data, devices_map , ?DATA_IDX), % format of key value pairs: DeviceName => {Host,Port}
-    DevicesListWithoutMainServerDevice = maps:to_list(maps:remove(ThisDeviceName, DevicesMap)), %% Form: [{DeviceNameAtom , {IPv4, Entities}}, ..]
-    createMainServer(HostOfMainServer,BatchSize,ThisDeviceIP , ThisDeviceName),
-    if 
-        HostOfMainServer -> 
-            send_jsons_to_other_devices(DCJsonFileBytes, CommunicationMapFileBytes, DevicesListWithoutMainServerDevice);
-        true -> ok % Other devices get here and notify the main server they're ready
-    end,
-    NerlnetGraph = ets:lookup_element(nerlnet_data, communicationGraph, ?DATA_IDX),
-    {?MAIN_SERVER_ATOM , {MainServerIP , MainServerPort , _MainServerDeviceName}} = digraph:vertex(NerlnetGraph, ?MAIN_SERVER_ATOM),
-    URL = "http://" ++ MainServerIP ++ ":" ++ integer_to_list(MainServerPort) ++ "/jsonReceived",
-    httpc:request(post , {URL , [] , "application/x-www-form-urlencoded" , term_to_binary({ThisDeviceName , length(DevicesListWithoutMainServerDevice)})}, [], []).
-
-send_jsons_to_other_devices(_DCJsonFileBytes, _CommunicationMapFileBytes, []) -> ?LOG_INFO("This experiment is running on a single device!",[]);
-send_jsons_to_other_devices(DCJsonFileBytes, CommunicationMapFileBytes, DevicesList) ->
-    TorchPayloads = gather_torch_payloads(),
-    Fun = fun({DeviceNameAtom, {IPv4, _Entities}}) ->
-        ?LOG_INFO("Sending jsons to ~p",[DeviceNameAtom]),
-        URL = "http://" ++ IPv4 ++ ":" ++ integer_to_list(?NERLNET_INIT_PORT) ++ "/sendJsons",
-        Boundary = "------WebKitFormBoundaryUscTgwn7KiuepIr1",
-        ContentType = lists:concat(["multipart/form-data; boundary=", Boundary]),
-        Fields = [],
-        BaseFiles = [{?JSON_ADDR++?LOCAL_DC_FILE_NAME, ?LOCAL_DC_FILE_NAME, binary_to_list(DCJsonFileBytes)},
-                     {?JSON_ADDR++?LOCAL_COMM_FILE_NAME, ?LOCAL_COMM_FILE_NAME, binary_to_list(CommunicationMapFileBytes)}],
-        Files = BaseFiles ++ TorchPayloads,
-        ReqBody = nerl_tools:format_multipart_formdata(Boundary, Fields, Files),
-        ReqHeader = [{"Content-Length", integer_to_list(length(ReqBody))}],
-        {ok, _} = httpc:request(post, {URL, ReqHeader, ContentType, ReqBody}, [], [])
-    end,
-    lists:foreach(Fun, DevicesList).
-
-gather_torch_payloads() ->
-    case catch ets:lookup_element(nerlnet_data, torch_models_map, ?DATA_IDX) of
-        {'EXIT', _} -> [];
-        TorchMap ->
-            Payloads = lists:flatmap(fun build_torch_payload/1, maps:to_list(TorchMap)),
-            case Payloads of
-                [] -> [];
-                _ ->
-                    ?LOG_INFO("Replicating ~p Torch artifact(s) with distributed config", [length(Payloads)]),
-                    Payloads
-            end
-    end.
-
-build_torch_payload({_Sha, TorchMeta}) ->
-    Path0 = maps:get(path, TorchMeta, ""),
-    case string:trim(Path0) of
-        "" -> [];
-        Path ->
-            AbsPath = filename:absname(Path),
-            case file:read_file(AbsPath) of
-                {ok, Bin} ->
-                    [{Path, filename:basename(Path), binary_to_list(Bin)}];
-                {error, Reason} ->
-                    ?LOG_ERROR("Failed to read Torch model at ~p: ~p", [AbsPath, Reason]),
-                    []
-            end
-    end.
-
-%% internal functions
-port_validator(Port, EntityName) ->
-    PortAvailable = nerl_tools:port_available(Port),
-    if PortAvailable ->
-        ok;
-        true -> ?LOG_ERROR("Nerlnet entity: ~p uses port ~p and it must be free", [EntityName, Port]),
-                ?LOG_ERROR("You can take the following steps:",[]),
-                ?LOG_ERROR("1. Change port in DC file to free port",[]),
-                ?LOG_ERROR("2. Find the process that uses port ~p using the command: sudo fuser -k ~p/tcp and terminate it (Risky approach)",[Port, Port]),
-                ?LOG_ERROR("3. Kill Erlang beam instances on this machine: sudo pkill beam"),
-                erlang:error("Port ~p is being used - cannot start")
-    end.
-
-createClientsAndWorkers() ->
-    ClientsAndWorkers = ets:lookup_element(nerlnet_data, deviceClients, ?DATA_IDX), % Each element is  {Name,{Port,ClientWorkers,ClientWorkersMaps}}
-    % WorkerToClientMap = ets:lookup_element(nerlnet_data, workers, ?DATA_IDX),
-    % io:format("Starting clients and workers locally with: ~p~n",[ClientsAndWorkers]),
-    DeviceName = ets:lookup_element(nerlnet_data, device_name, ?DATA_IDX),
-    NerlnetGraph = ets:lookup_element(nerlnet_data, communicationGraph, ?DATA_IDX),
-    ShaToModelArgsMap = ets:lookup_element(nerlnet_data, sha_to_models_map, ?DATA_IDX),
-    Func = 
-        fun({Client,{Port,ClientWorkers,WorkerShaMap, WorkerToClientMap}}) ->
-        port_validator(Port, Client),
-        ClientStatemArgs = {Client, NerlnetGraph, ClientWorkers , WorkerShaMap, WorkerToClientMap , ShaToModelArgsMap},
-        ClientStatemPid = clientStatem:start_link(ClientStatemArgs),
-        %%Nerl Client
-        %%Dispatcher for cowboy to rout each given http_request for the matching handler
-        NerlClientDispatch = cowboy_router:compile([
-            {'_', [
-                %%first http request from main server should be about starting parameters, find more info inside initHandler
-                {"/custom_worker_message",clientStateHandler, [custom_worker_message,ClientStatemPid]},
-                {"/statistics",clientStateHandler, [statistics,ClientStatemPid]},
-                {"/clientTraining",clientStateHandler, [training,ClientStatemPid]},
-                {"/clientIdle",clientStateHandler, [idle,ClientStatemPid]},
-                {"/clientPredict",clientStateHandler, [predict,ClientStatemPid]},
-                {"/batch",clientStateHandler, [batch,ClientStatemPid]},
-                {"/worker_to_worker_msg",clientStateHandler, [worker_to_worker_msg,ClientStatemPid]},
-                {"/start_stream", clientStateHandler, [start_stream, ClientStatemPid]},
-                {"/end_stream", clientStateHandler, [end_stream, ClientStatemPid]}
-            ]}
-        ]),
-        init_cowboy_start_clear(Client, {DeviceName, Port},NerlClientDispatch)
-    end,
-    lists:foreach(Func, ClientsAndWorkers).
-
-
-    %% cowboy:start_clear(Name, TransOpts, ProtoOpts) - an http_listener
-    %%An ok tuple is returned on success. It contains the pid of the top-level supervisor for the listener.
-
-createSources(BatchSize, HostName) ->
-    DATA_IDX = 2,
-    NerlnetGraph = ets:lookup_element(nerlnet_data, communicationGraph, DATA_IDX),
-    WorkersMap = ets:lookup_element(nerlnet_data, workers, DATA_IDX),
-    SourcesMap = ets:lookup_element(nerlnet_data, sources, DATA_IDX),
-    Func = 
-    fun(SourceName,{SourcePort,SourcePolicy,SourceFrequency,SourceEpochs,SourceType}) -> 
-        % SourceStatemArgs = {SourceName, WorkersMap, NerlnetGraph, SourceMethod, BatchSize},        %%TODO  make this a list of Sources
-        port_validator(SourcePort, SourceName),
-        SourceStatemArgs = {SourceName, WorkersMap, NerlnetGraph, SourcePolicy, BatchSize, SourceFrequency , SourceEpochs, SourceType},        %%TODO  make this a list of Sources
-        %%Create a gen_StateM machine for maintaining Database for Source.
-        %% all http requests will be handled by Cowboy which updates source_statem if necessary.
-        SourceStatemPid = sourceStatem:start_link(SourceStatemArgs),
-        %%    Source server
-        SourceDispatch = cowboy_router:compile([
-        {'_', [
-
-            {"/updateCSV",castingHandler, [csv,SourceStatemPid]},
-            {"/startCasting",castingHandler, [startCasting,SourceStatemPid]},
-            {"/stopCasting",castingHandler, [stopCasting,SourceStatemPid]},
-            {"/statistics",castingHandler, [statistics,SourceStatemPid]}
-        ]}
-        ]),
-
-        %% cowboy:start_clear(Name, TransOpts, ProtoOpts) - an http_listener
-        %%An ok tuple is returned on success. It contains the pid of the top-level supervisor for the listener.
-        init_cowboy_start_clear(SourceName, {HostName,SourcePort},SourceDispatch)
-    end,
-    maps:map(Func, SourcesMap).
-
-
-createRouters(MapOfRouters, HostName) ->
-    NerlnetGraph = ets:lookup_element(nerlnet_data, communicationGraph, ?DATA_IDX),
-    Func = 
-    fun(RouterName, {Port, Policy}) -> 
-        %%Create a gen_Server for maintaining Database for Router.
-        %% all http requests will be handled by Cowboy which updates router_genserver if necessary.
-        %%    connectivity map will be as follow:
-        %%    name_atom of machine => {Host,Port} OR an atom router_name, indicating there is no direct http connection, and should pass request via router_name
-        port_validator(Port, RouterName),
-        RouterGenServerArgs= {RouterName , Policy , NerlnetGraph},        %%TODO  make this a list of Routers
-        RouterGenServerPid = routerGenserver:start_link(RouterGenServerArgs),
-
-        RouterDispatch = cowboy_router:compile([
-            {'_', [
-                {"/unicast",routingHandler, [unicast,RouterGenServerPid]},
-                {"/broadcast",routingHandler, [broadcast,RouterGenServerPid]},
-                {"/statistics",routingHandler, [statistics,RouterGenServerPid]}
-            ]}
-        ]),
-        %% cowboy:start_clear(Name, TransOpts, ProtoOpts) - an http_listener
-        %%An ok tuple is returned on success. It contains the pid of the top-level supervisor for the listener.
-        init_cowboy_start_clear(RouterName, {HostName,Port},RouterDispatch)
-    end,
-    maps:foreach(Func, MapOfRouters). % iterates as key/values
-
-createMainServer(false,_BatchSize,_HostName,_DeviceName) -> none;
-createMainServer(true,BatchSize,HostName,DeviceName) ->
-    Name = mainServer,
-    {Port, _Args} = ets:lookup_element(nerlnet_data, mainServer, ?DATA_IDX),
-    port_validator(Port, Name),
-        
-    Clients = ets:lookup_element(nerlnet_data, clients, ?DATA_IDX),  % format of maps: {ClientName => {Workers, Port}, ClientsMap}
-    ClientsNames = maps:keys(Clients),
-    WorkersMap = ets:lookup_element(nerlnet_data, workers, ?DATA_IDX),
-    NerlnetGraph = ets:lookup_element(nerlnet_data, communicationGraph, ?DATA_IDX),
-    %%Create a gen_Server for maintaining Database for Main Server.
-    %% all http requests will be handled by Cowboy which updates main_genserver if necessary.
-    MainGenServer_Args= {Name,ClientsNames,BatchSize,WorkersMap,NerlnetGraph,DeviceName},        %%TODO change from mainserverport to routerport . also make this a list of client
-    MainGenServerPid = mainGenserver:start_link(MainGenServer_Args),
-    
-    MainServerDispatcher = cowboy_router:compile([
-    {'_', [
-        %Nerlnet actions
-        {"/jsonReceived",[],ackHandler,[jsonReceived,MainGenServerPid]},
-        {"/updateCSV",[],initHandler,[MainGenServerPid]},
-        {"/lossFunction",[],actionHandler,[lossFunction,MainGenServerPid]},
-        {"/predictRes",[],actionHandler,[predictRes,MainGenServerPid]},
-        {"/dataReady",[],ackHandler,[dataReady,MainGenServerPid]},
-        {"/sourceDone",[],ackHandler,[sourceDone,MainGenServerPid]},
-        {"/clientReady",[],ackHandler,[clientAck,MainGenServerPid]}, % when client is ready for phase
-        {"/clientsTraining",[],actionHandler,[clientsTraining,MainGenServerPid]},
-        {"/statistics",[],actionHandler,[statistics,MainGenServerPid]},
-        {"/clientsPredict",[],actionHandler,[clientsPredict,MainGenServerPid]},
-        {"/startCasting",[],actionHandler, [startCasting, MainGenServerPid]},
-        {"/stopCasting",[],actionHandler, [stopCasting, MainGenServerPid]},
-        {"/clientsPhaseUpdate",[],actionHandler,[clientsPhaseUpdate,MainGenServerPid]},
-        {"/apiserver_ack_validation", [], ackHandler, [apiserver_ack_validation, MainGenServerPid]},
-
-        {"/[...]", [],noMatchingRouteHandler, [MainGenServerPid]}
-        ]}
-        ]),
-    %% cowboy:start_clear(Name, TransOpts, ProtoOpts) - an http_listener
-    %%An ok tuple is returned on success. It contains the pid of the top-level supervisor for the listener.
-    init_cowboy_start_clear(Name, {HostName,Port}, MainServerDispatcher).
-
-
-%% cowboy:init_cowboy_start_clear  start_clear(Name, TransOpts, ProtoOpts) - an http_listener
-%% An ok tuple is returned on success. It contains the pid of the top-level supervisor for the listener.
-init_cowboy_start_clear(ListenerName,{_Host,Port},Dispatcher)->
-    %% Wrap cowboy:start_clear/3 so we can capture and persist any failure reasons.
-    try cowboy:start_clear(ListenerName, [{port,Port}], #{env => #{dispatch => Dispatcher}}) of
-        {ok, ListenerPid} ->
-            start_log({listener_ready, ListenerName}, Port),
-            {ok, ListenerPid}
-    catch
-        Class:Reason ->
-            start_log({listener_failed, ListenerName}, {Port, {Class, Reason}}),
-            ?LOG_ERROR("Listener ~p failed to bind port ~p: ~p", [ListenerName, Port, {Class, Reason}]),
-            erlang:error({listener_failed, ListenerName, Port, {Class, Reason}})
+            start_log(initiator_port_available, Port),
+            ok;
+        false ->
+            start_log(initiator_port_conflict, Port),
+            ?LOG_NOTICE("Nerlnet uses port ~p and it has to be unused before running Nerlnet server!", [Port]),
+            ?LOG_NOTICE("Find the process that uses port ~p using the command: sudo fuser -k ~p/tcp",[Port, Port]),
+            ?LOG_ERROR("Port ~p is being used - can not start (definition NERLNET_INIT_PORT in nerl_tools.hrl)", [Port]),
+            {error, {port_in_use, Port}}
     end.
 
 stop(_State) ->
     ok.
+
+%% Worker infrastructures are optional at build time (libtorch only, ONNX Runtime only or both):
+%% load every worker NIF that was built and fail only if none is available.
+ensure_worker_nifs_loaded() ->
+    case application:get_env(?NERLNET_APP_NAME, ?ENV_WORKER_NIFS, required) of
+        skip ->
+            %% Lifecycle smoke tests on machines without a worker build only
+            start_log({nif_skipped, worker_infrastructure}, app_env),
+            ?LOG_WARNING("Worker NIF loading skipped (~p = skip): workers cannot be created", [?ENV_WORKER_NIFS]),
+            ok;
+        required ->
+            load_worker_nifs()
+    end.
+
+load_worker_nifs() ->
+    Results = [{Module, catch Module:nif_preload()} || Module <- ?WORKER_NIF_MODULES],
+    Loaded = [Module || {Module, done} <- Results],
+    lists:foreach(fun({Module, done}) -> start_log({nif_loading, Module}, ok);
+                     ({Module, {'EXIT', {undef, [{Module, nif_preload, _, _} | _]}}}) ->
+                          start_log({nif_not_available, Module}, module_not_built);
+                     ({Module, Reason}) -> start_log({nif_not_available, Module}, Reason)
+                  end, Results),
+    case Loaded of
+        [] -> erlang:error({nif_load_failed, no_worker_infrastructure, Results});
+        _ -> ?LOG_INFO("Worker infrastructures available: ~p", [Loaded]), ok
+    end.
 
 ensure_nif_loaded(Module) ->
     start_log({nif_loading, Module}, start),

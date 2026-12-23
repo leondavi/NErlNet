@@ -1,0 +1,164 @@
+//! Brand palette — "mission control" edition.
+//!
+//! Nerlnet crimson (`#A90533`, from the logo) is the primary accent and glow.
+//! Cool secondary accents carry meaning: cyan = data flow, violet = federated
+//! synchronisation, amber = warnings. Errors use an orange-red distinct from
+//! the brand crimson. Dark is the hero theme; light is fully supported.
+
+use egui::Color32;
+
+/// Nerlnet crimson (logo).
+pub const CRIMSON: Color32 = Color32::from_rgb(0xA9, 0x05, 0x33);
+pub const CRIMSON_HOVER: Color32 = Color32::from_rgb(0xC4, 0x12, 0x3F);
+pub const CRIMSON_PRESSED: Color32 = Color32::from_rgb(0x8A, 0x04, 0x29);
+/// Bright crimson used only for glows and highlights.
+pub const CRIMSON_GLOW: Color32 = Color32::from_rgb(0xFF, 0x33, 0x66);
+pub const BLACK: Color32 = Color32::from_rgb(0, 0, 0);
+pub const WHITE: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
+
+/// Data flow (batches, streams).
+pub const CYAN: Color32 = Color32::from_rgb(0x22, 0xD3, 0xEE);
+/// Federated / collaborative synchronisation.
+pub const VIOLET: Color32 = Color32::from_rgb(0x8B, 0x5C, 0xF6);
+pub const AMBER: Color32 = Color32::from_rgb(0xF5, 0x9E, 0x0B);
+
+pub const SUCCESS: Color32 = Color32::from_rgb(0x34, 0xD3, 0x99);
+pub const WARNING: Color32 = AMBER;
+pub const ERROR: Color32 = Color32::from_rgb(0xFB, 0x70, 0x3C);
+pub const INFO: Color32 = Color32::from_rgb(0x60, 0xA5, 0xFA);
+
+/// Colours of Nerlnet roles, used consistently in every diagram.
+pub mod role {
+    use egui::Color32;
+    /// The cluster authority.
+    pub const MAIN_SERVER: Color32 = super::CRIMSON_GLOW;
+    pub const API_SERVER: Color32 = Color32::from_rgb(0xA7, 0x8B, 0xFA);
+    pub const ROUTER: Color32 = Color32::from_rgb(0x94, 0xA3, 0xB8);
+    pub const SOURCE: Color32 = super::CYAN;
+    pub const CLIENT: Color32 = Color32::from_rgb(0x60, 0xA5, 0xFA);
+    pub const WORKER: Color32 = super::AMBER;
+    pub const FED_SERVER: Color32 = Color32::from_rgb(0xF4, 0x72, 0xB6);
+    pub const FED_CLIENT: Color32 = Color32::from_rgb(0xC0, 0x84, 0xFC);
+    pub const AGGREGATOR: Color32 = Color32::from_rgb(0x81, 0x8C, 0xF8);
+    pub const DEVICE: Color32 = Color32::from_rgb(0x64, 0x74, 0x8B);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ThemeMode {
+    #[default]
+    Dark,
+    Light,
+}
+
+impl ThemeMode {
+    pub fn toggled(self) -> ThemeMode {
+        match self {
+            ThemeMode::Dark => ThemeMode::Light,
+            ThemeMode::Light => ThemeMode::Dark,
+        }
+    }
+
+    pub fn is_dark(self) -> bool {
+        self == ThemeMode::Dark
+    }
+
+    pub fn of(ctx: &egui::Context) -> ThemeMode {
+        if ctx.global_style().visuals.dark_mode {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        }
+    }
+
+    pub fn of_ui(ui: &egui::Ui) -> ThemeMode {
+        if ui.visuals().dark_mode {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        }
+    }
+}
+
+/// Resolved surface / text colours for a mode.
+#[derive(Clone, Copy, Debug)]
+pub struct Colors {
+    /// Deepest background (canvas, window).
+    pub bg: Color32,
+    /// Background at the vignette centre.
+    pub bg_center: Color32,
+    /// Opaque panel colour.
+    pub panel: Color32,
+    /// Translucent "glass" surface.
+    pub glass: Color32,
+    /// Stronger glass for raised elements (inputs, hovered rows).
+    pub raised: Color32,
+    pub border: Color32,
+    /// Very faint hairline.
+    pub hairline: Color32,
+    pub text: Color32,
+    pub text_weak: Color32,
+    pub text_faint: Color32,
+    pub accent: Color32,
+    pub accent_hover: Color32,
+    pub accent_pressed: Color32,
+    pub glow: Color32,
+    /// Subtle crimson tint for selected rows.
+    pub accent_soft: Color32,
+    pub grid: Color32,
+    pub shadow: Color32,
+}
+
+pub fn colors(mode: ThemeMode) -> Colors {
+    match mode {
+        ThemeMode::Dark => Colors {
+            bg: Color32::from_rgb(0x07, 0x07, 0x0A),
+            bg_center: Color32::from_rgb(0x12, 0x12, 0x1A),
+            panel: Color32::from_rgb(0x0E, 0x0E, 0x14),
+            glass: Color32::from_rgba_unmultiplied(255, 255, 255, 11),
+            raised: Color32::from_rgba_unmultiplied(255, 255, 255, 18),
+            border: Color32::from_rgba_unmultiplied(255, 255, 255, 30),
+            hairline: Color32::from_rgba_unmultiplied(255, 255, 255, 16),
+            text: Color32::from_rgb(0xEE, 0xEF, 0xF4),
+            text_weak: Color32::from_rgb(0xA6, 0xA9, 0xB8),
+            text_faint: Color32::from_rgb(0x70, 0x74, 0x86),
+            accent: CRIMSON,
+            accent_hover: CRIMSON_HOVER,
+            accent_pressed: CRIMSON_PRESSED,
+            glow: CRIMSON_GLOW,
+            accent_soft: Color32::from_rgba_unmultiplied(0xFF, 0x33, 0x66, 34),
+            grid: Color32::from_rgba_unmultiplied(0x8C, 0x9C, 0xFF, 26),
+            shadow: Color32::from_black_alpha(150),
+        },
+        ThemeMode::Light => Colors {
+            bg: Color32::from_rgb(0xF1, 0xF2, 0xF6),
+            bg_center: Color32::from_rgb(0xFC, 0xFC, 0xFE),
+            panel: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+            glass: Color32::from_rgba_unmultiplied(255, 255, 255, 200),
+            raised: Color32::from_rgba_unmultiplied(20, 24, 40, 12),
+            border: Color32::from_rgba_unmultiplied(20, 24, 40, 34),
+            hairline: Color32::from_rgba_unmultiplied(20, 24, 40, 18),
+            text: Color32::from_rgb(0x12, 0x13, 0x1A),
+            text_weak: Color32::from_rgb(0x4A, 0x4E, 0x5E),
+            text_faint: Color32::from_rgb(0x84, 0x88, 0x98),
+            accent: CRIMSON,
+            accent_hover: CRIMSON_HOVER,
+            accent_pressed: CRIMSON_PRESSED,
+            glow: CRIMSON,
+            accent_soft: Color32::from_rgba_unmultiplied(0xA9, 0x05, 0x33, 26),
+            grid: Color32::from_rgba_unmultiplied(40, 50, 90, 30),
+            shadow: Color32::from_black_alpha(40),
+        },
+    }
+}
+
+/// Mix two colours (`t` = 0 → `a`, 1 → `b`), alpha included.
+pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgba_unmultiplied(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()), l(a.a(), b.a()))
+}
+
+/// The colour with a new (unmultiplied) alpha.
+pub fn alpha(c: Color32, a: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
+}

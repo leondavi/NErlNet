@@ -1,12 +1,13 @@
 -module(nerlTensor).
 -author("David Leon").
 
+-include_lib("kernel/include/logger.hrl").
 -include("nerlTensor.hrl").
 
--import(nerlNIF,[nerltensor_sum_nif/3]).
-
 -export([nerltensor_sum_erl/2]).
--export([sum_nerltensors_lists/2, sum_nerltensors_lists_erl/2 , split_cols_erl_tensor/3]).
+-export([sum_nerltensors_lists/2, sum_nerltensors_lists_erl/2 , split_cols_erl_tensor/3, pairwise_reduce/2]).
+% Erlang list <-> binary NerlTensor helpers (backend independent nerlTensorNIF)
+-export([nerltensor_conversion/2, erl_type_conversion/1, validate_nerltensor_erl/1, get_all_binary_types/0]).
 
 get_all_nerltensor_list_types() -> ?LIST_GROUP_NERLTENSOR_TYPE.
 
@@ -46,53 +47,69 @@ nerltensor_sum_erl({NerlTensorErlA, Type}, {NerlTensorErlB, Type}) ->
          true -> throw("Bad Type")
       end.
 
-sum_nerltensors_lists_erl([], _ErlType) ->  throw("Zero length given to sum_nerltensors_even_lists");
-sum_nerltensors_lists_erl(NerltensorList, _ErlType) when length(NerltensorList) == 1 ->  NerltensorList;
-sum_nerltensors_lists_erl(NerltensorList, ErlType)  -> 
-      OddLength = nerl:odd(length(NerltensorList)),
-      {OddFirstElement, EvenNerltensorList} =  
-      if OddLength -> {hd(NerltensorList), tl(NerltensorList)};
-         true -> {[], NerltensorList}
-      end,
-
-      HalfSize = round(length(EvenNerltensorList)/2),
-      % Split to high and low lists
-      NerlTensorsHalfListA = lists:sublist(EvenNerltensorList, HalfSize),
-      NerlTensorsHalfListB = lists:sublist(EvenNerltensorList, HalfSize + 1, HalfSize),
-
-      % sum high and low lists
-      SumResultOfTwoHalfs = lists:zipwith(fun(NerlTensorA,NerlTensorB) -> nerltensor_sum_erl({NerlTensorA, ErlType}, {NerlTensorB, ErlType}) end, NerlTensorsHalfListA, NerlTensorsHalfListB),
-      % take care to the first element in case of odd length
-      SumResultTwoHalfsWithOddFirst = 
-      if OddLength -> [nerltensor_sum_erl({OddFirstElement, ErlType}, {hd(SumResultOfTwoHalfs), ErlType})];
-      true -> SumResultOfTwoHalfs % nothing to do with first element in case of even list
-      end,
-      sum_nerltensors_lists_erl(SumResultTwoHalfsWithOddFirst, ErlType).
+%% sum_nerltensors_lists_erl:
+%% sums a list of Erlang list NerlTensors [X, Y, Z | Data]; returns [Sum].
+sum_nerltensors_lists_erl([], _ErlType) -> throw("Zero length given to sum_nerltensors_lists_erl");
+sum_nerltensors_lists_erl(NerltensorList, ErlType) ->
+      [pairwise_reduce(fun(A, B) -> nerltensor_sum_erl({A, ErlType}, {B, ErlType}) end, NerltensorList)].
 
 % sum_nerltensors_lists:
-% sums list of nerltensors: NT1 + NT2 + NT3 + ... + NTn
-% NerltensorList - list of nerltensors (NT1, NT2, NT3, ..., NTn)
-% BinaryType should be the same for all NerlTesnors
-sum_nerltensors_lists([], _BinaryType) ->  throw("Zero length given to sum_nerltensors_even_lists");
-sum_nerltensors_lists(NerltensorList, _BinaryType) when length(NerltensorList) == 1 ->  NerltensorList;
-sum_nerltensors_lists(NerltensorList, BinaryType) -> 
-      OddLength = nerl:odd(length(NerltensorList)),
-      {OddFirstElement, EvenNerltensorList} =  
-      if OddLength -> {hd(NerltensorList), tl(NerltensorList)};
-      true -> {[], NerltensorList}
+% sums list of nerltensors: NT1 + NT2 + NT3 + ... + NTn; returns [Sum]
+% NerltensorList - list of nerltensor binaries (NT1, NT2, NT3, ..., NTn)
+% BinaryType should be the same for all NerlTesnors (backend independent nerlTensorNIF)
+sum_nerltensors_lists([], _BinaryType) -> throw("Zero length given to sum_nerltensors_lists");
+sum_nerltensors_lists(NerltensorList, BinaryType) ->
+      [pairwise_reduce(fun(A, B) -> element(1, nerlTensorNIF:sum_nif(A, B, BinaryType)) end, NerltensorList)].
+
+%% @doc Balanced pairwise reduction ((a+b)+(c+d))+e - every element is used for
+%% any list length (the previous odd length handling dropped elements).
+pairwise_reduce(_Fun, [Single]) -> Single;
+pairwise_reduce(Fun, List) -> pairwise_reduce(Fun, pair_up(Fun, List)).
+
+pair_up(Fun, [A, B | Rest]) -> [Fun(A, B) | pair_up(Fun, Rest)];
+pair_up(_Fun, Rest) -> Rest.
+
+%%% ------------------------------------------------------------------
+%%% Erlang list <-> binary NerlTensor conversion (nerlTensorNIF)
+%%% ------------------------------------------------------------------
+
+%% true when X*Y*Z equals the data length of [X, Y, Z | Data]
+validate_nerltensor_erl(NerlTensorErl) when is_list(NerlTensorErl) ->
+      {[X,Y,Z], NerlTensorRest} = lists:split(?NUMOF_DIMS, NerlTensorErl),
+      trunc(X*Y*Z) == length(NerlTensorRest).
+
+%% every binary NerlTensor type
+get_all_binary_types() -> ?LIST_BINARY_FLOAT_NERLTENSOR_TYPE ++ ?LIST_BINARY_INT_NERLTENSOR_TYPE.
+
+%% binary type (float, double, ...) -> erl_float | erl_int
+erl_type_conversion(BinType) ->
+      case lists:keyfind(BinType, 1, ?NERL_TYPES) of
+            {_, ErlType} -> ErlType;
+            false -> erlang:error({unknown_nerltensor_type, BinType})
+      end.
+
+%% {ErlList, erl_float | erl_int} -> {Binary, ResType} (encode)
+%% {Binary, BinaryType}           -> {ErlList, erl_float | erl_int} (decode, ResType is the list type)
+nerltensor_conversion({NerlTensor, Type}, ResType) ->
+      ListTypes = get_all_nerltensor_list_types(),
+      {Operation, ErlType, BinType} =
+            case {lists:member(Type, ListTypes), lists:member(ResType, ListTypes)} of
+                  {true, false} -> {encode, Type, ResType};
+                  {false, true} -> {decode, ResType, Type};
+                  _ -> throw("invalid types combination")
+            end,
+      case erl_type_conversion(BinType) of
+            ErlType -> ok;
+            _ -> throw("invalid types combination")
       end,
-
-      HalfSize = round(length(EvenNerltensorList)/2),
-      % Split to high and low lists
-      NerlTensorsHalfListA = lists:sublist(EvenNerltensorList, HalfSize),
-      NerlTensorsHalfListB = lists:sublist(EvenNerltensorList, HalfSize + 1, HalfSize),
-
-      % sum high and low lists
-      SumResultOfTwoHalfs = lists:zipwith(fun(NerlTensorA,NerlTensorB) -> element(1,nerlNIF:nerltensor_sum_nif(NerlTensorA, NerlTensorB, BinaryType)) end, NerlTensorsHalfListA, NerlTensorsHalfListB),
-
-      % take care to the first element in case of odd length
-      SumResultTwoHalfsWithOddFirst = 
-      if OddLength -> [element(1,nerlNIF:nerltensor_sum_nif(OddFirstElement, hd(SumResultOfTwoHalfs), BinaryType))];
-      true -> SumResultOfTwoHalfs % nothing to do with first element in case of even list
-      end,
-      sum_nerltensors_lists(SumResultTwoHalfsWithOddFirst, BinaryType).
+      case Operation of
+            encode ->
+                  case validate_nerltensor_erl(NerlTensor) of
+                        true -> nerlTensorNIF:encode_nif(NerlTensor, BinType);
+                        false ->
+                              ?LOG_ERROR("[nerlTensor] wrong NerlTensor size (X*Y*Z differs from the data length)"),
+                              {<<>>, BinType}
+                  end;
+            decode when is_binary(NerlTensor) -> nerlTensorNIF:decode_nif(NerlTensor, BinType);
+            decode -> throw("Given non-binary NerlTensor for decoding!")
+      end.

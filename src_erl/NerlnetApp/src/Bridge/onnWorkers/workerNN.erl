@@ -13,7 +13,8 @@ controller(FuncName, {GenWorkerEts, WorkerData}) ->
     post_predict -> post_predict({GenWorkerEts, WorkerData});
     start_stream -> start_stream({GenWorkerEts, WorkerData});
     end_stream -> end_stream({GenWorkerEts, WorkerData});
-    update -> update({GenWorkerEts, WorkerData})
+    update -> update({GenWorkerEts, WorkerData});
+    _CollaborativeHook -> ok % fl / fl_timeout: not part of a collaboration
   end.
 
 init({_GenWorkerEts, _WorkerData}) -> ok.

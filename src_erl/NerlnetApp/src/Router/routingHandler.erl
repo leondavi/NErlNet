@@ -8,30 +8,44 @@
 %%%-------------------------------------------------------------------
 -module(routingHandler).
 -author("kapelnik").
--export([init/2]).
+-export([init/2, dispatch/3]).
 -include("../nerl_tools.hrl").
+-include("../nerlTransport.hrl").
 
 %% handler for routing all messages in the network.
 %% Action contains the information about the action performed, and Body contains the information needed for the action
 
-%%State = [Action, RouterPID, Graph, RouterName]
-init(Req0, State) ->
-  Action = lists:nth(1, State),
-  Router_genserver_Pid = lists:nth(2, State),
-
-  %Bindings also can be accesed as once, giving a map of all bindings of Req0:
-  {_,Body,_} = cowboy_req:read_body(Req0, #{length => ?DATA_LEN}),
-  %Decoded_body = binary_to_list(Body),
-%  io:format("router got action ~p body:~p~n",[Action,Body]),
-  case Action of
-    unicast ->gen_server:cast(Router_genserver_Pid, {unicast,binary_to_term(Body)});
-    broadcast ->gen_server:cast(Router_genserver_Pid, {broadcast,binary_to_term(Body)});
-    statistics -> gen_server:cast(Router_genserver_Pid, {statistics,binary_to_term(Body)})
-  end,
-  Reply = io_lib:format(" ", []),
-%%  Reply = io_lib:format("Body Received: ~p, Decoded Body = ~p ~n Client_StateM_Pid:~p, Handler's Pid: ~p~n ", [Body,Decoded_body,  Router_genserver_Pid,self()]),
-  Req = cowboy_req:reply(200,
-    #{<<"content-type">> => <<"text/plain">>},
-    Reply,
-    Req0),
+%% State = [Action, RouterPid] or [Action, RouterPid, RouterName]
+%% (with the router name, the handler waits for room in the next link before
+%% acknowledging: back-pressure towards the sender instead of an unbounded mailbox)
+init(Req0, [Action | HandlerState] = State) ->
+  {Req1, Body} = nerl_tools:read_full_body(Req0), % all chunks, long period (large weights)
+  Code = case dispatch(Action, Body, HandlerState) of
+           ok -> 200;
+           {error, _} -> 400
+         end,
+  Req = cowboy_req:reply(Code, #{<<"content-type">> => <<"text/plain">>}, <<" ">>, Req1),
   {ok, Req, State}.
+
+%% @doc K7 dispatch: Body is a legacy router body (term_to_binary of
+%% {Dest, {Action, Data}} or {Dests, {Action, Data}}) or a statistics request.
+-spec dispatch(atom(), binary(), list()) -> ok | {error, term()}.
+dispatch(Action, Body, [RouterPid | Rest]) ->
+  case nerl_tools:safe_binary_to_term(Body) of
+    {ok, Term} when Action =:= unicast; Action =:= broadcast ->
+      case Rest of
+        [RouterName | _] when is_atom(RouterName) ->
+          nerlTransport:await_forward_room(RouterName, Term, ?LINK_FORWARD_ADMISSION_MS);
+        _ -> ok
+      end,
+      gen_server:cast(RouterPid, {Action, Term});
+    {ok, Term} when Action =:= statistics ->
+      gen_server:cast(RouterPid, {statistics, Term});
+    {ok, _Term} ->
+      gen_server:cast(RouterPid, {bad_message, Action}),
+      {error, {unsupported_action, Action}};
+    {error, Reason} ->
+      ?LOG_ERROR("router dropped a ~p message: ~p", [Action, Reason]),
+      gen_server:cast(RouterPid, {bad_message, Action}),
+      {error, Reason}
+  end.

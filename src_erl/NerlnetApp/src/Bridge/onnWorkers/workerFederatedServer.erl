@@ -1,194 +1,82 @@
+%%%-------------------------------------------------------------------
+%%% @author David Leon
+%%% @copyright (C) 2026, Nerlnet
+%%% @doc
+%%% Distributed behaviour controller of a federated server worker (also a
+%%% hierarchical aggregator). It starts the round coordinator
+%%% (nerlFedServer, linked to the worker) with:
+%%%   * the worker model weights as the initial global model,
+%%%   * a transport over w2wCom (unicast + router multicast for fl_global),
+%%%   * commit: every new global model is set into this worker's model, so the
+%%%     server worker predicts with the global model,
+%%%   * per round records sent to the apiServer through the client (/flRound),
+%%%   * busy/done: while clients are active the server worker holds a virtual
+%%%     stream on its client, so the phase ends only after the final sync.
+%%% `fl` events of this worker are routed by its w2wCom to the coordinator.
+%%% @end
+%%%-------------------------------------------------------------------
 -module(workerFederatedServer).
+-author("David Leon").
 
 -export([controller/2]).
 
--include("/usr/local/lib/nerlnet-lib/NErlNet/src_erl/NerlnetApp/src/Bridge/Common/w2wCom.hrl").
+-include("../../nerl_tools.hrl").
+-include("../Common/workerDefinitions.hrl").
+-include("../Federated/nerlFed.hrl").
 
--import(nerlTensor,[sum_nerltensors_lists/2]).
--import(w2wCom,[send_message_with_event/5, get_all_messages/0, is_inbox_empty/0]).
+-define(FL_SERVER_PID_KEY, fl_server_pid).
 
-
--define(ETS_WID_IDX, 1).
--define(ETS_TYPE_IDX, 2).
--define(ETS_WEIGHTS_AND_BIAS_NERLTENSOR_IDX, 3).
--define(ETS_NERLTENSOR_TYPE_IDX, 2).
--define(DEFAULT_SYNC_MAX_COUNT_ARG, 1).
--define(HANDSHAKE_TIMEOUT, 10000). % 10 seconds
-
-
-controller(FuncName, {GenWorkerEts, WorkerData}) -> 
+controller(FuncName, {GenWorkerEts, WorkerData}) ->
   case FuncName of
     init          -> init({GenWorkerEts, WorkerData});
     pre_idle      -> pre_idle({GenWorkerEts, WorkerData});
     post_idle     -> post_idle({GenWorkerEts, WorkerData});
-    pre_train     -> pre_train({GenWorkerEts, WorkerData});
-    post_train    -> post_train({GenWorkerEts, WorkerData});
-    pre_predict   -> pre_predict({GenWorkerEts, WorkerData});
-    post_predict  -> post_predict({GenWorkerEts, WorkerData});
-    start_stream  -> start_stream({GenWorkerEts, WorkerData});
-    end_stream    -> end_stream({GenWorkerEts, WorkerData})
+    post_train    -> train;
+    fl            -> fl({GenWorkerEts, WorkerData});
+    _Other        -> ok
   end.
 
-
-% After adding put(Ets) to init this function is not needed
-get_this_server_ets(GenWorkerEts) -> 
-  ets:lookup_element(GenWorkerEts, federated_server_ets, ?ETS_KEYVAL_VAL_IDX).
-
-nif_call(GenWorkerEts, Function, Args) when is_atom(Function), is_list(Args) ->
+%% WorkerData = {server | aggregator, #{clients := [W], parent => P}, Collab, WorkerName}
+init({GenWorkerEts, {Role, Info, Collab, WorkerName}}) ->
   Module = ets:lookup_element(GenWorkerEts, nif_module, ?ETS_KEYVAL_VAL_IDX),
-  erlang:apply(Module, Function, Args).
-  
-parse_args(Args) -> 
-  ArgsList = string:split(Args, "," , all),
-  Func = fun(Arg) ->
-    [Key, Val] = string:split(Arg, "="),
-    {Key, Val}
-  end,
-  lists:map(Func, ArgsList). % Returns list of tuples [{Key, Val}, ...]
-
-sync_max_count_init(FedClientEts , ArgsList) -> 
-  case lists:keyfind("SyncMaxCount", 1, ArgsList) of
-    false -> ValInt = ?DEFAULT_SYNC_MAX_COUNT_ARG;
-    {_, Val} -> ValInt = list_to_integer(Val)
-  end,
-  ets:insert(FedClientEts, {sync_max_count, ValInt}).
-
-%% handshake with workers / server
-init({GenWorkerEts, WorkerData}) -> 
-  FederatedServerEts = ets:new(federated_server,[set]),
-  {MyName, Args, Token , WorkersList} = WorkerData,
-  BroadcastWorkers = WorkersList -- [MyName],
-  ArgsList = parse_args(Args),
-  sync_max_count_init(FederatedServerEts, ArgsList),
-  ets:insert(GenWorkerEts, {federated_server_ets, FederatedServerEts}),
+  ModelId = ets:lookup_element(GenWorkerEts, model_id, ?ETS_KEYVAL_VAL_IDX),
+  ClientPid = ets:lookup_element(GenWorkerEts, client_pid, ?ETS_KEYVAL_VAL_IDX),
+  StatsEts = ets:lookup_element(GenWorkerEts, worker_stats_ets, ?ETS_KEYVAL_VAL_IDX),
   W2WPid = ets:lookup_element(GenWorkerEts, w2wcom_pid, ?ETS_KEYVAL_VAL_IDX),
-  ets:insert(FederatedServerEts, {w2wcom_pid, W2WPid}),
-  ets:insert(FederatedServerEts, {broadcast_workers_list, BroadcastWorkers}),
-  ets:insert(FederatedServerEts, {fed_clients, []}),
-  ets:insert(FederatedServerEts, {active_workers , []}),
-  ets:insert(FederatedServerEts, {sync_count, 0}),
-  ets:insert(FederatedServerEts, {my_name, MyName}),
-  ets:insert(FederatedServerEts, {token , Token}),
-  ets:insert(FederatedServerEts, {weights_list, []}),
-  ets:insert(FederatedServerEts, {total_syncs, 0}),
-  put(fed_server_ets, FederatedServerEts).
+  CollabName = maps:get(name, Collab),
+  StreamPair = {WorkerName, {collaboration, list_to_atom(CollabName)}},
+  Env = #{send => fun(To, Msg) -> w2wCom:send_fl(ClientPid, StatsEts, WorkerName, To, Msg) end,
+          multicast => fun(Tos, Msg) -> w2wCom:multicast_fl(ClientPid, StatsEts, WorkerName, Tos, Msg) end,
+          commit => fun(Global) -> nerlFedModel:set_weights(Module, ModelId, Global) end,
+          report => fun(Record) -> gen_statem:cast(ClientPid, {fl_round_report, Record}) end,
+          busy => fun() -> gen_statem:cast(ClientPid, {start_stream, {worker, WorkerName, element(2, StreamPair)}}) end,
+          done => fun() -> gen_statem:cast(ClientPid, {stream_ended, StreamPair}) end},
+  {ok, Pid} = nerlFedServer:start_link(#{name => WorkerName,
+                                         collab => Collab,
+                                         clients => maps:get(clients, Info),
+                                         parent => maps:get(parent, Info, undefined),
+                                         initial_global => nerlFedModel:get_weights(Module, ModelId),
+                                         env => Env}),
+  ets:insert(GenWorkerEts, {?FL_SERVER_PID_KEY, Pid}),
+  w2wCom:set_fl_handler(W2WPid, Pid),
+  ?LOG_INFO("~p is the federated ~p of collaboration ~s (token ~p, clients ~p)",
+            [WorkerName, Role, CollabName, maps:get(token, Collab), maps:get(clients, Info)]),
+  ok.
 
-  
-start_stream({GenWorkerEts, WorkerData}) -> 
-  [Pair , _ModelPhase] = WorkerData,
-  FedServerEts = get_this_server_ets(GenWorkerEts),
-  ClientPid = ets:lookup_element(GenWorkerEts, client_pid, ?ETS_KEYVAL_VAL_IDX),
-  MyName = ets:lookup_element(FedServerEts, my_name, ?ETS_KEYVAL_VAL_IDX),
-  gen_server:cast(ClientPid, {start_stream, {worker, MyName, Pair}}).
+post_idle({GenWorkerEts, train}) ->
+  nerlFedServer:phase_start(server_pid(GenWorkerEts)),
+  ok;
+post_idle({_GenWorkerEts, _Phase}) -> ok.
 
-end_stream({GenWorkerEts, WorkerData}) -> % Federated server takes the control of popping the stream from the active streams list
-  [Pair , _ModelPhase] = WorkerData,
-  FedServerEts = get_this_server_ets(GenWorkerEts),
-  MyName = ets:lookup_element(FedServerEts, my_name, ?ETS_KEYVAL_VAL_IDX),
-  ClientPid = ets:lookup_element(GenWorkerEts, client_pid, ?ETS_KEYVAL_VAL_IDX),
-  gen_statem:cast(ClientPid, {stream_ended, {MyName, Pair}}),
-  ActiveStreams = ets:lookup_element(GenWorkerEts, active_streams, ?ETS_KEYVAL_VAL_IDX),
-  case ActiveStreams of
-    [] -> ets:update_element(FedServerEts, active_streams, {?ETS_KEYVAL_VAL_IDX, []});
-    _ -> ok
-  end.
+%% end of a training phase: close the open round and reset the buffers
+pre_idle({GenWorkerEts, train}) ->
+  nerlFedServer:phase_end(server_pid(GenWorkerEts)),
+  ok;
+pre_idle({_GenWorkerEts, _Data}) -> ok.
 
+%% fl events are routed to the coordinator by w2wCom; forward any that reach the worker
+fl({GenWorkerEts, Msg}) ->
+  nerlFedServer:deliver(server_pid(GenWorkerEts), Msg),
+  ok.
 
-pre_idle({_GenWorkerEts, _WorkerName}) -> ok.
-
-
-% Extract all workers in nerlnet network 
-% Send handshake message to all workers
-% Wait for all workers to send handshake message back
-post_idle({GenWorkerEts, _WorkerName}) -> 
-  HandshakeDone = ets:lookup_element(GenWorkerEts, handshake_done, ?ETS_KEYVAL_VAL_IDX),
-  case HandshakeDone of
-  false -> 
-    FedServerEts = get(fed_server_ets),
-    FedServerName = ets:lookup_element(FedServerEts, my_name, ?ETS_KEYVAL_VAL_IDX),
-    WorkersList = ets:lookup_element(FedServerEts, broadcast_workers_list, ?ETS_KEYVAL_VAL_IDX),
-    W2WPid = ets:lookup_element(FedServerEts, w2wcom_pid, ?ETS_KEYVAL_VAL_IDX),
-    MyToken = ets:lookup_element(FedServerEts, token, ?ETS_KEYVAL_VAL_IDX),
-    io:format("~p Token is ~p~n",[FedServerName, MyToken]),
-    Func = fun(FedClient) ->
-      w2wCom:send_message(W2WPid, FedServerName, FedClient, {handshake, MyToken})
-    end,
-    lists:foreach(Func, WorkersList),
-    timer:sleep(?HANDSHAKE_TIMEOUT), % wait 10 seconds for response
-    InboxQueue = w2wCom:get_all_messages(W2WPid),
-    IsEmpty = queue:len(InboxQueue) == 0,
-    if IsEmpty == true -> 
-      throw("Handshake failed, none of the workers responded in time");
-      true -> ok
-    end,
-    MessagesList = queue:to_list(InboxQueue),
-    MsgFunc = 
-      fun({FedClient, {handshake, Token}}) ->
-        case Token of 
-          MyToken ->  io:format("Handshake with ~p~n",[FedClient]),
-                      FedClients = ets:lookup_element(FedServerEts, fed_clients, ?ETS_KEYVAL_VAL_IDX),
-                      ets:update_element(FedServerEts, fed_clients, {?ETS_KEYVAL_VAL_IDX , [FedClient] ++ FedClients}),
-                      w2wCom:send_message(W2WPid, FedServerName, FedClient, {handshake_done, Token = MyToken});
-          _ -> io:format("Token mismatch, expected ~p, got ~p~n",[MyToken, Token])
-        end
-    end,
-    lists:foreach(MsgFunc, MessagesList),
-    ets:update_element(GenWorkerEts, handshake_done, {?ETS_KEYVAL_VAL_IDX, true});
-  true -> ok
-  end.
-
-pre_train({_GenWorkerEts, _WorkerData}) -> ok.
-
-% 1. get weights from all workers
-% 2. average them
-% 3. set new weights to model
-% 4. send new weights to all workers
-post_train({GenWorkerEts, WeightsTensor}) ->
-  ThisEts = get_this_server_ets(GenWorkerEts),
-  FedServerEts = get(fed_server_ets),
-  CurrWorkersWeightsList = ets:lookup_element(FedServerEts, weights_list, ?ETS_KEYVAL_VAL_IDX),
-  {WorkerWeights, _BinaryType} = WeightsTensor,
-  TotalWorkersWeights = CurrWorkersWeightsList ++ [WorkerWeights],
-  ActiveWorkersSourcesList = ets:lookup_element(GenWorkerEts, active_streams, ?ETS_KEYVAL_VAL_IDX),
-  NumOfActiveWorkers = length([FedWorker || {_MyName, {FedWorker, _Source}} <- ActiveWorkersSourcesList]),
-  case length(TotalWorkersWeights) of 
-    NumOfActiveWorkers -> 
-      % io:format("Averaging model weights...~n"),
-      ets:update_counter(FedServerEts, total_syncs, 1),
-      SyncIdx = ets:lookup_element(FedServerEts, total_syncs, ?ETS_KEYVAL_VAL_IDX),
-      ModelID = ets:lookup_element(GenWorkerEts, model_id, ?ETS_KEYVAL_VAL_IDX),
-      {CurrentModelWeights, BinaryType} = nif_call(GenWorkerEts, call_to_get_weights, [ModelID]),
-      FedServerName = ets:lookup_element(FedServerEts, my_name, ?ETS_KEYVAL_VAL_IDX),
-      AllWorkersWeightsList = TotalWorkersWeights ++ [CurrentModelWeights],
-      AvgWeightsNerlTensor = generate_avg_weights(GenWorkerEts, AllWorkersWeightsList, BinaryType),
-      nif_call(GenWorkerEts, call_to_set_weights, [ModelID, AvgWeightsNerlTensor]), %% update self weights to new model
-      Func = fun(FedClient) ->
-        FedServerName = ets:lookup_element(ThisEts, my_name, ?ETS_KEYVAL_VAL_IDX),
-        W2WPid = ets:lookup_element(ThisEts, w2wcom_pid, ?ETS_KEYVAL_VAL_IDX),
-        w2wCom:send_message_with_event(W2WPid, FedServerName, FedClient, post_train_update, {SyncIdx, AvgWeightsNerlTensor}) 
-      end,
-      WorkersSourcesList = ets:lookup_element(GenWorkerEts, active_streams, ?ETS_KEYVAL_VAL_IDX),
-      WorkersList = [FedWorker || {_MyName, {FedWorker, _Source}} <- WorkersSourcesList], 
-      % io:format("Sending new weights to workers ~p~n",[WorkersList]),
-      lists:foreach(Func, WorkersList),
-      ets:update_element(FedServerEts, weights_list, {?ETS_KEYVAL_VAL_IDX, []});
-    _ -> ets:update_element(FedServerEts, weights_list, {?ETS_KEYVAL_VAL_IDX, TotalWorkersWeights})
-  end,
-  train.
-  
-%% nothing?
-pre_predict({_GenWorkerEts, _WorkerData}) -> ok.
-
-%% nothing?
-post_predict({_GenWorkerEts, _WorkerData}) -> ok.
-
-
-generate_avg_weights(GenWorkerEts, AllWorkersWeightsList, BinaryType) ->
-  % io:format("AllWorkersWeightsList = ~p~n",[AllWorkersWeightsList]),
-  NumNerlTensors = length(AllWorkersWeightsList),
-  if 
-    NumNerlTensors > 1 -> [FinalSumNerlTensor] = nerlTensor:sum_nerltensors_lists(AllWorkersWeightsList, BinaryType);
-    true -> FinalSumNerlTensor = hd(AllWorkersWeightsList)
-  end,
-  % io:format("Summed = ~p~n",[FinalSumNerlTensor]),
-  nif_call(GenWorkerEts, nerltensor_scalar_multiplication_nif, [FinalSumNerlTensor, BinaryType, 1.0/NumNerlTensors]).
+server_pid(GenWorkerEts) -> ets:lookup_element(GenWorkerEts, ?FL_SERVER_PID_KEY, ?ETS_KEYVAL_VAL_IDX).

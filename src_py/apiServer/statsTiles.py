@@ -150,7 +150,7 @@ class StatsTiles(Stats):
                         class_predict_list_new = [1 if (i>len(workers_list)/2 or i == len(workers_list))  else 0 for i in class_predict_list]
                         class_actual_list_full.extend(class_actual_list) 
                         class_actual_predict_full.extend(class_predict_list_new) 
-                    confusion_matrix = metrics.confusion_matrix(class_actual_list_full, class_actual_predict_full)  
+                    confusion_matrix = metrics.confusion_matrix(class_actual_list_full, class_actual_predict_full, labels=[0, 1]) # always 2x2 (one class vs rest)
                     try:
                         confusion_matrix_distributed_dict[(distributed_token_key, class_name)] += confusion_matrix   
                     except:
@@ -338,7 +338,7 @@ class StatsTiles(Stats):
                         class_actual_predict_full.extend(class_predict_list) 
                         class_actual_list_full.extend(class_actual_list) 
 
-                confusion_matrix = metrics.confusion_matrix(class_actual_list_full, class_actual_predict_full)  
+                confusion_matrix = metrics.confusion_matrix(class_actual_list_full, class_actual_predict_full, labels=[0, 1]) # always 2x2 (one class vs rest)
                 try:
                     confusion_matrix_distributed_dict[(distributed_token_key, class_name)] += confusion_matrix   
                 except:
