@@ -103,7 +103,21 @@ impl ClusterView {
         egui::Panel::top("cluster-toolbar").frame(egui::Frame::new().fill(c.panel).inner_margin(egui::Margin::symmetric(12, 7))).show(
             ui,
             |ui| {
-                ui.horizontal_wrapped(|ui| self.toolbar(ui, st));
+                // the right-hand group (zoom, View, Export) keeps its own space: the left group
+                // wraps inside the rest instead of running under it
+                ui.horizontal_top(|ui| {
+                    let left_w = (ui.available_width() - TOOLBAR_RIGHT_W).max(240.0);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(left_w, 0.0),
+                        egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
+                        |ui| self.toolbar(ui, st),
+                    );
+                    // one button row high, on the first row of the toolbar
+                    let h = ui.spacing().interact_size.y;
+                    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), h), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        self.toolbar_right(ui, st)
+                    });
+                });
             },
         );
         egui::Panel::right("inspector")
@@ -276,36 +290,37 @@ impl ClusterView {
                 st.toasts.success(format!("Created {} from legacy federated workers", nerl_theme::text::plural(n, "collaboration")));
             }
         }
-        // the right-hand group moves to its own row when the window is narrow
-        if ui.available_width() < 300.0 {
-            ui.end_row();
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.menu_button("\u{EAF0} Export", |ui| {
-                if ui.button("Graphviz DOT…").clicked() {
-                    if let Some(dc) = &st.project.dc {
-                        let text = export::to_dot(dc, st.project.conn.as_ref());
-                        save_text(st, "nerlnet_cluster.dot", "dot", text);
-                    }
+    }
+
+    /// Export, View and the zoom level, right-aligned (laid out right to left).
+    fn toolbar_right(&mut self, ui: &mut Ui, st: &mut State) {
+        ui.menu_button("\u{EAF0} Export", |ui| {
+            if ui.button("Graphviz DOT…").clicked() {
+                if let Some(dc) = &st.project.dc {
+                    let text = export::to_dot(dc, st.project.conn.as_ref());
+                    save_text(st, "nerlnet_cluster.dot", "dot", text);
                 }
-                if ui.button("SVG image…").clicked() {
-                    if let Some(dc) = &st.project.dc {
-                        let scene = model::build(dc, &st.layout, None);
-                        let text = export::to_svg(dc, st.project.conn.as_ref(), &scene, st.settings.dark);
-                        save_text(st, "nerlnet_cluster.svg", "svg", text);
-                    }
+            }
+            if ui.button("SVG image…").clicked() {
+                if let Some(dc) = &st.project.dc {
+                    let scene = model::build(dc, &st.layout, None);
+                    let text = export::to_svg(dc, st.project.conn.as_ref(), &scene, st.settings.dark);
+                    save_text(st, "nerlnet_cluster.svg", "svg", text);
                 }
-            });
-            ui.menu_button("\u{E220} View", |ui| {
-                ui.checkbox(&mut self.canvas.show_hulls, "Collaboration hulls");
-                ui.checkbox(&mut self.canvas.show_sync, "Sync edges (dashed)");
-                ui.checkbox(&mut st.settings.show_legend, "Legend");
-                ui.checkbox(&mut st.settings.show_minimap, "Minimap");
-            });
-            ui.label(RichText::new(format!("{:.0}%", self.canvas.zoom * 100.0)).small().weak());
+            }
         });
+        ui.menu_button("\u{E220} View", |ui| {
+            ui.checkbox(&mut self.canvas.show_hulls, "Collaboration hulls");
+            ui.checkbox(&mut self.canvas.show_sync, "Sync edges (dashed)");
+            ui.checkbox(&mut st.settings.show_legend, "Legend");
+            ui.checkbox(&mut st.settings.show_minimap, "Minimap");
+        });
+        ui.label(RichText::new(format!("{:.0}%", self.canvas.zoom * 100.0)).small().weak());
     }
 }
+
+/// Room of the toolbar's right-hand group (Export, View, zoom level).
+const TOOLBAR_RIGHT_W: f32 = 212.0;
 
 /// Default widths of text fields and combo boxes that fit a two-column
 /// form (label column + control) into the inspector's width.
