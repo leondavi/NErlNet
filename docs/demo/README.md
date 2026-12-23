@@ -63,7 +63,9 @@ All values shown as model outputs or accuracy curves are illustrative and labele
 ## Look
 
 Palette: crimson `#A90533` (brand), cyan `#22D3EE` (data), violet `#8B5CF6` (federated sync),
-amber `#F59E0B` (accents) on `#07070A`–`#0E0E14`. Fonts: Inter and JetBrains Mono from
+amber `#F59E0B` (accents) on `#07070A`–`#0E0E14`. The Nerlnet mark (brand open and closing,
+`drawMark` in `demo.js`) follows `src_rs/assets/nerlnet_logo.png`: crimson N, black triangles,
+light separator strips, with a crimson glow and rings around it. Fonts: Inter and JetBrains Mono from
 `src_rs/assets/fonts`. 3D: perspective camera, painter's-order meshes with Lambert/Blinn
 lighting and rim light, depth-of-field blur on the tube, additive glow, two-level bloom,
 sub-frame motion blur for fast motion. Final encode: H.264 High, yuv420p, BT.709, CRF 16,
