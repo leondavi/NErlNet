@@ -269,15 +269,17 @@ fn files_tab(app: &mut NerlWorldApp, ui: &mut Ui) {
             );
             return;
         };
+        // wide fields shrink with the card (small windows) instead of running under the side panel
+        let wide = (ui.available_width() - 260.0).clamp(160.0, 380.0);
         egui::Grid::new("dataset_grid")
             .num_columns(2)
             .spacing([12.0, 8.0])
             .show(ui, |ui| {
-                ui.label("csvFilePath");
+                super::widgets::field_label(ui, "csvFilePath");
                 ui.horizontal(|ui| {
                     changed |= ui
                         .add(
-                            egui::TextEdit::singleline(&mut exp.csv_file_path).desired_width(380.0),
+                            egui::TextEdit::singleline(&mut exp.csv_file_path).desired_width(wide),
                         )
                         .changed();
                     if ui.button("Browse…").clicked() {
@@ -291,29 +293,28 @@ fn files_tab(app: &mut NerlWorldApp, ui: &mut Ui) {
                     }
                 });
                 ui.end_row();
-                ui.label("numOfFeatures");
+                super::widgets::field_label(ui, "numOfFeatures");
                 changed |= ui
                     .add(egui::TextEdit::singleline(&mut exp.num_of_features).desired_width(80.0))
                     .changed();
                 ui.end_row();
-                ui.label("numOfLabels");
+                super::widgets::field_label(ui, "numOfLabels");
                 changed |= ui
                     .add(egui::TextEdit::singleline(&mut exp.num_of_labels).desired_width(80.0))
                     .changed();
                 ui.end_row();
-                ui.label("headersNames")
-                    .on_hover_text("Comma separated label (class) names");
+                super::widgets::field_label(ui, "headersNames");
                 changed |= ui
-                    .add(egui::TextEdit::singleline(&mut exp.headers_names).desired_width(380.0))
+                    .add(egui::TextEdit::singleline(&mut exp.headers_names).desired_width(wide))
                     .changed();
                 ui.end_row();
-                ui.label("experimentType");
+                super::widgets::field_label(ui, "experimentType");
                 egui::ComboBox::from_id_salt("exp_type")
-                    .selected_text(exp.experiment_type.clone())
+                    .selected_text(nerl_model::labels::value("experimentType", &exp.experiment_type))
                     .show_ui(ui, |ui| {
                         for t in EXPERIMENT_TYPES {
                             if ui
-                                .selectable_value(&mut exp.experiment_type, t.to_string(), *t)
+                                .selectable_value(&mut exp.experiment_type, t.to_string(), nerl_model::labels::value("experimentType", t))
                                 .clicked()
                             {
                                 exp.has_experiment_type = true;
@@ -334,7 +335,8 @@ fn files_tab(app: &mut NerlWorldApp, ui: &mut Ui) {
 
     let mut override_changed = false;
     card(ui, Some("Run-time overrides"), |ui| {
-        ui.label(RichText::new("Use another CSV for runs without editing csvFilePath (passed to ApiServer.initialization as csv_path).").color(col.text_weak));
+        ui.label(RichText::new("Use another CSV file for the runs without changing the experiment file.").color(col.text_weak))
+            .on_hover_text("Passed to ApiServer.initialization as csv_path; the csvFilePath in the experiment file stays as it is.");
         let Some(ws) = app.workspace.as_mut() else {
             return;
         };
@@ -349,7 +351,7 @@ fn files_tab(app: &mut NerlWorldApp, ui: &mut Ui) {
                 }
                 None => {
                     ui.label(
-                        RichText::new("no CSV override – csvFilePath is used")
+                        RichText::new("No other file: the runs use the dataset file above")
                             .color(col.text_faint),
                     );
                 }

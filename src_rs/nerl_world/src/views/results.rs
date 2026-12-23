@@ -860,7 +860,7 @@ fn reproducibility(ui: &mut Ui, dir: &Path, m: &Manifest) {
                 (
                     "Dataset",
                     if m.csv.is_empty() {
-                        "csvFilePath of the experiment".into()
+                        "the experiment's dataset file".into()
                     } else {
                         m.csv.clone()
                     },

@@ -157,14 +157,40 @@ pub fn kv_grid(ui: &mut Ui, id: &str, rows: &[(&str, String)]) {
 }
 
 /// A path shown compactly with the full path on hover.
+///
+/// Long paths keep their end (`…/scratch/my_workspace`) and leave room for
+/// a couple of buttons after them in the row.
 pub fn path_label(ui: &mut Ui, path: &Path) -> Response {
-    ui.label(
-        RichText::new(crate::paths::display(path))
-            .monospace()
-            .size(12.0),
+    let col = c(ui);
+    let w = (ui.available_width() - PATH_ROW_RESERVE).max(120.0);
+    nerl_theme::text::fitted_label_tail(
+        ui,
+        &crate::paths::display(path),
+        egui::FontId::monospace(12.0),
+        col.text,
+        w,
     )
     .on_hover_text(path.display().to_string())
 }
+
+/// A form label for a JSON field: plain title and unit, with the help text
+/// and the JSON key on hover (shared labels of `nerl_model::labels`).
+pub fn field_label(ui: &mut Ui, key: &str) -> Response {
+    let col = c(ui);
+    let l = nerl_model::labels::field(key);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.label(RichText::new(nerl_model::labels::title(key)).color(col.text));
+        if !l.unit.is_empty() {
+            ui.label(RichText::new(l.unit).size(11.0).color(col.text_weak));
+        }
+    })
+    .response
+    .on_hover_text(nerl_model::labels::tooltip(key))
+}
+
+/// Room kept after a [`path_label`] for the row's buttons.
+pub const PATH_ROW_RESERVE: f32 = 130.0;
 
 /// A copyable command line.
 pub fn command_line(ui: &mut Ui, cmd: &str) {

@@ -11,7 +11,7 @@ use crate::results::fl::{series, XAxis};
 use crate::results::history::load_record;
 use egui::{RichText, Ui};
 use nerl_theme::palette;
-use nerl_theme::widgets::{card, page_header};
+use nerl_theme::widgets::{card, card_full, page_header};
 
 fn rebuild(app: &mut NerlWorldApp) {
     let mut rows = Vec::new();
@@ -162,7 +162,7 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
             });
             egui::ScrollArea::horizontal().id_salt("cmp_table").show(ui, |ui| {
                 egui::Grid::new("cmp_grid").striped(true).num_columns(11).spacing([14.0, 6.0]).show(ui, |ui| {
-                    for h in ["", "Variant", "Status", "Wire", "Accuracy", "F1", "Final loss", "Duration", "Bytes", "Throughput", "FL acc / rounds→target"] {
+                    for h in ["", "Variant", "Status", "Wire", "Accuracy", "F1", "Final loss", "Duration", "Bytes", "Throughput", "FL accuracy · rounds to target"] {
                         ui.label(RichText::new(h).strong().size(12.0));
                     }
                     ui.end_row();
@@ -200,17 +200,26 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
         });
         ui.add_space(8.0);
         let cats: Vec<String> = rows.iter().map(|r| r.label.clone()).collect();
-        ui.columns(3, |cols| {
-            card(&mut cols[0], Some("Accuracy"), |ui| {
-                super::charts::category_bars(ui, "cmp_acc", &cats, &rows.iter().map(|r| r.accuracy.unwrap_or(0.0)).collect::<Vec<_>>(), "accuracy", 190.0, |v| format!("{v:.2}"));
+        let acc: Vec<f64> = rows.iter().map(|r| r.accuracy.unwrap_or(0.0)).collect();
+        let bytes: Vec<f64> = rows.iter().map(|r| r.bytes().0).collect();
+        let dur: Vec<f64> = rows.iter().map(|r| r.duration_s).collect();
+        let charts: [(&str, &str, &[f64], &str, fn(f64) -> String); 3] = [
+            ("Accuracy", "cmp_acc", &acc, "accuracy", |v| format!("{v:.2}")),
+            ("Bytes on the wire", "cmp_bytes", &bytes, "bytes", crate::config::precision::human_bytes),
+            ("Duration", "cmp_dur", &dur, "seconds", |v| format!("{v:.0}")),
+        ];
+        // three charts side by side when they fit, else one per row
+        let per_row = if ui.available_width() >= 1050.0 { 3 } else { 1 };
+        for chunk in charts.chunks(per_row) {
+            ui.columns(per_row, |cols| {
+                for (i, (title, id, values, unit, fmt)) in chunk.iter().enumerate() {
+                    card_full(&mut cols[i], Some(title), |ui| {
+                        super::charts::category_bars(ui, id, &cats, values, unit, 190.0, *fmt);
+                    });
+                }
             });
-            card(&mut cols[1], Some("Bytes on the wire"), |ui| {
-                super::charts::category_bars(ui, "cmp_bytes", &cats, &rows.iter().map(|r| r.bytes().0).collect::<Vec<_>>(), "bytes", 190.0, crate::config::precision::human_bytes);
-            });
-            card(&mut cols[2], Some("Duration [s]"), |ui| {
-                super::charts::category_bars(ui, "cmp_dur", &cats, &rows.iter().map(|r| r.duration_s).collect::<Vec<_>>(), "seconds", 190.0, |v| format!("{v:.0}"));
-            });
-        });
+            ui.add_space(8.0);
+        }
         ui.add_space(8.0);
         let any_fl = rows.iter().any(|r| !r.fl_rounds.is_empty());
         if any_fl {
