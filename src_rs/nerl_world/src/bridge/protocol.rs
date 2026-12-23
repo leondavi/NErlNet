@@ -74,6 +74,9 @@ pub enum BridgeEvent {
         pid: u32,
         #[serde(default)]
         nerlnet_path: String,
+        /// Bridge 1.1+: every command it understands.
+        #[serde(default)]
+        commands: Vec<String>,
     },
     /// Answer to the command with the same id.
     Response {
@@ -152,6 +155,28 @@ pub enum BridgeEvent {
     /// Forward compatibility: unknown event kinds are ignored.
     #[serde(other)]
     Unknown,
+}
+
+/// First bridge version with sessions (`end_session`, `device_sessions`,
+/// `discover`, run option `end_session_after_run`).
+pub const SESSIONS_BRIDGE_VERSION: (u32, u32, u32) = (1, 1, 0);
+
+/// `"1.10.2"` -> `(1, 10, 2)` (missing parts are 0, `None` when not numeric).
+pub fn parse_version(v: &str) -> Option<(u32, u32, u32)> {
+    let mut it = v.trim().split('.').map(|p| p.trim().parse::<u32>());
+    let major = it.next()?.ok()?;
+    let minor = it.next().unwrap_or(Ok(0)).ok()?;
+    let patch = it.next().unwrap_or(Ok(0)).ok()?;
+    Some((major, minor, patch))
+}
+
+/// Whether a bridge supports sessions: its `ready.commands` list
+/// `end_session`, or (older `ready` without commands) its version is 1.1.0+.
+pub fn supports_sessions(bridge_version: &str, commands: &[String]) -> bool {
+    if !commands.is_empty() {
+        return commands.iter().any(|c| c == "end_session");
+    }
+    parse_version(bridge_version).is_some_and(|v| v >= SESSIONS_BRIDGE_VERSION)
 }
 
 /// Parse one stdout line of the bridge.
@@ -276,6 +301,28 @@ mod tests {
         assert!(
             matches!(&events[12], BridgeEvent::FlRound { phase: Some(0), round } if round["round"] == 3)
         );
+    }
+
+    #[test]
+    fn session_support_is_feature_detected() {
+        let ready = parse_event(
+            r#"{"event":"ready","protocol":1,"bridge_version":"1.1.0","commands":["ping","end_session","discover"]}"#,
+        )
+        .unwrap();
+        match ready {
+            BridgeEvent::Ready {
+                bridge_version,
+                commands,
+                ..
+            } => assert!(supports_sessions(&bridge_version, &commands)),
+            other => panic!("unexpected {other:?}"),
+        }
+        assert!(!supports_sessions("1.0.0", &[]));
+        assert!(supports_sessions("1.1.0", &[]));
+        assert!(supports_sessions("1.12", &[]));
+        assert!(!supports_sessions("1.4.0", &["ping".to_string()]));
+        assert!(!supports_sessions("dev", &[]));
+        assert_eq!(parse_version("2"), Some((2, 0, 0)));
     }
 
     #[test]

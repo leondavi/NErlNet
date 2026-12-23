@@ -57,36 +57,91 @@ pub struct Issue {
 const API_SPLIT_PREFIX: &str = "The main server's API endpoint";
 
 /// A one-click repair a UI can offer next to an issue.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum QuickFix {
     /// Put the API endpoint on the main server's device
     /// ([`DistributedConfig::colocate_api_with_main_server`]).
     ColocateApi,
+    /// Set `nerlnetSettings.routing.ttl` (the frame hop limit) to this value.
+    RaiseTtl(i64),
+    /// Set `nerlnetSettings.transport.wire` to `frame` (failover needs frames).
+    UseFrameWire,
+    /// Set the router's policy to 0 (shortest path).
+    UseShortestPath(String),
+    /// Remove the static route `router → destination` from the connection map.
+    RemoveStaticRoute(String, String),
 }
 
 impl QuickFix {
     /// Button text.
-    pub fn label(self) -> &'static str {
+    pub fn label(&self) -> String {
         match self {
-            QuickFix::ColocateApi => "Move the API endpoint to the main server's device",
+            QuickFix::ColocateApi => "Move the API endpoint to the main server's device".into(),
+            QuickFix::RaiseTtl(h) => format!("Raise the frame hop limit to {h}"),
+            QuickFix::UseFrameWire => "Switch the transport to binary frames".into(),
+            QuickFix::UseShortestPath(r) => format!("Use shortest path routing on {r}"),
+            QuickFix::RemoveStaticRoute(r, d) => format!("Remove the static route {r} \u{2192} {d}"),
         }
     }
 
-    /// Apply the repair; `false` when there was nothing to change.
-    pub fn apply(self, dc: &mut DistributedConfig) -> bool {
+    /// Apply the repair; `false` when there was nothing to change (or the
+    /// connection map it needs is missing).
+    pub fn apply(&self, dc: &mut DistributedConfig, conn: Option<&mut ConnectionMap>) -> bool {
+        use crate::nerl_settings as ns;
         match self {
             QuickFix::ColocateApi => dc.colocate_api_with_main_server(),
+            QuickFix::RaiseTtl(h) => ns::spec_of(&["routing", "ttl"]).is_some_and(|s| ns::set(&mut dc.settings.extras, s, &h.to_string())),
+            QuickFix::UseFrameWire => ns::spec_of(&["transport", "wire"]).is_some_and(|s| ns::set(&mut dc.settings.extras, s, "frame")),
+            QuickFix::UseShortestPath(r) => match dc.routers.iter_mut().find(|x| &x.name == r) {
+                Some(x) if x.policy != "0" => {
+                    x.policy = "0".into();
+                    true
+                }
+                _ => false,
+            },
+            QuickFix::RemoveStaticRoute(r, d) => match conn {
+                Some(cm) if crate::routing::static_routes_of(cm, r).iter().any(|(x, _)| x == d) => {
+                    crate::routing::set_static_route(cm, r, d, "")
+                }
+                _ => false,
+            },
         }
     }
 }
 
+/// `R` and `D` of a message starting with `static route R → D`.
+fn static_route_of(message: &str) -> Option<(String, String)> {
+    let rest = message.strip_prefix("static route ")?;
+    let (r, rest) = rest.split_once(" \u{2192} ")?;
+    let d = rest.split([' ', ':']).next()?;
+    (!r.is_empty() && !d.is_empty()).then(|| (r.to_string(), d.to_string()))
+}
+
 /// The repair a UI can offer for `issue`, if there is one.
 pub fn quick_fix(dc: &DistributedConfig, issue: &Issue) -> Option<QuickFix> {
-    (issue.doc == Doc::Dc
-        && issue.loc == Loc::Entity(defs::MAIN_SERVER.into())
-        && issue.message.starts_with(API_SPLIT_PREFIX)
-        && dc.api_split())
-    .then_some(QuickFix::ColocateApi)
+    let m = issue.message.as_str();
+    if issue.doc == Doc::Dc && issue.loc == Loc::Entity(defs::MAIN_SERVER.into()) && m.starts_with(API_SPLIT_PREFIX) && dc.api_split() {
+        return Some(QuickFix::ColocateApi);
+    }
+    if let Some(rest) = m.strip_prefix("nerlnetSettings.routing.ttl ") {
+        // "... must be at least the longest forwarding path (H hops: ...)"
+        let hops = rest.split_once('(')?.1.split_whitespace().next()?.parse::<i64>().ok()?;
+        return (crate::routing::MIN_TTL..=crate::routing::MAX_TTL).contains(&hops).then_some(QuickFix::RaiseTtl(hops));
+    }
+    if m.ends_with("failover has no effect with transport wire legacy (frames only)") {
+        return Some(QuickFix::UseFrameWire);
+    }
+    if let Some((r, rest)) = m.strip_prefix("router ").and_then(|x| x.split_once(": ")) {
+        if rest.starts_with("unknown policy ") && dc.routers.iter().any(|x| x.name == r) {
+            return Some(QuickFix::UseShortestPath(r.to_string()));
+        }
+    }
+    if issue.severity == Severity::Error {
+        if let Some((r, d)) = static_route_of(m) {
+            return Some(QuickFix::RemoveStaticRoute(r, d));
+        }
+    }
+    None
 }
 
 /// A worker-level finding (`layer` set when it concerns one layer).
@@ -640,14 +695,15 @@ pub fn validate_dc(dc: &DistributedConfig) -> Vec<Issue> {
         if !valid_port(&r.port) {
             add(Error, Loc::Entity(r.name.clone()), format!("router {} port '{}' must be 1-65535", r.name, r.port));
         }
-        if r.policy.trim().parse::<i64>().is_err() {
-            add(Error, Loc::Entity(r.name.clone()), format!("router {} policy '{}' must be an integer", r.name, r.policy));
-        } else if !defs::contains_code(defs::ROUTER_POLICIES, &r.policy) {
-            add(
-                Warning,
-                Loc::Entity(r.name.clone()),
-                format!("router {} has unknown policy '{}' (accepted, treated as routingTable)", r.name, r.policy),
-            );
+        // same texts as nerlRouting / router_policies.py (validate_conn skips them)
+        if !r.policy.trim().is_empty() {
+            match crate::routing::to_integer(&serde_json::Value::String(r.policy.clone())) {
+                None => add(Error, Loc::Entity(r.name.clone()), format!("router {}: policy must be an integer", r.name)),
+                Some(p) if !crate::routing::KNOWN_POLICIES.contains(&p) => {
+                    add(Warning, Loc::Entity(r.name.clone()), format!("router {}: unknown policy {p}, using 0 (shortest path)", r.name))
+                }
+                Some(_) => {}
+            }
         }
     }
     for s in &dc.sources {
@@ -892,7 +948,74 @@ pub fn validate_conn(cm: &ConnectionMap, dc: &DistributedConfig) -> Vec<Issue> {
     for e in cm.unreachable_from_main(dc).into_iter().filter(|e| !disconnected.contains(e)) {
         add(Severity::Warning, Loc::Entity(e.clone()), format!("{e} reaches mainServer only through non-router entities"));
     }
+    for key in crate::links::keys_with_outages(cm) {
+        let loc = match crate::links::split_key(&key) {
+            Some((a, b, _)) => Loc::Link(a, b),
+            None => Loc::Document,
+        };
+        add(
+            Severity::Warning,
+            loc,
+            format!("link {key} uses outages: devices running a Nerlnet release before 1.7.2 refuse this connection map"),
+        );
+    }
+    out.extend(routing_issues(&crate::routing::for_project(dc, cm), !disconnected.is_empty()));
     out
+}
+
+/// Issues of the routing engine ([`crate::routing`]), each attached to the
+/// document and element it concerns. Router policy messages are reported by
+/// [`validate_dc`]; "no route" errors are left out when the graph is
+/// disconnected (already reported).
+pub fn routing_issues(r: &crate::routing::Routing, disconnected: bool) -> Vec<Issue> {
+    let mut out = Vec::new();
+    for (severity, m) in r.messages() {
+        if let Some((_, rest)) = m.strip_prefix("router ").and_then(|x| x.split_once(": ")) {
+            if rest == "policy must be an integer" || rest.starts_with("unknown policy ") {
+                continue;
+            }
+        }
+        if disconnected && (m.starts_with("no route from ") || m.ends_with(" is not in the communication graph")) {
+            continue;
+        }
+        let (doc, loc) = routing_loc(m);
+        out.push(Issue { severity, doc, loc, message: m.to_string() });
+    }
+    out
+}
+
+/// The document and element a routing message concerns.
+fn routing_loc(m: &str) -> (Doc, Loc) {
+    let first_word = |s: &str| s.split([' ', ':', '.']).next().unwrap_or("").to_string();
+    if m.starts_with("nerlnetSettings.") {
+        return (Doc::Dc, Loc::Settings);
+    }
+    if m.starts_with("routers:") {
+        return (Doc::Dc, Loc::Document);
+    }
+    if let Some(rest) = m.strip_prefix("router ") {
+        return (Doc::Dc, Loc::Entity(first_word(rest)));
+    }
+    if let Some(rest) = m.strip_prefix("linkCosts \"") {
+        let key = rest.split('"').next().unwrap_or("");
+        return match crate::links::split_key(key) {
+            Some((a, b, _)) => (Doc::Conn, Loc::Link(a, b)),
+            None => (Doc::Conn, Loc::Document),
+        };
+    }
+    if let Some((r, _)) = static_route_of(m) {
+        return (Doc::Conn, Loc::Entity(r));
+    }
+    for prefix in ["staticRoutes.", "nextHopWeights.", "route ", "no route from "] {
+        if let Some(rest) = m.strip_prefix(prefix) {
+            return (Doc::Conn, Loc::Entity(first_word(rest)));
+        }
+    }
+    if let Some(rest) = m.strip_prefix("staticRoutes: ").or_else(|| m.strip_prefix("nextHopWeights: ")) {
+        let name = rest.strip_prefix("unknown entity ").unwrap_or(rest);
+        return (Doc::Conn, Loc::Entity(first_word(name)));
+    }
+    (Doc::Conn, Loc::Document)
 }
 
 /// Validate an experiment flow against its DC.
@@ -1210,10 +1333,10 @@ mod tests {
         assert!(i.message.contains("one unit"), "{}", i.message);
         assert!(issues.iter().all(|i| i.severity != Severity::Error), "{issues:?}");
         let fix = quick_fix(&dc, i).unwrap();
-        assert!(fix.apply(&mut dc));
+        assert!(fix.apply(&mut dc, None));
         assert!(!dc.api_split());
         assert!(validate_dc(&dc).iter().all(|i| !i.message.starts_with(API_SPLIT_PREFIX)));
-        assert!(!fix.apply(&mut dc));
+        assert!(!fix.apply(&mut dc, None));
         // an unplaced API endpoint gets the same warning and fix
         dc.devices[0].entities.retain(|e| e != defs::API_SERVER);
         let issues = validate_dc(&dc);
@@ -1322,6 +1445,51 @@ mod tests {
         assert!(crate::links::keys_for(&cm, "r1", "c1").is_empty());
         cm.remove_entity("s1");
         assert!(crate::links::section(&cm).is_none());
+    }
+
+    #[test]
+    fn routing_is_validated_with_quick_fixes() {
+        let mut dc = DistributedConfig::new_default();
+        dc.routers.push(crate::dc::Router { name: "r2".into(), port: "8090".into(), policy: "7".into(), ..Default::default() });
+        dc.routers.push(crate::dc::Router { name: "r3".into(), port: "8091".into(), policy: "0".into(), ..Default::default() });
+        dc.routers[0].extras.insert("failover".into(), serde_json::json!("true"));
+        let mut cm = ConnectionMap::star(&dc);
+        cm.connect("r1", "r2", |n| n.starts_with('r')).unwrap();
+        cm.connect("r2", "r3", |n| n.starts_with('r')).unwrap();
+        cm.disconnect("r1", "r3"); // a chain r1 - r2 - r3: c1 reaches r3 in 3 hops
+                                   // the DC reports the policy once
+        let dc_issues = validate_dc(&dc);
+        let unknown =
+            dc_issues.iter().find(|i| i.message == "router r2: unknown policy 7, using 0 (shortest path)").expect("policy warning");
+        assert_eq!(quick_fix(&dc, unknown), Some(QuickFix::UseShortestPath("r2".into())));
+        let issues = validate_conn(&cm, &dc);
+        assert!(!issues.iter().any(|i| i.message.contains("unknown policy")), "{issues:?}");
+        let wire = issues.iter().find(|i| i.message.contains("failover has no effect")).expect("failover warning");
+        assert_eq!((wire.doc.clone(), wire.loc.clone()), (Doc::Dc, Loc::Entity("r1".into())));
+        assert_eq!(quick_fix(&dc, wire), Some(QuickFix::UseFrameWire));
+        assert!(issues.iter().any(|i| i.severity == Severity::Info && i.message.starts_with("router r1: failover covers")));
+        // a hop limit below the longest path
+        let ttl = crate::nerl_settings::spec_of(&["routing", "ttl"]).unwrap();
+        crate::nerl_settings::set(&mut dc.settings.extras, ttl, "2");
+        let issues = validate_conn(&cm, &dc);
+        let e = issues.iter().find(|i| i.message.starts_with("nerlnetSettings.routing.ttl 2")).expect("ttl error");
+        assert_eq!(e.loc, Loc::Settings);
+        let fix = quick_fix(&dc, e).expect("ttl fix");
+        assert_eq!(fix, QuickFix::RaiseTtl(3));
+        assert!(fix.apply(&mut dc, None));
+        assert!(!validate_conn(&cm, &dc).iter().any(|i| i.severity == Severity::Error));
+        // an invalid static route is removed by its fix
+        crate::routing::set_static_route(&mut cm, "r1", "s1", "c1");
+        let issues = validate_conn(&cm, &dc);
+        let e = issues.iter().find(|i| i.message.starts_with("static route r1")).expect("static route error");
+        assert_eq!(e.loc, Loc::Entity("r1".into()));
+        let fix = quick_fix(&dc, e).expect("static fix");
+        assert_eq!(fix, QuickFix::RemoveStaticRoute("r1".into(), "s1".into()));
+        assert!(fix.apply(&mut dc, Some(&mut cm)));
+        assert!(crate::routing::routing_section(&cm).is_none());
+        // outages warn about older devices
+        crate::links::set_outages(&mut cm, "r1->c1", Some(&[(1000.0, 2000.0)]));
+        assert!(validate_conn(&cm, &dc).iter().any(|i| i.message.starts_with("link r1->c1 uses outages")));
     }
 
     #[test]

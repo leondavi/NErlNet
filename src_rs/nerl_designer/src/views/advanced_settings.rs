@@ -1,5 +1,5 @@
 //! Advanced cluster settings (`nerlnetSettings` transport, flow control,
-//! queue limits, results, worker batch timeout). The schema, defaults and
+//! queue limits, results, worker batch timeout, routing and failover). The schema, defaults and
 //! rules come from `nerl_model::nerl_settings`; labels from `nerl_model::labels`.
 //! An empty field means "use the runtime default" and removes the key.
 
@@ -13,6 +13,11 @@ use nerl_theme::{icons, palette};
 /// A collapsible "Advanced cluster settings" section. `open` forces the
 /// state for one frame (`Some(true)` to reveal it).
 pub fn collapsible(ui: &mut Ui, id: &str, settings: &mut Settings, open: bool) {
+    collapsible_focus(ui, id, settings, open, None);
+}
+
+/// [`collapsible`] that scrolls to one group (`routing`, `transport`, …) when `open`.
+pub fn collapsible_focus(ui: &mut Ui, id: &str, settings: &mut Settings, open: bool, focus: Option<&str>) {
     let set = ns::SPECS.iter().filter(|s| ns::get(&settings.extras, s.path).is_some()).count();
     let errors = ns::errors(&settings.extras).len();
     let mut title = format!("{} Advanced cluster settings", icons::SLIDERS);
@@ -26,21 +31,27 @@ pub fn collapsible(ui: &mut Ui, id: &str, settings: &mut Settings, open: bool) {
     if open {
         header = header.open(Some(true));
     }
-    header.show(ui, |ui| form(ui, id, settings));
+    header.show(ui, |ui| form(ui, id, settings, if open { focus } else { None }));
 }
 
 /// The full form, grouped like `nerlSettings:schema/0`.
-pub fn form(ui: &mut Ui, id: &str, settings: &mut Settings) {
+/// `focus` scrolls to one group.
+pub fn form(ui: &mut Ui, id: &str, settings: &mut Settings, focus: Option<&str>) {
     ui.label(
-        RichText::new("Transport, flow control and results tuning of the runtime. Leave a field empty to use the default shown in grey.")
-            .small()
-            .weak(),
+        RichText::new(
+            "Transport, flow control, results and routing tuning of the runtime. Leave a field empty to use the default shown in grey.",
+        )
+        .small()
+        .weak(),
     );
     ui.add_space(4.0);
     // one grid for every group: the value column lines up across the page
     form_grid(ui, (id, "advanced"), |ui| {
         for (gid, gtitle) in ns::GROUPS.iter() {
-            ui.label(RichText::new(*gtitle).strong());
+            let r = ui.label(RichText::new(*gtitle).strong());
+            if focus == Some(*gid) {
+                r.scroll_to_me(Some(egui::Align::TOP));
+            }
             ui.end_row();
             for spec in ns::SPECS.iter().filter(|s| s.group == *gid) {
                 row(ui, id, &mut settings.extras, spec);
@@ -92,7 +103,7 @@ fn row(ui: &mut Ui, id: &str, extras: &mut nerl_model::dc::Extras, spec: &Spec) 
     let key = spec.label_key();
     ui.horizontal(|ui| {
         match spec.kind {
-            Kind::PosInt | Kind::NonNegInt => {
+            Kind::PosInt | Kind::NonNegInt | Kind::IntRange(..) => {
                 let mut buf = stored.clone().unwrap_or_default();
                 let hint = format!("default {}", spec.default);
                 if crate::widgets::text_field(ui, &mut buf, 150.0, valid, &hint).changed() {

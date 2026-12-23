@@ -85,7 +85,9 @@ impl Page {
             "home" | "workspace" => Some(Page::Home),
             "plan" | "variants" => Some(Page::Plan),
             "ready" | "doctor" | "checklist" => Some(Page::Doctor),
-            "machines" | "network" | "connectivity" => Some(Page::Machines),
+            "machines" | "network" | "connectivity" | "hosts" | "discover" | "discovery" => {
+                Some(Page::Machines)
+            }
             "runs" | "history" => Some(Page::Runs),
             "export" | "exports" => Some(Page::Export),
             _ => None,

@@ -30,7 +30,7 @@ fn print_help() {
         "NerlWorld {} – prepare, launch and run Nerlnet experiments\n\n\
          Usage: nerlworld [--page PAGE] [--tab TAB] [--card SECTION] [--run | --sweep] [--quit-when-done] [--python PATH] [--size WxH] [--screenshot FILE.png [--screenshot-after SECS]] [WORKSPACE_DIR]\n\n\
          WORKSPACE_DIR      folder with dc_*.json / conn_*.json / exp_*.json (opened at start-up)\n\
-         --page PAGE        start on a step: workspace|setup|variants|doctor|cluster|machines|network|run|monitor|runs|results|compare|export\n\
+         --page PAGE        start on a step: workspace|setup|variants|doctor|cluster|machines|network|hosts|run|monitor|runs|results|compare|export\n\
          --tab TAB          Results tab: overview|training|prediction|communication|federated|reproducibility\n\
          --card SECTION     open the status card of prepare|execution|results (docs)\n\
          --run              start a run of the workspace right away\n\
@@ -63,6 +63,9 @@ fn main() -> eframe::Result<()> {
             "--page" => {
                 let name = args.next().unwrap_or_default();
                 launch.network_tab = name.eq_ignore_ascii_case("network");
+                launch.hosts_tab = ["hosts", "discover", "discovery"]
+                    .iter()
+                    .any(|n| name.eq_ignore_ascii_case(n));
                 launch.page = app::Page::from_name(&name);
             }
             "--card" => {

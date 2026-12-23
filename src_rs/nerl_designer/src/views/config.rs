@@ -223,7 +223,8 @@ impl ConfigView {
                 ui.scroll_to_cursor(Some(egui::Align::TOP));
             }
             if let Some(dc) = st.project.dc.as_mut() {
-                tw::card_full(ui, None, |ui| super::advanced_settings::collapsible(ui, "config", &mut dc.settings, reveal));
+                let focus = st.reveal_settings_group.take();
+                tw::card_full(ui, None, |ui| super::advanced_settings::collapsible_focus(ui, "config", &mut dc.settings, reveal, focus));
             }
             ui.add_space(12.0);
             let sections = [
@@ -546,6 +547,14 @@ impl ConfigView {
                         let ok = valid_port(&r.port);
                         text_field(ui, &mut r.port, 64.0, ok, "port");
                         code_combo(ui, ("rp", name), "router.policy", defs::ROUTER_POLICIES, &mut r.policy);
+                        let mut fo = nerl_model::routing::router_failover(r);
+                        if ui
+                            .checkbox(&mut fo, nerl_model::labels::title("router.failover"))
+                            .on_hover_text(nerl_model::labels::tooltip("router.failover"))
+                            .changed()
+                        {
+                            nerl_model::routing::set_router_failover(r, fo);
+                        }
                     }
                     Self::placement(ui, st, name);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

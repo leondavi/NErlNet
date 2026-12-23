@@ -149,7 +149,8 @@ impl ValidationView {
                 navigate(st, &d, &l);
             }
             if let Some(q) = fix {
-                if st.project.dc.as_mut().is_some_and(|d| q.apply(d)) {
+                let p = &mut st.project;
+                if p.dc.as_mut().is_some_and(|d| q.apply(d, p.conn.as_mut())) {
                     st.toasts.success("Fixed");
                 }
             }

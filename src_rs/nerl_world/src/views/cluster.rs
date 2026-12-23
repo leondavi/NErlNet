@@ -4,6 +4,7 @@
 use super::hud::{self, NodeState, CYAN};
 use super::widgets::{c, empty_state, fmt_duration, note, pill};
 use crate::app::NerlWorldApp;
+use crate::cluster::hosts::SessionView;
 use crate::cluster::DeviceStatus;
 use crate::workspace::LaunchMode;
 use egui::{RichText, Ui, Vec2};
@@ -99,6 +100,8 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
         });
     });
     ui.add_space(6.0);
+    session_card(app, ui);
+    ui.add_space(6.0);
     let mut selected = app
         .ui
         .cluster_selected
@@ -131,6 +134,231 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
                     (ui.available_height() - 40.0).max(120.0),
                 );
             });
+        }
+    }
+}
+
+pub fn session_color(v: &SessionView) -> egui::Color32 {
+    match v {
+        SessionView::Active { ours: true, .. } => palette::INFO,
+        SessionView::Active { ours: false, .. } => palette::WARNING,
+        SessionView::Idle => palette::SUCCESS,
+        SessionView::Unsupported | SessionView::Unknown => egui::Color32::GRAY,
+    }
+}
+
+/// One line describing the cluster's session state.
+pub fn session_summary(views: &[(String, String, SessionView)]) -> (String, egui::Color32) {
+    let total = views.len();
+    let unsupported: Vec<&str> = views
+        .iter()
+        .filter(|(_, _, v)| matches!(v, SessionView::Unsupported))
+        .map(|(n, _, _)| n.as_str())
+        .collect();
+    let mut active: Vec<(&str, String)> = Vec::new();
+    for (_, _, v) in views {
+        if let SessionView::Active { info, .. } = v {
+            if !active.iter().any(|(id, _)| *id == info.id) {
+                active.push((info.id.as_str(), info.short()));
+            }
+        }
+    }
+    let running = views
+        .iter()
+        .filter(|(_, _, v)| matches!(v, SessionView::Active { .. }))
+        .count();
+    let known = views
+        .iter()
+        .filter(|(_, _, v)| !matches!(v, SessionView::Unknown))
+        .count();
+    if known == 0 {
+        return (
+            "Session state unknown: the devices have not answered yet".into(),
+            egui::Color32::GRAY,
+        );
+    }
+    let mut text = match active.len() {
+        0 => "No session runs: the devices wait for configs".to_string(),
+        1 => format!("Session {} on {running} of {total} devices", active[0].1),
+        n => format!("{n} different sessions run on the devices"),
+    };
+    if !unsupported.is_empty() {
+        text.push_str(&format!(
+            " · sessions unsupported on {} (Nerlnet before 1.7.2: restart instead)",
+            unsupported.join(", ")
+        ));
+    }
+    let foreign = views
+        .iter()
+        .any(|(_, _, v)| matches!(v, SessionView::Active { ours: false, .. }));
+    if foreign && active.len() == 1 {
+        text.push_str(" (started elsewhere)");
+    }
+    let color = match active.len() {
+        0 => palette::SUCCESS,
+        1 if !foreign => palette::INFO,
+        _ => palette::WARNING,
+    };
+    (text, color)
+}
+
+/// What the session confirmation dialog asks about.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SessionConfirm {
+    /// End: these devices run sessions NerlWorld did not start.
+    End(Vec<String>),
+    Reset,
+}
+
+/// Per-cluster session controls: New session, End session, Reset (and the
+/// daemon restart as a recovery step), with the state of every device.
+fn session_card(app: &mut NerlWorldApp, ui: &mut Ui) {
+    let col = c(ui);
+    let views = app.session_views();
+    let (summary, color) = session_summary(&views);
+    let busy = app.runs.is_busy();
+    let acting = app.session_task.is_some();
+    hud::glass(ui).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        egui::Sides::new().shrink_left().show(
+            ui,
+            |ui| {
+                ui.vertical(|ui| {
+                    hud::hud_title(ui, "Session", CYAN);
+                    ui.horizontal(|ui| {
+                        super::widgets::status_dot(ui, color, false);
+                        let w = (ui.available_width() - 8.0).max(120.0);
+                        nerl_theme::text::fitted_label(ui, &summary, egui::FontId::proportional(13.0), col.text, w);
+                    });
+                });
+            },
+            |ui| {
+                if ui
+                    .add_enabled(!busy, egui::Button::new(format!("{} Restart managed", nerl_theme::icons::ARROW_CLOCKWISE)))
+                    .on_hover_text("Recovery: restart Nerlnet on the devices NerlWorld manages, when a device does not recover from End session or Reset")
+                    .clicked()
+                {
+                    let repo = app.repo.clone();
+                    let list = managed(app);
+                    if list.is_empty() {
+                        app.toasts.info("No managed devices – set a launch mode below");
+                    }
+                    for (name, cfg) in list {
+                        app.cluster.restart(&name, &cfg, &repo);
+                    }
+                }
+                if ui
+                    .add_enabled(!busy && !acting, egui::Button::new(format!("{} Reset", nerl_theme::icons::ARROW_COUNTER_CLOCKWISE)))
+                    .on_hover_text("POST /reset on every device: tears the deployment down, whatever session runs")
+                    .clicked()
+                {
+                    app.ui.hosts.confirm = Some(SessionConfirm::Reset);
+                }
+                let any_active = views.iter().any(|(_, _, v)| matches!(v, SessionView::Active { .. }));
+                if ui
+                    .add_enabled(!busy && !acting && any_active, egui::Button::new(format!("{} End session", nerl_theme::icons::STOP)))
+                    .on_hover_text("POST /session/end on every device: entities, models and links are torn down, Nerlnet keeps running and waits for the next run")
+                    .clicked()
+                {
+                    let foreign: Vec<String> = views
+                        .iter()
+                        .filter_map(|(n, _, v)| match v {
+                            SessionView::Active { info, ours: false } => Some(format!("{n} ({})", info.short())),
+                            _ => None,
+                        })
+                        .collect();
+                    if foreign.is_empty() {
+                        app.end_sessions(true);
+                    } else {
+                        app.ui.hosts.confirm = Some(SessionConfirm::End(foreign));
+                    }
+                }
+                let new = ui
+                    .add_enabled_ui(!busy, |ui| {
+                        primary_button(ui, &format!("{} New session", nerl_theme::icons::PLAY))
+                    })
+                    .inner;
+                if new
+                    .on_hover_text("Send the configs to every device and stop before the first phase (step mode; continue on the Run step)")
+                    .on_disabled_hover_text("A run is in progress (Run step)")
+                    .clicked()
+                {
+                    app.new_session();
+                }
+                if acting {
+                    ui.spinner();
+                }
+            },
+        );
+        if !app.session_reports.is_empty() {
+            ui.add_space(2.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Last action:").size(11.5).color(col.text_weak));
+                for r in &app.session_reports {
+                    let color = if r.outcome.ok() {
+                        palette::SUCCESS
+                    } else if matches!(r.outcome, crate::cluster::hosts::DeviceOutcome::Unsupported) {
+                        egui::Color32::GRAY
+                    } else {
+                        palette::WARNING
+                    };
+                    pill(ui, &format!("{}: {}", r.device, r.outcome.short()), color)
+                        .on_hover_text(format!("{} ({})", r.outcome.text(), r.ip));
+                }
+            });
+        }
+    });
+    session_confirm(app, ui.ctx());
+}
+
+fn session_confirm(app: &mut NerlWorldApp, ctx: &egui::Context) {
+    let Some(pending) = app.ui.hosts.confirm.clone() else {
+        return;
+    };
+    let mut decision: Option<Option<bool>> = None; // Some(None) = cancel, Some(Some(only_ours))
+    egui::Modal::new(egui::Id::unique("nerlworld_session_confirm")).show(ctx, |ui| {
+        ui.set_width(420.0);
+        match &pending {
+            SessionConfirm::End(foreign) => {
+                ui.label(RichText::new("End sessions NerlWorld did not start?").size(16.0).strong());
+                ui.label(format!(
+                    "{} run a session started elsewhere (another NerlWorld, a notebook). Ending it interrupts that experiment.",
+                    foreign.join(", ")
+                ));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if primary_button(ui, "Only NerlWorld's sessions").clicked() {
+                        decision = Some(Some(true));
+                    }
+                    if ui.button("End every session").clicked() {
+                        decision = Some(Some(false));
+                    }
+                    if ui.button("Cancel").clicked() {
+                        decision = Some(None);
+                    }
+                });
+            }
+            SessionConfirm::Reset => {
+                ui.label(RichText::new("Reset every device?").size(16.0).strong());
+                ui.label("Every device drops its deployment, whatever session runs, and waits for new configs.");
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if primary_button(ui, "Reset").clicked() {
+                        decision = Some(Some(false));
+                    }
+                    if ui.button("Cancel").clicked() {
+                        decision = Some(None);
+                    }
+                });
+            }
+        }
+    });
+    if let Some(d) = decision {
+        app.ui.hosts.confirm = None;
+        match (pending, d) {
+            (SessionConfirm::End(_), Some(only_ours)) => app.end_sessions(only_ours),
+            (SessionConfirm::Reset, Some(_)) => app.reset_sessions(),
+            _ => {}
         }
     }
 }
@@ -173,6 +401,7 @@ fn device_card(app: &mut NerlWorldApp, ui: &mut Ui, name: &str, selected: &mut O
         .unwrap_or_default();
     let mut cfg_changed = false;
     let mut action: Option<&str> = None;
+    let sessions = app.session_views();
     let is_sel = selected.as_deref() == Some(name);
     let frame = hud::glass(ui).stroke(egui::Stroke::new(
         1.0,
@@ -223,6 +452,21 @@ fn device_card(app: &mut NerlWorldApp, ui: &mut Ui, name: &str, selected: &mut O
                         ui.label(RichText::new(status.label()).strong().color(col.text));
                         if is_local {
                             pill(ui, "this machine", palette::SUCCESS);
+                        }
+                        if let Some((_, _, v)) = sessions.iter().find(|(n, _, _)| n == name) {
+                            if !matches!(v, SessionView::Unknown) {
+                                let r = pill(ui, &v.label(), session_color(v));
+                                if let SessionView::Active { info, ours } = v {
+                                    r.on_hover_text(format!(
+                                        "Session {}{}\nstate {} · started {}\n{}",
+                                        info.id,
+                                        if info.name.is_empty() { String::new() } else { format!(" ({})", info.name) },
+                                        info.state,
+                                        if info.started_at.is_empty() { "-" } else { &info.started_at },
+                                        if *ours { "Deployed by NerlWorld" } else { "Deployed elsewhere (another NerlWorld or a notebook)" }
+                                    ));
+                                }
+                            }
                         }
                         if let Some(pid) = pid {
                             pill(ui, &format!("pid {pid}"), col.text_faint);
@@ -404,5 +648,52 @@ fn device_card(app: &mut NerlWorldApp, ui: &mut Ui, name: &str, selected: &mut O
         Some("stop") => app.cluster.stop(name, &cfg, &repo),
         Some("restart") => app.cluster.restart(name, &cfg, &repo),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod session_tests {
+    use super::*;
+    use nerl_model::discovery::SessionInfo;
+
+    fn active(id: &str, ours: bool) -> SessionView {
+        SessionView::Active {
+            info: SessionInfo {
+                id: id.into(),
+                state: "deployed".into(),
+                ..Default::default()
+            },
+            ours,
+        }
+    }
+
+    #[test]
+    fn summary_of_the_cluster_sessions() {
+        let row = |n: &str, v: SessionView| (n.to_string(), "127.0.0.1".to_string(), v);
+        assert!(session_summary(&[row("a", SessionView::Unknown)])
+            .0
+            .contains("unknown"));
+        let (t, c) = session_summary(&[
+            row("a", SessionView::Idle),
+            row("b", SessionView::Unsupported),
+        ]);
+        assert!(
+            t.starts_with("No session runs") && t.contains("unsupported on b"),
+            "{t}"
+        );
+        assert_eq!(c, palette::SUCCESS);
+        let (t, c) = session_summary(&[row("a", active("s-1", true)), row("b", SessionView::Idle)]);
+        assert_eq!(
+            (t.as_str(), c),
+            ("Session s-1 on 1 of 2 devices", palette::INFO)
+        );
+        let (t, c) = session_summary(&[row("a", active("s-1", false))]);
+        assert!(
+            t.ends_with("(started elsewhere)") && c == palette::WARNING,
+            "{t}"
+        );
+        let (t, _) =
+            session_summary(&[row("a", active("s-1", true)), row("b", active("s-2", true))]);
+        assert_eq!(t, "2 different sessions run on the devices");
     }
 }

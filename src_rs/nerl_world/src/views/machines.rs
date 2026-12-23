@@ -5,6 +5,7 @@ use super::led::{led_color, paint_led};
 use super::monitor::{confirm_dialog, run_daemon, Pending};
 use super::widgets::{c, empty_state, fmt_duration, pill};
 use crate::app::{NerlWorldApp, Page};
+use crate::cluster::hosts::SessionView;
 use crate::monitor::daemon;
 use crate::monitor::machines::{machine_rows, MachineState};
 use crate::nav::Led;
@@ -17,6 +18,8 @@ pub enum Tab {
     #[default]
     Machines,
     Network,
+    /// Discover & map: Nerlnet hosts of the LAN and the device → host mapping.
+    Hosts,
 }
 
 pub fn state_led(s: MachineState) -> Led {
@@ -73,12 +76,17 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
     super::widgets::segmented(
         ui,
         &mut app.ui.machines_tab,
-        &[(Tab::Machines, "Machines"), (Tab::Network, "Network map")],
+        &[
+            (Tab::Machines, "Machines"),
+            (Tab::Network, "Network map"),
+            (Tab::Hosts, "Discover & map"),
+        ],
     );
     ui.add_space(6.0);
     match app.ui.machines_tab {
         Tab::Machines => machines(app, ui),
         Tab::Network => super::network::show(app, ui),
+        Tab::Hosts => super::hosts::show(app, ui),
     }
     confirm_dialog(app, ui.ctx());
 }
@@ -87,6 +95,7 @@ fn machines(app: &mut NerlWorldApp, ui: &mut Ui) {
     let col = c(ui);
     let dark = ui.visuals().dark_mode;
     let rows = machine_rows(&app.monitor);
+    let sessions = app.session_views();
     let up = rows
         .iter()
         .filter(|r| matches!(r.state, MachineState::Reachable | MachineState::Degraded))
@@ -140,6 +149,17 @@ fn machines(app: &mut NerlWorldApp, ui: &mut Ui) {
                                     if let Some(st) = &r.init_state {
                                         pill(ui, st, nerl_theme::palette::CYAN)
                                             .on_hover_text("Initiator GET /status");
+                                    }
+                                    if let Some(v) = sessions
+                                        .iter()
+                                        .find(|(n, _, _)| *n == r.name)
+                                        .map(|(_, _, v)| v)
+                                        .filter(|v| !matches!(v, SessionView::Unknown))
+                                    {
+                                        pill(ui, &v.label(), super::cluster::session_color(v))
+                                            .on_hover_text(
+                                                "Session reported by the device (GET /status)",
+                                            );
                                     }
                                     if let Some(v) = &r.version {
                                         ui.label(

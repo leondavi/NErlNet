@@ -39,6 +39,25 @@ Pages (⌘1 … ⌘7, ⌘K opens the command palette):
   draw router links (the connection map), collaboration hulls and dotted sync edges,
   legend, minimap, auto-layout (by device / by topology), DOT and SVG export, and an
   inspector for the selected device, entity, worker, link or collaboration.
+  * **Router policies** (`docs/Routing.md`): the router inspector sets the policy
+    (shortest path or ECMP), failover with the share of destinations that have a
+    loop-free alternate, traffic shaping (class weights, drop policy, oldest message
+    kept) and static routes (next hops offered from the router's neighbours), and shows
+    the predicted routing table and the routing messages with one-click fixes. The link
+    inspector sets the routing cost of a link (or derives it from the emulated latency)
+    and its outage windows. The **Routes** overlay (toolbar, or "Show the routes" in a
+    router's inspector; Esc closes it) draws every entity's next hop towards one
+    destination: solid next hops, dashed equal-cost candidates, dotted failover
+    alternates. Tables and messages come from `nerl_model::routing`, which runs the
+    same algorithms as the runtime and the Python validator (golden vectors).
+  * **Discover hosts** (`docs/Discovery.md`): the toolbar window and the device
+    inspector find the machines of the LAN running Nerlnet (UDP broadcast, TCP sweep as
+    fallback, other subnets by address or range) and list host name, address (a choice
+    for multi-homed hosts), version (mismatches flagged), state and session, backends
+    and system. "Add as device" names the device after the host; "Assign to" sets an
+    existing device's address. Devices are then marked online, busy (a session runs) or
+    offline on the canvas, and the worker inspector shows the torch / onnx backends of
+    the worker's host.
 * **Federated / collaborative wizard** — paradigm (federated, hierarchical, gossip,
   fusion) → strategy (FedAvg, FedAvgM, FedProx, FedAdam, FedYogi, FedAdagrad, median,
   trimmed mean, Krum) → topology (clients, workers per client, aggregators, devices,
@@ -46,8 +65,10 @@ Pages (⌘1 … ⌘7, ⌘K opens the command palette):
   one shared model → rounds, participation, privacy, compression → validated diff
   preview → apply.
 * **Configuration** — every field of the DC as forms (settings, servers, devices,
-  routers, sources incl. sensor driver arguments, clients, workers, `model_sha`,
-  collaborations, unknown keys) plus a JSON preview.
+  routers with policy and failover, sources incl. sensor driver arguments, clients,
+  workers, `model_sha`, collaborations, unknown keys) plus a JSON preview; the advanced
+  cluster settings include routing (frame hop limit, per-route statistics) and router
+  failover timing.
 * **Workers** — model library (cluster models grouped by `model_sha`, standalone worker
   files) and the model editor:
   * **libtorch**: searchable layer palette (linear, convolution, pooling, normalisation,
@@ -101,12 +122,14 @@ nerl_model::generate::generate(&ClusterSpec { .. });     // collaborative cluste
 nerl_model::torch_spec::{parse, format, infer, autofill}; // layer DSL
 nerl_model::onnx_info::inspect_file(path);                // ONNX inputs / outputs / opset
 nerl_model::legacy::to_torch(&legacy_worker, batch);      // OpenNN → libtorch
+nerl_model::discovery::{discover, Job, fetch_status, end_session, reset}; // LAN discovery v1 + sessions (docs/Discovery.md)
+nerl_model::routing::for_project(&dc, &cm);              // router policies: tables, alternates, messages (docs/Routing.md)
 
 // The API endpoint (`apiServer`) is part of the main server: they move together.
 dc.main_server_device(); dc.set_main_server_device(Some(i));   // assign/unassign_entity do the same
 dc.api_endpoint().port; dc.set_api_port("8082"); dc.node_names(); // node_names: entities without apiServer
 dc.api_split(); dc.colocate_api_with_main_server();             // a file that splits them: warning + fix
-nerl_model::validate::quick_fix(&dc, &issue).map(|f| f.apply(&mut dc));
+nerl_model::validate::quick_fix(&dc, &issue).map(|f| f.apply(&mut dc, Some(&mut cm)));
 ```
 
 The DC format is unchanged: `apiServer` keeps its top-level section (port, args) and stays

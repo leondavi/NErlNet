@@ -2,11 +2,13 @@
 
 mod canvas;
 pub mod collab_panel;
+pub mod discover_panel;
 mod export;
 pub mod inspector;
 mod layout;
 mod link_props;
 mod model;
+mod router_panel;
 mod wizard;
 
 use crate::state::{Selection, State};
@@ -117,6 +119,7 @@ impl ClusterView {
         egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| {
             self.canvas.ui(ui, st, mode);
         });
+        discover_panel::window(ui.ctx(), st);
         self.show_wizard(ui, st);
     }
 
@@ -228,6 +231,23 @@ impl ClusterView {
         if ui.button("\u{E0A2} Fit").on_hover_text("Fit the view (F)").clicked() {
             self.canvas.fit_request = true;
         }
+        routes_combo(ui, st);
+        let found = st.discovery.hosts.len();
+        let text = if found > 0 {
+            format!("{} Hosts \u{00B7} {found}", nerl_theme::icons::BROADCAST)
+        } else {
+            format!("{} Hosts", nerl_theme::icons::BROADCAST)
+        };
+        if ui
+            .selectable_label(st.discovery.window_open, text)
+            .on_hover_text("Find the machines of the LAN that run Nerlnet and add them as devices")
+            .clicked()
+        {
+            st.discovery.window_open = !st.discovery.window_open;
+            if st.discovery.window_open && st.discovery.finished.is_none() && !st.discovery.running() {
+                st.discovery.start(ui.ctx());
+            }
+        }
         ui.separator();
         if ui.button("Place all on one device").on_hover_text("Run the whole cluster on the first device").clicked() {
             if let Some(dc) = st.project.dc.as_mut() {
@@ -251,7 +271,7 @@ impl ClusterView {
             }
         }
         // the right-hand group moves to its own row when the window is narrow
-        if ui.available_width() < 220.0 {
+        if ui.available_width() < 300.0 {
             ui.end_row();
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -279,6 +299,36 @@ impl ClusterView {
             ui.label(RichText::new(format!("{:.0}%", self.canvas.zoom * 100.0)).small().weak());
         });
     }
+}
+
+/// The "Routes" overlay picker: off, or a destination.
+fn routes_combo(ui: &mut Ui, st: &mut State) {
+    let Some(r) = st.routing() else { return };
+    if st.routes_to.as_ref().is_some_and(|d| !r.vertices.contains(d)) {
+        st.routes_to = None;
+    }
+    let shown = match &st.routes_to {
+        Some(d) => format!("{} Routes to {d}", nerl_theme::icons::PATH),
+        None => format!("{} Routes", nerl_theme::icons::PATH),
+    };
+    let text = if st.routes_to.is_some() { RichText::new(shown).color(palette::SUCCESS) } else { RichText::new(shown) };
+    egui::ComboBox::from_id_salt("routes-overlay")
+        .selected_text(text)
+        .width(130.0)
+        .show_ui(ui, |ui| {
+            if ui.selectable_label(st.routes_to.is_none(), "Off").clicked() {
+                st.routes_to = None;
+            }
+            ui.separator();
+            for v in &r.vertices {
+                let label = nerl_model::display_name(v);
+                if ui.selectable_label(st.routes_to.as_deref() == Some(v.as_str()), label).clicked() {
+                    st.routes_to = Some(v.clone());
+                }
+            }
+        })
+        .response
+        .on_hover_text("Show every entity's next hop towards one destination: solid next hops, dashed equal-cost candidates, dotted failover alternates");
 }
 
 fn save_text(st: &mut State, name: &str, ext: &str, text: String) {

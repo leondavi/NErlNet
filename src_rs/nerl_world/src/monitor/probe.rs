@@ -18,9 +18,30 @@ pub struct InitStatus {
     /// Last deployment/runtime error reported by the initiator (any JSON shape).
     #[serde(default, rename = "lastError")]
     pub last_error: Option<serde_json::Value>,
+    /// Nerlnet 1.7.2+: the session object (`id`, `state`, `name`, `started_at`, ...).
+    #[serde(default)]
+    pub session: Option<serde_json::Value>,
+    /// Nerlnet 1.7.2+: host name of the device (absent before 1.7.2).
+    #[serde(default)]
+    pub hostname: Option<String>,
+    /// Nerlnet 1.7.2+: worker backends whose NIF is loaded (`torch`, `onnx`).
+    #[serde(default)]
+    pub backends: Vec<String>,
 }
 
 impl InitStatus {
+    /// The session reported by the device; `None` before Nerlnet 1.7.2.
+    pub fn session_info(&self) -> Option<nerl_model::discovery::SessionInfo> {
+        self.session
+            .as_ref()
+            .and_then(nerl_model::discovery::SessionInfo::from_value)
+    }
+
+    /// The device supports sessions (`/session/end`): Nerlnet 1.7.2 or later.
+    pub fn supports_sessions(&self) -> bool {
+        self.session.as_ref().is_some_and(|s| s.is_object())
+    }
+
     /// `lastError` as display text (strings verbatim, other JSON compact).
     pub fn last_error_text(&self) -> Option<String> {
         match self.last_error.as_ref()? {
@@ -159,7 +180,7 @@ mod tests {
             Some(InitStatus {
                 state: "waiting_init".into(),
                 version: "1.7.0".into(),
-                last_error: None
+                ..Default::default()
             })
         );
         for state in ["waiting_init", "deploying", "running", "resetting"] {

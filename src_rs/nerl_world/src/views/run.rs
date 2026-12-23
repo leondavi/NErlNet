@@ -125,10 +125,17 @@ fn controls(app: &mut NerlWorldApp, ui: &mut Ui) {
                         .changed();
                     changed |= ui
                         .checkbox(
-                            &mut ws.file.run.restart_between_variants,
-                            "Restart managed devices between sweep runs",
+                            &mut ws.file.run.end_session_after_run,
+                            "End the session after each run",
                         )
-                        .on_hover_text("Optional: a running Nerlnet redeploys on new configs; a restart gives every run a fresh start")
+                        .on_hover_text("After the last phase the devices end the session and wait for the next run – sweeps and repeated runs need no daemon restart (Nerlnet 1.7.2)")
+                        .changed();
+                    changed |= ui
+                        .checkbox(
+                            &mut ws.file.run.restart_between_variants,
+                            "Restart managed devices when needed between sweep runs",
+                        )
+                        .on_hover_text("Recovery: after a failed or cancelled run, or when the devices do not support sessions, managed devices restart before the next variant")
                         .changed();
                 });
                 ui.horizontal(|ui| {

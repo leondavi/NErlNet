@@ -138,6 +138,11 @@ pub struct RunOptions {
     /// optional safety step that isolates the runs from each other.
     #[serde(default = "yes")]
     pub restart_between_variants: bool,
+    /// End the session on every device after the last phase (bridge 1.1 /
+    /// Nerlnet 1.7.2): the devices keep running and take the next run without
+    /// a daemon restart. Older bridges ignore it (the restart above applies).
+    #[serde(default = "yes")]
+    pub end_session_after_run: bool,
 }
 
 impl Default for RunOptions {
@@ -149,6 +154,7 @@ impl Default for RunOptions {
             step_mode: false,
             preflight: true,
             restart_between_variants: true,
+            end_session_after_run: true,
         }
     }
 }
@@ -184,6 +190,10 @@ pub struct WorkspaceFile {
     /// Monitor alert rules.
     #[serde(default)]
     pub alerts: crate::monitor::alerts::AlertRules,
+    /// Device name -> IPv4 used for runs instead of the DC's (Machines ›
+    /// Discover & map). Applied to the run's copy of the DC only.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub host_map: IndexMap<String, String>,
 }
 
 /// An opened workspace.

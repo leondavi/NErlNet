@@ -227,7 +227,7 @@ pub const TORCH_TRAIN_PARAMS: &[(&str, &str, &str)] = &[
     ),
 ];
 
-pub const ROUTER_POLICIES: EnumMap = &[("routingTable", "0")];
+pub const ROUTER_POLICIES: EnumMap = &[("routingTable", "0"), ("ecmp", "1")];
 
 pub const SOURCE_POLICIES: EnumMap = &[("casting", "0"), ("roundRobin", "1"), ("random", "2")];
 

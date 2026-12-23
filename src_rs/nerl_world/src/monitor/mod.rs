@@ -466,6 +466,7 @@ impl MonitorState {
             let open = entity_states.iter().filter(|l| l.is_some()).count();
             let mut d = self.devices[i].clone();
             let before = d.health;
+            let session_before = d.init.as_ref().and_then(InitStatus::session_info);
             let mut new_error: Option<String> = None;
             match &status {
                 Ok(Some(s)) => {
@@ -509,9 +510,13 @@ impl MonitorState {
                 None
             };
             let new_health = d.health;
+            let session_after = d.init.as_ref().and_then(InitStatus::session_info);
             self.devices[i] = d;
             if let Some(e) = new_error {
                 self.event("device error", &name, e, Level::Error);
+            }
+            if let Some(text) = session_change(session_before.as_ref(), session_after.as_ref()) {
+                self.event("session", &name, text, Level::Info);
             }
             if before != new_health && before != Health::Unknown {
                 let level = if new_health == Health::Down {
@@ -946,6 +951,24 @@ pub fn run_command(cmd: &std::process::Command, timeout: Duration) -> Result<Str
     }
 }
 
+/// The event text when a device's session changes (`None` when it did not
+/// or when the device does not report sessions).
+pub fn session_change(
+    before: Option<&nerl_model::discovery::SessionInfo>,
+    after: Option<&nerl_model::discovery::SessionInfo>,
+) -> Option<String> {
+    let after = after?;
+    let before_key = before.map(|b| (b.id.as_str(), b.state.as_str()));
+    if before.is_none() || before_key == Some((after.id.as_str(), after.state.as_str())) {
+        return None;
+    }
+    Some(if after.active() {
+        format!("session {} {}", after.short(), after.state)
+    } else {
+        "session ended".to_string()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -993,7 +1016,7 @@ mod tests {
                 Ok(Some(InitStatus {
                     state: "running".into(),
                     version: "1.7.0".into(),
-                    last_error: None,
+                    ..Default::default()
                 })),
             )],
             entities: up,
@@ -1027,6 +1050,7 @@ mod tests {
             state: state.into(),
             version: "1.7.0".into(),
             last_error: err.map(|e| serde_json::Value::String(e.into())),
+            ..Default::default()
         };
         m.apply_probe(ProbeResult {
             devices: vec![("pc1".into(), Some(0.3), Ok(Some(status("deploying", None))))],

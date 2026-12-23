@@ -24,6 +24,7 @@ pub struct Inspector {
     local_ip: Option<Ipv4Addr>,
     new_link: String,
     links: super::link_props::LinkEditor,
+    router: super::router_panel::RouterPanel,
 }
 
 /// What a name field renames.
@@ -233,6 +234,7 @@ impl Inspector {
             ui.end_row();
         });
         self.device_port_conflicts(ui, st, i);
+        super::discover_panel::device_section(ui, st, i);
         self.scanner_ui(ui, st, i);
         ui.add_space(6.0);
         tw::caption(ui, "Hosted entities");
@@ -534,6 +536,9 @@ impl Inspector {
             ui.end_row();
         });
         Self::entity_port_conflict(ui, st, name);
+        if kind == EntityKind::Router {
+            self.router.ui(ui, st, name);
+        }
         if kind == EntityKind::MainServer {
             ui.add_space(6.0);
             let frame = egui::Frame::new()
@@ -687,6 +692,21 @@ impl Inspector {
             return;
         };
         let (role, col) = worker_role(dc, name);
+        // backends of each client's host (from the last discovery)
+        let backends_of: Vec<Option<String>> = dc
+            .clients
+            .iter()
+            .map(|c| {
+                let h = dc.device_of(&c.name).and_then(|d| st.discovery.host_for_ip(&dc.devices[d].ipv4))?;
+                Some(if h.legacy {
+                    "backends unknown".into()
+                } else if h.backends.is_empty() {
+                    "no backend".into()
+                } else {
+                    h.backends.join(", ")
+                })
+            })
+            .collect();
         ui.horizontal(|ui| {
             ui.label(RichText::new("\u{E74E}").size(18.0));
             ui.label(RichText::new(name).strong().size(16.0));
@@ -705,7 +725,11 @@ impl Inspector {
                 .selected_text(cur.map(|i| dc.clients[i].name.clone()).unwrap_or_else(|| "\u{E4E0} no client".into()))
                 .show_ui(ui, |ui| {
                     for (i, c) in dc.clients.iter().enumerate() {
-                        ui.selectable_value(&mut choice, Some(i), &c.name);
+                        let label = match backends_of.get(i).cloned().flatten() {
+                            Some(b) => format!("{} \u{00B7} {b}", c.name),
+                            None => c.name.clone(),
+                        };
+                        ui.selectable_value(&mut choice, Some(i), label);
                     }
                 });
             if choice != cur {
@@ -726,6 +750,7 @@ impl Inspector {
                 }
             }
         });
+        super::discover_panel::worker_backends(ui, st, name);
         if let Some(ci) = st.project.dc.as_ref().and_then(|d| d.collaboration_of(name)) {
             let cname = st.project.dc.as_ref().map(|d| d.collaborations[ci].name.clone()).unwrap_or_default();
             if ui.link(format!("\u{E582} member of collaboration {cname}")).clicked() {

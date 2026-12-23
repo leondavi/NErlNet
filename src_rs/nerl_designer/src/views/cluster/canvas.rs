@@ -10,6 +10,11 @@
 //! * drag a worker pill onto a client → re-host the worker
 //! * Shift-drag (or link mode `L`) between entities → router link
 //! * click → select (inspector), Delete → remove, scroll → zoom, drag → pan
+//!
+//! The "Routes" overlay (toolbar, or a router's inspector) shows every
+//! entity's next hop towards one destination: solid arrows are the assigned
+//! next hops, dashed arrows the other equal-cost candidates of ECMP routers,
+//! dotted arrows the failover alternates (`nerl_model::routing`).
 
 use super::collab_panel::paradigm_color;
 use super::layout;
@@ -369,12 +374,19 @@ impl Canvas {
         let freq: f32 = dc.settings.frequency.parse().unwrap_or(50.0);
         let period = (6.0 / (freq / 25.0).max(0.2)).clamp(0.8, 8.0) as f64;
         let ph = anim::phase(ui.ctx(), period);
+        let routes_on = st.routes_to.is_some();
         for (a, b) in &edges {
             if let Some((pa, pb)) = link_points(a, b) {
                 let (sa, sb) = (self.to_screen(origin, pa), self.to_screen(origin, pb));
                 let selected =
                     st.selection == Selection::Link(a.clone(), b.clone()) || st.selection == Selection::Link(b.clone(), a.clone());
-                let col = if selected { c.glow } else { alpha(palette::CYAN, if dark { 150 } else { 190 }) };
+                let col = if selected {
+                    c.glow
+                } else if routes_on {
+                    alpha(palette::CYAN, if dark { 55 } else { 80 })
+                } else {
+                    alpha(palette::CYAN, if dark { 150 } else { 190 })
+                };
                 paint::edge(
                     &painter,
                     paint::curve(sa, sb),
@@ -383,11 +395,64 @@ impl Canvas {
                         width: (if selected { 2.4 } else { 1.6 }) * self.zoom.max(0.6),
                         dash: Dash::Solid,
                         arrow: false,
-                        flow: Some((ph, 2)),
+                        flow: (!routes_on).then_some((ph, 2)),
                         bidirectional: true,
-                        glow: true,
+                        glow: !routes_on,
                     },
                 );
+            }
+        }
+        // routes overlay: next hops towards one destination
+        let routes = match st.routes_to.clone() {
+            Some(d) => st.routing().map(|r| (d, r)), // computed only while the overlay is on
+            None => None,
+        };
+        if let Some((dest, r)) = &routes {
+            let rph = anim::phase(ui.ctx(), 1.6);
+            let off = 3.5 * self.zoom.max(0.6);
+            let draw = |from: &str, to: &str, dash: Dash, color: Color32, width: f32, flow: bool, lane: f32| {
+                if let Some((pa, pb)) = link_points(from, to) {
+                    let (sa, sb) = (self.to_screen(origin, pa), self.to_screen(origin, pb));
+                    // shifted to the right of the travel direction: both directions stay visible
+                    let d = (sb - sa).normalized();
+                    let n = vec2(-d.y, d.x) * off * lane;
+                    let cp = paint::curve(sa, sb).map(|p| p + n);
+                    paint::edge(
+                        &painter,
+                        cp,
+                        &Edge {
+                            color,
+                            width,
+                            dash,
+                            arrow: true,
+                            flow: flow.then_some((rph, 1)),
+                            bidirectional: false,
+                            glow: dash == Dash::Solid,
+                        },
+                    );
+                }
+            };
+            let w = 2.2 * self.zoom.max(0.6);
+            for v in &r.vertices {
+                if v == dest {
+                    continue;
+                }
+                let hop = r.next_hop(v, dest);
+                let mut dashed: Vec<&str> = Vec::new();
+                if r.policy(v) == nerl_model::routing::POLICY_ECMP {
+                    for cand in r.candidates_of(v, dest).iter().filter(|c| Some(c.as_str()) != hop) {
+                        draw(v, cand, Dash::Dashed, alpha(palette::INFO, 230), w * 0.8, false, 1.0);
+                        dashed.push(cand);
+                    }
+                }
+                if let Some((via, _)) = r.alternate(v, dest) {
+                    // an alternate that is also a dashed candidate gets its own lane
+                    let lane = if dashed.contains(&via.as_str()) { 2.6 } else { 1.0 };
+                    draw(v, via, Dash::Dotted, alpha(palette::AMBER, 240), w, false, lane);
+                }
+                if let Some(h) = hop {
+                    draw(v, h, Dash::Solid, palette::SUCCESS, w, true, 1.0);
+                }
             }
         }
         if self.show_sync {
@@ -439,6 +504,16 @@ impl Canvas {
                 pointer,
             );
         }
+        if let Some((dest, r)) = &routes {
+            if let Some(er) = shape_of(dest) {
+                let er = self.rect_screen(origin, er);
+                let ring = er.expand(5.0 * self.zoom.max(0.6));
+                paint::ellipse_stroke(&painter, ring, Stroke::new(2.0, palette::SUCCESS));
+                paint::glow_ellipse(&painter, ring, palette::SUCCESS, 0.5);
+            }
+            let top = if self.link_mode { 58.0 } else { 22.0 };
+            self.routes_banner(&painter, rect, top, dest, r, &c, dark);
+        }
         // in-progress links
         let preview = |from: &str, p: Pos2| {
             if let Some(r) = scene.node(from) {
@@ -485,7 +560,13 @@ impl Canvas {
                 }
             } else if let Some(i) = world_ptr.and_then(hit_device_header) {
                 if let Some(d) = dc.devices.get(i) {
-                    resp.clone().on_hover_text_at_pointer(format!("{} · {}", d.name, d.ipv4));
+                    let presence = st.discovery.presence(&d.ipv4).describe();
+                    let text = if presence.is_empty() {
+                        format!("{} · {}", d.name, d.ipv4)
+                    } else {
+                        format!("{} · {}\n{presence}", d.name, d.ipv4)
+                    };
+                    resp.clone().on_hover_text_at_pointer(text);
                 }
             }
         }
@@ -502,6 +583,80 @@ impl Canvas {
         }
         if resp.hovered() || self.drag.is_some() || !dc.collaborations.is_empty() || !edges.is_empty() {
             anim::keep_alive(ui.ctx());
+        }
+    }
+
+    /// Legend of the routes overlay, centred at the top of the canvas.
+    #[allow(clippy::too_many_arguments)]
+    fn routes_banner(
+        &self,
+        painter: &egui::Painter,
+        rect: Rect,
+        top: f32,
+        dest: &str,
+        r: &nerl_model::routing::Routing,
+        c: &Colors,
+        dark: bool,
+    ) {
+        let font = FontId::proportional(12.0);
+        let max_w = (rect.width() - 48.0).max(80.0);
+        let head = if r.ok {
+            format!("{}  Routes to {dest}", icons::PATH)
+        } else {
+            format!(
+                "{}  Routes to {dest} (the routing configuration has {})",
+                icons::WARNING,
+                nerl_theme::text::plural(r.errors.len(), "error")
+            )
+        };
+        let items: [(&str, Dash, Color32); 3] = [
+            ("next hop", Dash::Solid, palette::SUCCESS),
+            ("equal-cost candidate", Dash::Dashed, palette::INFO),
+            ("failover alternate", Dash::Dotted, palette::AMBER),
+        ];
+        let ink = |col: Color32| palette::ink(if dark { ThemeMode::Dark } else { ThemeMode::Light }, col);
+        let head_g = nerl_theme::text::fit_galley(painter, &head, font.clone(), if r.ok { c.text } else { ink(palette::WARNING) }, max_w);
+        let sample_w = 22.0;
+        let gap = 14.0;
+        let item_g: Vec<_> = items
+            .iter()
+            .map(|(t, _, col)| nerl_theme::text::fit_galley(painter, t, FontId::proportional(11.0), ink(*col), max_w))
+            .collect();
+        let items_w: f32 = item_g.iter().map(|g| g.width() + sample_w + 6.0).sum::<f32>() + gap * (items.len() as f32 - 1.0);
+        // one row when it fits, the legend on a second row otherwise
+        let one_row = head_g.width() + gap * 2.0 + items_w <= max_w;
+        let inner_w = if one_row { head_g.width() + gap * 2.0 + items_w } else { head_g.width().max(items_w.min(max_w)) };
+        let h = if one_row { 28.0 } else { 46.0 };
+        let banner = Rect::from_center_size(rect.center_top() + vec2(0.0, top + h / 2.0 - 14.0), vec2(inner_w + 28.0, h));
+        paint::glass(painter, banner, 14.0, c, dark);
+        let mut x = banner.min.x + 14.0;
+        let row1 = if one_row { banner.center().y } else { banner.min.y + 14.0 };
+        painter.galley(pos2(x, row1 - head_g.size().y / 2.0), head_g.galley.clone(), c.text);
+        let (mut lx, ly) = if one_row {
+            x += head_g.width() + gap * 2.0;
+            (x, row1)
+        } else {
+            (banner.min.x + 14.0, banner.max.y - 14.0)
+        };
+        for ((_, dash, col), g) in items.iter().zip(&item_g) {
+            if lx + sample_w + 6.0 + g.width() > banner.max.x - 10.0 {
+                break; // no room left (very narrow canvas)
+            }
+            let (a, b) = (pos2(lx, ly), pos2(lx + sample_w, ly));
+            match dash {
+                Dash::Solid => {
+                    painter.line_segment([a, b], Stroke::new(2.2, *col));
+                }
+                Dash::Dashed => {
+                    painter.extend(Shape::dashed_line(&[a, b], Stroke::new(1.8, *col), 5.0, 3.0));
+                }
+                Dash::Dotted => {
+                    painter.extend(Shape::dotted_line(&[a, b], *col, 5.0, 1.6));
+                }
+            }
+            lx += sample_w + 6.0;
+            painter.galley(pos2(lx, ly - g.size().y / 2.0), g.galley.clone(), ink(*col));
+            lx += g.width() + gap;
         }
     }
 
@@ -537,9 +692,13 @@ impl Canvas {
             self.fit_request = true;
         }
         if esc {
-            self.link_mode = false;
-            self.link_from = None;
-            st.selection = Selection::None;
+            if self.link_mode || self.link_from.is_some() || st.routes_to.is_none() {
+                self.link_mode = false;
+                self.link_from = None;
+                st.selection = Selection::None;
+            } else {
+                st.routes_to = None; // first Esc closes the routes overlay
+            }
         }
         if del {
             delete_selection(st);
@@ -573,8 +732,14 @@ impl Canvas {
         let placeholder = nerl_model::validate::is_placeholder_ip(&d.ipv4);
         let ok = nerl_model::validate::valid_ipv4(&d.ipv4) || placeholder;
         let fs = 11.5 * z;
-        painter.circle_filled(pos2(sr.min.x + 18.0 * z, hdr_y), 6.0 * z, alpha(if ok { palette::SUCCESS } else { palette::ERROR }, 50));
-        painter.circle_filled(pos2(sr.min.x + 18.0 * z, hdr_y), 3.0 * z, if ok { palette::SUCCESS } else { palette::ERROR });
+        // after a discovery: online / busy / offline; else whether the address is valid
+        let dot = match st.discovery.presence(&d.ipv4).color() {
+            Some(col) if ok => col,
+            _ if ok => palette::SUCCESS,
+            _ => palette::ERROR,
+        };
+        painter.circle_filled(pos2(sr.min.x + 18.0 * z, hdr_y), 6.0 * z, alpha(dot, 50));
+        painter.circle_filled(pos2(sr.min.x + 18.0 * z, hdr_y), 3.0 * z, dot);
         if fs >= paint::MIN_CANVAS_FONT {
             // name and IP share the header width: the IP keeps its room, the name is elided
             let ip_col = if placeholder {

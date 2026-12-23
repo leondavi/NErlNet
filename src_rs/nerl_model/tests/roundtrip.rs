@@ -340,7 +340,7 @@ fn split_main_server_and_api_file_is_kept_and_warned() {
     assert_eq!(back["devices"], original["devices"], "the placement is written back as loaded");
     let fixes: Vec<QuickFix> = validate_dc(&dc).iter().filter_map(|i| quick_fix(&dc, i)).collect();
     assert_eq!(fixes, vec![QuickFix::ColocateApi]);
-    assert!(fixes[0].apply(&mut dc));
+    assert!(fixes[0].apply(&mut dc, None));
     assert_eq!(dc.api_device(), dc.main_server_device());
     // every other DC of the repository keeps the two on one device
     for d in docs().iter().filter(|d| d.kind == DocKind::Dc && d.path != path) {

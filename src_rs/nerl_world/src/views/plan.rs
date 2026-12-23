@@ -622,10 +622,11 @@ fn sweep_card(app: &mut NerlWorldApp, ui: &mut Ui) -> bool {
             note(
                 ui,
                 palette::INFO,
-                if ws.file.run.restart_between_variants {
-                    "Managed devices restart between sweep runs (Run options) – optional: a running Nerlnet also takes the next variant directly."
-                } else {
-                    "Each sweep run redeploys the running cluster with its configs; turn on “Restart managed devices between sweep runs” (Run options) for a fresh start per run."
+                match (ws.file.run.end_session_after_run, ws.file.run.restart_between_variants) {
+                    (true, true) => "Each sweep run ends its session on the devices, which then take the next variant without a restart; managed devices restart only after a failed run or on devices without sessions (Run options).",
+                    (true, false) => "Each sweep run ends its session on the devices, which then take the next variant without a restart (Run options).",
+                    (false, true) => "Managed devices restart between sweep runs (Run options) – turn on “End the session after each run” to keep Nerlnet running between variants.",
+                    (false, false) => "Each sweep run redeploys the running cluster with its configs; “End the session after each run” (Run options) gives every run a clean start without a restart.",
                 },
             );
         }

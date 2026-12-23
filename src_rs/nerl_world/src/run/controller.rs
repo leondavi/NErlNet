@@ -111,6 +111,11 @@ pub struct ActiveRun {
     pub step_mode: bool,
     /// Latest `statistics` answer of the bridge and a counter bumped on each new one.
     pub live_stats: Option<(u64, Value)>,
+    /// The bridge supports sessions (bridge 1.1: `end_session`, run option
+    /// `end_session_after_run`); `None` until its `ready` event.
+    pub sessions_supported: Option<bool>,
+    /// `run_all` was asked to end the session on every device after the last phase.
+    pub ends_session: bool,
     bridge: Option<BridgeClient>,
     spec: BridgeSpec,
     options: RunOptions,
@@ -184,6 +189,8 @@ impl RunController {
             has_next_phase: true,
             step_mode: options.step_mode,
             live_stats: None,
+            sessions_supported: None,
+            ends_session: false,
             bridge: None,
             spec,
             options,
@@ -405,6 +412,16 @@ fn init_args(run: &ActiveRun) -> Value {
     })
 }
 
+/// Arguments of `run_all`; `end_session` asks the bridge to end the session
+/// on every device after the last phase (bridge 1.1+ only).
+fn run_all_args(end_session: bool) -> Value {
+    if end_session {
+        json!({"send_jsons": true, "end_session_after_run": true})
+    } else {
+        json!({"send_jsons": true})
+    }
+}
+
 fn handle(
     run: &mut ActiveRun,
     msg: BridgeMsg,
@@ -453,8 +470,17 @@ fn handle_event(
             protocol,
             bridge_version,
             python,
+            commands,
             ..
         } => {
+            let sessions = crate::bridge::protocol::supports_sessions(&bridge_version, &commands);
+            run.sessions_supported = Some(sessions);
+            if !sessions {
+                run.console.info(
+                    SOURCE,
+                    "This bridge has no session commands (before 1.1.0): devices are restarted between runs when that option is on",
+                );
+            }
             if protocol != PROTOCOL_VERSION {
                 run.console.warn(SOURCE, format!("bridge protocol {protocol} differs from NerlWorld's {PROTOCOL_VERSION}; update the checkout"));
             }
@@ -472,7 +498,9 @@ fn handle_event(
                         send(run, "send_jsons", json!({}));
                         run.state = RunState::SendingJsons;
                     } else {
-                        send(run, "run_all", json!({"send_jsons": true}));
+                        let end = run.options.end_session_after_run && run.sessions_supported == Some(true);
+                        run.ends_session = end;
+                        send(run, "run_all", run_all_args(end));
                         run.state = RunState::Running;
                     }
                 }
@@ -527,6 +555,16 @@ fn handle_event(
             run.console.push(Level::parse(&level), &src, message);
         }
         BridgeEvent::Step { step, state, phase } => {
+            if step == "end_session" {
+                match state {
+                    crate::bridge::StepState::Started => run.console.info(SOURCE, "Ending the session on every device…"),
+                    crate::bridge::StepState::Done => run.console.ok(SOURCE, "Session ended: the devices wait for the next run"),
+                    crate::bridge::StepState::Failed => run.console.warn(
+                        SOURCE,
+                        "The session could not be ended on every device – see the log above (End session on the Cluster step retries)",
+                    ),
+                }
+            }
             run.timeline.on_step(&step, phase, state);
             run.entities.on_step(&step, phase, state);
         }
@@ -683,6 +721,10 @@ fn finalize(
         Outcome::Failed => run
             .console
             .error(SOURCE, "Run failed – see the errors above"),
+        Outcome::Cancelled if run.sessions_supported == Some(true) => run.console.warn(
+            SOURCE,
+            "Run cancelled – end the session (Cluster step) before the next run; restart Nerlnet if a device does not recover",
+        ),
         Outcome::Cancelled => run.console.warn(
             SOURCE,
             "Run cancelled – restart Nerlnet on the devices before the next run",
@@ -708,6 +750,12 @@ fn fl_round_to_value(r: &FlRound) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_all_asks_to_end_the_session_only_when_supported() {
+        assert_eq!(run_all_args(true)["end_session_after_run"], true);
+        assert!(run_all_args(false).get("end_session_after_run").is_none());
+    }
 
     #[test]
     fn non_utf8_paths_do_not_panic() {

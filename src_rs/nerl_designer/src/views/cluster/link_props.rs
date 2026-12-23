@@ -1,12 +1,14 @@
 //! Network emulation of one router link (`linksProperties` of the connection
-//! map): latency, jitter, bandwidth, loss, queue length and lossy traffic
-//! classes, per direction or for both, plus the default entry. Rules and
-//! storage live in `nerl_model::links`.
+//! map): latency, jitter, bandwidth, loss, queue length, lossy traffic
+//! classes and outage windows, per direction or for both, plus the default
+//! entry; and the routing cost of the link (`routing.linkCosts`). Rules and
+//! storage live in `nerl_model::links` and `nerl_model::routing`.
 
 use crate::state::State;
 use crate::widgets::{field_label, form_grid};
 use egui::{RichText, Ui};
 use nerl_model::links::{self, LinkProps};
+use nerl_model::routing;
 use nerl_model::{labels, ConnectionMap};
 use nerl_theme::{icons, palette, widgets as tw};
 use serde_json::Value;
@@ -42,6 +44,74 @@ fn key_for(cm: &ConnectionMap, a: &str, b: &str, dir: Direction) -> String {
             Direction::Backward => links::link_key(b, a, false),
         },
     )
+}
+
+/// The stored `linkCosts` key for `a`–`b` in `dir` (an existing spelling is reused).
+fn cost_key_for(cm: &ConnectionMap, a: &str, b: &str, dir: Direction) -> String {
+    let wanted = |x: &str, y: &str, both: bool| match dir {
+        Direction::Both => both,
+        Direction::Forward => !both && x == a && y == b,
+        Direction::Backward => !both && x == b && y == a,
+    };
+    routing::link_cost_keys_for(cm, a, b)
+        .into_iter()
+        .find(|k| links::split_key(k).is_some_and(|(x, y, both)| wanted(&x, &y, both)))
+        .unwrap_or_else(|| match dir {
+            Direction::Both => links::link_key(a, b, true),
+            Direction::Forward => links::link_key(a, b, false),
+            Direction::Backward => links::link_key(b, a, false),
+        })
+}
+
+/// Outage windows of one entry: rows of start / end (ms) with add and remove.
+fn outages_editor(ui: &mut Ui, cm: &mut ConnectionMap, key: &str, own: Option<Vec<links::Outage>>, inherited: &[links::Outage]) {
+    let mut windows = own.clone().unwrap_or_default();
+    let mut changed = false;
+    ui.vertical(|ui| {
+        if own.is_none() && !inherited.is_empty() {
+            ui.label(RichText::new(format!("Inherits {}", nerl_theme::text::plural(inherited.len(), "outage"))).small().weak());
+        }
+        let mut remove = None;
+        for (i, (start, end)) in windows.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.label(RichText::new("from").small().weak());
+                changed |= ui.add(egui::DragValue::new(start).range(0.0..=f64::MAX).speed(100.0)).on_hover_text("Start (ms)").changed();
+                ui.label(RichText::new("to").small().weak());
+                changed |= ui.add(egui::DragValue::new(end).range(0.0..=f64::MAX).speed(100.0)).on_hover_text("End (ms)").changed();
+                if ui.small_button(icons::TRASH).on_hover_text("Remove this outage").clicked() {
+                    remove = Some(i);
+                }
+            });
+        }
+        if let Some(i) = remove {
+            windows.remove(i);
+            changed = true;
+        }
+        ui.horizontal(|ui| {
+            if ui
+                .small_button(format!("{} Add outage", icons::PLUS))
+                .on_hover_text("The link fails every request during the window (detected by router failover)")
+                .clicked()
+            {
+                let after = windows.iter().map(|w| w.1).fold(0.0, f64::max);
+                let start = if after > 0.0 { after + 5000.0 } else { 20000.0 };
+                windows.push((start, start + 15000.0));
+                changed = true;
+            }
+            if own.is_some() && ui.small_button(icons::ARROW_COUNTER_CLOCKWISE).on_hover_text("Inherit the default").clicked() {
+                links::set_outages(cm, key, None);
+            }
+        });
+        if !windows.is_empty() {
+            ui.label(RichText::new("Times count from the moment the sending entity's transport starts.").small().weak());
+        }
+    });
+    if changed {
+        // keep a stable order; overlaps are reported by validation
+        windows.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        links::set_outages(cm, key, Some(&windows));
+    }
 }
 
 fn text_of(v: &Value) -> String {
@@ -105,17 +175,24 @@ fn props_grid(ui: &mut Ui, id: &str, cm: &mut ConnectionMap, key: &str, inherite
             });
         });
         ui.end_row();
+        field_label(ui, "link.outages");
+        let own = stored.get("outages").map(|v| links::parse_outages(v).unwrap_or_default());
+        outages_editor(ui, cm, key, own, &inherited.outages);
+        ui.end_row();
     });
 }
 
 impl LinkEditor {
     pub fn ui(&mut self, ui: &mut Ui, st: &mut State, a: &str, b: &str) {
-        tw::caption(ui, "Network emulation");
+        tw::caption(ui, "Routing and network emulation");
         ui.label(
-            RichText::new("Latency, bandwidth and loss the runtime adds on this link (empty fields inherit the defaults).").small().weak(),
+            RichText::new("The routing cost of this link, and the latency, bandwidth, loss and outages the runtime adds on it (empty fields inherit the defaults).")
+                .small()
+                .weak(),
         );
         let placed: Vec<String> =
             st.project.dc.as_ref().map(|d| d.devices.iter().flat_map(|x| x.entities.iter().cloned()).collect()).unwrap_or_default();
+        let routing = st.routing();
         let cm = st.project.conn.get_or_insert_with(Default::default);
         let parsed = links::parse(cm, &placed);
         // pick the direction: the one stored for this link, else both
@@ -153,6 +230,53 @@ impl LinkEditor {
             self.dir = Some((a.to_string(), b.to_string(), new_dir));
         }
         let key = key_for(cm, a, b, new_dir);
+        // ---- routing cost of the link
+        let cost_key = cost_key_for(cm, a, b, new_dir);
+        // the cost the edited direction gets without its own entry (forward for both)
+        let (fx, fy) = if new_dir == Direction::Backward { (b, a) } else { (a, b) };
+        let inherited_cost = match &routing {
+            Some(r) if r.ok => r.cost(fx, fy).to_string(),
+            _ => routing::link_cost_text(cm, "default").unwrap_or_else(|| "1".into()),
+        };
+        form_grid(ui, ("link-cost", a, b), |ui| {
+            field_label(ui, "link.cost");
+            let stored = routing::link_cost_text(cm, &cost_key);
+            let mut buf = stored.clone().unwrap_or_default();
+            let valid = buf.trim().is_empty() || buf.trim().parse::<i64>().is_ok_and(|c| (1..=routing::MAX_LINK_COST).contains(&c));
+            ui.horizontal(|ui| {
+                if crate::widgets::text_field(ui, &mut buf, 90.0, valid, &format!("inherits {inherited_cost}")).changed() {
+                    routing::set_link_cost(cm, &cost_key, &buf);
+                }
+                // the emulated latency of the edited direction (forward for both)
+                let (x, y) = if new_dir == Direction::Backward { (b, a) } else { (a, b) };
+                let latency = parsed.lookup(x, y).latency_ms;
+                let derived = routing::cost_from_latency(latency);
+                if ui
+                    .add_enabled(latency > 0.0, egui::Button::new(format!("{} from latency", icons::TIMER)).small())
+                    .on_hover_text(format!("Cost {derived}: one per started 10 ms of emulated latency ({} ms)", links::trim(latency)))
+                    .on_disabled_hover_text("Set a latency first")
+                    .clicked()
+                {
+                    routing::set_link_cost(cm, &cost_key, &derived.to_string());
+                }
+                if stored.is_some() && ui.small_button(icons::ARROW_COUNTER_CLOCKWISE).on_hover_text("Back to the default cost").clicked() {
+                    routing::set_link_cost(cm, &cost_key, "");
+                }
+            });
+            ui.end_row();
+        });
+        if let Some(r) = &routing {
+            let shown: Vec<String> = [(a, b), (b, a)]
+                .iter()
+                .filter(|(x, y)| r.out.get(*x).is_some_and(|o| o.iter().any(|n| n == y)))
+                .map(|(x, y)| format!("{x} {} {y}: cost {}", icons::ARROW_RIGHT, r.cost(x, y)))
+                .collect();
+            if !shown.is_empty() {
+                ui.label(RichText::new(shown.join("   ")).small().weak())
+                    .on_hover_text("Costs as stored before this frame's edits; higher costs steer shortest paths away from the link");
+            }
+        }
+        ui.add_space(4.0);
         props_grid(ui, "link-props", cm, &key, &parsed.default);
         if links::entry(cm, &key).is_some() && ui.small_button(format!("{} Clear this entry", icons::ERASER)).clicked() {
             links::remove_entry(cm, &key);
