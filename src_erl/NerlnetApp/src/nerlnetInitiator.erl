@@ -12,9 +12,25 @@
 %%%
 %%% Routes on 8484:
 %%%   POST /sendJsons       multipart dc/conn JSONs (+ Torch artifacts) -> deploy
+%%%                         (a new session; headers x-nerl-session-id / -name)
 %%%   POST /isNerlnetDevice discovery reply "nerlnet_available#host_name#IP"
 %%%   POST /reset           tear the deployment down, back to waiting_init
-%%%   GET  /status          {"state": "...", "version": "..."}
+%%%   POST /session/end     end the session (?id=<session> guards a newer one)
+%%%   GET  /session         the session object
+%%%   GET  /status          {"state", "version", "session", host fields of
+%%%                         nerlDiscovery:host_info/0}
+%%%
+%%% Sessions (docs/Discovery.md, "Sessions"): every deployment is a session
+%%% with an id (header x-nerl-session-id, else "nerlnetSession" of the DC
+%%% file, else generated) and an optional name. Session states:
+%%%   no_session --/sendJsons--> deploying --ok--> deployed
+%%%        ^                         |error            | /session/end, /reset,
+%%%        +-------------------------+<----------------+ new /sendJsons
+%%% The VM and the initiator listener stay up between sessions; the ended
+%%% session is kept as "last" (id, name, started_at, ended_at, end_reason).
+%%% /session/end and /reset share the teardown of a redeploy; /session/end
+%%% also purges the staged model files, checks the session id and is
+%%% idempotent (no session -> "no_session").
 %%%
 %%% The deployment runs inside this process, so the nerlnet_data ETS table and
 %%% the communication digraph created by jsonParser are owned here; /status
@@ -34,10 +50,19 @@
 -include("nerlnetApp.hrl").
 
 -export([start_link/1, reset/0, status/0, status_json/0, device_ip/0]).
+-export([end_session/1, session_info/0, session_json/0, session_summary/0, deployment_info/0, http_port/0]).
+-export([session_meta/2, dc_session_meta/1]). % nerlSessionHandler, tests
 -export([init/1, handle_continue/2, handle_call/3, handle_cast/2, handle_info/2, terminate/2]).
 -export([release_native_models/1]). %% unit tests: test/nerlnetInitiatorModels_tests.erl
 
--record(state, {device_ip, port, deploy_fun, listeners = [] :: [atom()]}).
+-record(state, {device_ip, port, deploy_fun, listeners = [] :: [atom()],
+                pending_meta = #{} :: map()}). % session id/name of the next /sendJsons
+
+-define(SESSION_ID_MAX, 64).
+-define(SESSION_NAME_MAX_CHARS, 96).
+-define(DC_SESSION_KEY, <<"nerlnetSession">>).
+-define(DC_MAX_BYTES, 16 * 1024 * 1024).
+-define(NO_SESSION, #{state => no_session}).
 
 %%% ------------------------------------------------------------------
 %%% API
@@ -73,14 +98,80 @@ status_json() ->
   Status = status(),
   Json0 = #{<<"state">> => atom_to_binary(maps:get(state, Status)),
             <<"version">> => list_to_binary(maps:get(version, Status))},
-  Json = case maps:find(last_error, Status) of
-           {ok, Error} -> Json0#{<<"lastError">> => iolist_to_binary(io_lib:format("~0P", [Error, 30]))};
-           error -> Json0
-         end,
-  jsx:encode(Json).
+  Json1 = case maps:find(last_error, Status) of
+            {ok, Error} -> Json0#{<<"lastError">> => iolist_to_binary(io_lib:format("~0P", [Error, 30]))};
+            error -> Json0
+          end,
+  %% the fields of a discovery reply (nerlDiscovery), the legacy keys win
+  Host = try nerlDiscovery:host_info() catch _:_ -> #{} end,
+  jsx:encode(maps:merge(Host, Json1#{<<"session">> => session_json()})).
 
 -spec device_ip() -> string() | atom().
 device_ip() -> status_value(device_ip, undefined).
+
+%% @doc Port of the initiator listener (the configured one until it listens).
+-spec http_port() -> inet:port_number().
+http_port() -> status_value(http_port, ?NERLNET_INIT_PORT).
+
+%% @doc Ends the current session: the teardown of a redeploy (entities,
+%% listeners, transport, nerlnet_data, native models) plus the staged model
+%% files; the VM and the initiator stay up (waiting_init). ExpectedId =
+%% undefined ends any session; a binary id ends only that session.
+-spec end_session(binary() | undefined) ->
+        {ok, ended | no_session, map()} | {error, {session_mismatch, binary()} | timeout | not_running}.
+end_session(ExpectedId) ->
+  try gen_server:call(?MODULE, {session_end, ExpectedId}, ?INITIATOR_RESET_TIMEOUT_MS)
+  catch exit:{timeout, _} -> {error, timeout};
+        exit:{noproc, _} -> {error, not_running}
+  end.
+
+%% @doc The session map (atom keys): state no_session | deploying | deployed,
+%% id, name, started_at, ended_at and last (the previous session).
+-spec session_info() -> map().
+session_info() -> status_value(session, ?NO_SESSION).
+
+%% @doc session_info/0 with binary keys (GET /session, /status "session").
+-spec session_json() -> map().
+session_json() -> session_to_json(session_info()).
+
+%% @doc id, state and name of the session (discovery replies).
+-spec session_summary() -> map().
+session_summary() ->
+  maps:with([<<"id">>, <<"state">>, <<"name">>, <<"started_at">>], session_json()).
+
+%% @doc device name and entities of this device in the running deployment
+%% (#{} when nothing is deployed), binary keys.
+-spec deployment_info() -> map().
+deployment_info() -> status_value(deployment, #{}).
+
+%% @doc Session metadata of a /sendJsons request from its headers
+%% x-nerl-session-id ([A-Za-z0-9._:-], up to 64) and x-nerl-session-name
+%% (printable text, cut to 96 characters); invalid values are left out.
+-spec session_meta(binary() | undefined, binary() | undefined) -> map().
+session_meta(Id, Name) ->
+  M0 = case valid_session_id(Id) of
+         true -> #{id => Id};
+         false -> #{}
+       end,
+  case clean_session_name(Name) of
+    undefined -> M0;
+    Clean -> M0#{name => Clean}
+  end.
+
+%% @doc Session metadata of the "nerlnetSession" object of a DC file
+%% ({"id": .., "name": ..}, written by the apiServer; the main server
+%% forwards the DC file as is, so every device of a cluster gets the same id).
+-spec dc_session_meta(file:filename_all()) -> map().
+dc_session_meta(DCFile) ->
+  try
+    Size = filelib:file_size(DCFile),
+    true = Size > 0 andalso Size =< ?DC_MAX_BYTES,
+    {ok, Bin} = file:read_file(DCFile),
+    #{?DC_SESSION_KEY := Session} = jsx:decode(Bin, [return_maps]),
+    true = is_map(Session),
+    session_meta(maps:get(<<"id">>, Session, undefined), maps:get(<<"name">>, Session, undefined))
+  catch _:_ -> #{}
+  end.
 
 %%% ------------------------------------------------------------------
 %%% gen_server callbacks
@@ -103,7 +194,7 @@ init(Opts) ->
   State = #state{device_ip = DeviceIP,
                  port = maps:get(port, Opts, ?NERLNET_INIT_PORT),
                  deploy_fun = DeployFun},
-  ets:insert(?INITIATOR_STATUS_TAB, {device_ip, DeviceIP}),
+  ets:insert(?INITIATOR_STATUS_TAB, [{device_ip, DeviceIP}, {http_port, State#state.port}, {session, ?NO_SESSION}]),
   %% A previous initiator instance that was killed could not clean up
   cleanup_stale_deployment(),
   set_phase(?STATE_WAITING_INIT),
@@ -113,15 +204,18 @@ handle_continue(open_listener, State = #state{device_ip = DeviceIP, port = Port}
   Self = self(),
   Dispatch = cowboy_router:compile([
     {'_', [
-      {"/sendJsons", jsonHandler, [Self]},                 % ApiServer / main server device sends the JSONs
+      {"/sendJsons", nerlSessionHandler, [send_jsons, Self]}, % session headers, then jsonHandler stores the JSONs
       {"/isNerlnetDevice", iotHandler, [isNerlnetDevice, Self]},
       {"/reset", iotHandler, [reset, Self]},
       {"/status", iotHandler, [status, Self]},
+      {"/session/end", nerlSessionHandler, [session_end, Self]},
+      {"/session", nerlSessionHandler, [session, Self]},
       {"/[...]", noMatchingRouteHandler, [?INITIATOR_LISTENER]}
     ]}
   ]),
   case cowboy:start_clear(?INITIATOR_LISTENER, [{port, Port}], #{env => #{dispatch => Dispatch}}) of
     {ok, _ListenerPid} ->
+      ets:insert(?INITIATOR_STATUS_TAB, {http_port, ranch:get_port(?INITIATOR_LISTENER)}),
       nerlnetApp_app:start_log(initiator_listener_ready, {DeviceIP, Port}),
       nerlnetApp_app:start_log(initiator_ready, ok),
       ?LOG_INFO("Initiator listening on port ~p, waiting for init JSONs", [Port]),
@@ -133,7 +227,22 @@ handle_continue(open_listener, State = #state{device_ip = DeviceIP, port = Port}
   end.
 
 handle_call(reset, _From, State) ->
-  {reply, ok, do_reset(State)};
+  {reply, ok, do_reset(State, reset)};
+handle_call({session_end, ExpectedId}, _From, State) ->
+  Session = session_info(),
+  Active = active_session(Session),
+  CurrentId = maps:get(id, Session, undefined),
+  if
+    not Active ->
+      {reply, {ok, no_session, session_json()}, State};
+    ExpectedId =/= undefined, ExpectedId =/= CurrentId ->
+      {reply, {error, {session_mismatch, CurrentId}}, State};
+    true ->
+      NewState = do_reset(State, session_end),
+      jsonHandler:cleanup_model_staging(), % the next session uploads its own models
+      erlang:garbage_collect(),
+      {reply, {ok, ended, session_json()}, NewState}
+  end;
 handle_call(status, _From, State) ->
   {reply, status(), State};
 handle_call(Request, _From, State) ->
@@ -144,6 +253,10 @@ handle_cast(Msg, State) ->
   ?LOG_WARNING("Initiator got unknown cast: ~p", [Msg]),
   {noreply, State}.
 
+%% Sent by nerlSessionHandler before jsonHandler reads a /sendJsons request
+%% (same process, so it arrives before the jsonAddress of that request)
+handle_info({session_meta, Meta}, State) when is_map(Meta) ->
+  {noreply, State#state{pending_meta = Meta}};
 %% Sent by jsonHandler once the multipart JSONs were stored locally
 handle_info({jsonAddress, {ArchPath, ConnPath}}, State) ->
   nerlnetApp_app:start_log(init_received, {ArchPath, ConnPath}),
@@ -151,10 +264,12 @@ handle_info({jsonAddress, {ArchPath, ConnPath}}, State) ->
   ReadyState = case current_phase() of
                  ?STATE_RUNNING ->
                    ?LOG_NOTICE("New init JSONs while running - redeploying", []),
-                   do_reset(State);
+                   do_reset(State, redeploy);
                  _ -> State
                end,
-  {noreply, deploy(ReadyState)};
+  Meta = ReadyState#state.pending_meta,
+  begin_session(Meta),
+  {noreply, deploy(ReadyState#state{pending_meta = #{}})};
 handle_info({'EXIT', _Pid, _Reason}, State) ->
   {noreply, State}; % trap_exit side effect: unlinked helpers and cowboy are not our concern
 handle_info(Msg, State) ->
@@ -180,6 +295,8 @@ deploy(State = #state{device_ip = DeviceIP, deploy_fun = DeployFun}) ->
     {ok, Listeners} when is_list(Listeners) ->
       persistent_term:put(?DEPLOYED_LISTENERS_KEY, Listeners),
       ets:delete(?INITIATOR_STATUS_TAB, last_error),
+      ets:insert(?INITIATOR_STATUS_TAB, {deployment, read_deployment(DeviceIP)}),
+      set_session_state(deployed),
       set_phase(?STATE_RUNNING),
       nerlnetApp_app:start_log(parsing_done, ok),
       nerlnetApp_app:start_log(deploy_done, Listeners),
@@ -193,15 +310,18 @@ deploy(State = #state{device_ip = DeviceIP, deploy_fun = DeployFun}) ->
       nerlnetApp_app:start_log(deploy_failed, Reason),
       ?LOG_ERROR("Deployment failed: ~p", [Reason]),
       CleanState = teardown(State#state{listeners = []}),
+      close_session(deploy_failed),
       ets:insert(?INITIATOR_STATUS_TAB, {last_error, Reason}),
       set_phase(?STATE_WAITING_INIT),
       CleanState
   end.
 
-do_reset(State) ->
+%% EndReason (reset | session_end | redeploy) is recorded in the last session
+do_reset(State, EndReason) ->
   set_phase(?STATE_RESETTING),
-  nerlnetApp_app:start_log(reset, start),
+  nerlnetApp_app:start_log(reset, {start, EndReason}),
   CleanState = teardown(State),
+  close_session(EndReason),
   ets:delete(?INITIATOR_STATUS_TAB, last_error),
   set_phase(?STATE_WAITING_INIT),
   nerlnetApp_app:start_log(reset, done),
@@ -214,10 +334,11 @@ teardown(State = #state{listeners = Listeners}) ->
   AllListeners = lists:usort(Listeners ++ Recorded ++ safe_device_listeners()) -- [?INITIATOR_LISTENER],
   lists:foreach(fun stop_listener/1, AllListeners),
   nerlnetEntitiesSup:stop_all(),
-  release_native_models(?WORKER_NIF_MODULES),
+  release_native_models(application:get_env(?NERLNET_APP_NAME, release_models_modules, ?WORKER_NIF_MODULES)), % env: tests
   reset_transport(),
   nerlnetDeploy:cleanup_data(),
   _ = persistent_term:erase(?DEPLOYED_LISTENERS_KEY),
+  catch ets:delete(?INITIATOR_STATUS_TAB, deployment),
   State#state{listeners = []}.
 
 cleanup_stale_deployment() ->
@@ -267,6 +388,100 @@ stop_listener(Name) ->
     ok -> nerlnetApp_app:start_log({listener_stopped, Name}, ok);
     _ -> ok % not started
   end.
+
+%%% Sessions ----------------------------------------------------------
+
+%% header metadata first, then the DC file, else a generated id
+begin_session(Meta) ->
+  DCMeta = safe_dc_session_meta(),
+  Id = case Meta of
+         #{id := HeaderId} -> HeaderId;
+         _ -> maps:get(id, DCMeta, new_session_id())
+       end,
+  Name = maps:get(name, Meta, maps:get(name, DCMeta, null)),
+  Last = maps:get(last, session_info(), null),
+  Session = #{state => deploying, id => Id, name => Name, started_at => now_rfc3339(),
+              ended_at => null, last => Last},
+  ets:insert(?INITIATOR_STATUS_TAB, {session, Session}),
+  nerlnetApp_app:start_log(session_begin, {Id, Name}),
+  ?LOG_INFO("Session ~s started~s", [Id, case Name of null -> ""; _ -> [" (", Name, ")"] end]).
+
+set_session_state(SessionState) ->
+  ets:insert(?INITIATOR_STATUS_TAB, {session, (session_info())#{state => SessionState}}).
+
+%% the active session (if any) becomes "last"; no_session from here on
+close_session(EndReason) ->
+  Session = session_info(),
+  case active_session(Session) of
+    false -> ok;
+    true ->
+      Last = (maps:with([id, name, started_at], Session))#{ended_at => now_rfc3339(), end_reason => EndReason},
+      ets:insert(?INITIATOR_STATUS_TAB, {session, #{state => no_session, last => Last}}),
+      nerlnetApp_app:start_log(session_end, {maps:get(id, Session), EndReason}),
+      ?LOG_INFO("Session ~s ended (~p)", [maps:get(id, Session), EndReason])
+  end.
+
+active_session(#{state := SessionState}) -> SessionState =/= no_session;
+active_session(_) -> false.
+
+session_to_json(Session) ->
+  Fields = [state, id, name, started_at, ended_at],
+  Base = maps:from_list([{atom_to_binary(K), json_value(maps:get(K, Session, null))} || K <- Fields]),
+  case maps:get(last, Session, null) of
+    Last when is_map(Last) ->
+      Base#{<<"last">> => maps:from_list([{atom_to_binary(K), json_value(V)} || {K, V} <- maps:to_list(Last)])};
+    _ -> Base#{<<"last">> => null}
+  end.
+
+json_value(null) -> null;
+json_value(V) when is_atom(V) -> atom_to_binary(V);
+json_value(V) -> V.
+
+safe_dc_session_meta() ->
+  try
+    {DCFile, _} = nerlnetDeploy:local_json_files(),
+    dc_session_meta(DCFile)
+  catch _:_ -> #{}
+  end.
+
+valid_session_id(Id) when is_binary(Id), byte_size(Id) >= 1, byte_size(Id) =< ?SESSION_ID_MAX ->
+  lists:all(fun(C) -> (C >= $a andalso C =< $z) orelse (C >= $A andalso C =< $Z) orelse
+                      (C >= $0 andalso C =< $9) orelse lists:member(C, "._:-") end, binary_to_list(Id));
+valid_session_id(_) -> false.
+
+clean_session_name(Name) when is_binary(Name) ->
+  case unicode:characters_to_list(Name) of
+    Chars when is_list(Chars) ->
+      Printable = [C || C <- Chars, C >= 32, C =/= 127, not (C >= 16#80 andalso C < 16#a0)],
+      case string:trim(lists:sublist(Printable, ?SESSION_NAME_MAX_CHARS)) of
+        [] -> undefined;
+        Clean -> unicode:characters_to_binary(Clean)
+      end;
+    _ -> undefined % not UTF-8
+  end;
+clean_session_name(_) -> undefined.
+
+new_session_id() ->
+  Hex = binary:encode_hex(rand:bytes(8), lowercase),
+  <<"s-", Hex/binary>>.
+
+now_rfc3339() ->
+  list_to_binary(calendar:system_time_to_rfc3339(erlang:system_time(second), [{offset, "Z"}])).
+
+%% this device in nerlnet_data (protected ETS of this process), for discovery
+read_deployment(DeviceIP) ->
+  try
+    Devices = ets:lookup_element(?NERLNET_DATA_ETS, ipv4_to_devices, ?DATA_IDX),
+    DevicesMap = ets:lookup_element(?NERLNET_DATA_ETS, devices_map, ?DATA_IDX),
+    DeviceName = maps:get(DeviceIP, Devices),
+    {_IP, Entities} = maps:get(DeviceName, DevicesMap),
+    #{<<"device">> => to_bin(DeviceName), <<"entities">> => [to_bin(E) || E <- Entities]}
+  catch _:_ -> #{}
+  end.
+
+to_bin(A) when is_atom(A) -> atom_to_binary(A);
+to_bin(L) when is_list(L) -> unicode:characters_to_binary(L);
+to_bin(B) when is_binary(B) -> B.
 
 set_phase(Phase) ->
   ets:insert(?INITIATOR_STATUS_TAB, {phase, Phase}).

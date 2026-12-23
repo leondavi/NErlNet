@@ -51,6 +51,20 @@ ____________API COMMANDS_____________
 -send_jsons_to_devices():                               send each NerlNet device the dc and conn jsons to init entities on it
 -sendDataToSources(phase(,split)):                      phase := "training" | "prediction". split := 1 default (split) | 2 (whole file). send the experiment data to sources (currently happens in beggining of train/predict)
 
+======== Devices: discovery and sessions (docs/Discovery.md) ==========
+-discover(timeout=1.5, sweep=None, targets=None)   the Nerlnet devices of the LAN (NerlnetRun.sh running): UDP broadcast on
+                                    port 8484, TCP sweep of GET /status as fallback (sweep="auto" | "10.0.0.0/24" | [..] | False);
+                                    one dict per host: hostname, ip, version, release, state, session, device, entities, backends.
+                                    CLI: nerlnet discover [--timeout S] [--sweep [CIDR]] [--json]
+-send_jsons_to_devices(session_name=None)  also starts a new session on the devices (api.session_id; name = experiment name)
+-device_sessions(devices=None)      {ip: {"reachable", "state", "session"}} of the dc devices (or the given IPs)
+-end_session(devices=None, session_id="current")
+                                    ends the experiment on the devices (entities, models, transport) - NerlnetRun.sh keeps running
+                                    and accepts the next send_jsons_to_devices(); returns {ip: {"result": "ended" | "no_session" |
+                                    "mismatch" (another session runs there, left as is) | "unsupported" | "unreachable" | "error"}};
+                                    session_id=None ends whatever session runs
+-set_auto_end_session(True)         end_session() after run_all_experiment_phases() completed (attribute auto_end_session, default False)
+
 ======== Running experiment ==========
 -experiment_phase_is_valid()        returns True if there are more experiment phases to run
 -run_current_experiment_phase()     runs the current experiment phase

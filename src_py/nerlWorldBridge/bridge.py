@@ -30,8 +30,8 @@ BRIDGE_DIR = os.path.dirname(os.path.abspath(__file__))
 if BRIDGE_DIR not in sys.path:
     sys.path.insert(0, BRIDGE_DIR)
 
-from protocol import (BRIDGE_VERSION, IMMEDIATE_COMMANDS, PROTOCOL_VERSION, Emitter, ProtocolError,  # noqa: E402
-                      describe_exception, parse_command)
+from protocol import (ALL_COMMANDS, BACKGROUND_COMMANDS, BRIDGE_VERSION, IMMEDIATE_COMMANDS,  # noqa: E402
+                      PROTOCOL_VERSION, Emitter, ProtocolError, describe_exception, parse_command)
 from env_check import environment_report  # noqa: E402
 from session import ExperimentSession  # noqa: E402
 
@@ -120,7 +120,8 @@ class BridgeServer():
 
     def announce(self):
         self.emitter.emit("ready", protocol=PROTOCOL_VERSION, bridge_version=BRIDGE_VERSION,
-                          python=sys.executable, pid=os.getpid(), nerlnet_path=self.nerlnet_path)
+                          python=sys.executable, pid=os.getpid(), nerlnet_path=self.nerlnet_path,
+                          commands=list(ALL_COMMANDS))
 
     def handle_line(self, line: str) -> bool:
         """Handle one stdin line. Returns False when the bridge should exit."""
@@ -134,6 +135,10 @@ class BridgeServer():
             return True
         if cmd.name in IMMEDIATE_COMMANDS:
             return self.execute_immediate_command(cmd)
+        if cmd.name in BACKGROUND_COMMANDS and self.worker is not None:
+            threading.Thread(target=self.execute_session_command, args=(cmd,),
+                             name=f"nerlworld-{cmd.name}", daemon=True).start()
+            return True
         if self.worker is None:
             self.execute_session_command(cmd)
         else:

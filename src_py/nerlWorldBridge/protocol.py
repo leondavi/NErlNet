@@ -23,13 +23,15 @@ import threading
 import traceback
 
 PROTOCOL_VERSION = 1
-BRIDGE_VERSION = "1.0.0"
+BRIDGE_VERSION = "1.1.0"  # 1.1: discover, device_sessions, end_session, run option end_session_after_run
 
 # Commands handled synchronously by the stdin loop (never queued behind a run).
 IMMEDIATE_COMMANDS = ("ping", "env", "cancel", "shutdown")
 # Commands executed sequentially by the session worker thread.
-SESSION_COMMANDS = ("init", "send_jsons", "run_phase", "run_all", "export", "statistics")
-ALL_COMMANDS = IMMEDIATE_COMMANDS + SESSION_COMMANDS
+SESSION_COMMANDS = ("init", "send_jsons", "run_phase", "run_all", "export", "statistics", "end_session")
+# Commands answered from a thread of their own (network queries that may run during a run).
+BACKGROUND_COMMANDS = ("discover", "device_sessions")
+ALL_COMMANDS = IMMEDIATE_COMMANDS + SESSION_COMMANDS + BACKGROUND_COMMANDS
 
 # Ordered steps of a single experiment phase (mirrors ApiServer.run_current_experiment_phase).
 PHASE_STEPS = ("send_data", "set_phase", "casting", "processing", "statistics")

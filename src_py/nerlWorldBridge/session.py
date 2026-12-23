@@ -246,7 +246,11 @@ class ExperimentSession():
         return {"index": index, "has_next": bool(self.api.experiment_phase_is_valid())}
 
     def run_all(self, args: dict = None) -> dict:
-        """send_jsons (unless already done) + every remaining phase + export."""
+        """
+        send_jsons (unless already done) + every remaining phase + export. With the run option
+        end_session_after_run (in these args or the init args) the session is ended on every device
+        once the phases completed: the devices keep NerlnetRun.sh running and wait for the next run.
+        """
         self._require_init()
         args = args or {}
         ok = True
@@ -256,6 +260,8 @@ class ExperimentSession():
             while self.api.experiment_phase_is_valid():
                 self._raise_if_cancelled()
                 self.run_phase()
+            if args.get("end_session_after_run", self.args.get("end_session_after_run", False)):
+                self._end_session_after_run()
         except BaseException as err:
             ok = False
             self.errors.append(f"{type(err).__name__}: {err}")
@@ -302,6 +308,58 @@ class ExperimentSession():
         self.tracker.finish()
         return {"comm": record["comm"], "perf_clients": record["perf_clients"], "frequencies": record["frequencies"]}
 
+    def end_session(self, args: dict = None) -> dict:
+        """
+        End the experiment session on the devices (POST /session/end on port 8484): entities, models and
+        transport are torn down, NerlnetRun.sh keeps running. args: devices (IPs; default: the devices of
+        the initialised DC file or of args.dc), session_id ("current" = the session this bridge started,
+        null = any; default "current" after init, else null), port (8484).
+        Returns {"devices": {ip: {"result", "http_status", "session", "current_id", "error"}},
+                 "ended": n, "no_session": n, "failed": [ip, ...]}.
+        """
+        args = args or {}
+        port = int(args.get("port", 8484))
+        session_id = args.get("session_id", "current" if self.api is not None else None)
+        self.emitter.emit("step", step="end_session", state="started", phase=None)
+        try:
+            if self.api is not None and hasattr(self.api, "end_session") and not args.get("dc"):
+                report = self.api.end_session(devices=args.get("devices"), session_id=session_id, port=port)
+            else:
+                nerl_discovery = self._nerl_discovery()
+                expected = None if session_id == "current" else session_id
+                report = {ip: nerl_discovery.end_session(ip, port, expected) for ip in self._devices_from(args)}
+        except BaseException:
+            self.emitter.emit("step", step="end_session", state="failed", phase=None)
+            raise
+        summary = self._session_summary(report)
+        self.emitter.emit("step", step="end_session", state="done" if not summary["failed"] else "failed", phase=None)
+        return summary
+
+    def device_sessions(self, args: dict = None) -> dict:
+        """{"devices": {ip: {"reachable", "state", "session"}}} (GET /status of every device; args as end_session)."""
+        args = args or {}
+        port = int(args.get("port", 8484))
+        timeout = float(args.get("timeout_s", 5.0))
+        nerl_discovery = self._nerl_discovery()
+        devices = self._devices_from(args)
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=max(1, min(32, len(devices)))) as pool:
+            results = list(pool.map(lambda ip: nerl_discovery.device_status(ip, port, timeout), devices))
+        return {"devices": {r["ip"]: {k: r[k] for k in ("reachable", "state", "session")} for r in results}}
+
+    def discover(self, args: dict = None) -> dict:
+        """
+        The Nerlnet devices of the LAN (apiServer/nerl_discovery.discover). args: timeout_s (1.5), port (8484),
+        broadcast (true), sweep (null = fallback, "auto", CIDR string/list, false), targets ([ip]), max_hosts (1024).
+        Returns {"hosts": [...]}.
+        """
+        args = args or {}
+        hosts = self._nerl_discovery().discover(timeout=float(args.get("timeout_s", 1.5)), port=int(args.get("port", 8484)),
+                                                broadcast=bool(args.get("broadcast", True)),
+                                                sweep=args.get("sweep"), targets=args.get("targets") or None,
+                                                max_hosts=int(args.get("max_hosts", 1024)))
+        return {"hosts": hosts}
+
     def cancel(self, args: dict = None) -> dict:
         """Ask the running command to stop as soon as possible."""
         self.cancel_event.set()
@@ -342,6 +400,48 @@ class ExperimentSession():
         except Exception as err:
             self.emitter.emit("log", level="error", source="bridge", message=f"exporting results failed: {err}")
             return []
+
+    def _end_session_after_run(self):
+        """run option end_session_after_run: a failure is reported, the run itself stays successful."""
+        try:
+            summary = self.end_session({})
+        except Exception as err:
+            self.emitter.emit("log", level="error", source="bridge", message=f"ending the session after the run failed: {err}")
+            return
+        if summary["failed"]:
+            self.emitter.emit("log", level="warning", source="bridge",
+                              message=f"the session could not be ended on {', '.join(summary['failed'])}")
+
+    @staticmethod
+    def _session_summary(report: dict) -> dict:
+        results = [outcome.get("result") for outcome in report.values()]
+        return {"devices": report,
+                "ended": results.count("ended"),
+                "no_session": results.count("no_session"),
+                "failed": [ip for ip, outcome in report.items() if outcome.get("result") not in ("ended", "no_session")]}
+
+    def _nerl_discovery(self):
+        try:
+            import nerl_discovery
+        except ImportError:
+            sys.path.append(os.path.join(self.nerlnet_path, "src_py", "apiServer"))
+            import nerl_discovery
+        return nerl_discovery
+
+    def _devices_from(self, args: dict) -> list:
+        """args.devices, else the devices of args.dc, else those of the initialised DC file."""
+        devices = args.get("devices")
+        if isinstance(devices, str):
+            devices = [devices]
+        if not devices:
+            dc_path = args.get("dc") or self.args.get("dc")
+            if dc_path:
+                with open(dc_path, encoding="utf-8") as handle:
+                    dc_json = json.load(handle)
+                devices = [d.get("ipv4") for d in dc_json.get("devices", []) if d.get("ipv4")]
+        if not devices:
+            raise SessionError("no devices to address", "Pass 'devices' (IPs) or 'dc' (a DC file), or send 'init' first.")
+        return list(dict.fromkeys(str(d) for d in devices))
 
     def _require_init(self):
         if self.api is None:
