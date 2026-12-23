@@ -522,6 +522,11 @@ impl WorkersView {
 
     /// Template picker: fits the window (scrolling body, pinned footer) with a
     /// responsive card grid.
+    /// Close the template picker (snapshot steps start without dialogs).
+    pub fn close_dialogs(&mut self) {
+        self.show_presets = false;
+    }
+
     fn presets_modal(&mut self, ctx: &egui::Context, st: &mut State) {
         if !self.show_presets {
             return;

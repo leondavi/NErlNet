@@ -5,6 +5,13 @@
 //! renderer's own frame capture, so no screen-recording permission is needed.
 //! `NERLDESIGNER_SNAPSHOT_ONLY=19,22` limits the walk to steps whose name
 //! starts with one of the given prefixes.
+//!
+//! Every step starts from the project as it was opened (steps never see the
+//! changes of an earlier step) with no dialog open. Two options help visual
+//! audits:
+//! * `NERLDESIGNER_SNAPSHOT_THEME=dark|light` uses that theme on every step;
+//! * `NERLDESIGNER_SNAPSHOT_DIALOG=about|shortcuts|palette|library|empty`
+//!   opens that dialog on every step (`empty`: start from an empty project).
 
 use crate::state::{ModelTarget, Selection, State, View};
 use std::path::PathBuf;
@@ -12,6 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 /// One page to capture.
+#[derive(Clone, Copy)]
 pub struct Step {
     pub name: &'static str,
     pub view: View,
@@ -29,6 +37,41 @@ pub struct Snapshots {
     requested: bool,
     /// When the current step started (captures wait for fade-in animations).
     started_at: std::time::Instant,
+}
+
+/// `NERLDESIGNER_SNAPSHOT_THEME`: `Some(true)` for dark, `Some(false)` for light.
+pub fn theme_override() -> Option<bool> {
+    match std::env::var("NERLDESIGNER_SNAPSHOT_THEME").ok()?.trim().to_ascii_lowercase().as_str() {
+        "dark" => Some(true),
+        "light" => Some(false),
+        _ => None,
+    }
+}
+
+/// A dialog opened on every step (`NERLDESIGNER_SNAPSHOT_DIALOG`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dialog {
+    About,
+    Shortcuts,
+    Palette,
+    Library,
+    /// Not a dialog: start every step from an empty project.
+    Empty,
+}
+
+pub fn dialog() -> Option<Dialog> {
+    parse_dialog(&std::env::var("NERLDESIGNER_SNAPSHOT_DIALOG").ok()?)
+}
+
+fn parse_dialog(s: &str) -> Option<Dialog> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "about" => Some(Dialog::About),
+        "shortcuts" => Some(Dialog::Shortcuts),
+        "palette" | "commands" => Some(Dialog::Palette),
+        "library" => Some(Dialog::Library),
+        "empty" => Some(Dialog::Empty),
+        _ => None,
+    }
 }
 
 fn first_worker(st: &mut State) {
@@ -147,7 +190,7 @@ fn routing_demo(st: &mut State) {
             nerl_model::links::set_outages(cm, &nerl_model::links::link_key(&n, &names[0], false), Some(&[(20000.0, 35000.0)]));
         }
     }
-    st.selection = names.get(1).map(|r| Selection::Entity(r.clone())).unwrap_or_default();
+    st.selection = names.get(1).or(names.first()).map(|r| Selection::Entity(r.clone())).unwrap_or_default();
 }
 
 /// The routes overlay towards the last client.
@@ -442,5 +485,18 @@ impl Snapshots {
             }
         }
         started
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dialog_names() {
+        assert_eq!(parse_dialog(" About "), Some(Dialog::About));
+        assert_eq!(parse_dialog("palette"), Some(Dialog::Palette));
+        assert_eq!(parse_dialog("empty"), Some(Dialog::Empty));
+        assert_eq!(parse_dialog("nope"), None);
     }
 }

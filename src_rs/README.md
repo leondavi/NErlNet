@@ -25,7 +25,20 @@ cargo test                                          # model + round-trip tests
 
 `NERLDESIGNER_SNAPSHOT=<dir> nerldesigner <project>` walks through every page, saves a
 PNG per page into `<dir>` and exits (used for documentation and visual checks; it never
-writes project files).
+writes project files). Every step starts from the project as opened, with no dialog
+left open by an earlier step. Options:
+
+| Variable | Effect |
+| --- | --- |
+| `NERLDESIGNER_SIZE=WxH` | window size in points (e.g. `1100x700`) |
+| `NERLDESIGNER_SNAPSHOT_ONLY=19,22` | only the steps whose name starts with one of the prefixes |
+| `NERLDESIGNER_SNAPSHOT_THEME=dark\|light` | that theme on every step (default: each step's own) |
+| `NERLDESIGNER_SNAPSHOT_DIALOG=about\|shortcuts\|palette\|library\|empty` | open that dialog on every step; `empty` starts each step from an empty project |
+
+```bash
+NERLDESIGNER_SNAPSHOT=/tmp/shots NERLDESIGNER_SIZE=1100x700 NERLDESIGNER_SNAPSHOT_THEME=light \
+  NERLDESIGNER_SNAPSHOT_DIALOG=palette NERLDESIGNER_SNAPSHOT_ONLY=01 nerldesigner ../examples/local_single_machine
+```
 
 ## NerlDesigner
 

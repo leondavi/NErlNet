@@ -85,7 +85,9 @@ failed, teal = finished. Results: green = results ready, amber = partial, grey
 map, starts a discovery), `run`, `monitor`,
 `runs`, `results`, `compare`, `export`) and the older names (`home`, `plan`);
 `--tab` picks the Results tab (`overview`, `training`, `prediction`,
-`communication`, `federated`, `reproducibility`).
+`communication`, `federated`, `reproducibility`). For screenshots, `--theme dark|light`
+sets the theme for that session only (not saved), `--dialog about` opens the
+About window and `--card prepare|execution|results` a section's status card.
 
 **Sessions between runs.** With a bridge 1.1 (`ready.commands` lists
 `end_session`) and Nerlnet 1.7.2 devices, every run asks the bridge to end the

@@ -59,6 +59,10 @@ pub struct LaunchOptions {
     /// `--python <path>`: bridge interpreter for this session; wins over the
     /// saved pick and every detected virtualenv (not persisted).
     pub python: Option<PathBuf>,
+    /// `--theme dark|light`: theme for this session only (not saved).
+    pub theme: Option<ThemeMode>,
+    /// `--dialog about`: open the About window at start-up (docs / screenshots).
+    pub about: bool,
 }
 
 /// What `--run` / `--sweep` start once the start-up facts (build info) are known.
@@ -178,6 +182,8 @@ pub struct NerlWorldApp {
     pub ui: views::UiState,
     pub waker: Waker,
     theme_applied: Option<ThemeMode>,
+    /// The theme came from `--theme` and is not saved until the user toggles it.
+    theme_from_cli: bool,
     /// `--screenshot`: (file, frames rendered, capture after this long).
     autoshot: Option<(PathBuf, u32, Option<Duration>)>,
     started_at: Instant,
@@ -223,11 +229,11 @@ impl NerlWorldApp {
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
         let python =
             paths::startup_python(launch.python.as_deref(), settings.python.as_deref(), &repo);
-        let mode = if settings.dark_mode {
+        let mode = launch.theme.unwrap_or(if settings.dark_mode {
             ThemeMode::Dark
         } else {
             ThemeMode::Light
-        };
+        });
         let splash_until =
             (settings.show_splash && launch.screenshot.is_none() && launch.page.is_none())
                 .then(|| Instant::now() + Duration::from_millis(1600));
@@ -268,10 +274,11 @@ impl NerlWorldApp {
             toasts: Toasts::default(),
             app_log: LogBuffer::default(),
             splash_until,
-            show_about: false,
+            show_about: launch.about,
             ui: views::UiState::default(),
             waker,
             theme_applied: None,
+            theme_from_cli: launch.theme.is_some(),
             autoshot: launch
                 .screenshot
                 .clone()
@@ -548,7 +555,9 @@ impl NerlWorldApp {
     }
 
     pub fn persist_settings(&mut self) {
-        self.settings.dark_mode = self.mode.is_dark();
+        if !self.theme_from_cli {
+            self.settings.dark_mode = self.mode.is_dark();
+        }
         if let Err(e) = self.settings.save() {
             self.app_log.warn("settings", e);
         }
@@ -1319,6 +1328,7 @@ impl NerlWorldApp {
 
     pub fn toggle_theme(&mut self) {
         self.mode = self.mode.toggled();
+        self.theme_from_cli = false;
         self.persist_settings();
     }
 }

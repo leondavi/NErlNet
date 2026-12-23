@@ -28,7 +28,7 @@ use std::path::PathBuf;
 fn print_help() {
     println!(
         "NerlWorld {} – prepare, launch and run Nerlnet experiments\n\n\
-         Usage: nerlworld [--page PAGE] [--tab TAB] [--card SECTION] [--run | --sweep] [--quit-when-done] [--python PATH] [--size WxH] [--screenshot FILE.png [--screenshot-after SECS]] [WORKSPACE_DIR]\n\n\
+         Usage: nerlworld [--page PAGE] [--tab TAB] [--card SECTION] [--run | --sweep] [--quit-when-done] [--python PATH] [--size WxH] [--theme dark|light] [--dialog about] [--screenshot FILE.png [--screenshot-after SECS]] [WORKSPACE_DIR]\n\n\
          WORKSPACE_DIR      folder with dc_*.json / conn_*.json / exp_*.json (opened at start-up)\n\
          --page PAGE        start on a step: workspace|setup|variants|doctor|cluster|machines|network|hosts|run|monitor|runs|results|compare|export\n\
          --tab TAB          Results tab: overview|training|prediction|communication|federated|reproducibility\n\
@@ -38,6 +38,8 @@ fn print_help() {
          --quit-when-done   close NerlWorld once the --run / --sweep has finished (automation)\n\
          --python PATH      bridge interpreter for this session (wins over the saved pick and detected venvs)\n\
          --size WxH         initial window size (default 1440x900)\n\
+         --theme dark|light theme for this session (not saved)\n\
+         --dialog about     open the About window (docs / screenshots)\n\
          --screenshot FILE  render the start page, save a PNG and exit (docs / CI)\n\
          --screenshot-after SECS  take that screenshot after SECS seconds (e.g. during a --run)\n\n\
          Environment:\n  NERLNET_HOME       NErlNet checkout (auto-detected otherwise; NERLNET_PATH is accepted too)\n  \
@@ -90,6 +92,21 @@ fn main() -> eframe::Result<()> {
             "--sweep" => launch.start_sweep = true,
             "--quit-when-done" => launch.quit_when_done = true,
             "--python" => launch.python = args.next().map(PathBuf::from),
+            "--theme" => {
+                launch.theme = match args
+                    .next()
+                    .unwrap_or_default()
+                    .to_ascii_lowercase()
+                    .as_str()
+                {
+                    "dark" => Some(nerl_theme::ThemeMode::Dark),
+                    "light" => Some(nerl_theme::ThemeMode::Light),
+                    _ => None,
+                }
+            }
+            "--dialog" => {
+                launch.about = args.next().is_some_and(|d| d.eq_ignore_ascii_case("about"))
+            }
             "--size" => size = args.next().and_then(|s| parse_size(&s)).or(size),
             "-h" | "--help" => {
                 print_help();

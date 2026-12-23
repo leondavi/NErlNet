@@ -37,6 +37,8 @@ pub struct DesignerApp {
     applied_theme: Option<(bool, f32)>,
     allow_close: bool,
     snapshots: Option<crate::snapshot::Snapshots>,
+    /// The project as opened: every snapshot step starts from it.
+    snapshot_base: Option<(Project, crate::layout_store::LayoutStore)>,
     commands: crate::palette_cmd::CommandPalette,
     library: views::library::LibraryView,
     /// `--focus <file>`: page to show after opening.
@@ -65,6 +67,7 @@ impl DesignerApp {
             applied_theme: None,
             allow_close: false,
             snapshots: crate::snapshot::Snapshots::from_env(),
+            snapshot_base: None,
             commands: Default::default(),
             library: Default::default(),
             focus: None,
@@ -640,28 +643,53 @@ impl DesignerApp {
     fn run_snapshots(&mut self, ctx: &egui::Context) {
         let Some(s) = &mut self.snapshots else { return };
         let started = s.tick(ctx);
-        match s.current() {
-            Some(step) => {
-                // fit the canvas every frame: the window reaches its final size only after a few frames
-                if step.view == View::Cluster {
-                    self.cluster.request_fit();
-                }
-                if started {
-                    self.st.toasts = Default::default(); // screenshots without stale toasts
-                    self.st.view = step.view;
-                    self.st.settings.dark = step.dark;
-                    (step.prepare)(&mut self.st);
-                    if step.wizard {
-                        self.cluster.open_wizard(&self.st);
-                    } else {
-                        self.cluster.close_wizard();
-                    }
-                }
+        let Some(step) = s.current().copied() else {
+            self.allow_close = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        };
+        // fit the canvas every frame: the window reaches its final size only after a few frames
+        if step.view == View::Cluster {
+            self.cluster.request_fit();
+        }
+        if !started {
+            return;
+        }
+        // every step starts from the project as opened, with no dialog left over
+        let base = self.snapshot_base.get_or_insert_with(|| (self.st.project.clone(), self.st.layout.clone())).clone();
+        self.st.project = base.0;
+        self.st.layout = base.1;
+        self.st.saved = self.st.project.clone();
+        self.st.selection = Default::default();
+        self.st.model_target = None;
+        self.st.routes_to = None;
+        self.st.open_templates = false;
+        self.st.discovery.window_open = false;
+        self.workers.close_dialogs();
+        self.show_about = false;
+        self.show_shortcuts = false;
+        self.commands.open = false;
+        self.library.open = false;
+        self.st.toasts = Default::default(); // screenshots without stale toasts
+        self.st.view = step.view;
+        self.st.settings.dark = crate::snapshot::theme_override().unwrap_or(step.dark);
+        (step.prepare)(&mut self.st);
+        match crate::snapshot::dialog() {
+            Some(crate::snapshot::Dialog::About) => self.show_about = true,
+            Some(crate::snapshot::Dialog::Shortcuts) => self.show_shortcuts = true,
+            Some(crate::snapshot::Dialog::Palette) => self.commands.open = true,
+            Some(crate::snapshot::Dialog::Library) => self.open_library(),
+            Some(crate::snapshot::Dialog::Empty) => {
+                self.st.project = Default::default();
+                self.st.saved = self.st.project.clone();
+                self.st.dir = None;
             }
-            None => {
-                self.allow_close = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            }
+            None => {}
+        }
+        if step.wizard {
+            self.cluster.open_wizard(&self.st);
+        } else {
+            self.cluster.close_wizard();
         }
     }
 
