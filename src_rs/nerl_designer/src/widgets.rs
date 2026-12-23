@@ -70,7 +70,7 @@ pub fn form_grid(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, add: i
         g = g.min_col_width(120.0);
     }
     // field labels wrap only inside a narrow grid (elsewhere they keep their natural width)
-    let key = egui::Id::new("nerl-narrow-form");
+    let key = egui::Id::unique("nerl-narrow-form");
     let before = ui.ctx().data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
     ui.ctx().data_mut(|d| d.insert_temp(key, narrow));
     g.show(ui, add);
@@ -79,7 +79,7 @@ pub fn form_grid(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, add: i
 
 /// Whether the form grid being laid out is a narrow one (see [`form_grid`]).
 fn in_narrow_form(ui: &Ui) -> bool {
-    ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::new("nerl-narrow-form"))).unwrap_or(false)
+    ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::unique("nerl-narrow-form"))).unwrap_or(false)
 }
 
 /// Below this width [`form_grid`] caps its columns.

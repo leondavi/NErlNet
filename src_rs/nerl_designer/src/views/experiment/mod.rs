@@ -400,14 +400,14 @@ impl ExperimentView {
             let on = i == active;
             let (text, ok) = &status[i];
             let accent = if on {
-                c.glow
+                c.accent_ink
             } else if *ok {
                 palette::SUCCESS
             } else {
                 c.text_faint
             };
             let fill = if on {
-                alpha(c.glow, 22)
+                alpha(c.accent, 40)
             } else if resp.hovered() {
                 c.raised
             } else {
@@ -417,7 +417,7 @@ impl ExperimentView {
                 r,
                 CornerRadius::same(10),
                 fill,
-                Stroke::new(1.0, if on { alpha(c.glow, 120) } else { c.hairline }),
+                Stroke::new(1.0, if on { alpha(c.accent_ink, 160) } else { c.hairline }),
                 egui::StrokeKind::Inside,
             );
             let cc = egui::pos2(r.min.x + 22.0, r.center().y);

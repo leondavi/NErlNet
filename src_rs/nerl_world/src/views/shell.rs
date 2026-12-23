@@ -375,7 +375,7 @@ fn step_bar(app: &mut NerlWorldApp, ui: &mut Ui) {
             Stroke::new(
                 1.5,
                 if current {
-                    palette::CRIMSON_GLOW
+                    col.accent_ink
                 } else {
                     col.border
                 },

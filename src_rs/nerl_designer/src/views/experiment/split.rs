@@ -186,7 +186,7 @@ pub fn card(ui: &mut Ui, e: &mut Experiment) {
 /// Selectable method card.
 fn method_card(ui: &mut Ui, w: f32, m: &str, help: &str, on: bool) -> bool {
     let c = colors(ThemeMode::of_ui(ui));
-    let accent = c.glow;
+    let accent = c.accent_ink;
     let r = Frame::new()
         .fill(if on { alpha(accent, 24) } else { c.raised })
         .stroke(Stroke::new(if on { 1.4 } else { 1.0 }, if on { alpha(accent, 170) } else { c.hairline }))

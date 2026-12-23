@@ -287,7 +287,7 @@ impl OpennnEditor {
                     if has_err {
                         palette::ERROR
                     } else if sel {
-                        c.glow
+                        c.accent_ink
                     } else {
                         c.border
                     },

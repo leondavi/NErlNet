@@ -197,7 +197,7 @@ pub fn field_label(ui: &mut Ui, key: &str) -> Response {
 pub fn section_heading(ui: &mut Ui, n: usize, text: &str, help: &str) {
     let c = colors(ThemeMode::of_ui(ui));
     ui.horizontal(|ui| {
-        step_circle(ui, n, c.glow, true, 22.0);
+        step_circle(ui, n, c.accent_ink, true, 22.0);
         ui.add_space(2.0);
         ui.label(RichText::new(text).font(FontId::new(17.0, nerl_theme::fonts::heading_family())).color(c.text));
         if !help.is_empty() {

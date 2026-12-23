@@ -29,8 +29,10 @@ pub fn apply(ctx: &egui::Context, mode: ThemeMode) {
     v.window_shadow = Shadow { offset: [0, 14], blur: 40, spread: 0, color: egui::Color32::from_black_alpha(if dark { 170 } else { 50 }) };
     v.popup_shadow = Shadow { offset: [0, 8], blur: 24, spread: 0, color: egui::Color32::from_black_alpha(if dark { 150 } else { 36 }) };
     v.hyperlink_color = if dark { palette::CYAN } else { palette::CRIMSON };
+    // selected tabs and choices: crimson fill, readable label (the bright glow red is
+    // for glows only, never text)
     v.selection.bg_fill = c.accent_soft;
-    v.selection.stroke = Stroke::new(1.0, c.glow);
+    v.selection.stroke = Stroke::new(1.0, if dark { c.text } else { palette::CRIMSON });
     v.warn_fg_color = palette::WARNING;
     v.error_fg_color = palette::ERROR;
 
@@ -52,14 +54,14 @@ pub fn apply(ctx: &egui::Context, mode: ThemeMode) {
 
     w.hovered.bg_fill = c.raised;
     w.hovered.weak_bg_fill = c.raised;
-    w.hovered.bg_stroke = Stroke::new(1.0, alpha(c.glow, 170));
+    w.hovered.bg_stroke = Stroke::new(1.0, alpha(c.accent_ink, 200));
     w.hovered.fg_stroke = Stroke::new(1.5, c.text);
     w.hovered.corner_radius = r;
     w.hovered.expansion = 1.0;
 
     w.active.bg_fill = c.accent_pressed;
     w.active.weak_bg_fill = c.accent_pressed;
-    w.active.bg_stroke = Stroke::new(1.0, c.glow);
+    w.active.bg_stroke = Stroke::new(1.0, c.accent_ink);
     // also drives `strong_text_color()`: keep it readable in light mode
     w.active.fg_stroke = Stroke::new(1.5, if dark { palette::WHITE } else { c.text });
     w.active.corner_radius = r;
@@ -67,7 +69,7 @@ pub fn apply(ctx: &egui::Context, mode: ThemeMode) {
 
     w.open.bg_fill = c.raised;
     w.open.weak_bg_fill = c.raised;
-    w.open.bg_stroke = Stroke::new(1.0, c.glow);
+    w.open.bg_stroke = Stroke::new(1.0, c.accent_ink);
     w.open.fg_stroke = Stroke::new(1.0, c.text);
     w.open.corner_radius = r;
 

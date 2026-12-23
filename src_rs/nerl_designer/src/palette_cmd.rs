@@ -91,7 +91,7 @@ impl CommandPalette {
                 let screen = ctx.content_rect();
                 ui.set_width(520.0_f32.min(screen.width() - 80.0));
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(icons::COMMAND).size(18.0).color(c.glow));
+                    ui.label(RichText::new(icons::COMMAND).size(18.0).color(c.accent_ink));
                     let te = ui.add(
                         egui::TextEdit::singleline(&mut self.query)
                             .hint_text("Type a command or page…")

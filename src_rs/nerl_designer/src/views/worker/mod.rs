@@ -143,7 +143,7 @@ impl WorkersView {
             for (sha, idx) in dc.models() {
                 let first = &dc.workers[idx[0]];
                 let (infra, col) = if first.model.is_torch() {
-                    ("libtorch", palette::CRIMSON_GLOW)
+                    ("libtorch", palette::CRIMSON)
                 } else if first.model.is_onnx() {
                     ("ONNX", palette::CYAN)
                 } else {

@@ -79,7 +79,7 @@ pub fn page_header(ui: &mut Ui, title: &str, subtitle: &str) {
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(Vec2::new(4.0, 38.0), Sense::hover());
         paint::glow_rect(ui.painter(), rect, 2.0, c.glow, 0.8);
-        ui.painter().rect_filled(rect, CornerRadius::same(2), c.glow);
+        ui.painter().rect_filled(rect, CornerRadius::same(2), c.accent);
         ui.add_space(4.0);
         ui.vertical(|ui| {
             ui.label(RichText::new(title).font(FontId::new(23.0, heading_family())).color(c.text));
@@ -129,7 +129,7 @@ pub fn primary_button(ui: &mut Ui, text: &str) -> Response {
     let r = ui.add(
         egui::Button::new(RichText::new(text).color(palette::WHITE).strong())
             .fill(palette::CRIMSON)
-            .stroke(Stroke::new(1.0, alpha(palette::CRIMSON_GLOW, 200)))
+            .stroke(Stroke::new(1.0, palette::CRIMSON_HOVER))
             .corner_radius(CornerRadius::same(10)),
     );
     if r.hovered() {

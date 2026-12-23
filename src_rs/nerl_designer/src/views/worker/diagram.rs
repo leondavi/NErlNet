@@ -22,7 +22,7 @@ pub fn opennn_color(layer_type: &str) -> Color32 {
         "2" | "19" | "20" => role::API_SERVER,
         "3" | "11" => role::CLIENT,
         "4" | "15" | "9" => role::ROUTER,
-        "5" => palette::CRIMSON_GLOW,
+        "5" => palette::CRIMSON,
         "6" | "7" => palette::AMBER,
         "12" | "13" | "17" | "18" => palette::VIOLET,
         "14" | "16" => role::FED_CLIENT,

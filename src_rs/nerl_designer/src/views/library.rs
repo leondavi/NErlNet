@@ -35,7 +35,7 @@ pub struct LibraryView {
 
 fn kind_style(k: DocKind) -> (&'static str, egui::Color32, &'static str) {
     match k {
-        DocKind::Dc => (icons::GRAPH, palette::CRIMSON_GLOW, "Distributed configs"),
+        DocKind::Dc => (icons::GRAPH, palette::CRIMSON, "Distributed configs"),
         DocKind::Conn => (icons::SHARE_NETWORK, palette::CYAN, "Connection maps"),
         DocKind::Exp => (icons::FLASK, palette::VIOLET, "Experiment flows"),
         DocKind::Worker => (icons::BRAIN, palette::AMBER, "Workers"),

@@ -43,7 +43,7 @@ pub fn timeline(v: &mut ExperimentView, ui: &mut Ui, e: &mut Experiment, env: &E
                 paint::glass(painter, rect, 12.0, &c, ui.visuals().dark_mode);
                 if selected {
                     paint::glow_rect(painter, rect, 12.0, c.glow, 0.6);
-                    painter.rect_stroke(rect, CornerRadius::same(12), Stroke::new(1.6, c.glow), egui::StrokeKind::Inside);
+                    painter.rect_stroke(rect, CornerRadius::same(12), Stroke::new(1.6, c.accent_ink), egui::StrokeKind::Inside);
                 } else if resp.hovered() {
                     painter.rect_stroke(rect, CornerRadius::same(12), Stroke::new(1.0, c.border), egui::StrokeKind::Inside);
                 }

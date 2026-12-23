@@ -129,7 +129,7 @@ impl AutoPlan {
             let c = colors(ThemeMode::of_ui(ui));
             ui.set_width(640.0_f32.min(ctx.content_rect().width() - 80.0));
             ui.horizontal(|ui| {
-                ui.label(RichText::new(icons::MAGIC_WAND).size(20.0).color(c.glow));
+                ui.label(RichText::new(icons::MAGIC_WAND).size(20.0).color(c.accent_ink));
                 ui.label(RichText::new("Auto-plan the phases").size(18.0).strong());
             });
             ui.label(faint(ui, "Creates a training and a prediction phase over consecutive, non-overlapping rows made of whole batches. The current phases are replaced (undo with Ctrl/⌘+Z)."));
