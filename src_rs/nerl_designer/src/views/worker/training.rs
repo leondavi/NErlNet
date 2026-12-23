@@ -152,13 +152,17 @@ fn choice_row(ui: &mut Ui, w: &mut Worker, key: &str, choices: &[&str]) {
     if absent {
         t = param_default(key).to_string();
     }
-    let r = value_combo(ui, ("tp", key), key, choices, &mut t);
-    if absent && !r.changed() {
-        ui.label(RichText::new("default").small().weak());
-    }
-    if r.changed() {
-        set_param(w, key, &t, false);
-    }
+    // combo and the "default" note share the control cell (a third grid column made
+    // the grid wider than its card)
+    ui.horizontal(|ui| {
+        let r = value_combo(ui, ("tp", key), key, choices, &mut t);
+        if absent && !r.changed() {
+            ui.label(RichText::new("default").small().weak());
+        }
+        if r.changed() {
+            set_param(w, key, &t, false);
+        }
+    });
     ui.end_row();
 }
 
@@ -354,7 +358,7 @@ pub fn torch_training(ui: &mut Ui, w: &mut Worker, dc_batch: Option<&str>) {
             let sc = Sched::from(w);
             let n = sc.horizon();
             let pts: Vec<f32> = (0..n).map(|t| sc.lr(t) as f32).collect();
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width().min(420.0), 70.0), egui::Sense::hover());
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width().clamp(60.0, 420.0), 70.0), egui::Sense::hover());
             nerl_theme::paint::sparkline(ui.painter(), rect, &pts, palette::CYAN);
             let peak = pts.iter().cloned().fold(0.0f32, f32::max);
             let note = if sc.kind == "plateau" { " · reduces when the training loss stops improving" } else { "" };

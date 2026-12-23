@@ -61,18 +61,29 @@ pub fn checked_field(ui: &mut Ui, value: &mut String, width: f32, check: fn(&str
 /// edge.
 pub fn form_grid(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, add: impl FnOnce(&mut Ui)) {
     let w = ui.available_width();
+    let narrow = w < NARROW_FORM;
     let mut g = egui::Grid::new(id).num_columns(2).spacing([14.0, 8.0]);
-    if w < NARROW_FORM {
+    if narrow {
         let col = narrow_col_width(w);
         g = g.min_col_width(col.min(120.0)).max_col_width(col);
     } else {
         g = g.min_col_width(120.0);
     }
+    // field labels wrap only inside a narrow grid (elsewhere they keep their natural width)
+    let key = egui::Id::new("nerl-narrow-form");
+    let before = ui.ctx().data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
+    ui.ctx().data_mut(|d| d.insert_temp(key, narrow));
     g.show(ui, add);
+    ui.ctx().data_mut(|d| d.insert_temp(key, before));
+}
+
+/// Whether the form grid being laid out is a narrow one (see [`form_grid`]).
+fn in_narrow_form(ui: &Ui) -> bool {
+    ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::new("nerl-narrow-form"))).unwrap_or(false)
 }
 
 /// Below this width [`form_grid`] caps its columns.
-pub const NARROW_FORM: f32 = 460.0;
+pub const NARROW_FORM: f32 = 400.0;
 
 /// Width of each column of a narrow [`form_grid`].
 pub fn narrow_col_width(available: f32) -> f32 {
@@ -81,7 +92,8 @@ pub fn narrow_col_width(available: f32) -> f32 {
 
 /// A form row label with optional tooltip.
 pub fn row_label(ui: &mut Ui, text: &str, tooltip: &str) {
-    let r = ui.add(egui::Label::new(RichText::new(text).color(ui.visuals().widgets.noninteractive.fg_stroke.color)).wrap());
+    let label = egui::Label::new(RichText::new(text).color(ui.visuals().widgets.noninteractive.fg_stroke.color));
+    let r = ui.add(if in_narrow_form(ui) { label.wrap() } else { label.extend() });
     if !tooltip.is_empty() {
         r.on_hover_text(tooltip);
     }
@@ -146,9 +158,12 @@ pub fn chip_multiselect(ui: &mut Ui, all: &[String], selected: &mut Vec<String>,
 pub fn field_label(ui: &mut Ui, key: &str) {
     let l = nerl_model::labels::field(key);
     let title = nerl_model::labels::title(key);
-    let r = ui.horizontal_wrapped(|ui| {
+    // a wrapping label (not a wrapping layout, which would take the whole cell width):
+    // it wraps only when a narrow form grid caps the column
+    let r = ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        ui.label(RichText::new(title).color(ui.visuals().widgets.noninteractive.fg_stroke.color));
+        let label = egui::Label::new(RichText::new(title).color(ui.visuals().widgets.noninteractive.fg_stroke.color));
+        ui.add(if in_narrow_form(ui) { label.wrap() } else { label.extend() });
         if !l.unit.is_empty() {
             ui.label(RichText::new(l.unit).small().weak());
         }

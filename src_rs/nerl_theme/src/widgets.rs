@@ -51,13 +51,20 @@ pub fn card<R>(ui: &mut Ui, title: Option<&str>, add: impl FnOnce(&mut Ui) -> R)
 }
 
 /// A glass card that fills the available width (for grids of equal cards).
+///
+/// The card's outer width (content, 2 x 16 margin, 2 x 1 stroke) equals the
+/// available width, so cards in `ui.columns` never run into the next column.
 pub fn card_full<R>(ui: &mut Ui, title: Option<&str>, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let w = ui.available_width() - 32.0;
+    let w = (ui.available_width() - CARD_CHROME).max(0.0);
     card(ui, title, |ui| {
-        ui.set_min_width(w.max(0.0));
+        ui.set_min_width(w);
+        ui.set_max_width(w);
         add(ui)
     })
 }
+
+/// Horizontal space a [`card`] adds around its content (margins and stroke).
+pub const CARD_CHROME: f32 = 34.0;
 
 /// An uppercase, letter-spaced section caption.
 pub fn caption(ui: &mut Ui, text: &str) {
