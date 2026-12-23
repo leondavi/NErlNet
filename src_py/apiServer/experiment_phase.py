@@ -4,6 +4,13 @@ from NerlPerfDB import *
 from definitions import *
 from nerl_csv_dataset_db import *
 from decoderHttpMainServer import *
+from nerlFLDB import NerlFLDB
+from logger import *
+import threading
+import pandas as pd
+
+RESULTS_FORMAT_JSON = "json"    # legacy: one json message per phase (/trainRes, /predRes)
+RESULTS_FORMAT_NRES1 = "nres1"  # NRES v1 chunks (/phaseResults), see decoderHttpMainServer.py
 
 class ExperimentPhase():
     def __init__(self, experiment_flow_name : str, experiment_flow_type: str, name : str, phase_type: str, network_components: NetworkComponents, num_of_features: str):
@@ -17,24 +24,123 @@ class ExperimentPhase():
         self.nerl_model_db = NerlModelDB(self.phase_type)
         self.source_pieces_dict = {}  # Dict of SourcePieceDS 
         self.num_of_features = num_of_features
-        self.raw_data_buffer = []
+        self.raw_data_buffer = []      # legacy json results messages (0..N per phase)
+        self.results_lock = threading.Lock() # the receiver adds results from Flask threads
+        self.results_chunks = {}       # (phase_seq, chunk_seq) -> [(key, nerltensor bytes)] of NRES chunks
+        self.results_last_received = False
+        self.results_last_chunk_id = None  # (phase_seq, chunk_seq) of the LAST chunk
+        self.results_format = None     # negotiated by clients_set_phase (json / nres1), None = not negotiated
+        self.results_closed_phase_seq = None # highest NRES phase_seq processed by this phase (later copies are stale)
         self.network_components = network_components
+        self.nerl_fl_db = NerlFLDB(self.name) # federated learning rounds reported by FL servers (/flRound)
+        self.partitioning_config = None # PartitioningConfig of this phase (None = contiguous)
+        self.partition_summary = None # dict returned by CsvDataSet.partition_source_pieces
 
     def get_raw_data_buffer(self):
         return self.raw_data_buffer
 
+    def add_raw_data(self, results_dict: dict):
+        """A legacy json results message (thread safe)."""
+        with self.results_lock:
+            self.raw_data_buffer.append(results_dict)
+
     def clean_raw_data_buffer(self):
-        self.raw_data_buffer = []
+        with self.results_lock:
+            self.raw_data_buffer = []
+            self.results_chunks = {}
+            self.results_last_received = False
+            self.results_last_chunk_id = None
+
+    # --- NRES v1 results (POST /phaseResults) ---
+    def set_results_format(self, results_format: str):
+        self.results_format = results_format
+
+    def get_results_format(self):
+        return self.results_format
+
+    def add_results_chunk(self, chunk) -> bool:
+        """
+        Stores an NresChunk (decoderHttpMainServer.decode_nres_chunk). Thread safe.
+        A chunk already received (same phase_seq / chunk_seq, e.g. a retransmission) is dropped.
+        Returns True when the chunk was new.
+        """
+        chunk_id = (chunk.phase_seq, chunk.chunk_seq)
+        with self.results_lock:
+            if chunk_id in self.results_chunks:
+                return False
+            self.results_chunks[chunk_id] = chunk.records
+            if chunk.last:
+                self.results_last_received = True
+                self.results_last_chunk_id = chunk_id
+        if chunk.phase != self.phase_type:
+            LOG_WARNING(f"Phase {self.name} ({self.phase_type}) received a results chunk of a {chunk.phase} phase")
+        return True
+
+    def results_complete(self) -> bool:
+        """
+        True once the LAST NRES chunk of the phase and every chunk before it arrived.
+        Chunks are numbered 0..N per phase_seq, so LAST (phase_seq, N) completes the
+        results only when (phase_seq, 0..N-1) are stored too: a chunk whose direct
+        delivery failed is re-sent through the router (queued asynchronously by the
+        main server) and can arrive after the LAST chunk.
+        """
+        with self.results_lock:
+            if not self.results_last_received:
+                return False
+            last_chunk_id = getattr(self, 'results_last_chunk_id', None)
+            if last_chunk_id is None:
+                return True
+            phase_seq, last_chunk_seq = last_chunk_id
+            return all((phase_seq, chunk_seq) in self.results_chunks for chunk_seq in range(last_chunk_seq))
+
+    def get_missing_results_chunks(self) -> list:
+        """chunk_seqs (of the LAST chunk's phase_seq) not received yet; [] before the LAST chunk."""
+        with self.results_lock:
+            last_chunk_id = getattr(self, 'results_last_chunk_id', None)
+            if not self.results_last_received or last_chunk_id is None:
+                return []
+            phase_seq, last_chunk_seq = last_chunk_id
+            return [chunk_seq for chunk_seq in range(last_chunk_seq) if (phase_seq, chunk_seq) not in self.results_chunks]
+
+    def get_num_of_results_chunks(self) -> int:
+        with self.results_lock:
+            return len(self.results_chunks)
+
+    def is_stale_results_chunk(self, chunk) -> bool:
+        """True for a chunk of a main server phase (phase_seq) whose results this phase already processed."""
+        closed = getattr(self, 'results_closed_phase_seq', None)
+        return closed is not None and chunk.phase_seq <= closed
 
     def process_experiment_phase_data(self):
-        assert len(self.raw_data_buffer) == 1, "Expecting only one raw_data in buffer of a single phase"
-        list_of_decoded_data = decode_phase_result_data_json_from_main_server(self.raw_data_buffer[0])
+        """
+        Decodes the results received for this phase into the model DB: any number (0..N) of
+        legacy json messages and NRES chunks. A phase without results only logs a warning.
+        The buffers are taken (and emptied) atomically, so results that arrive while the
+        phase is processed are not lost by the cleanup; NRES chunks of the processed
+        phase_seq that arrive later are stale copies (see is_stale_results_chunk).
+        """
+        with self.results_lock:
+            json_buffers = list(self.raw_data_buffer)
+            nres_records = [record for chunk_id in sorted(self.results_chunks) for record in self.results_chunks[chunk_id]]
+            if self.results_chunks:
+                closed = getattr(self, 'results_closed_phase_seq', None)
+                self.results_closed_phase_seq = max([phase_seq for phase_seq, _ in self.results_chunks] +
+                                                    ([closed] if closed is not None else []))
+            self.raw_data_buffer = []
+            self.results_chunks = {}
+            self.results_last_received = False
+            self.results_last_chunk_id = None
+        if not json_buffers and not nres_records:
+            LOG_WARNING(f"Phase {self.name}: no results were received from the main server")
+        list_of_decoded_data = []
+        for json_buffer in json_buffers:
+            list_of_decoded_data.extend(decode_phase_result_data_json_from_main_server(json_buffer))
+        list_of_decoded_data.extend(decode_phase_result_records(nres_records))
         for decoded_data in list_of_decoded_data:
             worker_name, source_name, duration, batch_id, batch_ts, distributed_token, np_tensor = decoded_data
             client_name = self.network_components.get_client_name_by_worker_name(worker_name)
             self.nerl_model_db.get_client(client_name).get_worker(worker_name).create_batch(batch_id, source_name, np_tensor, duration, distributed_token, batch_ts)
-        
-        self.clean_raw_data_buffer()
+        return len(list_of_decoded_data)
 
     def get_phase_type(self):
         return self.phase_type
@@ -73,7 +179,7 @@ class ExperimentPhase():
         if source_piece.source_name not in self.source_pieces_dict:
             self.source_pieces_dict[source_piece.source_name] = source_piece
         else: 
-            LOG_ERROR(f"Source piece with name {source_piece.source_name} already exists in phase { self.phase}")
+            LOG_ERROR(f"Source piece with name {source_piece.source_name} already exists in phase {self.name}")
     
     def get_sources_pieces(self):
         return list(self.source_pieces_dict.values())
@@ -83,4 +189,47 @@ class ExperimentPhase():
         
     def get_source_piece(self, source_name: str):
         return self.source_pieces_dict[source_name]
-    
+
+    def get_nerl_fl_db(self) -> NerlFLDB:
+        return self.nerl_fl_db
+
+    def get_fl_rounds(self, collaboration: str = None) -> list:
+        """
+        Snapshot of the federated round records received so far for this phase (/flRound),
+        one dict per round with the columns of get_fl_rounds_df(), sorted by (collaboration, round).
+        Thread safe: can be polled while the phase runs (the receiver adds records concurrently).
+        """
+        return [dict(row) for row in self.nerl_fl_db.get_rounds_rows(collaboration)]
+
+    # --- data partitioning (see partitioning.py) ---
+    def set_partitioning(self, partitioning_config, partition_summary: dict = None):
+        self.partitioning_config = partitioning_config
+        self.partition_summary = partition_summary
+
+    def get_partitioning_config(self):
+        return self.partitioning_config
+
+    def get_partition_summary(self):
+        return self.partition_summary
+
+    def get_partition_histograms(self) -> dict:
+        """{source_name: {class: count}} of this phase (sources with continuous labels are skipped)"""
+        histograms = {}
+        for source_name, source_piece in self.source_pieces_dict.items():
+            histogram = source_piece.get_label_histogram()
+            if histogram is not None:
+                histograms[source_name] = histogram
+        return histograms
+
+    def get_partition_histograms_df(self):
+        """DataFrame of label counts: index source, one column per class"""
+        histograms = self.get_partition_histograms()
+        if not histograms:
+            return pd.DataFrame()
+        df = pd.DataFrame.from_dict(histograms, orient='index').fillna(0).astype(int)
+        try:
+            df = df[sorted(df.columns)]
+        except TypeError: # mixed class key types - keep insertion order
+            pass
+        df.index.name = 'source'
+        return df

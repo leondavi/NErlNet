@@ -1,0 +1,5 @@
+# Nerlnet Python development / test requirements
+# Install: python3 -m pip install -r src_py/requirements-dev.txt
+# Run the apiServer unit tests (no cluster needed): cd src_py && python3 -m pytest apiServer/tests -q
+-r requirements.txt
+pytest>=8

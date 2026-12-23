@@ -8,6 +8,12 @@ import os
 import hashlib
 from definitions import *
 
+# Devices stage shipped ONNX Runtime artifacts under <root>/<sha>/<file name>
+# (mirrors TORCH_REMOTE_MODEL_ROOT; must match ONNX_MODELS_BASE_DIR in nerl_tools.hrl)
+ONNX_REMOTE_MODEL_ROOT = '/tmp/nerlnet/onnx/models'
+# keys of the object form of "onnx_training_artifacts" (ORT on-device training artifacts)
+ONNX_TRAINING_ARTIFACT_KEYS = ('training_model', 'eval_model', 'optimizer_model', 'checkpoint')
+
 sys.path.insert(0, f'{NERLNET_SRC_PY_PATH}/nerlPlanner')
 sys.path.insert(0, f'{NERLNET_SRC_PY_PATH}') # keep both paths for vscode intelisense
 
@@ -52,6 +58,7 @@ class NetworkComponents():
         self.worker_to_model_sha = {}
         self.model_sha_map = self.jsonData.get(KEY_MODEL_SHA, {})
         self.torch_model_assets = {}
+        self.onnx_model_assets = {}
 
         # Getting the desired batch size:
         self.batchSize = int(self.jsonData[KEY_NERLNET_SETTINGS][KEY_BATCH_SIZE])
@@ -109,6 +116,7 @@ class NetworkComponents():
             self.map_name_to_type[router[GetFields.get_name_field_name()]] = TYPE_ROUTER
 
         self.torch_model_assets = self._extract_torch_assets()
+        self.onnx_model_assets = self._extract_onnx_assets()
 
 
     def get_map_worker_to_client(self):
@@ -161,7 +169,89 @@ class NetworkComponents():
         return bool(self.torch_model_assets)
 
     def get_torch_model_assets(self):
-        return dict(self.torch_model_assets)
+        """All model artifacts shipped to the devices with the json files.
+
+        Torch assets (pt_path) and ONNX Runtime assets (onnx_path, onnx_training_artifacts)
+        share this dictionary so the existing transfer path ships both. Every asset holds
+        'path_field' - the model_sha field that refers to the file ('pt_path', 'onnx_path'
+        or 'onnx_training_artifacts'); devices locate staged files by <root>/<sha>/<file name>.
+        """
+        assets = dict(self.torch_model_assets)
+        assets.update(self.onnx_model_assets)
+        return assets
+
+    def get_onnx_model_assets(self):
+        return dict(self.onnx_model_assets)
+
+    def _extract_onnx_assets(self):
+        """ONNX Runtime models (infraType 'onnx' or '3'): the .onnx file (onnx_path) and the optional
+        training artifacts (onnx_training_artifacts: a file, or a directory whose files are shipped)."""
+        assets = {}
+        if not self.model_sha_map:
+            return assets
+
+        for model_sha, model_payload in self.model_sha_map.items():
+            infra_type = str(model_payload.get('infraType', '')).lower()
+            if infra_type not in ('onnx', '3'):
+                continue
+
+            onnx_path = model_payload.get('onnx_path')
+            if not onnx_path:
+                raise ValueError(f"ONNX model {model_sha} needs 'onnx_path' in distributed config")
+            resolved_path = self._resolve_asset_path(onnx_path)
+            actual_checksum = self._calculate_sha256(resolved_path)
+            expected_checksum = model_payload.get('onnx_checksum')
+            if expected_checksum and str(expected_checksum).lower() not in ('placeholder', 'none'):
+                if actual_checksum.lower() != str(expected_checksum).lower():
+                    raise ValueError(f"Checksum mismatch for ONNX model {model_sha}")
+            assets[model_sha] = self._onnx_asset(model_sha, resolved_path, 'onnx_path', actual_checksum)
+
+            fp16_path = model_payload.get('onnx_fp16_path')
+            if fp16_path:
+                resolved_fp16 = self._resolve_asset_path(fp16_path)
+                assets[f"{model_sha}:fp16"] = self._onnx_asset(model_sha, resolved_fp16, 'onnx_fp16_path',
+                                                               self._calculate_sha256(resolved_fp16))
+
+            artifacts = model_payload.get('onnx_training_artifacts')
+            if isinstance(artifacts, dict):
+                # {"training_model", "eval_model", "optimizer_model", "checkpoint"} -> one asset per file;
+                # path_field "onnx_training_artifacts.<key>" lets the DC rewrite target the nested entry
+                for artifact_key in ONNX_TRAINING_ARTIFACT_KEYS:
+                    artifact_path = artifacts.get(artifact_key)
+                    if not artifact_path:
+                        continue
+                    resolved_artifact = self._resolve_asset_path(artifact_path)
+                    assets[f"{model_sha}:training:{artifact_key}"] = self._onnx_asset(
+                        model_sha, resolved_artifact, f'onnx_training_artifacts.{artifact_key}',
+                        self._calculate_sha256(resolved_artifact))
+            elif artifacts:
+                artifacts_path = artifacts.strip()
+                if not os.path.isabs(artifacts_path):
+                    artifacts_path = os.path.abspath(artifacts_path)
+                if os.path.isdir(artifacts_path):
+                    # hidden files (.DS_Store, editor swap files) are not artifacts: devices refuse
+                    # hidden upload names (nerl_tools:safe_upload_path/1)
+                    files = sorted(os.path.join(artifacts_path, f) for f in os.listdir(artifacts_path)
+                                   if os.path.isfile(os.path.join(artifacts_path, f)) and not f.startswith('.'))
+                else:
+                    files = [self._resolve_asset_path(artifacts)]
+                for index, file_path in enumerate(files):
+                    key = f"{model_sha}:training:{index}"
+                    assets[key] = self._onnx_asset(model_sha, file_path, 'onnx_training_artifacts',
+                                                   self._calculate_sha256(file_path))
+        return assets
+
+    def _onnx_asset(self, model_sha, local_path, path_field, checksum):
+        safe_sha = ''.join(ch for ch in model_sha if ch.isalnum())
+        return {
+            'sha': model_sha,
+            'local_path': local_path,
+            'remote_path': os.path.join(ONNX_REMOTE_MODEL_ROOT, safe_sha, os.path.basename(local_path)),
+            'format': 'onnx',
+            'description': '',
+            'checksum': checksum,
+            'path_field': path_field,
+        }
 
     def _extract_torch_assets(self):
         assets = {}
@@ -170,12 +260,14 @@ class NetworkComponents():
 
         for model_sha, model_payload in self.model_sha_map.items():
             infra_type = str(model_payload.get('infraType', '')).lower()
-            if infra_type != 'torch':
+            if infra_type not in ('torch', '2'):
                 continue
 
             pt_path = model_payload.get('pt_path')
             if not pt_path:
-                raise ValueError(f"Torch model {model_sha} is missing 'pt_path' in distributed config")
+                if model_payload.get('torch_model_spec'):
+                    continue  # model is built on the device from its layer spec - no file to ship
+                raise ValueError(f"Torch model {model_sha} needs 'pt_path' (TorchScript file) or 'torch_model_spec' in distributed config")
 
             resolved_path = self._resolve_asset_path(pt_path)
             if not os.path.isfile(resolved_path):
@@ -195,6 +287,7 @@ class NetworkComponents():
                 'format': model_payload.get('pt_format', 'torchscript'),
                 'description': model_payload.get('pt_description', ''),
                 'checksum': actual_checksum,
+                'path_field': 'pt_path',
             }
 
         return assets
@@ -212,7 +305,7 @@ class NetworkComponents():
             if os.path.isfile(candidate):
                 return candidate
 
-        raise FileNotFoundError(f"Unable to resolve Torch model path: {asset_path}")
+        raise FileNotFoundError(f"Unable to resolve model artifact path: {asset_path}")
 
     def _calculate_sha256(self, file_path: str) -> str:
         sha256_hash = hashlib.sha256()

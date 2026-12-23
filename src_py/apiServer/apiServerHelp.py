@@ -12,12 +12,21 @@ Make sure data and jsons in correct folder, and jsons include the correct paths
 * Jsons include: - distributed configuration (dc_<name>.json)
                  - connection map (conn_<name>.json)
                  - experiment flow (exp_<name>.json)
-* Jsons directory: can be defined by changing the config file: config/jsonsDir.nerlconfig
+* Jsons directories: every dc_/conn_/exp_ file under the JSON directories is listed (subfolders included).
+                 Defaults: <repo>/inputJsonsFiles and ~/.nerlnet/json (created on first use).
+                 The list is saved in ~/.nerlnet/settings.json ("json_dirs", shared with NerlDesigner
+                 and NerlWorld; NERLNET_USER_DIR moves ~/.nerlnet). config/jsonsDir.nerlconfig is still
+                 read (one directory per line) and appended.
 
 ____________API COMMANDS_____________
 ==========Setting experiment========
 
--showJsons():                                           lists available json files in jsons directory (dc, conn, exp) to be used with setJsons and getUserJsons
+-showJsons():                                           lists the json files (dc, conn, exp) of all JSON directories, numbered per kind, to be used with setJsons and getUserJsons
+-get_json_dirs():                                       the JSON directories, highest priority first
+-add_json_dir(path, position=None, create=False):       adds a JSON directory (saved in ~/.nerlnet/settings.json); position 0 = highest priority
+-remove_json_dir(path):                                 removes a JSON directory from the saved list (files are not touched)
+-refresh_jsons():                                       rescans the JSON directories (e.g. after saving new files from NerlDesigner)
+-set_json_dir(path):                                    this session only: use just this directory (or a .nerlconfig file)
 -list_datasets():                                       reads `hf_repo_ids.json` and list of datasets and files of Nerlnet organizaion on https://huggingface.co/Nerlnet
 -download_dataset(idx, dir):                            downloads dataset files from Huggingface to the specified directory (default is /tmp/nerlnet/data/NerlnetData-master/nerlnet)
 -add_repo_to_datasets_list(repo, name , description):   adds a repository to the datasets list in `hf_repo_ids.json`
@@ -41,7 +50,18 @@ ____________API COMMANDS_____________
 -experiment_phase_is_valid()        returns True if there are more experiment phases to run
 -run_current_experiment_phase()     runs the current experiment phase
 -next_experiment_phase()            moves to the next experiment phase and returns the phase type
--run_all_experiment_phases()        runs all experiment phases sequentially and returns a list of Stats objects for each phase
+-run_all_experiment_phases(stop_on_error=True)  runs all experiment phases sequentially and returns a list of Stats objects;
+                                    raises NerlnetPhaseError (with .partial_stats) on failure unless stop_on_error=False
+-set_timeouts(dict)                 per-event timeouts in seconds, e.g. {"UPDATE_CSV": 1800, "SEND_JSONS": 300} (None = wait forever)
+-terminate()                        aborts pending waits, stops the receiver and closes the transmitter
+
+======== Main server protocol ========
+Phase results arrive as NRES v1 chunks (/phaseResults) when the main server supports them (negotiated on every
+phase; older main servers send one json message), data to sources uses updateCSV v2 (compressed csv forwarded
+as is; falls back to v1 for older main servers). The defaults can be changed on the transmitter:
+-getTransmitter().results_format = "json"   legacy json results
+-getTransmitter().csv_wire = "v1"           legacy updateCSV body
+The main server side can force a format with nerlnetSettings.results.format ("auto" | "json" | "nres1") in the DC file.
 
 ======== Retrieving statistics ======
 -get_experiment_flow(experiment_name).generate_stats()   returns statistics object (E.g., assigned to StatsInst) class for the current experiment phase

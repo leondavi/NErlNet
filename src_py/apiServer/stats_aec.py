@@ -27,23 +27,18 @@ class StatsAEC():
     def get_aec_loss(self, plot=False):
         loss_dict = {}
         workers_model_db_list = self.stats.nerl_model_db.get_workers_model_db_list()
-        total_batches_list = [worker.get_total_batches() for worker in workers_model_db_list]
-        max_batches = max(total_batches_list)
-        
         for worker_db in workers_model_db_list:
             worker_name = worker_db.get_worker_name()
             batches_ts_tensor_data_dict = worker_db.get_batches_ts_tensor_data_dict()
-            sorted_batches_ts_tensor_data_dict = dict(sorted(batches_ts_tensor_data_dict.items()))
-            loss_dict[worker_name] = [sorted_batches_ts_tensor_data_dict[key][0] for key in sorted(sorted_batches_ts_tensor_data_dict)]
-            batches_ts_tensor_data_dict = worker_db.get_batches_ts_tensor_data_dict()
-            sorted_batches_ts_tensor_data_dict = dict(sorted(batches_ts_tensor_data_dict.items()))
-            loss_dict[worker_name] = [sorted_batches_ts_tensor_data_dict[key][0] for key in sorted(sorted_batches_ts_tensor_data_dict)]
+            loss_dict[worker_name] = [batches_ts_tensor_data_dict[key][0] for key in sorted(batches_ts_tensor_data_dict)]
             
         for worker_name in loss_dict:
             loss_dict[worker_name] = [float(arr) for sublist in loss_dict[worker_name] for arr in sublist]
-            loss_dict[worker_name] += [None] * (max_batches - len(loss_dict[worker_name]))            
+        max_batches = max((len(values) for values in loss_dict.values()), default=0)
+        for worker_name in loss_dict: # pad with NaN (not None) to keep float columns
+            loss_dict[worker_name] += [np.nan] * (max_batches - len(loss_dict[worker_name]))
 
-        df = pd.DataFrame(loss_dict)
+        df = pd.DataFrame(loss_dict, dtype=float)
         self.loss_ts_pd = df
         
         if plot:
@@ -58,9 +53,6 @@ class StatsAEC():
         upper_boundaries_dict = {}
         lower_boundaries_dict = {}
         workers_model_db_list = self.stats.nerl_model_db.get_workers_model_db_list()
-        total_batches_list = [worker.get_total_batches() for worker in workers_model_db_list]
-        max_batches = max(total_batches_list)
-        
         for worker_db in workers_model_db_list:
             worker_name = worker_db.get_worker_name()
             batches_ts_tensor_data_dict = worker_db.get_batches_batchid_tensor_data_dict()
@@ -71,19 +63,19 @@ class StatsAEC():
         for worker_name in upper_boundaries_dict:
             upper_boundaries_dict[worker_name] = [float(arr) for sublist in upper_boundaries_dict[worker_name] for arr in sublist]
             lower_boundaries_dict[worker_name] = [float(arr) for sublist in lower_boundaries_dict[worker_name] for arr in sublist]
-            upper_boundaries_dict[worker_name] += [None] * (max_batches - len(upper_boundaries_dict[worker_name]))
-            lower_boundaries_dict[worker_name] += [None] * (max_batches - len(lower_boundaries_dict[worker_name]))
+        max_batches = max((len(values) for values in upper_boundaries_dict.values()), default=0)
+        for worker_name in upper_boundaries_dict: # pad with NaN (not None) to keep float columns
+            upper_boundaries_dict[worker_name] += [np.nan] * (max_batches - len(upper_boundaries_dict[worker_name]))
+            lower_boundaries_dict[worker_name] += [np.nan] * (max_batches - len(lower_boundaries_dict[worker_name]))
 
-        df_upper = pd.DataFrame(upper_boundaries_dict).sort_index(axis=1)
-        df_lower = pd.DataFrame(lower_boundaries_dict).sort_index(axis=1)
+        df_upper = pd.DataFrame(upper_boundaries_dict, dtype=float).sort_index(axis=1)
+        df_lower = pd.DataFrame(lower_boundaries_dict, dtype=float).sort_index(axis=1)
         
         # Take 10% of the data for better visualization
-        if len(df_upper) > 100:
-            df_upper = df_upper.iloc[::len(df_upper) // 100, :]
-            df_lower = df_lower.iloc[::len(df_lower) // 100, :]
-        else:
-            df_upper = df_upper.iloc[::len(df_upper), :]
-            df_lower = df_lower.iloc[::len(df_lower), :]
+        # (at most ~100 points per worker; short runs and empty frames are kept whole)
+        step = max(1, len(df_upper) // 100)
+        df_upper = df_upper.iloc[::step, :]
+        df_lower = df_lower.iloc[::step, :]
         
         if plot:
             for worker_name in df_upper:
@@ -110,7 +102,10 @@ class StatsAEC():
         for source_piece in self.source_pieces:
             number_of_samples = source_piece.get_num_of_batches() * source_piece.get_batch_size()
             skip_rows = source_piece.get_starting_offset()
-            df = pd.read_csv(self.csv_path, skiprows = skip_rows, nrows = number_of_samples, header = None)
+            if source_piece.has_custom_sample_indices(): # partitioned piece (see partitioning.py) - same rows as its data file
+                df = source_piece.get_csv_dataset_parent().get_source_piece_df(source_piece).reset_index(drop = True)
+            else:
+                df = pd.read_csv(self.csv_path, skiprows = skip_rows, nrows = number_of_samples, header = None)
             labels_df = df.iloc[:, int(source_piece.get_num_of_features()) : int(source_piece.get_num_of_features()) + int(source_piece.get_num_of_labels())]
             source_piece_labels_dict[source_piece.get_source_name()] = labels_df
         # set volimn name to 'Label' for better visualization

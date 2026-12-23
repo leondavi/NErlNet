@@ -6,12 +6,18 @@ from logger import *
 from pathlib import Path
 import pickle
 import pandas as pd
+from nerltensor_codec import NERLTENSOR_TYPES
 
 # nerlconfig files
 
 NERLNET_PATH = "/usr/local/lib/nerlnet-lib/NErlNet"
 NERLNET_SRC_PY_PATH = f"{NERLNET_PATH}/src_py"
-NERLCONFIG_JSONS_DIR = '/usr/local/lib/nerlnet-lib/NErlNet/config/jsonsDir.nerlconfig'
+# JSON directories (dc / conn / exp files): ~/.nerlnet/settings.json "json_dirs", defaults
+# <repo>/inputJsonsFiles + ~/.nerlnet/json - see nerl_user_config.py. The legacy nerlconfig of
+# the checkout (one directory per line) is still read and appended.
+NERLCONFIG_JSONS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), 'config', 'jsonsDir.nerlconfig')
+NERLNET_USER_SETTINGS_FILE = '~/.nerlnet/settings.json' # moved by $NERLNET_USER_DIR
+NERLNET_USER_JSONS_DIR = '~/.nerlnet/json'               # created on first use
 DEFAULT_NERLNET_TMP_DATA_DIR = '/tmp/nerlnet/data/NerlnetData-master/nerlnet'
 HF_DATA_REPO_PATHS_JSON = f'{NERLNET_PATH}/src_py/apiServer/hf_repo_ids.json'
 
@@ -39,13 +45,14 @@ SOURCE_POLICY_ROUND_ROBIN = "1" # TODO check import from NerlPlanner
 PHASE_TRAINING_STR = "training"
 PHASE_PREDICTION_STR = "prediction"
 
-NERLTENSOR_TYPE_LIST = ['float', 'int16', 'int32', 'double', 'uint8']
+# legacy: float, double, int32, int16 / compact (quantized): float16, bfloat16, uint8, int8 - see nerltensor_codec.py
+NERLTENSOR_TYPE_LIST = list(NERLTENSOR_TYPES)
 
 def read_nerlconfig(nerlconfig_file_path : str):
     if not nerlconfig_file_path.endswith(NERLCONFIG_SUFFIX):
-        raise "wrong filename suffix"
+        raise ValueError(f"wrong filename suffix (expected {NERLCONFIG_SUFFIX}): {nerlconfig_file_path}")
     if not os.path.isfile(nerlconfig_file_path):
-        raise "nerlconfig does not exist!"
+        raise FileNotFoundError(f"nerlconfig does not exist: {nerlconfig_file_path}")
     with open(nerlconfig_file_path) as file:
         if (JSONS_DIR in nerlconfig_file_path):
             lines = file.readlines()
@@ -55,7 +62,7 @@ def read_nerlconfig(nerlconfig_file_path : str):
                     return first_line
                 else:
                     LOG_ERROR(f"bad nerlconfig directory is given: {first_line} at {nerlconfig_file_path}")
-                    raise "bad nerlconfig directory is given"
+                    raise FileNotFoundError(f"bad nerlconfig directory is given: {first_line} at {nerlconfig_file_path}")
     return None
 
 def is_port_free(port: int) -> bool:

@@ -29,18 +29,20 @@ class BatchDB():
 
 class WorkerModelDB():
     def __init__(self, worker_name):
-        self.batches_dict = {}
-        self.batches_ts_dict = {}
+        self.batches_dict = {} # (source_name, batch_id) -> BatchDB
+        self.batches_ts_dict = {} # (source_name, batch_id) -> batch timestamp
         self.warn_override = False
         self.worker_name = worker_name
 
     def create_batch(self, batch_id, source_name, tensor_data, duration, distributed_token, batch_timestamp):
-        if batch_id in self.batches_dict:
+        batch_key = (source_name, batch_id)
+        if batch_key in self.batches_dict:
             if not self.warn_override:
                 LOG_WARNING(f"Override batches from batch id: {batch_id} in worker {self.worker_name} in source {source_name}.")
                 self.warn_override = True
-        self.batches_dict[(source_name, batch_id)] = BatchDB(batch_id, source_name, tensor_data, duration, distributed_token, batch_timestamp)
-        self.batches_ts_dict[batch_timestamp] = self.batches_dict[(source_name, batch_id)]
+        self.batches_dict[batch_key] = BatchDB(batch_id, source_name, tensor_data, duration, distributed_token, batch_timestamp)
+        # keyed by batch (not by timestamp): two batches may share a timestamp and an override replaces the old one
+        self.batches_ts_dict[batch_key] = batch_timestamp
 
     def get_batch(self, source_name, batch_id):
         if (source_name, batch_id) in self.batches_dict.keys():
@@ -57,15 +59,18 @@ class WorkerModelDB():
     def get_worker_name(self):
         return self.worker_name
 
+    def get_batch_timestamp(self, source_name, batch_id):
+        return self.batches_ts_dict.get((source_name, batch_id), None)
+
     def get_batches_ts_tensor_data_dict(self):
         batches_ts_tensor_data_dict = {}
-        for batch_db in self.batches_ts_dict.values():
+        for batch_db in self.batches_dict.values():
             batches_ts_tensor_data_dict[batch_db.batch_timestamp] = batch_db.tensor_data
         return batches_ts_tensor_data_dict
     
     def get_batches_batchid_tensor_data_dict(self):
         batches_batchid_tensor_data_dict = {}
-        for batch_db in self.batches_ts_dict.values():
+        for batch_db in self.batches_dict.values():
             batches_batchid_tensor_data_dict[(batch_db.get_source_name(), int(batch_db.batch_id))] = batch_db.tensor_data
         return batches_batchid_tensor_data_dict
     

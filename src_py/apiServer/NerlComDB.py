@@ -6,6 +6,11 @@
 from networkComponents import MAIN_SERVER_STR , NetworkComponents
 from abc import ABC
 
+# Worker statistics that are reported only by newer Erlang runtimes
+# (federated learning traffic and the worker batches queue).
+# Missing keys default to 0 so old and new runs parse the same way.
+WORKER_OPTIONAL_STATS = ["fl_bytes_sent", "fl_bytes_received", "fl_messages_sent", "fl_messages_received", "batches_buffered"]
+
 
 class EntityComDB(ABC): # Abstract Class
     def __init__(self):
@@ -94,6 +99,10 @@ class WorkerComDB(): # WorkerDB is the ML stats (train, predict) - don't confuse
         self.acc_time_training = 0
         self.acc_time_prediction = 0
         self.nan_loss_count = 0
+        # Federated / collaborative learning counters (added in newer runtimes).
+        # Older runtimes do not report them, therefore they default to 0.
+        for stat_name in WORKER_OPTIONAL_STATS:
+            setattr(self, stat_name, 0)
 
     def __add__(self, other):
         self.bytes_received += other.bytes_received
@@ -111,11 +120,13 @@ class WorkerComDB(): # WorkerDB is the ML stats (train, predict) - don't confuse
         self.acc_time_training += other.acc_time_training
         self.acc_time_prediction += other.acc_time_prediction
         self.nan_loss_count += other.nan_loss_count
+        for stat_name in WORKER_OPTIONAL_STATS:
+            setattr(self, stat_name, getattr(self, stat_name, 0) + getattr(other, stat_name, 0))
         return self
 
     
     def get_as_dict(self):
-        return {
+        worker_stats_dict = {
             "bytes_received": self.bytes_received,
             "bytes_sent": self.bytes_sent,
             "bad_messages": self.bad_messages,
@@ -132,6 +143,9 @@ class WorkerComDB(): # WorkerDB is the ML stats (train, predict) - don't confuse
             "acc_time_prediction": self.acc_time_prediction,
             "nan_loss_count": self.nan_loss_count
         }
+        for stat_name in WORKER_OPTIONAL_STATS:
+            worker_stats_dict[stat_name] = getattr(self, stat_name, 0)
+        return worker_stats_dict
 
     def update_stats(self, input_dict):
         self.bytes_received = input_dict["bytes_received"]
@@ -149,6 +163,9 @@ class WorkerComDB(): # WorkerDB is the ML stats (train, predict) - don't confuse
         self.acc_time_training = input_dict["acc_time_training"]
         self.acc_time_prediction = input_dict["acc_time_prediction"]
         self.nan_loss_count = input_dict["nan_loss_count"]
+        # optional stats - tolerate runtimes that do not report them
+        for stat_name in WORKER_OPTIONAL_STATS:
+            setattr(self, stat_name, input_dict.get(stat_name, 0))
 
 
 class ClientComDB(EntityComDB):
@@ -322,6 +339,8 @@ class NerlComDB():
                 self.workers[worker_name] = self.clients[this_worker_client_name].get_worker(worker_name)
                         
     def update_entities_stats(self, entity_com_dicts: dict):
+        # keep the decoded per-entity stats (e.g. link.<peer>.* keys) for Stats.get_link_stats()
+        self.raw_entities_stats = dict(entity_com_dicts)
         for entity_name in entity_com_dicts:
             entity_stats_dict = entity_com_dicts[entity_name]
             if entity_name in self.routers:
@@ -336,4 +355,6 @@ class NerlComDB():
             elif entity_name == MAIN_SERVER_STR:
                 self.main_server.update_stats(entity_stats_dict)
 
-
+    def get_raw_entities_stats(self) -> dict:
+        """Decoded per-entity statistics of the last update (empty before the first update)."""
+        return dict(getattr(self, "raw_entities_stats", {}))

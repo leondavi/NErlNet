@@ -9,6 +9,7 @@ EXPFLOW_NUM_OF_FEATURES_FIELD = 'numOfFeatures'
 EXPFLOW_NUM_OF_LABELS_FIELD = 'numOfLabels'
 EXPFLOW_HEADERS_NAMES_FIELD = 'headersNames'
 EXPFLOW_PHASES_FIELD = 'Phases'
+EXPFLOW_PARTITIONING_FIELD = 'partitioning' # optional, top-level and/or per phase (see partitioning.py)
 
 EXPFLOW_PHASES_PHASE_NAME_FIELD = 'phaseName'
 EXPFLOW_PHASES_PHASE_TYPE_FIELD = 'phaseType'

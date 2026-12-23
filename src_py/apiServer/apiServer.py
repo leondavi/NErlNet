@@ -6,6 +6,7 @@
 
 import time
 import threading
+import traceback
 import sys
 import os
 import json
@@ -25,7 +26,30 @@ from definitions import *
 from logger import *
 from NerlComDB import *
 from events_sync import *
+from nerl_errors import *
 from apiServerHelp import API_SERVER_HELP_STR
+
+# The receiver thread of this process (receiver.start_receiver); reset() / terminate() stop it.
+_receiver_thread = None
+
+def _reset_event(events_sync_inst, event):
+    """Back to INIT (EventSync.reset_event; older / fake syncs without it are left as they are)."""
+    reset_event = getattr(events_sync_inst, 'reset_event', None)
+    if callable(reset_event):
+        reset_event(event)
+
+def _tag_partial_results(phase_stats, experiment_phase):
+    """Copy results_partial / missing_results_chunks of the phase to its Stats object."""
+    for attr, default in (('results_partial', False), ('missing_results_chunks', [])):
+        try:
+            setattr(phase_stats, attr, getattr(experiment_phase, attr, default))
+        except AttributeError: # stats objects that do not take attributes
+            pass
+
+def _arm_event(events_sync_inst, event):
+    """WAIT for a new request even when the event already completed (DONE) or timed out (WAIT)."""
+    _reset_event(events_sync_inst, event)
+    events_sync_inst.set_event_wait(event)
 
 class ApiServer(metaclass=Singleton):
     def __init__(self):
@@ -34,6 +58,9 @@ class ApiServer(metaclass=Singleton):
         self.current_exp = None
         self.apiserver_event_sync = EventSync() # pay attention! there are two kinds of syncs one for experiment phase events and one for api-server events
         self.next_expertiment_phase_exist = True      # flag to check if there are more phases to run
+        self.event_timeouts = {}                      # {event or event name: seconds or None}, see set_timeouts()
+        self._dc_path = None                          # dc / conn files given to initialization()
+        self._conn_path = None
 
         # Create a new folder for the results:
         Path(EXPERIMENT_RESULTS_PATH).mkdir(parents=True, exist_ok=True)
@@ -42,10 +69,83 @@ class ApiServer(metaclass=Singleton):
         return self.experiments_dict[exp_name] if exp_name in self.experiments_dict else None
 
     def set_json_dir(self, custom_path : str):
+        """Use only this directory (or the directories of a .nerlconfig file) for this session."""
         self.json_dir_parser = JsonDirParser(custom_path)
 
+    # JSON directories: saved in ~/.nerlnet/settings.json and shared with NerlDesigner / NerlWorld
+    def get_json_dirs(self) -> list:
+        """The directories listed by showJsons(), highest priority first."""
+        return self.json_dir_parser.get_json_dirs()
+
+    def add_json_dir(self, path : str, position : int = None, create : bool = False) -> list:
+        """Add a JSON directory (saved for every Nerlnet tool); position 0 = highest priority."""
+        import nerl_user_config
+        dirs = nerl_user_config.add_json_dir(path, position=position, create=create)
+        self.refresh_jsons()
+        return dirs
+
+    def remove_json_dir(self, path : str) -> list:
+        """Remove a JSON directory from the saved list (its files are not touched)."""
+        import nerl_user_config
+        dirs = nerl_user_config.remove_json_dir(path)
+        self.refresh_jsons()
+        return dirs
+
+    def refresh_jsons(self):
+        """Rescan the JSON directories (after adding files); showJsons() numbers may change."""
+        self.json_dir_parser.refresh()
+        return self.json_dir_parser
+
     def reset(self):
+        """Stop the receiver, drop the transmitter and forget every experiment."""
+        self._shutdown("ApiServer reset")
         return self.__init__()
+
+    def set_timeouts(self, timeouts : dict):
+        """
+        Override the timeouts (seconds, None = no timeout) of main server events, e.g.
+            api_server.set_timeouts({"update_csv": 1800, "start_casting": None})
+        Event names: send_jsons, update_csv, update_phase, start_casting, communication_stats,
+        terminate, results, restart (see EventSync.DEFAULT_TIMEOUTS for the defaults).
+        Applies to the current and future experiments.
+        """
+        EventSync().set_timeouts(timeouts) # validate before storing
+        self.event_timeouts.update(timeouts)
+        for events_sync_inst in self._all_event_syncs():
+            events_sync_inst.set_timeouts(timeouts)
+
+    def _all_event_syncs(self):
+        event_syncs = [self.apiserver_event_sync]
+        for experiment_flow in self.experiments_dict.values():
+            event_syncs.append(experiment_flow.get_events_sync())
+        return event_syncs
+
+    def _stop_receiver(self):
+        global _receiver_thread
+        stop_receiver = getattr(receiver, 'stop_receiver', None)
+        if not callable(stop_receiver):
+            return False
+        try:
+            stop_receiver()
+        except Exception as error:
+            LOG_WARNING(f"Failed to stop the receiver: {error}")
+            return False
+        if _receiver_thread is not None:
+            _receiver_thread.join(2)
+            if not _receiver_thread.is_alive():
+                _receiver_thread = None
+        return True
+
+    def _shutdown(self, reason : str):
+        """Abort pending waits, stop the receiver and close the transmitter."""
+        for events_sync_inst in self._all_event_syncs():
+            events_sync_inst.abort(reason)
+        self._stop_receiver()
+        transmitter = getattr(self, 'transmitter', None)
+        if transmitter is not None:
+            if hasattr(transmitter, 'close'):
+                transmitter.close()
+            del self.transmitter
 
     def help(self):
         print(API_SERVER_HELP_STR)        
@@ -54,6 +154,8 @@ class ApiServer(metaclass=Singleton):
         assert experiment_name not in self.experiments_dict, "experiment name exists!"
         self.experiments_dict[experiment_name] = ExperimentFlow(experiment_name, batch_size, network_componenets)
         self.experiments_dict[experiment_name].parse_experiment_flow_json(json_path, csv_path)
+        if self.event_timeouts:
+            self.experiments_dict[experiment_name].get_events_sync().set_timeouts(self.event_timeouts)
 
     def experiment_focused_on(self, experiment_name):
         assert experiment_name in self.experiments_dict, "cannot focus on experiment that has never been created!"
@@ -64,6 +166,11 @@ class ApiServer(metaclass=Singleton):
         dcData = self.json_dir_parser.json_from_path(dc_json)
         connData = self.json_dir_parser.json_from_path(conn_map_json)
         batch_size = int(dcData["nerlnetSettings"]["batchSize"])
+        self._dc_path = dc_json
+        self._conn_path = conn_map_json
+        if self.apiserver_event_sync.is_aborted(): # after terminate()
+            self.apiserver_event_sync = EventSync()
+            self.apiserver_event_sync.set_timeouts(self.event_timeouts)
 
         globe.components = NetworkComponents(dcData) # move network component into experiment class
         # comDB = NerlComDB(globe.components)
@@ -80,32 +187,55 @@ class ApiServer(metaclass=Singleton):
         mainServerPort = globe.components.mainServerPort
         self.mainServerAddress = 'http://' + mainServerIP + ':' + mainServerPort
 
-        # Initalize an instance for the transmitter:
-        if not hasattr(self, 'transmitter'):
-            self.transmitter = Transmitter(self.current_exp, self.mainServerAddress)
+        # Initalize an instance for the transmitter (a new one per initialization: the main server or experiment may differ):
+        old_transmitter = getattr(self, 'transmitter', None)
+        if old_transmitter is not None and hasattr(old_transmitter, 'close'):
+            old_transmitter.close()
+        self.transmitter = Transmitter(self.current_exp, self.mainServerAddress)
         
         LOG_INFO("Initializing ApiServer receiver thread")
-
-        # Initializing the receiver (a Flask HTTP server that receives results from the Main Server):
-        if is_port_free(int(globe.components.receiverPort)):
-            self.receiverProblem = threading.Event()
-            self.receiverThread = threading.Thread(target = receiver.initReceiver, args = (globe.components, self.transmitter, self.receiverProblem, self.apiserver_event_sync), daemon = True)
-            self.receiverThread.start()   
-            # time.sleep(2)
-            self.receiverThread.join(2) # After 2 secs, the receiver is either running, or the self.receiverProblem event is set.
-
-            if (self.receiverProblem.is_set()): # If a problem has occured when trying to run the receiver.
-                LOG_ERROR(f"===================Failed to initialize the receiver using the provided address:==========================\n\
-                (http://{globe.components.receiverIp}:{globe.components.receiverPort})\n\
-                Please change the 'host' and 'port' values for the 'serverAPI' key in the architecture JSON file.\n")
-                sys.exit()
+        self._start_receiver()
 
 
         LOG_INFO("*** Remember to execute NerlnetRun.sh on each device before running the experiment! ***")
+
+    def _start_receiver(self):
+        """Start the receiver (a Flask HTTP server that receives results from the Main Server) or refresh the running one."""
+        global _receiver_thread
+        receiver_address = f"http://{globe.components.receiverIp}:{globe.components.receiverPort}"
+        if _receiver_thread is not None and _receiver_thread.is_alive():
+            # The receiver of this process is still running (e.g. after reset()): point it at the new transmitter / sync
+            LOG_INFO(f"Reusing the running receiver at {receiver_address}")
+            receiver.receiver.config['GLOBE_COMPONNETNS'] = globe.components
+            receiver.receiver.config['TRANSMITTER'] = self.transmitter
+            receiver.receiver.config['API_SERVER_EVENT_SYNC'] = self.apiserver_event_sync
+            self.receiverThread = _receiver_thread
+            return
+
+        if not is_port_free(int(globe.components.receiverPort)):
+            LOG_ERROR(f"===================Failed to initialize the receiver: the port is already in use:==========================\n\
+                ({receiver_address})\n\
+                Stop the other process (an old notebook kernel?) or change the 'port' of 'apiServer' in the distributed configuration JSON file.\n")
+            sys.exit(f"the apiServer receiver port is already in use ({receiver_address})")
+
+        try:
+            self.receiverThread = receiver.start_receiver(globe.components, self.transmitter, self.apiserver_event_sync)
+        except (OSError, RuntimeError) as error:
+            LOG_ERROR(f"===================Failed to initialize the receiver using the provided address:==========================\n\
+            ({receiver_address}): {error}\n\
+            Please change the 'host' and 'port' values for the 'apiServer' key in the distributed configuration JSON file.\n")
+            # SystemExit as before (callers such as NerlWorld rely on it); the OSError is chained
+            raise SystemExit(f"the apiServer receiver could not listen on {receiver_address}: {error}") from error
+        _receiver_thread = self.receiverThread
         
                 
     def send_jsons_to_devices(self): #User Api
-        archAddress , connMapAddress, _ = self.getUserJsons()
+        # The files given to initialization() are the ones that were parsed; setJsons() selection is the fallback
+        archAddress, connMapAddress = self._dc_path, self._conn_path
+        if not archAddress or not connMapAddress:
+            archAddress , connMapAddress, _ = self.getUserJsons()
+        if not archAddress or not connMapAddress:
+            raise ValueError("No distributed configuration / connection map files: call initialization() (or setJsons()) first")
         torch_assets = self._get_torch_assets()
 
         with ExitStack() as stack:
@@ -120,7 +250,7 @@ class ApiServer(metaclass=Singleton):
                 LOG_INFO(f"Attaching {len(torch_payloads)} Torch model artifact(s): {list(torch_assets.keys())}")
                 files.extend(torch_payloads)
 
-            self.apiserver_event_sync.set_event_wait(EventSync.SEND_JSONS)
+            _arm_event(self.apiserver_event_sync, EventSync.SEND_JSONS) # a second call must wait again
             self.transmitter.send_jsons_to_devices(files)
             self.apiserver_event_sync.sync_on_event(EventSync.SEND_JSONS)
             LOG_INFO("Sending distributed configurations to devices is completed")
@@ -140,11 +270,24 @@ class ApiServer(metaclass=Singleton):
 
         mutated = False
         model_sha_section = dc_dict.get(KEY_MODEL_SHA, {})
-        for model_sha, asset in torch_assets.items():
-            if model_sha in model_sha_section:
-                if model_sha_section[model_sha].get('pt_path') != asset['remote_path']:
-                    model_sha_section[model_sha]['pt_path'] = asset['remote_path']
+        for asset_key, asset in torch_assets.items():
+            model_sha = asset.get('sha', asset_key)    # ONNX training artifacts are keyed <sha>:training:<n>
+            path_field = asset.get('path_field', 'pt_path')
+            if model_sha not in model_sha_section:
+                continue
+            model_entry = model_sha_section[model_sha]
+            if '.' in path_field:
+                # nested field, e.g. onnx_training_artifacts.training_model (object form)
+                parent_field, child_field = path_field.split('.', 1)
+                parent = model_entry.get(parent_field)
+                if isinstance(parent, dict) and parent.get(child_field) != asset['remote_path']:
+                    parent[child_field] = asset['remote_path']
                     mutated = True
+                continue
+            remote_value = self._remote_asset_field_value(model_entry, path_field, asset)
+            if model_entry.get(path_field) != remote_value:
+                model_entry[path_field] = remote_value
+                mutated = True
 
         if not mutated:
             return stack.enter_context(open(dc_path, 'rb'))
@@ -154,7 +297,19 @@ class ApiServer(metaclass=Singleton):
         temp_file.write(json.dumps(dc_dict, indent=4).encode('utf-8'))
         temp_file.flush()
         temp_file.seek(0)
-        return stack.enter_context(temp_file)
+        stack.enter_context(temp_file)
+        # the raw file object: requests checks for read() statically, the wrapper only delegates it
+        return temp_file.file
+
+    @staticmethod
+    def _remote_asset_field_value(model_entry: dict, path_field: str, asset: dict) -> str:
+        """Value of a model_sha path field on the devices: the staged file, or its directory when the
+        field names a directory of ONNX training artifacts (all its files are staged side by side)."""
+        if path_field == 'onnx_training_artifacts' and isinstance(model_entry.get(path_field), str):
+            local_value = model_entry.get(path_field, '').strip()
+            if local_value and os.path.isdir(os.path.abspath(local_value)):
+                return os.path.dirname(asset['remote_path'])
+        return asset['remote_path']
 
     def _build_torch_file_payloads(self, stack: ExitStack, torch_assets: dict):
         payloads = []
@@ -192,9 +347,8 @@ class ApiServer(metaclass=Singleton):
         return time.time() - start
 
     def terminate(self):
-        self.apiserver_event_sync.set_event_wait(EventSync.TERMINATE)
-        self.transmitter.terminate()
-        self.apiserver_event_sync.sync_on_event(EventSync.TERMINATE)
+        """Abort pending waits, stop the receiver (when supported) and close the transmitter. Returns True."""
+        self._shutdown("ApiServer terminated")
         return True
     
     def send_data_to_sources(self, csv_dataset: CsvDataSet, experiment_phase: ExperimentPhase, events_sync_inst: EventSync):
@@ -206,7 +360,7 @@ class ApiServer(metaclass=Singleton):
             source_files_to_send.append(source_generated_csv_path)
         LOG_INFO("Done sending data to source")
 
-        events_sync_inst.set_event_wait(EventSync.UPDATE_CSV)
+        _arm_event(events_sync_inst, EventSync.UPDATE_CSV)
         self.transmitter.update_csv(source_files_to_send, sources_pieces_list)
         events_sync_inst.sync_on_event(EventSync.UPDATE_CSV)
         LOG_INFO("Data is ready in sources")
@@ -225,13 +379,28 @@ class ApiServer(metaclass=Singleton):
 
             self.send_data_to_sources(csv_dataset_inst, current_exp_phase, events_sync_inst)
 
-            events_sync_inst.set_event_wait(EventSync.UPDATE_PHASE)
-            self.transmitter.clients_set_phase(current_exp_phase.get_phase_type())
+            _arm_event(events_sync_inst, EventSync.UPDATE_PHASE)
+            results_format = self.transmitter.clients_set_phase(current_exp_phase.get_phase_type())
+            results_format = results_format if results_format in (RESULTS_FORMAT_NRES1, RESULTS_FORMAT_JSON) else RESULTS_FORMAT_JSON
+            if not hasattr(current_exp_phase, 'results_complete'): # phase objects without NRES support
+                results_format = RESULTS_FORMAT_JSON
+            if hasattr(current_exp_phase, 'set_results_format'):
+                current_exp_phase.set_results_format(results_format)
+            if results_format == RESULTS_FORMAT_NRES1:
+                _arm_event(events_sync_inst, EventSync.RESULTS) # completed by the LAST results chunk
             events_sync_inst.sync_on_event(EventSync.UPDATE_PHASE)
 
-            events_sync_inst.set_event_wait(EventSync.START_CASTING)
+            _arm_event(events_sync_inst, EventSync.START_CASTING)
             self.transmitter.start_casting(current_exp_phase) # Source start sending data to workers
             events_sync_inst.sync_on_event(EventSync.START_CASTING)
+            if results_format == RESULTS_FORMAT_NRES1 and not current_exp_phase.results_complete():
+                # the main server sends the LAST chunk before start_casting_done; it can only be late
+                # when it was re-sent through the router
+                LOG_INFO("Waiting for the last results chunk of the phase")
+                try:
+                    events_sync_inst.sync_on_event(EventSync.RESULTS)
+                except NerlnetTimeoutError as error:
+                    self._mark_results_partial(current_exp_phase, error)
 
             LOG_INFO(f"Processing experiment phase data")
             current_exp_phase.process_experiment_phase_data()
@@ -244,6 +413,16 @@ class ApiServer(metaclass=Singleton):
             
             self.next_expertiment_phase_exist = False  
 
+
+    def _mark_results_partial(self, experiment_phase, error):
+        """A results chunk never arrived: keep the phase going with what was received (flagged as partial)."""
+        missing = experiment_phase.get_missing_results_chunks() if hasattr(experiment_phase, 'get_missing_results_chunks') else []
+        LOG_WARNING("=" * 80)
+        LOG_WARNING(f"PARTIAL RESULTS - phase {experiment_phase.get_name()}: results chunks {missing} never arrived ({error}).")
+        LOG_WARNING("The statistics of this phase are computed from the received batches only (missing batches are counted as missed).")
+        LOG_WARNING("=" * 80)
+        experiment_phase.results_partial = True          # read by Stats / NerlWorld ("partial")
+        experiment_phase.missing_results_chunks = missing
 
     def next_experiment_phase(self):
         """
@@ -266,13 +445,14 @@ class ApiServer(metaclass=Singleton):
     def communication_stats(self):
         assert self.experiment_phase_is_valid(), "No valid experiment phase"
         events_sync_inst = self.current_exp.get_events_sync()
+        _reset_event(events_sync_inst, EventSync.COMMUNICATION_STATS) # the transmitter arms it; allows a second call in a phase
         self.transmitter.statistics(events_sync_inst)
 
     def experiment_phase_is_valid(self):
         current_exp_flow = globe.experiment_focused_on
         return current_exp_flow.current_exp_phase_index < len(current_exp_flow.exp_phase_list)
     
-    def run_all_experiment_phases(self):
+    def run_all_experiment_phases(self, stop_on_error : bool = True):
         """
         Runs all experiment phases sequentially from the experiment JSON file.
         
@@ -287,6 +467,12 @@ class ApiServer(metaclass=Singleton):
         4. Move to the next phase using next_experiment_phase()
         5. Continue until all phases are completed
         
+        Args:
+            stop_on_error (bool): True (default) - a failing phase stops the run and raises
+                                  NerlnetPhaseError (its partial_stats hold the stats of the phases
+                                  that completed). False - the error and its traceback are logged
+                                  and the next phase runs (previous behaviour).
+
         Returns:
             list: A list of Stats objects, one for each successfully completed phase.
                   Each Stats object contains performance metrics, communication statistics,
@@ -295,6 +481,8 @@ class ApiServer(metaclass=Singleton):
         Raises:
             AssertionError: If no valid experiment is currently focused or if required
                            setup (initialization, send_jsons_to_devices) is not completed.
+            NerlnetPhaseError: If a phase fails and stop_on_error is True (the original
+                           error is chained as __cause__).
         
         Example:
             # After initialization and sending JSONs to devices
@@ -354,13 +542,18 @@ class ApiServer(metaclass=Singleton):
                 
                 # Generate stats for the completed phase
                 phase_stats = current_exp_flow.generate_stats(current_phase)
+                _tag_partial_results(phase_stats, current_phase) # stats.results_partial: a results chunk was lost
                 all_phases_stats.append(phase_stats)
                 
                 LOG_INFO(f"Completed phase {phase_count}/{total_phases}: '{phase_name}' ({phase_type})")
                 
             except Exception as e:
                 LOG_ERROR(f"Error running phase {phase_count}/{total_phases} '{phase_name}': {str(e)}")
+                if stop_on_error:
+                    raise NerlnetPhaseError(f"phase {phase_count}/{total_phases} '{phase_name}' ({phase_type}) failed: {e}",
+                                            phase_name, all_phases_stats) from e
                 # Continue with next phase instead of stopping completely
+                LOG_ERROR(traceback.format_exc())
                 
             # Move to next phase
             next_phase_type = self.next_experiment_phase()

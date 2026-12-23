@@ -2,15 +2,48 @@
 # Nerlnet - 2023 GPL-3.0 license
 # Authors: Haran Cohen, David Leon, Dor Yerchi #
 ################################################
-from os import replace
-from flask import Flask, request, jsonify
-from flask_restful import Api, Resource, reqparse
+"""
+Receiver of the apiServer: the HTTP server the main server posts to.
+
+Routes:
+  /ackPy         acks of events (body: event string, e.g. update_csv_done, or
+                 main_server_error|<reason>). Protocol v2 main servers send the
+                 headers x-nerl-proto: 2 and x-nerl-ack-seq: <u32> (an ack seen
+                 again with the same seq is a retransmission and is ignored).
+                 Older main servers (no x-nerl-proto) retransmit each ack up to
+                 5 times within 500 ms; the duplicates are harmless (event
+                 completion is idempotent). They are deliberately NOT sent an
+                 /apiserver_ack_validation: a validation that arrives while
+                 such a main server waits for it crashes it ({badmatch, ok}
+                 in mainGenserver:ack/1 of releases before protocol v2).
+                 Answers 200 (known or duplicate event) or 400 (unknown event).
+  /phaseResults  NRES v1 results chunks (see decoderHttpMainServer.py); the
+                 LAST chunk completes the RESULTS event of the experiment.
+  /trainRes /predRes  legacy json results (one message per phase).
+  /statistics    statistics of all entities (COMMUNICATION_STATS event).
+  /flRound       federated learning round records (nerlFLDB.py).
+  /terminate     TERMINATE event, then the receiver stops.
+
+The server is a werkzeug make_server() running in a daemon thread:
+start_receiver() raises the real OSError when the address cannot be bound
+and stop_receiver() shuts it down (the port is released).
+A request handler never raises: errors are logged and answered with 4xx/5xx.
+"""
+import logging
+import os
+import socket
+import threading
+from collections import OrderedDict
+from flask import Flask, request
+from flask_restful import Api, Resource
+from werkzeug.serving import make_server
 from globalVars import *
 import globalVars as globe
 from workerResult import *
 from decoderHttpMainServer import *
-
-from time import sleep # TODO remove
+from logger import *
+from nerl_errors import NerlnetError
+from nerlFLDB import NerlFLDB, handle_fl_round_post, FL_RECORD_STATUS_STORED
 
 # debug flask with receiver.logger.info("message") instead of print("message
 #import logging # To debug flask
@@ -20,95 +53,320 @@ from time import sleep # TODO remove
 WORKER_NON_RESULT = -1
 ACK_DEBUG = False
 
+NERL_PROTO_HEADER = "x-nerl-proto"
+NERL_ACK_SEQ_HEADER = "x-nerl-ack-seq"
+ACK_SEQ_HISTORY = 4096            # ack-seqs remembered for de-duplication
+STOP_JOIN_TIMEOUT_S = 5
+LISTEN_BACKLOG = 128
+
 receiver = Flask(__name__)
 api = Api(receiver)
-
-#ackPost = reqparse.RequestParser()
-#ackPost.add_argument('ack', type='str', help='Receiver Error - Please send Acknowledgment')
-#lossArgs = reqparse.RequestParser()
-#lossArgs.add_argument('lossFunction', type='str', help='Receiver Error - Please send lossFunction')
 
 #Disable logging messages (Must be disabled in Jupyter):
 logging.getLogger('werkzeug').disabled = True
 
-def initReceiver(globe_components, transmitter, event, apiserver_event_sync):
+# running server (start_receiver / stop_receiver)
+_server_lock = threading.Lock()
+_server = None
+_server_thread = None
+
+
+# ---------------------------------------------------------------------------
+# Server lifecycle
+# ---------------------------------------------------------------------------
+def _configure(globe_components, transmitter, apiserver_event_sync):
+    receiver.config['GLOBE_COMPONNETNS'] = globe_components
+    receiver.config['TRANSMITTER'] = transmitter
+    receiver.config['API_SERVER_EVENT_SYNC'] = apiserver_event_sync
+
+def start_receiver(globe_components, transmitter, apiserver_event_sync, host: str = None, port = None) -> threading.Thread:
+    """
+    Bind the receiver (host/port default to the apiServer address of globe_components) and
+    serve it from a daemon thread. Raises the OSError of the bind (e.g. address in use) and
+    RuntimeError when a receiver is already running in this process.
+    """
+    global _server, _server_thread
+    host = host if host is not None else globe_components.receiverIp
+    port = int(port if port is not None else globe_components.receiverPort)
+    with _server_lock:
+        if _server_thread is not None and _server_thread.is_alive():
+            raise RuntimeError(f"the receiver is already running on {_server.host}:{_server.port}")
+        _configure(globe_components, transmitter, apiserver_event_sync)
+        listen_socket = _bind_listen_socket(host, port) # raises OSError (address in use / not available)
         try:
-            receiver.config['GLOBE_COMPONNETNS'] = globe_components
-            receiver.config['TRANSMITTER'] = transmitter
-            receiver.config['API_SERVER_EVENT_SYNC'] = apiserver_event_sync #TODO Ohad&Noa check that this works otherwise use glboal
-            receiver.run(threaded = True, host = globe_components.receiverIp, port = globe_components.receiverPort) 
+            # werkzeug exits the process when it fails to bind: give it a bound socket instead
+            server = make_server(host, port, receiver, threaded=True, fd=listen_socket.fileno())
+        finally:
+            listen_socket.close() # werkzeug works on a duplicate of the descriptor
+        server_thread = threading.Thread(target=server.serve_forever, name="nerlnet-receiver", daemon=True)
+        server_thread.start()
+        _server, _server_thread = server, server_thread
+    LOG_INFO(f"Receiver listening on http://{host}:{port}")
+    return server_thread
 
-        except:
-            event.set()
-            return
+def _bind_listen_socket(host: str, port: int) -> socket.socket:
+    family = socket.AF_INET6 if ':' in host else socket.AF_INET
+    listen_socket = socket.socket(family, socket.SOCK_STREAM)
+    try:
+        if os.name != 'nt':
+            listen_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1) # as werkzeug does
+        listen_socket.bind((host, port))
+        listen_socket.listen(LISTEN_BACKLOG)
+    except BaseException:
+        listen_socket.close()
+        raise
+    return listen_socket
 
+def stop_receiver(timeout: float = STOP_JOIN_TIMEOUT_S) -> bool:
+    """Stop the running receiver and release its port. Returns False when none was running."""
+    global _server, _server_thread
+    with _server_lock:
+        server, server_thread = _server, _server_thread
+        _server, _server_thread = None, None
+    if server is None:
+        return False
+    server.shutdown()
+    server.server_close()
+    if server_thread is not None and server_thread is not threading.current_thread():
+        server_thread.join(timeout)
+    LOG_INFO("Receiver stopped")
+    return True
+
+def is_receiver_running() -> bool:
+    return _server_thread is not None and _server_thread.is_alive()
+
+def get_receiver_address():
+    """(host, port) of the running receiver or None."""
+    server = _server
+    return (server.host, server.port) if server is not None else None
+
+def initReceiver(globe_components, transmitter, event, apiserver_event_sync):
+    """Previous entry point (blocking): runs the receiver until it is stopped; event is set if it cannot start."""
+    try:
+        server_thread = start_receiver(globe_components, transmitter, apiserver_event_sync)
+    except (OSError, RuntimeError) as error:
+        LOG_ERROR(f"Receiver failed to start: {error}")
+        event.set()
+        return
+    server_thread.join()
+
+
+# ---------------------------------------------------------------------------
+# Acks (testable without Flask)
+# ---------------------------------------------------------------------------
+class AckSeqHistory():
+    """Bounded set of the ack-seqs already handled (thread safe)."""
+    def __init__(self, capacity: int = ACK_SEQ_HISTORY):
+        self.capacity = capacity
+        self.seqs = OrderedDict()
+        self.lock = threading.Lock()
+
+    def check_and_add(self, seq) -> bool:
+        """True if seq is new (and remembers it), False for a duplicate."""
+        with self.lock:
+            if seq in self.seqs:
+                return False
+            self.seqs[seq] = True
+            if len(self.seqs) > self.capacity:
+                self.seqs.popitem(last=False)
+            return True
+
+    def clear(self):
+        with self.lock:
+            self.seqs.clear()
+
+ack_seq_history = AckSeqHistory()
+
+ACK_STATUS_DONE = "OK"
+ACK_STATUS_DUPLICATE = "DUPLICATE"
+ACK_STATUS_UNKNOWN = "UNKNOWN_EVENT"
+
+def _current_experiment_events_sync():
+    experiment_flow = globe.experiment_focused_on
+    if experiment_flow is None:
+        return None
+    return experiment_flow.get_events_sync()
+
+def handle_ack(event_str: str, api_server_events_sync, experiment_events_sync, ack_seq = None, seq_history: AckSeqHistory = None):
+    """
+    Applies an ack of the main server to the apiServer and experiment event syncs.
+    Returns (http_status, status_text): 200 for a known event or a duplicate, 400 for an unknown event.
+    """
+    event_str = (event_str or "").strip()
+    syncs = [sync for sync in (api_server_events_sync, experiment_events_sync) if sync is not None]
+    if not syncs:
+        LOG_WARNING(f"/ackPy '{event_str}' arrived before initialization - ignored")
+        return 200, ACK_STATUS_DONE
+    event_key, _, reason = event_str.partition('|')
+    try:
+        event = syncs[0].get_event_done(event_key)
+    except (NerlnetError, AssertionError, KeyError):
+        LOG_ERROR(f"/ackPy unknown event '{event_str}'")
+        return 400, ACK_STATUS_UNKNOWN
+    if ack_seq is not None and seq_history is not None and not seq_history.check_and_add(ack_seq):
+        LOG_INFO(f"/ackPy duplicate of '{event_key}' (seq {ack_seq}) ignored")
+        return 200, ACK_STATUS_DUPLICATE
+    if event == syncs[0].MAIN_SERVER_ERROR:
+        for sync in syncs:
+            sync.signal_error(reason or "main server error")
+        return 200, ACK_STATUS_DONE
+    for sync in syncs:
+        sync.set_event_done(event) # idempotent: only a WAIT event changes
+    return 200, ACK_STATUS_DONE
+
+# ---------------------------------------------------------------------------
+# Routes
+# ---------------------------------------------------------------------------
 class terminate(Resource):
     def post(self):
-        resData = request.form
-        shutdown = request.environ.get('werkzeug.server.shutdown')
-        if shutdown is None:
-            raise RuntimeError('Shudown error: not running with the Werkzeug Server')
-        api_server_event_sync_inst = receiver.config['API_SERVER_EVENT_SYNC']
-        api_server_event_sync_inst.set_event_done(api_server_event_sync_inst.TERMINATE)
-        shutdown()
+        try:
+            api_server_event_sync_inst = receiver.config.get('API_SERVER_EVENT_SYNC')
+            if api_server_event_sync_inst is not None:
+                api_server_event_sync_inst.set_event_done(api_server_event_sync_inst.TERMINATE)
+            # stop from another thread: this request must complete first
+            threading.Timer(0.1, stop_receiver).start()
+            return "OK", 200
+        except Exception as error:
+            LOG_ERROR(f"/terminate failed: {error}")
+            return "ERROR", 500
 
-class ack(Resource):  # request from Guy state related message as ack
+class ack(Resource):
     def post(self):
-        event_str = request.get_data().decode('utf-8')
-        #receiver.logger.info(f"received event_str {event_str}")
-        api_server_events_sync_inst = receiver.config['API_SERVER_EVENT_SYNC']
-        enum_api_server_event_done = api_server_events_sync_inst.get_event_done(event_str)
-        event_status = api_server_events_sync_inst.get_event_status(enum_api_server_event_done)
-        #receiver.logger.info(f"event_str {event_str} event_status {event_status}")
-        if event_status == api_server_events_sync_inst.WAIT:
-            api_server_events_sync_inst.set_event_done(enum_api_server_event_done)
+        try:
+            event_str = request.get_data().decode('utf-8', errors='replace')
+            proto = request.headers.get(NERL_PROTO_HEADER)
+            ack_seq = request.headers.get(NERL_ACK_SEQ_HEADER) if proto else None
+            status, text = handle_ack(event_str, receiver.config.get('API_SERVER_EVENT_SYNC'),
+                                      _current_experiment_events_sync(), ack_seq, ack_seq_history)
+            return text, status
+        except Exception as error:
+            LOG_ERROR(f"/ackPy failed: {error}")
+            return "ERROR", 500
 
-        events_sync_inst = globe.experiment_focused_on.get_events_sync()
-        enum_event_done = events_sync_inst.get_event_done(event_str)
-        event_status = events_sync_inst.get_event_status(enum_event_done)
-        if event_status == events_sync_inst.WAIT:
-            events_sync_inst.set_event_done(enum_event_done)
-        
-        return "OK", 200
+def _add_legacy_results():
+    results_dict = request.get_json(force=True, silent=True)
+    if not isinstance(results_dict, dict):
+        LOG_ERROR(f"{request.path}: results body is not a json object")
+        return "BAD_RESULTS", 400
+    experiment_flow = globe.experiment_focused_on
+    if experiment_flow is None:
+        LOG_ERROR(f"{request.path}: results arrived while no experiment is focused - dropped")
+        return "NO_EXPERIMENT", 400
+    current_experiment_phase = experiment_flow.get_current_experiment_phase()
+    if hasattr(current_experiment_phase, 'add_raw_data'):
+        current_experiment_phase.add_raw_data(results_dict)
+    else:
+        current_experiment_phase.get_raw_data_buffer().append(results_dict)
+    return "OK", 200
 
 class trainRes(Resource):
     def post(self):
-        resDataDict = request.get_json()
-        current_experiment_phase = globe.experiment_focused_on.get_current_experiment_phase() 
-        raw_data_buffer = current_experiment_phase.get_raw_data_buffer()
-        raw_data_buffer.append(resDataDict)
-        return "OK", 200
+        try:
+            return _add_legacy_results()
+        except Exception as error:
+            LOG_ERROR(f"/trainRes failed: {error}")
+            return "ERROR", 500
 
 #http_request(RouterHost,RouterPort,"predictRes",ListOfResults++"#"++BatchID++"#"++CSVName++"#"++BatchSize)
 class predictRes(Resource):
     def post(self):
-        resDataDict = request.get_json()
-        current_experiment_phase = globe.experiment_focused_on.get_current_experiment_phase() 
-        raw_data_buffer = current_experiment_phase.get_raw_data_buffer()
-        raw_data_buffer.append(resDataDict)
-        return "OK", 200 
+        try:
+            return _add_legacy_results()
+        except Exception as error:
+            LOG_ERROR(f"/predRes failed: {error}")
+            return "ERROR", 500
+
+def handle_phase_results(body: bytes, experiment_flow):
+    """
+    Logic of /phaseResults (testable without Flask): stores an NRES chunk in the current phase.
+    The LAST chunk sets the RESULTS event. Returns (http_status, status_text).
+    """
+    try:
+        chunk = decode_nres_chunk(body)
+    except NresDecodeError as error:
+        LOG_ERROR(f"/phaseResults: {error}")
+        return 400, "BAD_CHUNK"
+    if experiment_flow is None:
+        LOG_ERROR("/phaseResults: results arrived while no experiment is focused - dropped")
+        return 400, "NO_EXPERIMENT"
+    current_experiment_phase = experiment_flow.get_current_experiment_phase()
+    # a late copy (e.g. re-sent through the router) of a chunk of a phase that was already
+    # processed must not become results of the current phase (phase_seq grows per phase)
+    phases = experiment_flow.get_exp_phase_list() if hasattr(experiment_flow, 'get_exp_phase_list') else [current_experiment_phase]
+    if any(getattr(phase, 'is_stale_results_chunk', lambda _chunk: False)(chunk) for phase in phases):
+        LOG_WARNING(f"/phaseResults: chunk {chunk.chunk_seq} of phase seq {chunk.phase_seq} arrived after the results "
+                    f"of that phase were processed - dropped")
+        return 200, "STALE"
+    is_new = current_experiment_phase.add_results_chunk(chunk)
+    if not is_new:
+        LOG_INFO(f"/phaseResults: duplicate chunk {chunk.chunk_seq} of phase seq {chunk.phase_seq} ignored")
+        return 200, "DUPLICATE"
+    # RESULTS completes with the LAST chunk once no earlier chunk is missing: a chunk re-sent
+    # through the router may arrive after LAST, and that late chunk then completes the results
+    results_complete = getattr(current_experiment_phase, 'results_complete', None)
+    complete = results_complete() if callable(results_complete) else chunk.last
+    if complete:
+        events_sync_inst = experiment_flow.get_events_sync()
+        events_sync_inst.set_event_done(events_sync_inst.RESULTS)
+    elif chunk.last:
+        LOG_WARNING(f"/phaseResults: LAST chunk {chunk.chunk_seq} of phase seq {chunk.phase_seq} arrived before "
+                    f"chunks {current_experiment_phase.get_missing_results_chunks()} - waiting for them")
+    return 200, "OK"
+
+class phaseResults(Resource):
+    def post(self):
+        try:
+            status, text = handle_phase_results(request.get_data(), globe.experiment_focused_on)
+            return text, status
+        except Exception as error:
+            LOG_ERROR(f"/phaseResults failed: {error}")
+            return "ERROR", 500
 
 class statistics(Resource):
-    def post(self) -> None:
-        resData = request.get_data().decode('utf-8')
-        entity_com_dicts, entity_perf_dicts = decode_main_server_ets_str(resData) # dict of dicts 
-        current_experiment_flow = globe.experiment_focused_on
-        event_sync_inst = current_experiment_flow.get_events_sync()
-        current_experiment_phase = current_experiment_flow.get_current_experiment_phase()
-        current_experiment_phase.get_nerl_comm_db().update_entities_stats(entity_com_dicts)    
-        current_experiment_phase.get_nerl_perf_db().update_entities_stats(entity_perf_dicts) 
-        event_sync_inst.set_event_done(event_sync_inst.COMMUNICATION_STATS)
-
-        transmitter = receiver.config['TRANSMITTER']
-        transmitter.send_ack_validation()
-        
+    def post(self):
+        try:
+            resData = request.get_data().decode('utf-8')
+            entity_com_dicts, entity_perf_dicts = decode_main_server_ets_str(resData) # dict of dicts
+            current_experiment_flow = globe.experiment_focused_on
+            event_sync_inst = current_experiment_flow.get_events_sync()
+            current_experiment_phase = current_experiment_flow.get_current_experiment_phase()
+            current_experiment_phase.get_nerl_comm_db().update_entities_stats(entity_com_dicts)
+            current_experiment_phase.get_nerl_perf_db().update_entities_stats(entity_perf_dicts)
+            event_sync_inst.set_event_done(event_sync_inst.COMMUNICATION_STATS)
+        except Exception as error:
+            LOG_ERROR(f"/statistics failed: {error}")
+            return "ERROR", 400
+        # no /apiserver_ack_validation (see /ackPy above): main servers before protocol v2 crash
+        # when it races with an ack, protocol v2 main servers ignore it
         return "OK", 200
 
 
-#Listener Server list of resources: 
+# Federated learning rounds that arrived while no experiment was focused (kept so they are not lost)
+orphan_fl_rounds_db = NerlFLDB()
+
+class flRound(Resource):
+    """
+    Per round record of a federated learning server (json body, see nerlFLDB.py).
+    Always answers 200 immediately - the FL server must never be slowed down
+    or disturbed by the apiServer; invalid records are logged and ignored.
+    """
+    def post(self):
+        try:
+            raw_body = request.get_data()
+            status, records, error_message = handle_fl_round_post(raw_body, globe.experiment_focused_on, orphan_fl_rounds_db)
+        except Exception as error:
+            status, error_message = None, str(error)
+        if status != FL_RECORD_STATUS_STORED:
+            LOG_WARNING(f"/flRound record ignored: {error_message}")
+            return "IGNORED", 200
+        return "OK", 200
+
+
+#Listener Server list of resources:
 api.add_resource(ack, "/ackPy")
 api.add_resource(trainRes, "/trainRes")
 api.add_resource(predictRes, "/predRes")
+api.add_resource(phaseResults, "/phaseResults")
 api.add_resource(statistics, "/statistics")
+api.add_resource(flRound, "/flRound")
 api.add_resource(terminate, "/terminate")
-

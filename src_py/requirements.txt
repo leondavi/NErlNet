@@ -1,13 +1,30 @@
-Flask
-Flask_RESTful
-ipython
-matplotlib
-numpy
-pandas
-Requests
-scikit_learn
-seaborn
-huggingface_hub
-ipywidgets
-numpy
-torch
+# Nerlnet Python requirements (apiServer, Jupyter notebooks, NerlWorld bridge)
+# Install: python3 -m pip install -r src_py/requirements.txt
+#
+# torch is intentionally not listed: the apiServer only uploads TorchScript
+# (.pt) files and never imports torch. Install it separately when building
+# models in a notebook (see the torch notes in the README / docs).
+# pygraphviz (optional, nerlGraphVisualizer layouts) needs the Graphviz system
+# headers and is installed by NerlnetJupyterLaunch.sh --graph.
+
+# apiServer HTTP receiver / transmitter
+Flask>=3.0,<4
+Flask-RESTful>=0.3.10
+requests>=2.31,<3
+urllib3>=1.26,<3
+
+# data, statistics and plots
+numpy>=1.26,<3
+pandas>=2.1,<3
+scikit-learn>=1.4
+matplotlib>=3.8
+seaborn>=0.13
+networkx>=3.2
+
+# datasets
+huggingface_hub>=0.23
+
+# Jupyter integration
+ipython>=8
+ipywidgets>=8
+comm>=0.2
