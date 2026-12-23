@@ -155,6 +155,29 @@ fedprox_warning_test() ->
   [CT] = nerlFedConfig:from_dc((plain_dc([<<"w1">>, <<"w2">>, <<"ws">>]))#{<<"collaborations">> => [Entry]}),
   ?assertEqual([], maps:get(warnings, CT)).
 
+%% the client workers of a fedprox collaboration get the train param fedprox_mu
+%% (the torch bridge applies the proximal term); the server and other workers do not
+fedprox_mu_train_param_test() ->
+  Entry = (fed_entry())#{<<"strategy">> => #{<<"name">> => <<"fedprox">>, <<"params">> => #{<<"mu">> => 0.1}}},
+  [C] = nerlFedConfig:from_dc((plain_dc([<<"w1">>, <<"w2">>, <<"ws">>, <<"wx">>]))#{<<"collaborations">> => [Entry]}),
+  Owned = ets:info(nerlnet_data) =:= undefined,
+  Owned andalso ets:new(nerlnet_data, [named_table, public, set]),
+  Saved = ets:lookup(nerlnet_data, collaborations),
+  ets:insert(nerlnet_data, {collaborations, [C]}),
+  try
+    Client = clientWorkersFunctions:add_collaboration_train_params(w1, #{"lr" => "0.1"}),
+    ?assertEqual("0.1", maps:get("fedprox_mu", Client)),
+    ?assertEqual("0.1", maps:get("lr", Client)),
+    ?assert(maps:is_key("seed", Client)),
+    ?assertNot(maps:is_key("fedprox_mu", clientWorkersFunctions:add_collaboration_train_params(ws, #{}))),
+    ?assertEqual(#{}, clientWorkersFunctions:add_collaboration_train_params(wx, #{}))
+  after
+    case Owned of
+      true -> ets:delete(nerlnet_data);
+      false -> ets:delete(nerlnet_data, collaborations), ets:insert(nerlnet_data, Saved)
+    end
+  end.
+
 %%% ------------------------------------------------------------------
 %%% Roles and topologies
 %%% ------------------------------------------------------------------

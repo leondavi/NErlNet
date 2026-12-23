@@ -130,7 +130,7 @@ state_name(_EventType, _EventContent, State = #source_statem_state{}) ->
 
 %% This cast receive a list of samples to load to the records batchList
 %% (CsvBinary: the CSV piece inflated by castingHandler with inflate_csv/1)
-idle(cast, {batchList, WorkersList, Phase, NumOfBatches, NerlTensorType, CsvBinary}, State) ->
+idle(cast, Msg = {batchList, WorkersList, Phase, NumOfBatches, NerlTensorType, CsvBinary}, State) ->
   EtsRef = get(source_ets),
   StatsEtsRef = get(source_stats_ets),
   MyName = ets:lookup_element(EtsRef, my_name, ?DATA_IDX),
@@ -148,7 +148,7 @@ idle(cast, {batchList, WorkersList, Phase, NumOfBatches, NerlTensorType, CsvBina
   ets:update_element(EtsRef, num_of_batches, [{?DATA_IDX, NumOfBatches}]),
   ets:update_element(EtsRef, current_phase, [{?DATA_IDX, Phase}]),
   ets:insert(EtsRef, {nerlTensorType, NerlTensorType}),
-  stats:increment_messages_received(StatsEtsRef),
+  stats:count_received(StatsEtsRef, Msg),
   ?LOG_NOTICE("Source ~p, workers are: ~p", [MyName, WorkersList]),
   ?LOG_NOTICE("Source ~p, sample size: ~p", [MyName, SampleSize]),
   ets:update_element(EtsRef, sample_size, [{?DATA_IDX, SampleSize}]),
@@ -157,15 +157,15 @@ idle(cast, {batchList, WorkersList, Phase, NumOfBatches, NerlTensorType, CsvBina
   {RouterHost,RouterPort} = ets:lookup_element(EtsRef, my_router, ?DATA_IDX),
   nerl_tools:http_router_request(RouterHost, RouterPort, [?MAIN_SERVER_ATOM], atom_to_list(dataReady), MyName),
   ?LOG_INFO("~p Ready for casting",[MyName]),
-  stats:increment_messages_sent(StatsEtsRef),
+  stats:count_sent(StatsEtsRef, MyName),
   {next_state, idle, State#source_statem_state{batchesList = NerlTensorBatchesList, nerlTensorType = NerlTensorType}};
 
 
 %% This cast spawns a transmitter of data stream towards NerlClient by casting batches of data from parsed csv file given by cowboy source_server
-idle(cast, {startCasting,_Body}, State = #source_statem_state{batchesList = BatchesList}) ->
+idle(cast, Msg = {startCasting,_Body}, State = #source_statem_state{batchesList = BatchesList}) ->
   EtsRef = get(source_ets),
   StatsEtsRef = get(source_stats_ets),
-  stats:increment_messages_received(StatsEtsRef),
+  stats:count_received(StatsEtsRef, Msg),
 
   MyName = ets:lookup_element(EtsRef, my_name, ?DATA_IDX),
   Frequency = ets:lookup_element(EtsRef, frequency, ?DATA_IDX),
@@ -198,19 +198,19 @@ idle(cast, {startCasting,_Body}, State = #source_statem_state{batchesList = Batc
   TransmitterPID =  spawnTransmitter(EtsRef, WorkersList, BatchesListFinal, BatchesToSend),
   {next_state, castingData, State#source_statem_state{transmitter_pid = TransmitterPID}};
 
-idle(cast, {startCasting}, State) ->
+idle(cast, Msg = {startCasting}, State) ->
   ?LOG_ERROR("Should not get start casting in idle - start casting is only after setting the phase type"),
   StatsEtsRef = get(source_stats_ets),
-  stats:increment_messages_received(StatsEtsRef),
+  stats:count_received(StatsEtsRef, Msg),
   {keep_state, State};
 
 idle({call, From}, get_source_nif_ref, State) ->
   {keep_state, State, [{reply, From, source_nif_ref_reply()}]};
 
 
-idle(cast, {stopCasting}, State) ->
+idle(cast, Msg = {stopCasting}, State) ->
   StatsEtsRef = get(source_stats_ets),
-  stats:increment_messages_received(StatsEtsRef),
+  stats:count_received(StatsEtsRef, Msg),
   {next_state, idle, State};
 
 idle(cast, {statistics}, State) ->
@@ -221,18 +221,18 @@ idle(cast, {credit, Body}, State) ->
   add_credits(Body),
   {keep_state, State};
 
-idle(cast, _EventContent, State) ->
+idle(cast, EventContent, State) ->
   EtsRef = get(source_ets),
   StatsEtsRef = get(source_stats_ets),
-  stats:increment_messages_received(StatsEtsRef),
+  stats:count_received(StatsEtsRef, EventContent),
   MyName = ets:lookup_element(EtsRef, my_name, ?DATA_IDX),
   ?LOG_WARNING("Source ~p receives an unexpected cast event in idle state!",[MyName]),
   {next_state, idle, State#source_statem_state{}}.
 
 %%waiting for ether data list of sample been sent to finish OR stop message from main server.
-castingData(cast, {stopCasting}, State = #source_statem_state{transmitter_pid = TransmitterPID}) ->
+castingData(cast, Msg = {stopCasting}, State = #source_statem_state{transmitter_pid = TransmitterPID}) ->
   StatsEtsRef = get(source_stats_ets),
-  stats:increment_messages_received(StatsEtsRef),
+  stats:count_received(StatsEtsRef, Msg),
   %% The transmitter stops before its next batch, sends end_stream to the workers
   %% and reports finishedCasting, which returns the source to idle (sourceDone).
   TransmitterPID ! {stopCasting},
@@ -241,33 +241,33 @@ castingData(cast, {stopCasting}, State = #source_statem_state{transmitter_pid = 
 castingData({call, From}, get_source_nif_ref, State) ->
   {keep_state, State, [{reply, From, source_nif_ref_reply()}]};
 
-castingData(cast, {startCasting}, State) ->
+castingData(cast, Msg = {startCasting}, State) ->
   EtsRef = get(source_ets),
   StatsEtsRef = get(source_stats_ets),
-  stats:increment_messages_received(StatsEtsRef),
+  stats:count_received(StatsEtsRef, Msg),
   MyName = ets:lookup_element(EtsRef, my_name, ?DATA_IDX),
   ?LOG_WARNING("~p is already casting, but received a startCasting message",[MyName]),
   {next_state, castingData, State};
 
-castingData(cast, {leftOvers,_Tail}, State) ->
+castingData(cast, Msg = {leftOvers,_Tail}, State) ->
   EtsRef = get(source_ets),
   StatsEtsRef = get(source_stats_ets),
-  stats:increment_messages_received(StatsEtsRef),
+  stats:count_received(StatsEtsRef, Msg),
   MyName = ets:lookup_element(EtsRef, my_name, ?DATA_IDX),
   ?LOG_ERROR("Source ~p got leftOvers unhandled case of castingData state - Currently Deprecated!",[MyName]),
   {next_state, idle, State};
 
-castingData(cast, {finishedCasting, BatchesSent}, State) ->
+castingData(cast, Msg = {finishedCasting, BatchesSent}, State) ->
   EtsRef = get(source_ets),
   StatsEtsRef = get(source_stats_ets),
-  stats:increment_messages_received(StatsEtsRef),
+  stats:count_received(StatsEtsRef, Msg),
   %% source finished casting %%
   stats:increment_by_value(StatsEtsRef, batches_sent, BatchesSent),
   MyName = ets:lookup_element(EtsRef, my_name, ?DATA_IDX),
   {RouterHost,RouterPort} = ets:lookup_element(EtsRef, my_router, ?DATA_IDX),
   %%  send an ACK to mainserver that the CSV file is ready
   nerl_tools:http_router_request(RouterHost, RouterPort, [?MAIN_SERVER_ATOM], atom_to_list(sourceDone), MyName),
-  stats:increment_messages_sent(StatsEtsRef),
+  stats:count_sent(StatsEtsRef, MyName),
   {next_state, idle, State#source_statem_state{transmitter_pid = none}};
 
 %% statistics are answered while casting too (the main server waits for every entity)
@@ -317,13 +317,13 @@ code_change(_OldVsn, StateName, State = #source_statem_state{}, _Extra) ->
 send_statistics() ->
   EtsRef = get(source_ets),
   StatsEtsRef = get(source_stats_ets),
-  stats:increment_messages_received(StatsEtsRef),
+  stats:count_received(StatsEtsRef, {statistics}),
   MyName = ets:lookup_element(EtsRef, my_name, ?DATA_IDX),
   StatsEtsStr = stats:encode_ets_to_http_bin_str(StatsEtsRef),
   StatisticsBody = {MyName , StatsEtsStr},
   {RouterHost,RouterPort} = ets:lookup_element(EtsRef, my_router, ?DATA_IDX),
   nerl_tools:http_router_request(RouterHost, RouterPort, [?MAIN_SERVER_ATOM], atom_to_list(statistics), StatisticsBody),
-  stats:increment_messages_sent(StatsEtsRef).
+  stats:count_sent(StatsEtsRef, StatisticsBody).
 
 spawnTransmitter(SourceEtsRef, WorkersListOfNames, BatchesListToSend, NumOfBatches)->
   WorkersMap = ets:lookup_element(SourceEtsRef, workers_map, ?DATA_IDX),
@@ -352,6 +352,7 @@ transmitter(TimeInterval_ms, SourceEtsRef, SourcePid, Epochs ,ClientWorkerPairs,
   ets:insert(TransmitterEts, {batches_issue, 0}),
   ets:insert(TransmitterEts, {batches_skipped, 0}),
   ets:insert(TransmitterEts, {current_batch_id, 0}),
+  ets:insert(TransmitterEts, {stats_ets, ets:lookup_element(SourceEtsRef, stats_ets, ?DATA_IDX)}), % communication stats of the source
   nerlTransport:set_origin(MyName), % this process sends on behalf of the source
   init_flow_control(SourceEtsRef, TransmitterEts, ClientWorkerPairs),
   ets:insert(TransmitterEts, {batch_multi, batch_multi_enabled(Method, ClientWorkerPairs)}),
@@ -360,7 +361,7 @@ transmitter(TimeInterval_ms, SourceEtsRef, SourcePid, Epochs ,ClientWorkerPairs,
   %% the pairs hold workers of the experiment only (nerl_tools:get_client_worker_pairs/3): existing atoms
   FuncStart = fun({ClientName, WorkerNameStr}) ->
     ToSend = {MyName, ClientName, list_to_existing_atom(WorkerNameStr)},
-    nerl_tools:http_router_request(RouterHost, RouterPort, [ClientName], atom_to_list(start_stream), ToSend)
+    sourceSendingPolicies:count_sent(TransmitterEts, nerl_tools:http_router_request(RouterHost, RouterPort, [ClientName], atom_to_list(start_stream), ToSend), ToSend)
   end,
   lists:foreach(FuncStart, ClientWorkerPairs),
   TransmissionStart = erlang:timestamp(),
@@ -385,7 +386,7 @@ transmitter(TimeInterval_ms, SourceEtsRef, SourcePid, Epochs ,ClientWorkerPairs,
   % Message to workers : "end_stream"
   FuncEnd = fun({ClientName, WorkerNameStr}) ->
     ToSend = {MyName, ClientName, list_to_existing_atom(WorkerNameStr)},
-    nerl_tools:http_router_request(RouterHost, RouterPort, [ClientName], atom_to_list(end_stream), ToSend)
+    sourceSendingPolicies:count_sent(TransmitterEts, nerl_tools:http_router_request(RouterHost, RouterPort, [ClientName], atom_to_list(end_stream), ToSend), ToSend)
   end,
   lists:foreach(FuncEnd, ClientWorkerPairs),
   ErrorBatches = ets:lookup_element(TransmitterEts, batches_issue, ?DATA_IDX),
@@ -439,7 +440,7 @@ add_credits(Body) ->
   EtsRef = get(source_ets),
   CreditsEts = ets:lookup_element(EtsRef, credits_ets, ?DATA_IDX),
   StatsEts = get(source_stats_ets),
-  stats:increment_messages_received(StatsEts),
+  stats:count_received(StatsEts, {credit, Body}),
   case nerl_tools:safe_binary_to_term(Body) of
     {ok, {ClientName, _SourceName, N}} when is_atom(ClientName), is_integer(N), N > 0 ->
       ets:update_counter(CreditsEts, ClientName, N, {ClientName, 0});

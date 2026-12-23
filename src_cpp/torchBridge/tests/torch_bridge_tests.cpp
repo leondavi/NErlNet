@@ -8,7 +8,7 @@
  *
  * Covers: layer-spec DSL parsing / errors, every DSL layer, forward shapes of
  * MLP / CNN / LSTM / GRU / Transformer specs, training convergence, federated
- * weights exchange, quantized (compact) NerlTensor decoding, model_dtype
+ * weights exchange, FedProx proximal term, quantized (compact) NerlTensor decoding, model_dtype
  * policies, devices, checkpoints and runtime train params updates.
  *
  * Copyright (c) 2021 Nerlnet
@@ -824,6 +824,96 @@ void test_weights_exchange()
 }
 
 // ---------------------------------------------------------------------------
+// Federated learning: FedProx proximal term (fedprox_mu)
+// ---------------------------------------------------------------------------
+double distance(const TorchTensor &a, const TorchTensor &b) { return (a - b).norm().item<double>(); }
+
+void test_fedprox()
+{
+    auto params = mlp_params();
+    params["optimizer"] = "sgd";
+    params["momentum"] = "0";
+    params["lr"] = "0.1";
+    NerlWorkerTorch init(0, "", params);
+    const TorchTensor global = init.get_weights(); // the model received from the server
+
+    auto prox_params = params;
+    prox_params["fedprox_mu"] = "0.5";
+    auto zero_params = params;
+    zero_params["fedprox_mu"] = "0";
+    NerlWorkerTorch plain(0, "", params), zero(0, "", zero_params), prox(0, "", prox_params);
+    for (NerlWorkerTorch *w : {&plain, &zero, &prox}) w->set_weights(global);
+
+    WireBatch b1 = to_wire(blobs_batch(32, 60), NerlTensorType::Float);
+    WireBatch b2 = to_wire(blobs_batch(32, 61), NerlTensorType::Float);
+    // step 1 starts at w = w_global: the proximal gradient mu (w - w_global) is zero
+    for (NerlWorkerTorch *w : {&plain, &zero, &prox}) w->train_batch(b1.decoded.tensor);
+    EXPECT(torch::equal(prox.get_weights(), plain.get_weights()));
+    const TorchTensor w1 = plain.get_weights();
+    // step 2 (plain sgd): w2_prox = w2_plain - lr * mu * (w1 - w_global)
+    for (NerlWorkerTorch *w : {&plain, &zero, &prox}) w->train_batch(b2.decoded.tensor);
+    EXPECT(torch::allclose(plain.get_weights() - prox.get_weights(), 0.1 * 0.5 * (w1 - global), 1e-4, 1e-6));
+    EXPECT(torch::equal(zero.get_weights(), plain.get_weights())); // mu = 0: unchanged training
+
+    // more local steps: the proximal term keeps the model closer to the global model
+    for (int i = 0; i < 20; i++)
+    {
+        WireBatch wb = to_wire(blobs_batch(32, 62 + i), NerlTensorType::Float);
+        plain.train_batch(wb.decoded.tensor);
+        prox.train_batch(wb.decoded.tensor);
+    }
+    const double d_plain = distance(plain.get_weights(), global), d_prox = distance(prox.get_weights(), global);
+    EXPECT(d_prox < d_plain);
+    if (!(d_prox < d_plain)) std::fprintf(stderr, "    ||w - w_global||: fedprox %g, plain %g\n", d_prox, d_plain);
+
+    // every set_weights (a new round) refreshes the snapshot: a new global model at the current weights
+    const TorchTensor round2 = prox.get_weights();
+    NerlWorkerTorch round_plain(0, "", params);
+    round_plain.set_weights(round2);
+    prox.set_weights(round2);
+    prox.train_batch(b1.decoded.tensor);
+    round_plain.train_batch(b1.decoded.tensor);
+    EXPECT(torch::equal(prox.get_weights(), round_plain.get_weights()));
+
+    // no global model received yet: no proximal term
+    NerlWorkerTorch fresh_prox(0, "", prox_params), fresh_plain(0, "", params);
+    for (int i = 0; i < 3; i++)
+    {
+        fresh_prox.train_batch(b1.decoded.tensor);
+        fresh_plain.train_batch(b1.decoded.tensor);
+    }
+    EXPECT(torch::equal(fresh_prox.get_weights(), fresh_plain.get_weights()));
+
+    // closure optimizers (lbfgs) and half precision models train with the term
+    auto lb = prox_params;
+    lb["optimizer"] = "lbfgs";
+    lb["lr"] = "0.5";
+    NerlWorkerTorch lbfgs(0, "", lb);
+    lbfgs.set_weights(global);
+    EXPECT(lbfgs.train_batch(b1.decoded.tensor).finite && lbfgs.train_batch(b2.decoded.tensor).finite);
+    auto bf = prox_params;
+    bf["model_dtype"] = "bfloat16";
+    NerlWorkerTorch bf16(0, "", bf);
+    bf16.set_weights(global);
+    EXPECT(bf16.train_batch(b1.decoded.tensor).finite && bf16.train_batch(b2.decoded.tensor).finite);
+    if (!resolve_device("auto").is_cpu())
+    {
+        // accelerator: float16 inputs switch the model to Half after the snapshot (taken in float32)
+        auto acc = prox_params;
+        acc["device"] = "auto";
+        NerlWorkerTorch gpu(0, "", acc);
+        gpu.set_weights(global);
+        WireBatch half = to_wire(blobs_batch(32, 63), NerlTensorType::Float16);
+        EXPECT(gpu.train_batch(half.decoded.tensor).finite && gpu.train_batch(half.decoded.tensor).finite);
+        EXPECT(distance(gpu.get_weights(), global) > 0.0);
+    }
+
+    EXPECT_THROWS_WITH(parse_train_config({{"fedprox_mu", "-0.1"}}), "fedprox_mu");
+    EXPECT(parse_train_config({{"fedprox_mu", "0.01"}}).fedprox_mu == 0.01);
+    EXPECT(prox.info().fedprox_mu == 0.5 && plain.info().fedprox_mu == 0.0);
+}
+
+// ---------------------------------------------------------------------------
 // Codec / quantized inputs
 // ---------------------------------------------------------------------------
 void test_codec()
@@ -1023,6 +1113,7 @@ int main(int argc, char **argv)
         {"lr_schedulers", test_lr_schedulers},
         {"training_controls", test_training_controls},
         {"weights_exchange", test_weights_exchange},
+        {"fedprox", test_fedprox},
         {"codec", test_codec},
         {"quantized_training", test_quantized_training},
         {"devices", test_devices},

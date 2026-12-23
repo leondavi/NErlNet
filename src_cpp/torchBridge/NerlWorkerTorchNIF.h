@@ -280,6 +280,7 @@ static ERL_NIF_TERM get_model_info_nif(ErlNifEnv *env, int, const ERL_NIF_TERM a
                                       {"loss", make_binary(env, i.loss)},
                                       {"lr", enif_make_double(env, i.lr)},
                                       {"lr_scheduler", make_binary(env, i.lr_scheduler)},
+                                      {"fedprox_mu", enif_make_double(env, i.fedprox_mu)},
                                       {"optimizer_steps", enif_make_int64(env, i.optimizer_steps)},
                                       {"scheduler_steps", enif_make_int64(env, i.scheduler_steps)},
                                       {"param_count", enif_make_int64(env, i.param_count)},

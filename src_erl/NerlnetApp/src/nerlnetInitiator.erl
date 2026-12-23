@@ -35,6 +35,7 @@
 
 -export([start_link/1, reset/0, status/0, status_json/0, device_ip/0]).
 -export([init/1, handle_continue/2, handle_call/3, handle_cast/2, handle_info/2, terminate/2]).
+-export([release_native_models/1]). %% unit tests: test/nerlnetInitiatorModels_tests.erl
 
 -record(state, {device_ip, port, deploy_fun, listeners = [] :: [atom()]}).
 
@@ -213,6 +214,7 @@ teardown(State = #state{listeners = Listeners}) ->
   AllListeners = lists:usort(Listeners ++ Recorded ++ safe_device_listeners()) -- [?INITIATOR_LISTENER],
   lists:foreach(fun stop_listener/1, AllListeners),
   nerlnetEntitiesSup:stop_all(),
+  release_native_models(?WORKER_NIF_MODULES),
   reset_transport(),
   nerlnetDeploy:cleanup_data(),
   _ = persistent_term:erase(?DEPLOYED_LISTENERS_KEY),
@@ -224,6 +226,25 @@ cleanup_stale_deployment() ->
   nerlnetEntitiesSup:stop_all(),
   reset_transport(),
   _ = persistent_term:erase(?DEPLOYED_LISTENERS_KEY).
+
+%% The workers of the torn down deployment are killed with their clients and never
+%% remove their native models: free every model of the loaded worker NIFs, so the
+%% next experiment on this device does not run next to the old models (memory,
+%% accelerator memory). Modules that are not loaded are skipped (no NIF load here).
+-spec release_native_models([module()]) -> ok.
+release_native_models(Modules) ->
+  lists:foreach(fun(Mod) ->
+                    case code:is_loaded(Mod) of
+                      false -> ok;
+                      _ ->
+                        case catch Mod:get_active_models_ids_list() of
+                          Ids when is_list(Ids) ->
+                            [catch Mod:remove_nerlworker_nif(Id) || Id <- Ids],
+                            Ids =/= [] andalso ?LOG_INFO("Released ~p native model(s) of ~p", [length(Ids), Mod]);
+                          _ -> ok
+                        end
+                    end
+                end, Modules).
 
 %% The link senders of the torn down deployment would keep delivering their
 %% queued messages to the peers of the old experiment (possibly entities of a

@@ -9,6 +9,7 @@
 -ifdef(TEST).
 -export([onnx_artifact_params/2, prepare_onnx_train_params/3]). %% unit tests: test/onnxIntegration_tests.erl
 -export([resolve_torch_model_path/2]). %% unit tests: test/nerlDeployPaths_tests.erl
+-export([add_collaboration_train_params/2]). %% unit tests: test/nerlFedConfig_tests.erl
 -endif.
 -export([create_workers/4]).
 -export([get_worker_pid/2 , get_worker_stats_ets/2 , get_workers_names/1]).

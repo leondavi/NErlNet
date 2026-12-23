@@ -212,3 +212,23 @@ caller_is_never_blocked_test() ->
   ?assert(Micros < 100000),
   unlink(Pid),
   exit(Pid, kill).
+
+%% bytes_sent of the main server: the body of every delivered message (direct
+%% POST), the term of a router fallback; nothing for a rejected message
+delivered_bytes_are_counted_test() ->
+  Test = self(),
+  BytesFun = fun(Bytes) -> Test ! {bytes, Bytes} end,
+  Pid = start_notifier([{ok, 200}, {ok, 400}], #{bytes_fun => BytesFun}),
+  mainApiNotifier:ack(Pid, "update_csv_done"),
+  mainApiNotifier:ack(Pid, "rejected"),
+  ok = mainApiNotifier:sync(Pid),
+  ?assertEqual([byte_size(<<"update_csv_done">>)], bytes_counted()),
+  stop(Pid),
+  Fallback = start_notifier([{error, timeout}], #{bytes_fun => BytesFun}),
+  mainApiNotifier:ack(Fallback, "update_csv_done"),
+  ok = mainApiNotifier:sync(Fallback),
+  ?assertEqual([erlang:external_size(<<"update_csv_done">>)], bytes_counted()),
+  stop(Fallback).
+
+bytes_counted() ->
+  receive {bytes, N} -> [N | bytes_counted()] after 0 -> [] end.

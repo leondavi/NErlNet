@@ -25,6 +25,9 @@
 %%%   router_fun           fun(ActionStr, Body) legacy send through the router
 %%%   report_fun           fun(Event) called for every outcome (statistics):
 %%%                        {sent, Kind} | {fallback, Kind, Why} | {rejected, Kind, Code} | {failed, Kind, Why}
+%%%   bytes_fun            fun(Bytes) called for every delivered message (statistics: bytes_sent
+%%%                        of the main server): body size of a direct POST, external term
+%%%                        size of the body of a router fallback
 %%%   http_fun             fun(Url, Headers, ContentType, Body, HttpOptions) ->
 %%%                            {ok, StatusCode, RespBody} | {error, Reason}   (default httpc)
 %%%   attempts, backoff_base_ms, backoff_factor, connect_timeout_ms, timeout_ms, first_seq
@@ -43,7 +46,7 @@
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2]).
 
 -record(notifier_state, {api_url = undefined :: string() | undefined,
-                         http_fun, router_fun, report_fun,
+                         http_fun, router_fun, report_fun, bytes_fun,
                          attempts, backoff_base_ms, backoff_factor,
                          connect_timeout_ms, timeout_ms,
                          seq :: non_neg_integer()}).
@@ -113,6 +116,7 @@ init(Opts) ->
                        http_fun = maps:get(http_fun, Opts, fun ?MODULE:httpc_post/5),
                        router_fun = maps:get(router_fun, Opts, undefined),
                        report_fun = maps:get(report_fun, Opts, fun(_) -> ok end),
+                       bytes_fun = maps:get(bytes_fun, Opts, fun(_) -> ok end),
                        attempts = maps:get(attempts, Opts, ?API_NOTIFIER_ATTEMPTS),
                        backoff_base_ms = maps:get(backoff_base_ms, Opts, ?API_NOTIFIER_BACKOFF_BASE_MS),
                        backoff_factor = maps:get(backoff_factor, Opts, ?API_NOTIFIER_BACKOFF_FACTOR),
@@ -165,6 +169,7 @@ deliver(Kind, Action, Headers, ContentType, Body, RouterBodyFun, State = #notifi
   Url = ApiUrl ++ Action,
   case post_with_retries(Url, Headers, ContentType, Body, 1, State) of
     ok ->
+      count_bytes(State, body_size(Body)),
       report(State, {sent, Kind});
     {rejected, Code} ->
       ?LOG_ERROR("apiServer rejected ~p (~s) with HTTP ~p: ~P", [Kind, Url, Code, Body, 20]),
@@ -200,16 +205,26 @@ legacy_send(Kind, _Action, _RouterBodyFun, Why, State = #notifier_state{router_f
   ?LOG_ERROR("~p to the apiServer is lost: ~p and no router fallback", [Kind, Why]),
   report(State, {failed, Kind, Why});
 legacy_send(Kind, Action, RouterBodyFun, Why, State = #notifier_state{router_fun = RouterFun}) ->
-  Result = try RouterFun(Action, RouterBodyFun())
+  RouterBody = RouterBodyFun(),
+  Result = try RouterFun(Action, RouterBody)
            catch Class:Reason -> {error, {Class, Reason}}
            end,
+  Delivered = fun() -> count_bytes(State, erlang:external_size(RouterBody)), report(State, {fallback, Kind, Why}) end,
   case Result of
-    {ok, {{_, Code, _}, _, _}} when Code >= 200, Code < 300 -> report(State, {fallback, Kind, Why});
-    {ok, Code, _} when is_integer(Code), Code >= 200, Code < 300 -> report(State, {fallback, Kind, Why});
-    ok -> report(State, {fallback, Kind, Why});
+    {ok, {{_, Code, _}, _, _}} when Code >= 200, Code < 300 -> Delivered();
+    {ok, Code, _} when is_integer(Code), Code >= 200, Code < 300 -> Delivered();
+    ok -> Delivered();
     Other ->
       ?LOG_ERROR("Router fallback of ~p failed: ~p", [Kind, Other]),
       report(State, {failed, Kind, {Why, Other}})
+  end.
+
+body_size(Body) ->
+  try iolist_size(Body) catch error:badarg -> erlang:external_size(Body) end.
+
+count_bytes(#notifier_state{bytes_fun = BytesFun}, Bytes) ->
+  try BytesFun(Bytes)
+  catch Class:Reason -> ?LOG_WARNING("~p bytes count failed: ~p", [?MODULE, {Class, Reason}])
   end.
 
 report(#notifier_state{report_fun = ReportFun}, Event) ->

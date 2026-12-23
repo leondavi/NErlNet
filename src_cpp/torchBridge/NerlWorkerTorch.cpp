@@ -346,6 +346,55 @@ void NerlWorkerTorch::record_label_counts(const TorchTensor &labels)
 }
 
 // ---------------------------------------------------------------------------
+// FedProx
+// ---------------------------------------------------------------------------
+
+/// Snapshot of the trainable parameters: the global model of the round (set_weights).
+void NerlWorkerTorch::snapshot_global()
+{
+    _global_params.clear();
+    if (_config.fedprox_mu <= 0.0) return;
+    torch::NoGradGuard no_grad;
+    for (auto &entry : _model->named_parameters())
+    {
+        if (entry.second.requires_grad()) _global_params.push_back(entry.second.detach().clone());
+    }
+}
+
+/// Adds mu (w - w_global) to the gradients of the trainable parameters, the gradient of
+/// mu/2 ||w - w_global||^2. With_value: returns that term's value (one device sync), else 0.
+double NerlWorkerTorch::add_proximal_gradient(bool with_value)
+{
+    const double mu = _config.fedprox_mu;
+    if (mu <= 0.0 || _global_params.empty()) return 0.0;
+    torch::NoGradGuard no_grad;
+    size_t i = 0;
+    TorchTensor squared;
+    for (auto &entry : _model->named_parameters())
+    {
+        TorchTensor &w = entry.second;
+        if (!w.requires_grad()) continue;
+        if (i == _global_params.size()) break;
+        TorchTensor &global = _global_params[i++];
+        if (global.device() != w.device() || global.scalar_type() != w.scalar_type())
+        {
+            global = global.to(w.device(), w.scalar_type()); // the model moved (model_dtype / device) since the snapshot
+        }
+        const TorchTensor diff = w.detach() - global;
+        if (w.grad().defined())
+            w.mutable_grad().add_(diff, mu);
+        else
+            w.mutable_grad() = diff * mu;
+        if (with_value)
+        {
+            const TorchTensor sq = diff.to(torch::kFloat).pow(2).sum();
+            squared = squared.defined() ? squared + sq : sq;
+        }
+    }
+    return squared.defined() ? 0.5 * mu * squared.item<double>() : 0.0;
+}
+
+// ---------------------------------------------------------------------------
 // Train / predict
 // ---------------------------------------------------------------------------
 
@@ -412,15 +461,18 @@ NerlWorkerTorch::TrainResult NerlWorkerTorch::train_batch(const TorchTensor &bat
             if (closure_mode)
             {
                 apply_scheduled_lr();
+                TorchTensor task_loss; // first evaluation, without the FedProx term
                 const TorchTensor loss = _optimizer->step([&]() -> TorchTensor {
                     _optimizer->zero_grad();
                     TorchTensor closure_loss = compute_loss(_config, _model->forward(x), y);
                     closure_loss.backward();
+                    if (!task_loss.defined()) task_loss = closure_loss.detach();
+                    const double prox = add_proximal_gradient(true); // the line search minimizes loss + proximal term
                     if (_config.grad_clip > 0.0) torch::nn::utils::clip_grad_norm_(params, _config.grad_clip);
-                    return closure_loss;
+                    return prox > 0.0 ? closure_loss.detach() + prox : closure_loss;
                 });
                 if (!torch::isfinite(loss).item<bool>()) return TrainResult{loss.item<float>(), false};
-                last_loss = loss.detach();
+                last_loss = task_loss.defined() ? task_loss : loss.detach();
                 after_optimizer_step(last_loss);
                 continue;
             }
@@ -438,6 +490,7 @@ NerlWorkerTorch::TrainResult NerlWorkerTorch::train_batch(const TorchTensor &bat
             last_loss = loss.detach();
             if (++_accum_count < accum) continue; // keep accumulating (also across received batches)
             apply_scheduled_lr();
+            add_proximal_gradient();
             if (_config.grad_clip > 0.0) torch::nn::utils::clip_grad_norm_(params, _config.grad_clip);
             _optimizer->step();
             _accum_count = 0;
@@ -515,6 +568,7 @@ void NerlWorkerTorch::set_weights(const TorchTensor &flat_in)
         t.copy_(flat.narrow(0, offset, n).view(t.sizes()));
         offset += n;
     }
+    snapshot_global(); // FedProx: the global model of the round
     // Gradients accumulated for the old weights are meaningless now; lbfgs' curvature history too.
     if (_config.fl_reset_optimizer || optimizer_needs_closure(_config.optimizer))
     {
@@ -599,6 +653,7 @@ void NerlWorkerTorch::load_model(const std::string &path)
 {
     std::lock_guard<std::mutex> lock(_mutex);
     _model->load(path);
+    _global_params.clear(); // the FedProx snapshot belonged to the previous weights
     rebuild_optimizer(); // optimizer state belonged to the previous weights
 }
 
@@ -614,6 +669,7 @@ NerlWorkerTorch::Info NerlWorkerTorch::info()
     i.loss = _config.loss;
     i.lr = get_learning_rate(*_optimizer);
     i.lr_scheduler = _config.schedule.name;
+    i.fedprox_mu = _config.fedprox_mu;
     i.optimizer_steps = _optimizer_steps;
     i.scheduler_steps = _scheduler->steps();
     i.param_count = count_params();

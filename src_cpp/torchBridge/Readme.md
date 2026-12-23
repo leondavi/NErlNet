@@ -323,6 +323,7 @@ are separated by `,`.
 | `output_type` | `float` (`double` for double inputs) | NerlTensor type of predictions, e.g. `float16` for quantized results |
 | `fl_include_buffers` | `true` | weights exchange includes floating point buffers (BatchNorm running statistics) |
 | `fl_reset_optimizer` | `false` | reset the optimizer state when federated weights are set (lbfgs always resets) |
+| `fedprox_mu` | `0` | FedProx proximal coefficient: every optimizer update adds the gradient of `mu/2 ‖w − w_global‖²`, `w_global` = the weights of the last `set_weights_nif` (the round's global model). Set by the client for `fedprox` collaborations (`strategy.params.mu`); `0` or no global model yet = plain training |
 
 ### Optimizers
 
@@ -350,6 +351,12 @@ PyTorch default of the optimizer (except `lr`, which is shared and defaults to `
 For float16 models every `eps` is raised to at least `1e-4`. The optimizer state is reset when the
 model dtype or device changes, on `load_model_nif`, and on `set_weights_nif` for `lbfgs` or with
 `fl_reset_optimizer`; `set_weights_nif` always drops accumulated gradients.
+
+**FedProx**: with `fedprox_mu > 0`, `set_weights_nif` also snapshots the trainable parameters (in
+the model dtype / device). The proximal gradient `mu (w − w_global)` is added once per optimizer
+update, before gradient clipping (after `grad_accum_steps` micro-batches); `lbfgs` minimizes the
+loss plus the proximal term. Reported losses are the task loss without the term. `load_model_nif`
+drops the snapshot.
 
 ### Learning rate schedules
 
@@ -455,7 +462,7 @@ values are folded into `[X, Y, 1]` so float headers stay exact.
 | `train_nif(ModelId, Binary, Type)` | `{nerlnif, LossBinary, float, TimeUs}` \| `{nerlnif, nan, TimeUs}` \| `{error, Msg}` |
 | `predict_nif(ModelId, Binary, Type)` | `{nerlnif, PredBinary, PredType, TimeUs}` \| `{error, Msg}` |
 | `save_model_nif(ModelId, Path)` / `load_model_nif(ModelId, Path)` | checkpoint: TorchScript archive (pt_path models) or `torch::save` archive (spec models) |
-| `get_model_info_nif(ModelId)` | `#{kind, device, dtype, model_dtype, optimizer, loss, lr, lr_scheduler, optimizer_steps, scheduler_steps, param_count, weights_count, layers, output_shape}` |
+| `get_model_info_nif(ModelId)` | `#{kind, device, dtype, model_dtype, optimizer, loss, lr, lr_scheduler, fedprox_mu, optimizer_steps, scheduler_steps, param_count, weights_count, layers, output_shape}` |
 | `get_torch_info_nif()` | `#{version, cuda, cuda_devices, mps, num_threads, num_interop_threads}` |
 | `encode_nif/2`, `decode_nif/2`, `nerltensor_sum_nif/3`, `nerltensor_scalar_multiplication_nif/3`, `printTensor/2` | NerlTensor helpers, every type |
 | `start_/stop_train_negotiator`, `start_/stop_predict_negotiator`, `call_to_train/4`, `call_to_predict/4` | used by `workerGeneric` |

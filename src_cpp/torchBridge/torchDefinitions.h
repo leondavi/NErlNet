@@ -68,6 +68,7 @@ constexpr const char *INPUT_SCALE = "input_scale";             // multiply integ
 constexpr const char *OUTPUT_TYPE = "output_type";             // NerlTensor type of predictions
 constexpr const char *FL_INCLUDE_BUFFERS = "fl_include_buffers"; // include BatchNorm stats in weights
 constexpr const char *FL_RESET_OPTIMIZER = "fl_reset_optimizer"; // reset optimizer state on set_weights
+constexpr const char *FEDPROX_MU = "fedprox_mu";               // FedProx proximal coefficient (federated clients)
 constexpr const char *MAX_GRAD_NORM = "max_grad_norm";         // alias of grad_clip
 constexpr const char *GRAD_ACCUM_STEPS = "grad_accum_steps";   // micro-batches per optimizer update
 constexpr const char *LABEL_SMOOTHING = "label_smoothing";     // cross_entropy

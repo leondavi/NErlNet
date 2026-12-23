@@ -348,6 +348,7 @@ void validate(const TorchTrainConfig &c)
     require(c.grad_accum_steps >= 1, "train param 'grad_accum_steps' must be >= 1");
     require(c.batch_size >= 0, "train param 'batch_size' must be >= 0");
     require(c.num_threads >= 0, "train param 'num_threads' must be >= 0");
+    require(c.fedprox_mu >= 0.0, "train param 'fedprox_mu' must be >= 0");
     require(c.label_smoothing >= 0.0 && c.label_smoothing < 1.0, "train param 'label_smoothing' must be in [0, 1)");
     for (double w : c.class_weights) require(w >= 0.0, "train param 'class_weights' must be >= 0");
     require(!o.momentum || *o.momentum >= 0.0, "optimizer momentum must be >= 0");
@@ -553,6 +554,7 @@ TorchTrainConfig parse_train_config(const TrainParamsMap &params)
     if (auto out = p.text({param::OUTPUT_TYPE})) c.output_type = nerltensor_type_from_name(lower_trim(*out));
     c.fl_include_buffers = p.flag({param::FL_INCLUDE_BUFFERS}, c.fl_include_buffers);
     c.fl_reset_optimizer = p.flag({param::FL_RESET_OPTIMIZER}, c.fl_reset_optimizer);
+    c.fedprox_mu = p.real({param::FEDPROX_MU}, c.fedprox_mu);
 
     validate(c);
     return c;

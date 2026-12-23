@@ -2,12 +2,15 @@
 
 -include("stats.hrl").
 
+-define(MODULE_CPU_PHASE_START, {?MODULE, cpu_phase_start}). % process dictionary key
+
 -export([generate_stats_ets/0]).
 -export([get_messages_received/1, increment_messages_received/1, increment_messages_received/2]).
 -export([get_messages_sent/1, increment_messages_sent/1, increment_messages_sent/2]).
 -export([get_messages_dropped/1, increment_messages_dropped/1, increment_messages_dropped/2]).
 -export([get_bytes_received/1, increment_bytes_received/2]).
 -export([get_bytes_sent/1, increment_bytes_sent/2]).
+-export([count_received/2, count_sent/2, add_bytes_received/2, add_bytes_sent/2]).
 -export([get_bad_messages/1, increment_bad_messages/1]).
 -export([get_value/2, increment_by_value/3]).
 -export([set_value/3]).
@@ -30,7 +33,7 @@
 -export([update_cpu_util_per_core/2, reset_query_cpu_util_cores/0]).
 
 % performance stats queries
--export([query_memory_usage/0, query_cpu_util_cores/0]).
+-export([query_memory_usage/0, query_cpu_util_cores/0, num_of_cores/0]).
 
 get_numeric_type(Value) ->
     case Value of
@@ -124,8 +127,17 @@ start_os_mon() ->
     start_apps_if_not_started(Apps).
 
 
+%% Performance stats of a client measure the Nerlnet VM it runs in (the BEAM OS
+%% process with its NIF threads, e.g. libtorch), not the machine; clients on the
+%% same VM report the same VM:
+%%   memory_<phase>_peak_usage / memory_<phase>_ema_usage - resident set size of the
+%%       VM in bytes, sampled during the phase (query_memory_usage/0)
+%%   num_of_cores - logical processors of the machine
+%%   cpu_<phase>_util_core_<i> - CPU utilization of the VM over the phase, in percent
+%%       of one core: VM CPU time / (phase wall time x num_of_cores) x 100, the same
+%%       value for every core (the VM is not pinned to cores); the sum over the cores
+%%       / 100 is the number of cores the VM kept busy
 generate_performance_stats_ets() -> %% clients
-    start_os_mon(),
     PerformanceStatsEts = ets:new(performance_stats_ets , [set, public]),
     ets:insert(PerformanceStatsEts, {time_train_active , 0}), % Client Aggregate training times of workers
     ets:insert(PerformanceStatsEts, {time_train_total , 0}), % Client counts the total time spent in training state
@@ -141,7 +153,7 @@ generate_performance_stats_ets() -> %% clients
     ets:insert(PerformanceStatsEts, {memory_predict_peak_usage , 0}),
 
     % cores usage
-    NumberOfCores = length(cpu_sup:util([per_cpu])), % Important! this call also resets util since last util's call
+    NumberOfCores = num_of_cores(),
     ets:insert(PerformanceStatsEts, {num_of_cores , NumberOfCores}),
     lists:foreach(fun(CoreIndex) ->
         KeyUtilTrainingPerCoreStr = lists:flatten(io_lib:format("cpu_train_util_core_~p" , [CoreIndex])),
@@ -241,6 +253,24 @@ get_bytes_sent(StatsEts) ->
 increment_bytes_sent(StatsEts , Value) ->
     ets:update_counter(StatsEts, ?STATS_ATOM_BYTES_SENT, Value).
 
+%% Communication bytes of every entity (clients, sources, routers, main server):
+%% the external term size of the message an entity handles / sends
+%% (nerl_tools:calculate_size/1), i.e. the size of its encoded body.
+%% count_received / count_sent: one message and its bytes.
+count_received(StatsEts, Message) ->
+    increment_messages_received(StatsEts),
+    add_bytes_received(StatsEts, Message).
+
+count_sent(StatsEts, Body) ->
+    increment_messages_sent(StatsEts),
+    add_bytes_sent(StatsEts, Body).
+
+add_bytes_received(StatsEts, Message) ->
+    increment_bytes_received(StatsEts, erlang:external_size(Message)).
+
+add_bytes_sent(StatsEts, Body) ->
+    increment_bytes_sent(StatsEts, erlang:external_size(Body)).
+
 get_bad_messages(StatsEts) ->
     ets:lookup_element(StatsEts, ?STATS_ATOM_BAD_MSG , ?STATS_KEYVAL_VAL_IDX).
 
@@ -325,26 +355,75 @@ toc(StatsEts, TimerID) ->
     end.
 
 %% Performance Stats Query Methods
+
+%% Resident set size of the Nerlnet VM (this OS process, NIF allocations included)
+%% in bytes: /proc/self/status on Linux, ps elsewhere; erlang:memory(total) (the
+%% VM's own allocations) when neither is available.
 query_memory_usage() ->
-    %% Used system memory in bytes. memsup reports a platform dependent set of
-    %% fields (e.g. no buffered/cached memory on macOS): look them up by key.
-    Data = try memsup:get_system_memory_data() catch _:_ -> [] end,
-    Total = proplists:get_value(system_total_memory, Data, proplists:get_value(total_memory, Data, 0)),
-    Free = case proplists:get_value(available_memory, Data) of
-               undefined -> proplists:get_value(free_memory, Data, Total);
-               Available -> Available
-           end,
-    max(Total - Free, 0).
+    case vm_rss_proc() of
+        {ok, Bytes} -> Bytes;
+        error ->
+            case vm_rss_ps() of
+                {ok, Bytes} -> Bytes;
+                error -> erlang:memory(total)
+            end
+    end.
 
+vm_rss_proc() ->
+    case file:read_file("/proc/self/status") of
+        {ok, Status} ->
+            case re:run(Status, "VmRSS:\\s+(\\d+)\\s+kB", [{capture, all_but_first, list}]) of
+                {match, [Kb]} -> {ok, list_to_integer(Kb) * 1024};
+                nomatch -> error
+            end;
+        {error, _} -> error
+    end.
+
+vm_rss_ps() ->
+    case os:find_executable("ps") of
+        false -> error;
+        _ ->
+            Out = string:trim(os:cmd("ps -o rss= -p " ++ os:getpid())),
+            case string:to_integer(Out) of
+                {Kb, _} when is_integer(Kb), Kb > 0 -> {ok, Kb * 1024};
+                _ -> error
+            end
+    end.
+
+%% logical processors of the machine
+num_of_cores() ->
+    case erlang:system_info(logical_processors_available) of
+        N when is_integer(N), N > 0 -> N;
+        _ ->
+            case erlang:system_info(logical_processors) of
+                N when is_integer(N), N > 0 -> N;
+                _ -> erlang:system_info(schedulers_online)
+            end
+    end.
+
+%% Start of a phase for the CPU utilization of the VM (kept in the process
+%% dictionary of the caller, the client): CPU time of the VM, all threads
+%% (statistics(runtime)), and wall time.
 reset_query_cpu_util_cores() ->
-    %% Reset the CPU utilization data
-    cpu_sup:util([per_cpu]).
+    {RuntimeMs, _} = erlang:statistics(runtime),
+    put(?MODULE_CPU_PHASE_START, {RuntimeMs, erlang:monotonic_time(millisecond)}),
+    ok.
 
-query_cpu_util_cores() -> 
-    %% Get the CPU utilization of the Erlang VM
-    CpuUtil = cpu_sup:util([per_cpu]),
-    %% Convert the CPU utilization to a list of tuples
-    lists:map(fun({CoreIndex, Busy, _NonBusy, _ }) -> {CoreIndex, Busy} end, CpuUtil).
+%% CPU utilization of the VM since reset_query_cpu_util_cores/0 (or since the VM
+%% started): [{CoreIndex, Percent}] with the same percent of every core.
+query_cpu_util_cores() ->
+    {RuntimeMs, _} = erlang:statistics(runtime),
+    Now = erlang:monotonic_time(millisecond),
+    {Runtime0, Wall0} = case get(?MODULE_CPU_PHASE_START) of
+                            undefined -> {0, erlang:convert_time_unit(erlang:system_info(start_time), native, millisecond)};
+                            Start -> Start
+                        end,
+    Cores = num_of_cores(),
+    Util = vm_cpu_util(RuntimeMs - Runtime0, Now - Wall0, Cores),
+    [{CoreIndex, Util} || CoreIndex <- lists:seq(0, Cores - 1)].
+
+vm_cpu_util(_CpuMs, WallMs, _Cores) when WallMs =< 0 -> 0.0;
+vm_cpu_util(CpuMs, WallMs, Cores) -> min(100.0, max(0.0, 100 * CpuMs / (WallMs * Cores))).
 
 %% Performance Stats Getters/Setters
 get_time_train_active(StatsEts) ->

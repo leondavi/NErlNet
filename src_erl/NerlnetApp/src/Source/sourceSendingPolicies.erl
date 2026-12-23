@@ -13,13 +13,23 @@
 -include("../nerl_tools.hrl").
 % exports
 -export([send_method_casting/5, send_method_round_robin/5, send_method_random/5]).
--export([prepare_and_send/5, stop_requested/0, take_credit/2]).
+-export([prepare_and_send/5, stop_requested/0, take_credit/2, count_sent/3]).
 
 %% Sends batch of samples to a client
 % A batch is always {NerlTensor, Type}
-sendBatch(MyName,{NerlTensor, Type}, BatchID,ClientName,WorkerName,RouterHost,RouterPort)->
+sendBatch(TransmitterEts, MyName,{NerlTensor, Type}, BatchID,ClientName,WorkerName,RouterHost,RouterPort)->
         ToSend = {MyName , ClientName, WorkerName, BatchID, {NerlTensor, Type}},
-        nerl_tools:http_router_request(RouterHost, RouterPort, [ClientName], atom_to_list(batch), ToSend).
+        count_sent(TransmitterEts, nerl_tools:http_router_request(RouterHost, RouterPort, [ClientName], atom_to_list(batch), ToSend), ToSend).
+
+%% Communication stats of the source (messages_sent, bytes_sent) for a message the
+%% transmitter sent (Result of nerl_tools:http_router_request/5)
+count_sent(TransmitterEts, Result = {ok, _}, Body) ->
+  case ets:lookup(TransmitterEts, stats_ets) of
+    [{stats_ets, StatsEts}] -> stats:count_sent(StatsEts, Body);
+    [] -> ok
+  end,
+  Result;
+count_sent(_TransmitterEts, Result, _Body) -> Result.
 
 %% true if the source asked the transmitter to stop (stopCasting). Non-blocking;
 %% the stop message stays consumed and is remembered in the process dictionary.
@@ -62,7 +72,7 @@ prepare_and_send_multi(TransmitterEts, TimeInterval_ms, Batch, BatchIdx, Pairs) 
     _ ->
       Clients = lists:usort([C || {C, _} <- Granted]),
       ToSend = {MyName, Granted, BatchIdx, Batch},
-      nerl_tools:http_router_request(RouterHost, RouterPort, Clients, atom_to_list(batchMulti), ToSend)
+      count_sent(TransmitterEts, nerl_tools:http_router_request(RouterHost, RouterPort, Clients, atom_to_list(batchMulti), ToSend), ToSend)
   end,
   Toc_millisec = timer:now_diff(erlang:timestamp(), Tic) * ?MICRO_TO_MILLI_FACTOR,
   timer:sleep(erlang:max(0, round(TimeInterval_ms * length(Pairs) - Toc_millisec))).
@@ -82,7 +92,7 @@ prepare_and_send_each(TransmitterEts, TimeInterval_ms, Batch, BatchIdx, [ClientW
     {ClientName,WorkerName} = ClientWorkerPair,
     MyName = ets:lookup_element(TransmitterEts, my_name, ?DATA_IDX),
     case take_credit(TransmitterEts, ClientName) of
-      true -> sendBatch(MyName,{NerlTensor, Type}, BatchIdx, ClientName,WorkerName,RouterHost,RouterPort);
+      true -> sendBatch(TransmitterEts, MyName,{NerlTensor, Type}, BatchIdx, ClientName,WorkerName,RouterHost,RouterPort);
       false -> ets:update_counter(TransmitterEts, batches_skipped, 1) % stream without credit
     end,
     Toc_millisec = timer:now_diff(erlang:timestamp(), Tic) * ?MICRO_TO_MILLI_FACTOR,

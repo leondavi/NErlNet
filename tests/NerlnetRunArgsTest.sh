@@ -2,8 +2,9 @@
 # -----------------------------------------------------------------------------
 # NerlnetRunArgsTest.sh - checks NerlnetRun.sh argument handling without
 # starting a node: --device-ip validation, --build-dir, dry-run output, the
-# autostart unit environment, NERLNET_DAEMON_IGNORE_AUTOSTART and invocation
-# through a symlinked wrapper from another directory. Everything runs with a
+# autostart unit environment, NERLNET_DAEMON_IGNORE_AUTOSTART, invocation
+# through a symlinked wrapper from another directory and the port probe
+# (nerl_port_in_use). Everything runs with a
 # temporary HOME / state / runtime directory and a fake sudo that must never run.
 # -----------------------------------------------------------------------------
 
@@ -175,6 +176,38 @@ run_case "nerl_detect_legacy_link honours NERLNET_LEGACY_LIB_DIR" ok "^legacy ok
     printf '%s\n' \"\$out\" | grep -q '^rebar3' || exit 4
     nerl_legacy_cleanup_cmd | grep -q \"sudo rm -f \$d/NErlNet\" || exit 5
     echo 'legacy ok'"
+nerl_step_done ok
+
+nerl_step "Port probe"
+# nerl_port_in_use: a listening socket is "in use"; the TIME_WAIT sockets a stopped
+# node leaves behind are not (NerlnetRun.sh can start again right after a stop).
+cat > "$WORK/port_probe.py" <<'PY'
+import socket, sys, time
+mode = sys.argv[1]
+if mode == "free":
+    s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()
+elif mode == "listen":            # listen on PORT for SECONDS
+    s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind(("0.0.0.0", int(sys.argv[2]))); s.listen(4); print("ready", flush=True); time.sleep(float(sys.argv[3]))
+elif mode == "time_wait":         # a served connection closed by the server, then the listener closed
+    port = int(sys.argv[2])
+    s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind(("0.0.0.0", port)); s.listen(4)
+    c = socket.create_connection(("127.0.0.1", port)); a, _ = s.accept()
+    a.close(); time.sleep(0.1); c.close(); s.close()
+PY
+run_case "nerl_port_in_use: listening port is in use, TIME_WAIT after a stop is free" ok "^port probe ok$" -- /bin/bash -c "
+    NERLNET_REPO='$NERLNET_REPO'; . '$NERLNET_REPO/scripts/lib/nerlnet_common.sh'
+    py=\$(nerl_find_python) || { echo 'port probe ok'; exit 0; }  # no python: nothing to set up the sockets with
+    port=\$(\"\$py\" '$WORK/port_probe.py' free)
+    nerl_port_in_use \$port && { echo 'free port reported in use'; exit 1; }
+    \"\$py\" '$WORK/port_probe.py' listen \$port 5 > '$WORK/listen.out' & lp=\$!
+    for i in 1 2 3 4 5 6 7 8 9 10; do grep -q ready '$WORK/listen.out' 2>/dev/null && break; sleep 0.2; done
+    nerl_port_in_use \$port || { kill \$lp; echo 'listening port reported free'; exit 2; }
+    kill \$lp; wait \$lp 2>/dev/null
+    \"\$py\" '$WORK/port_probe.py' time_wait \$port || exit 3
+    nerl_port_in_use \$port && { echo 'TIME_WAIT port reported in use'; exit 4; }
+    echo 'port probe ok'"
 nerl_step_done ok
 
 if [ -s "$WORK/sudo.log" ]; then

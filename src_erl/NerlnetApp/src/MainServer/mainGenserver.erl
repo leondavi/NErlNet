@@ -97,7 +97,13 @@ init({MyName,ClientsNames,BatchSize,WorkersMap,NerlnetGraph , DeviceName}) ->
   {ok, #main_genserver_state{myName = MyNameStr , state=idle, total_sources=0, sources_data_ready_ctr = 0}}.
 
 
-handle_cast({initCSV, _Index, TotalSources, SourceName, WorkersList, Phase, NumOfBatches, NerlTensorType, DataCompressed}, State = #main_genserver_state{state = idle}) ->
+%% Every request (messages of the entities and the apiServer): bytes_received of the
+%% main server, as clients count them; the clauses of handle_request/2 count the messages
+handle_cast(Request, State) ->
+  count_received_bytes(Request),
+  handle_request(Request, State).
+
+handle_request({initCSV, _Index, TotalSources, SourceName, WorkersList, Phase, NumOfBatches, NerlTensorType, DataCompressed}, State = #main_genserver_state{state = idle}) ->
   %% remote input: the source must be an entity of the experiment, the total a number
   case {string:to_integer(TotalSources), known_atom(SourceName)} of
     {{TotalSourcesInt, _Rest}, SourceAtom} when is_integer(TotalSourcesInt), SourceAtom =/= undefined ->
@@ -108,18 +114,18 @@ handle_cast({initCSV, _Index, TotalSources, SourceName, WorkersList, Phase, NumO
   end;
 
 % TODO Guy - I think this pattern is redundant - it is not relevant to the main server state
-handle_cast({initCSV, _Index, _TotalSources, _SourceName ,_SourceData}, State) ->
+handle_request({initCSV, _Index, _TotalSources, _SourceName ,_SourceData}, State) ->
   ?LOG_ERROR("initCSV is only applicalble when main server is in idle state!"),
   {noreply, State#main_genserver_state{}};
 
-handle_cast({restart, _Body} , State = #main_genserver_state{}) ->
+handle_request({restart, _Body} , State = #main_genserver_state{}) ->
   ?LOG_NOTICE("*************NERLNET RESTARTING*************"),
   StatsEts = get_entity_stats_ets(?MAIN_SERVER_ATOM),
   stats:increment_messages_received(StatsEts),
   restart_devices(get(nerlnet_graph), get(api_notifier)), % runs in its own process
   {noreply, State#main_genserver_state{}};
 
-handle_cast({jsonReceived,Body}, State = #main_genserver_state{}) ->
+handle_request({jsonReceived,Body}, State = #main_genserver_state{}) ->
   StatsEts = get_entity_stats_ets(?MAIN_SERVER_ATOM),
   stats:increment_messages_received(StatsEts),
   case nerl_tools:safe_binary_to_term(Body) of
@@ -131,10 +137,10 @@ handle_cast({jsonReceived,Body}, State = #main_genserver_state{}) ->
 
 % Updating mainserver process dict with active phase!
 % (old handlers cast without options: legacy json results)
-handle_cast({clientsPhaseUpdate , Phase}, State = #main_genserver_state{}) ->
-  handle_cast({clientsPhaseUpdate , Phase, #{results_format => json}}, State);
+handle_request({clientsPhaseUpdate , Phase}, State = #main_genserver_state{}) ->
+  handle_request({clientsPhaseUpdate , Phase, #{results_format => json}}, State);
 
-handle_cast({clientsPhaseUpdate , Phase, PhaseOpts}, State = #main_genserver_state{myName = MyName}) ->
+handle_request({clientsPhaseUpdate , Phase, PhaseOpts}, State = #main_genserver_state{myName = MyName}) ->
   put(curr_phase_ack , update_phase_done),
   new_results_phase(maps:get(results_format, PhaseOpts, json), maps:get(results_tag, PhaseOpts, 0)),
   ?LOG_INFO("Received clientsPhaseUpdate message with phase ~p",[Phase]),
@@ -149,7 +155,7 @@ handle_cast({clientsPhaseUpdate , Phase, PhaseOpts}, State = #main_genserver_sta
   ListOfClients = ets:lookup_element(get(main_server_ets), clients_names_list, ?DATA_IDX),
   {noreply, State#main_genserver_state{clientsWaitingList = ListOfClients}};
 
-handle_cast({clientsTraining, Body}, State = #main_genserver_state{state = casting}) ->
+handle_request({clientsTraining, Body}, State = #main_genserver_state{state = casting}) ->
   ?LOG_WARNING("Received training request during casting phase",[]),
   ?LOG_INFO("Body content ~p",[Body]),
   StatsEts = get_entity_stats_ets(?MAIN_SERVER_ATOM),
@@ -157,7 +163,7 @@ handle_cast({clientsTraining, Body}, State = #main_genserver_state{state = casti
   stats:increment_bad_messages(StatsEts),
   {noreply, State#main_genserver_state{}};
 
-handle_cast({clientsTraining, _Body}, State = #main_genserver_state{myName = MyName}) ->
+handle_request({clientsTraining, _Body}, State = #main_genserver_state{myName = MyName}) ->
 %%  send router http request, to route this message to all sensors
   ?LOG_INFO("Casts the training phase message to all clients"),
   StatsEts = get_entity_stats_ets(?MAIN_SERVER_ATOM),
@@ -168,7 +174,7 @@ handle_cast({clientsTraining, _Body}, State = #main_genserver_state{myName = MyN
   ListOfClients = ets:lookup_element(get(main_server_ets), clients_names_list, ?DATA_IDX),
   {noreply, State#main_genserver_state{clientsWaitingList = ListOfClients}};
 
-handle_cast({clientsPredict, Body}, State = #main_genserver_state{state = casting}) ->
+handle_request({clientsPredict, Body}, State = #main_genserver_state{state = casting}) ->
   ?LOG_WARNING("Received prediction request during casting phase",[]),
   ?LOG_INFO("Body content ~p",[Body]),
   StatsEts = get_entity_stats_ets(?MAIN_SERVER_ATOM),
@@ -176,7 +182,7 @@ handle_cast({clientsPredict, Body}, State = #main_genserver_state{state = castin
   stats:increment_bad_messages(StatsEts),
   {noreply, State#main_genserver_state{}};
 
-handle_cast({clientsPredict,_Body}, State = #main_genserver_state{myName = MyName}) ->
+handle_request({clientsPredict,_Body}, State = #main_genserver_state{myName = MyName}) ->
   %  send router http request, to rout this message to all sensors
   %  updating all clients on clientsPredict state
   ?LOG_INFO("Casts the prediction phase message to all clients"),
@@ -190,7 +196,7 @@ handle_cast({clientsPredict,_Body}, State = #main_genserver_state{myName = MyNam
   {noreply, State#main_genserver_state{clientsWaitingList = ListOfClients}};
 
 
-handle_cast({statistics,Body}, State = #main_genserver_state{myName = MyName}) ->
+handle_request({statistics,Body}, State = #main_genserver_state{myName = MyName}) ->
     StatsEts = get_entity_stats_ets(?MAIN_SERVER_ATOM),
     stats:increment_messages_received(StatsEts),
     if Body == <<"getStatistics">> ->   %% initial message from APIServer, get stats from entities
@@ -212,7 +218,7 @@ handle_cast({statistics,Body}, State = #main_genserver_state{myName = MyName}) -
 
 %% Trigerred when Source finished to cast all of its batches.
 %% sourcesCastingList - List of sources that are still casting - this function  removes the source from this list
-handle_cast({sourceDone,Body}, State = #main_genserver_state{myName = MyName, sourcesCastingList = SourcesCastingList}) ->
+handle_request({sourceDone,Body}, State = #main_genserver_state{myName = MyName, sourcesCastingList = SourcesCastingList}) ->
   StatsEts = get_entity_stats_ets(?MAIN_SERVER_ATOM),
   stats:increment_messages_received(StatsEts),
   case decoded_name(Body) of
@@ -221,7 +227,7 @@ handle_cast({sourceDone,Body}, State = #main_genserver_state{myName = MyName, so
   end;
 
 % Each update CSV process generates sourceAck that is sent to main server when all sources are ready
-handle_cast({sourceAckDataReady,Body}, State = #main_genserver_state{sourcesWaitingList = WaitingList, total_sources = TotalSources, sources_data_ready_ctr = SourcesDataReadyCtr}) ->
+handle_request({sourceAckDataReady,Body}, State = #main_genserver_state{sourcesWaitingList = WaitingList, total_sources = TotalSources, sources_data_ready_ctr = SourcesDataReadyCtr}) ->
     StatsEts = get_entity_stats_ets(?MAIN_SERVER_ATOM),
     stats:increment_messages_received(StatsEts),
     case decoded_name(Body) of
@@ -229,7 +235,7 @@ handle_cast({sourceAckDataReady,Body}, State = #main_genserver_state{sourcesWait
       SourceName -> source_data_ready(SourceName, WaitingList, TotalSources, SourcesDataReadyCtr, State)
     end;
 
-handle_cast({clientAck,Body}, State = #main_genserver_state{clientsWaitingList = WaitingList}) ->
+handle_request({clientAck,Body}, State = #main_genserver_state{clientsWaitingList = WaitingList}) ->
   StatsEts = get_entity_stats_ets(?MAIN_SERVER_ATOM),
   stats:increment_messages_received(StatsEts),
   case decoded_name(Body) of
@@ -238,7 +244,7 @@ handle_cast({clientAck,Body}, State = #main_genserver_state{clientsWaitingList =
   end;
 
 %%TODO change Client_Names to list of clients
-handle_cast({startCasting,SourcesNames}, State = #main_genserver_state{state = idle, sourcesCastingList=CastingList, sourcesWaitingList = [], clientsWaitingList = []}) ->
+handle_request({startCasting,SourcesNames}, State = #main_genserver_state{state = idle, sourcesCastingList=CastingList, sourcesWaitingList = [], clientsWaitingList = []}) ->
   put(curr_phase_ack , start_casting_done),
   StatsEts = get_entity_stats_ets(?MAIN_SERVER_ATOM),
   stats:increment_messages_received(StatsEts),
@@ -253,12 +259,12 @@ handle_cast({startCasting,SourcesNames}, State = #main_genserver_state{state = i
   {noreply, State#main_genserver_state{ state = casting, sourcesCastingList = CastingList++SourcesAtoms}};
 
 
-handle_cast({startCasting,_SourceNames}, State = #main_genserver_state{sourcesWaitingList = SourcesWaiting, clientsWaitingList = ClientsWaiting}) ->
+handle_request({startCasting,_SourceNames}, State = #main_genserver_state{sourcesWaitingList = SourcesWaiting, clientsWaitingList = ClientsWaiting}) ->
   ?LOG_WARNING("There are Sources and Clients that are still waiting! ~p",[{SourcesWaiting, ClientsWaiting}]),
   {noreply, State};
 
 
-handle_cast({stopCasting, SourceName}, State = #main_genserver_state{state = casting}) ->
+handle_request({stopCasting, SourceName}, State = #main_genserver_state{state = casting}) ->
     StatsEts = get_entity_stats_ets(?MAIN_SERVER_ATOM),
     stats:increment_messages_received(StatsEts),
   
@@ -268,11 +274,11 @@ handle_cast({stopCasting, SourceName}, State = #main_genserver_state{state = cas
     %{RouterHost,RouterPort} = maps:get(list_to_atom(binary_to_list(Source_Names)),ConnectionMap),
     case known_atom(SourceName) of
       undefined -> bad_message(stopCasting, SourceName);
-      SourceAtom -> nerl_tools:http_router_request(RouterHost, RouterPort, [SourceAtom], atom_to_list(stopCasting), "")
+      SourceAtom -> router_request(RouterHost, RouterPort, [SourceAtom], atom_to_list(stopCasting), "")
     end,
     {noreply, State#main_genserver_state{state = idle}};
 
-handle_cast({lossFunction,<<>>}, State = #main_genserver_state{}) ->
+handle_request({lossFunction,<<>>}, State = #main_genserver_state{}) ->
   StatsEts = get_entity_stats_ets(?MAIN_SERVER_ATOM),
   stats:increment_bad_messages(StatsEts),
   ?LOG_ERROR("Empty loss function body received"),
@@ -280,7 +286,7 @@ handle_cast({lossFunction,<<>>}, State = #main_genserver_state{}) ->
 
 % sending loss to ApiServer when data of loss is received from worker (through client)
 % trainRes
-handle_cast({lossFunction,Body}, State = #main_genserver_state{myName = MyName}) ->
+handle_request({lossFunction,Body}, State = #main_genserver_state{myName = MyName}) ->
   StatsEts = get_entity_stats_ets(?MAIN_SERVER_ATOM),
   stats:increment_messages_received(StatsEts),
   try store_loss(MyName, binary_to_term(Body, [safe]))
@@ -290,7 +296,7 @@ handle_cast({lossFunction,Body}, State = #main_genserver_state{myName = MyName})
   {noreply, State#main_genserver_state{}};
 
 % loss reports batched by a client: list of lossFunction bodies (decoded terms)
-handle_cast({lossFunctionBatch,Body}, State = #main_genserver_state{myName = MyName}) ->
+handle_request({lossFunctionBatch,Body}, State = #main_genserver_state{myName = MyName}) ->
   StatsEts = get_entity_stats_ets(?MAIN_SERVER_ATOM),
   stats:increment_messages_received(StatsEts),
   try binary_to_term(Body, [safe]) of
@@ -305,7 +311,7 @@ handle_cast({lossFunctionBatch,Body}, State = #main_genserver_state{myName = MyN
 
 
 % predictRes
-handle_cast({predictRes,Body}, State) ->
+handle_request({predictRes,Body}, State) ->
   StatsEts = get_entity_stats_ets(?MAIN_SERVER_ATOM),
   _BatchSize = ets:lookup_element(get(main_server_ets), batch_size, ?DATA_IDX),
   stats:increment_messages_received(StatsEts),
@@ -322,7 +328,7 @@ handle_cast({predictRes,Body}, State) ->
 
 
 % outcome of a delivery of mainApiNotifier (statistics of the main server)
-handle_cast({api_notifier_report, Event}, State = #main_genserver_state{}) ->
+handle_request({api_notifier_report, Event}, State = #main_genserver_state{}) ->
   StatsEts = get_entity_stats_ets(?MAIN_SERVER_ATOM),
   case Event of
     {sent, _Kind} -> stats:increment_messages_sent(StatsEts);
@@ -331,7 +337,7 @@ handle_cast({api_notifier_report, Event}, State = #main_genserver_state{}) ->
   end,
   {noreply, State};
 
-handle_cast(Request, State = #main_genserver_state{}) ->
+handle_request(Request, State = #main_genserver_state{}) ->
   ?LOG_ERROR("main server cast ignored request ~p",[Request]),
   {noreply, State}.
 
@@ -374,12 +380,24 @@ code_change(_OldVsn, State = #main_genserver_state{}, _Extra) ->
 %%% Internal functions
 %%%===================================================================
 
+%% the internal reports of mainApiNotifier are not communication
+count_received_bytes({api_notifier_report, _Event}) -> ok;
+count_received_bytes(Request) ->
+  catch stats:add_bytes_received(get_entity_stats_ets(?MAIN_SERVER_ATOM), Request),
+  ok.
+
+%% bytes_sent of the main server (the callers count the messages)
+router_request(RouterHost, RouterPort, Destinations, ActionStr, MessageBody) ->
+  Result = nerl_tools:http_router_request(RouterHost, RouterPort, Destinations, ActionStr, MessageBody),
+  catch stats:add_bytes_sent(get_entity_stats_ets(?MAIN_SERVER_ATOM), MessageBody),
+  Result.
+
 update_clients_phase(PhaseAtom, MessageBody) when is_atom(PhaseAtom) ->
   ListOfClients = ets:lookup_element(get(main_server_ets), clients_names_list, ?DATA_IDX),
   {RouterHost,RouterPort} = ets:lookup_element(get(main_server_ets), my_router, ?DATA_IDX),
   ActionStr = atom_to_list(PhaseAtom),
   DestinationsList = ListOfClients,
-  nerl_tools:http_router_request(RouterHost, RouterPort, DestinationsList, ActionStr, MessageBody).
+  router_request(RouterHost, RouterPort, DestinationsList, ActionStr, MessageBody).
 
 % Sends requests for statisics from all entities excludes main server
 statistics_requests_to_entities() ->
@@ -389,7 +407,7 @@ statistics_requests_to_entities() ->
   {RouterHost,RouterPort} = ets:lookup_element(get(main_server_ets), my_router, ?DATA_IDX),
   ActionStr = atom_to_list(statistics),
   MessageBody = "", % there is no need for body in statistics request
-  nerl_tools:http_router_request(RouterHost, RouterPort, ListOfEntities, ActionStr, MessageBody).
+  router_request(RouterHost, RouterPort, ListOfEntities, ActionStr, MessageBody).
 
 generate_stats_ets_tables(EntitiesNamesList) ->
   MainServerEtsStats = get(etsStats),
@@ -418,7 +436,7 @@ sources_start_casting([CurrSource|RemainingSources]) ->
   ?LOG_NOTICE("Sending start casting command to: ~p",[CurrSource]),
   ActionStr = atom_to_list(startCasting),
   {RouterHost,RouterPort} = ets:lookup_element(get(main_server_ets), my_router, ?DATA_IDX),
-  nerl_tools:http_router_request(RouterHost, RouterPort, [CurrSource], ActionStr, []),
+  router_request(RouterHost, RouterPort, [CurrSource], ActionStr, []),
   sources_start_casting(RemainingSources).
 
 
@@ -432,9 +450,11 @@ start_api_notifier(NerlnetGraph, {RouterHost, RouterPort}) ->
                          false -> {undefined, undefined}
                        end,
   MainServerPid = self(),
+  StatsEts = get_entity_stats_ets(?MAIN_SERVER_ATOM), % public: the notifier counts the bytes it delivers
   mainApiNotifier:start_link(#{api_host => ApiHost, api_port => ApiPort,
       router_fun => fun(Action, Body) -> nerl_tools:http_router_request(RouterHost, RouterPort, [?API_SERVER_ATOM], Action, Body) end,
-      report_fun => fun(Event) -> gen_server:cast(MainServerPid, {api_notifier_report, Event}) end}).
+      report_fun => fun(Event) -> gen_server:cast(MainServerPid, {api_notifier_report, Event}) end,
+      bytes_fun => fun(Bytes) -> stats:increment_bytes_sent(StatsEts, Bytes) end}).
 
 %%% ------------------------------------------------------------------
 %%% Phase results
@@ -495,7 +515,7 @@ entity_statistics_received(From, StatsEtsEncStr) ->
           StatsToSend = lists:flatten([Func(Entity) || Entity <- EntitiesNamesList] ++ MainServerStr), % add main server to the list
           {RouterHost,RouterPort} = ets:lookup_element(MainServerEts, my_router, ?DATA_IDX),
           ActionStr = atom_to_list(statistics),
-          nerl_tools:http_router_request(RouterHost,RouterPort, [?API_SERVER_ATOM], ActionStr, list_to_binary(StatsToSend));
+          router_request(RouterHost,RouterPort, [?API_SERVER_ATOM], ActionStr, list_to_binary(StatsToSend));
         StillPending ->
           ets:insert(MainServerEts, {stats_pending_entities, StillPending}),
           wait_for_more_stats
@@ -549,7 +569,7 @@ init_csv(TotalSourcesInt, SourceAtom, WorkersList, Phase, NumOfBatches, NerlTens
   ActionStr = atom_to_list(updateCSV),
   WorkersListSeperated = string:split(WorkersList, ",", all),
   MessageBody = {WorkersListSeperated, Phase, NumOfBatches, NerlTensorType, DataCompressed},
-  nerl_tools:http_router_request(RouterHost,RouterPort, [SourceAtom], ActionStr, MessageBody), % update the source with its data
+  router_request(RouterHost,RouterPort, [SourceAtom], ActionStr, MessageBody), % update the source with its data
   UpdatedSourceWaitingList = SourcesWaitingList++[SourceAtom],
   {SourcesDataReadyCtr, NewTotalSources} =
     if

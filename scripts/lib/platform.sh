@@ -244,13 +244,21 @@ nerl_device_ip()
     echo "$ip"
 }
 
-# True if something listens on (or holds) TCP PORT on localhost.
+# True if a socket LISTENs on TCP PORT. The TIME_WAIT sockets a stopped node
+# leaves behind for ~30 s do not count: the node binds with SO_REUSEADDR.
+# ss (Linux, every user's sockets) or lsof (own processes); then a connect to
+# 127.0.0.1 and a bind with SO_REUSEADDR (python3) for listeners they miss.
 nerl_port_in_use()
 {
     local port="$1" py
+    if nerl_have ss; then
+        ss -ltn "( sport = :$port )" 2>/dev/null | awk 'NR > 1 { found = 1 } END { exit found ? 0 : 1 }' && return 0
+    elif nerl_have lsof; then
+        lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1 && return 0
+    fi
     py="$(nerl_find_python 2>/dev/null || true)"
-    if [ -n "$py" ]; then
-        "$py" - "$port" <<'PY' >/dev/null 2>&1
+    [ -n "$py" ] || return 1
+    "$py" - "$port" <<'PY' >/dev/null 2>&1
 import socket, sys
 port = int(sys.argv[1])
 busy = False
@@ -262,6 +270,7 @@ finally:
     c.close()
 if not busy:
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)  # TIME_WAIT sockets do not block the bind
     try:
         s.bind(("0.0.0.0", port))
     except OSError:
@@ -270,13 +279,6 @@ if not busy:
         s.close()
 sys.exit(0 if busy else 1)
 PY
-        return $?
-    fi
-    if nerl_have lsof; then
-        lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1
-        return $?
-    fi
-    return 1
 }
 
 # Describe the process listening on PORT (best effort).
