@@ -237,9 +237,14 @@ impl MonitorState {
                 last_seen: None,
             }));
             for e in &d.entities {
+                // The main server's API endpoint is part of the main server and is
+                // hosted by NerlWorld itself (its own receiver): not probed, not listed.
+                if e == nerl_model::defs::API_SERVER {
+                    continue;
+                }
                 let role = match dc.entity_kind(e) {
                     Some(nerl_model::EntityKind::MainServer) => "mainServer",
-                    Some(nerl_model::EntityKind::ApiServer) => "apiServer",
+                    Some(nerl_model::EntityKind::ApiServer) => "mainServer",
                     Some(nerl_model::EntityKind::Router) => "router",
                     Some(nerl_model::EntityKind::Source) => "source",
                     Some(nerl_model::EntityKind::Client) => "client",
@@ -359,7 +364,7 @@ impl MonitorState {
                 entities: self
                     .entities
                     .iter()
-                    .filter(|e| e.device == d.name && e.role != "apiServer")
+                    .filter(|e| e.device == d.name)
                     .filter_map(|e| e.port.map(|p| (e.name.clone(), p)))
                     .collect(),
             })
@@ -956,7 +961,7 @@ mod tests {
     fn ported(m: &MonitorState, lat: Option<f64>) -> Vec<(String, Option<f64>)> {
         m.entities
             .iter()
-            .filter(|e| e.port.is_some() && e.role != "apiServer")
+            .filter(|e| e.port.is_some())
             .map(|e| (e.name.clone(), lat))
             .collect()
     }
@@ -973,6 +978,8 @@ mod tests {
             .entities
             .iter()
             .any(|e| e.name == "mainServer" && e.port == Some(8081)));
+        // the API endpoint is part of the main server (hosted by NerlWorld)
+        assert!(m.entities.iter().all(|e| e.name != "apiServer"));
     }
 
     #[test]

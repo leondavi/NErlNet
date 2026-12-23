@@ -48,13 +48,15 @@ pub fn check(set: &ConfigSet, env: &ExecEnv) -> Vec<Finding> {
     };
 
     if let Some(dc) = set.dc.as_ref().map(|d| &d.value) {
-        // The ApiServer receiver binds to the apiServer device IP: it must be this machine.
-        match dc.device_of("apiServer").and_then(|i| dc.devices.get(i)) {
+        // NerlWorld hosts the main server's API endpoint (the Python ApiServer):
+        // its receiver binds to the IP of the device that hosts it, so the main
+        // server and its API endpoint must be on this machine.
+        match dc.api_device().and_then(|i| dc.devices.get(i)) {
             None => add(
                 Error,
                 "DC",
-                "no device hosts the 'apiServer' entity".into(),
-                "Assign apiServer to the device that runs NerlWorld (Setup → Devices).",
+                "the main server's API endpoint is not placed on a device".into(),
+                "Place the main server on the device that runs NerlWorld (Setup → Devices); its API endpoint moves with it.",
             ),
             Some(dev) => {
                 let ip = dev.ipv4.trim();
@@ -65,7 +67,11 @@ pub fn check(set: &ConfigSet, env: &ExecEnv) -> Vec<Finding> {
                     add(
                         Error,
                         "HOST",
-                        format!("apiServer runs on device '{}' ({ip}) but this machine's IPs are {}", dev.name, env.local_ips.join(", ")),
+                        format!(
+                            "the main server and its API endpoint must be on this machine, but the API endpoint is on device '{}' ({ip}) and this machine's IPs are {}",
+                            dev.name,
+                            env.local_ips.join(", ")
+                        ),
                         "Set that device's IPv4 to this computer's address, or run NerlWorld on that device.",
                     );
                 }
@@ -299,7 +305,7 @@ mod tests {
                 repo: &repo,
             },
         );
-        assert!(find(&f, "apiServer runs on device").is_some(), "{f:?}");
+        assert!(find(&f, "must be on this machine").is_some(), "{f:?}");
         assert!(find(&f, "dataset not found").is_some());
     }
 
@@ -330,6 +336,6 @@ mod tests {
         );
         assert!(find(&f, "needs samples 0..10000").is_some(), "{f:?}");
         assert!(find(&f, "do not fit uint8").is_some());
-        assert!(find(&f, "apiServer runs on").is_none()); // x.x.x.x is "local" in this fake env
+        assert!(find(&f, "must be on this machine").is_none()); // x.x.x.x is "local" in this fake env
     }
 }

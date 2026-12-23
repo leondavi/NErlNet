@@ -223,16 +223,27 @@ pub fn api_port_rect(capsule: Rect, zoom: f32, wide: bool) -> Rect {
         let inset = capsule.width() * 0.09;
         (capsule.min.x + inset, capsule.max.x - inset)
     } else {
-        (capsule.center().x + 8.0 * zoom, capsule.max.x - 2.0 * zoom)
+        let x0 = capsule.center().x + 6.0 * zoom;
+        // room for "API :65535" even under a narrow capsule
+        (x0, (capsule.max.x - 2.0 * zoom).max(x0 + 86.0 * zoom))
     };
     Rect::from_min_max(pos2(x0, y), pos2(x1, y + h))
 }
 
 /// Draw the API endpoint pill `pill` docked under the main server capsule
-/// `capsule` (both in screen coordinates).
-pub fn api_port(painter: &Painter, capsule: Rect, pill: Rect, c: &Colors, dark: bool, p: &ApiPort<'_>) {
+/// `capsule` (both in screen coordinates). The pill grows to the right when
+/// its text needs more room; the rect actually drawn is returned.
+pub fn api_port(painter: &Painter, capsule: Rect, pill: Rect, c: &Colors, dark: bool, p: &ApiPort<'_>) -> Rect {
     let z = p.zoom;
     let col = if p.warn { crate::palette::WARNING } else { crate::palette::role::API_SERVER };
+    let (pad, gap) = (8.0 * z, 5.0 * z);
+    let label = painter.layout_no_wrap(format!("{} API", crate::icons::PLUGS_CONNECTED), FontId::proportional((10.5 * z).max(5.0)), col);
+    let port = painter.layout_no_wrap(format!(":{}", p.port), FontId::monospace((10.0 * z).max(5.0)), c.text);
+    let note = p
+        .note
+        .map(|n| painter.layout_no_wrap(n.to_string(), FontId::proportional((9.0 * z).max(5.0)), if p.warn { col } else { c.text_faint }));
+    let need = pad + label.size().x + gap + port.size().x + note.as_ref().map_or(0.0, |g| 2.0 * gap + g.size().x) + pad;
+    let pill = Rect::from_min_size(pill.min, vec2(pill.width().max(need), pill.height()));
     // the socket sits on the capsule's rim straight above the pill
     let (cx, rx, ry) = (capsule.center().x, capsule.width() / 2.0, capsule.height() / 2.0);
     let sx = pill.center().x.clamp(capsule.min.x + rx * 0.2, capsule.max.x - rx * 0.2);
@@ -248,30 +259,15 @@ pub fn api_port(painter: &Painter, capsule: Rect, pill: Rect, c: &Colors, dark: 
     painter.rect_filled(pill, rr, alpha(col, if dark { 34 } else { 30 }));
     let border = if p.selected { c.glow } else { alpha(col, 190) };
     painter.rect_stroke(pill, rr, Stroke::new(1.1, border), StrokeKind::Inside);
-    let fs = (10.5 * z).max(5.0);
-    let left = painter.text(
-        pill.left_center() + vec2(8.0 * z, 0.0),
-        Align2::LEFT_CENTER,
-        format!("{} API", crate::icons::PLUGS_CONNECTED),
-        FontId::proportional(fs),
-        col,
-    );
-    painter.text(
-        pos2(left.max.x + 5.0 * z, pill.center().y),
-        Align2::LEFT_CENTER,
-        format!(":{}", p.port),
-        FontId::monospace((10.0 * z).max(5.0)),
-        c.text,
-    );
-    if let Some(note) = p.note {
-        painter.text(
-            pill.right_center() - vec2(9.0 * z, 0.0),
-            Align2::RIGHT_CENTER,
-            note,
-            FontId::proportional((9.0 * z).max(5.0)),
-            if p.warn { col } else { c.text_faint },
-        );
+    let cy = pill.center().y;
+    let lx = pill.min.x + pad;
+    let port_x = lx + label.size().x + gap;
+    painter.galley(pos2(lx, cy - label.size().y / 2.0), label.clone(), col);
+    painter.galley(pos2(port_x, cy - port.size().y / 2.0), port.clone(), c.text);
+    if let Some(g) = note {
+        painter.galley(pos2(pill.max.x - pad - g.size().x, cy - g.size().y / 2.0), g, col);
     }
+    pill
 }
 
 /// Elliptical arc from `start` spanning `sweep` radians.

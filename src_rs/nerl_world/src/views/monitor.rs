@@ -215,11 +215,7 @@ fn hud_row(app: &mut NerlWorldApp, ui: &mut Ui) {
         .iter()
         .filter(|d| !matches!(d.health, Health::Down | Health::Unknown))
         .count();
-    let ported: Vec<_> = m
-        .entities
-        .iter()
-        .filter(|e| e.port.is_some() && e.role != "apiServer")
-        .collect();
+    let ported: Vec<_> = m.entities.iter().filter(|e| e.port.is_some()).collect();
     let ent_up = ported
         .iter()
         .filter(|e| e.health == Health::Running)
@@ -418,7 +414,6 @@ fn map(app: &mut NerlWorldApp, ui: &mut Ui) {
             ..Default::default()
         };
         let sub = match (e.port, e.latency_ms) {
-            _ if e.role == "apiServer" => "hosted by NerlWorld".to_string(),
             (Some(port), Some(l)) => format!(":{port} · {l:.1} ms"),
             (Some(port), None) => format!(":{port} · {}", e.health.label()),
             (None, _) => e.health.label().to_string(),
@@ -505,6 +500,17 @@ fn inspector(app: &mut NerlWorldApp, ui: &mut Ui) {
         rows.push(("Device", e.device.clone()));
         if let Some(p) = e.port {
             rows.push(("Port", p.to_string()));
+        }
+        if e.role == "mainServer" {
+            if let Some(dc) = app.configs.dc.as_ref().map(|d| &d.value) {
+                rows.push((
+                    "API endpoint",
+                    format!(
+                        ":{} · the Python ApiServer, hosted by NerlWorld",
+                        dc.api_endpoint().port
+                    ),
+                ));
+            }
         }
         if let Some(l) = e.latency_ms {
             rows.push(("Latency", format!("{l:.1} ms")));

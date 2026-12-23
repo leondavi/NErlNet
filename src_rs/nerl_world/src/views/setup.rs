@@ -456,7 +456,7 @@ fn devices_tab(app: &mut NerlWorldApp, ui: &mut Ui) {
     };
     let mut changed = false;
     card(ui, Some("Machines"), |ui| {
-        ui.label(RichText::new("The IPv4 of each device decides where its entities run. NerlWorld hosts the apiServer itself, so that device must be this computer.").color(col.text_weak));
+        ui.label(RichText::new("The IPv4 of each device decides where its entities run. NerlWorld hosts the main server's API endpoint (the Python ApiServer) itself, so the main server's device must be this computer.").color(col.text_weak));
         ui.add_space(6.0);
         let primary = local_ips
             .iter()
@@ -472,7 +472,10 @@ fn devices_tab(app: &mut NerlWorldApp, ui: &mut Ui) {
                     ui.label(RichText::new(h).strong());
                 }
                 ui.end_row();
-                for d in &mut dc.devices {
+                let hosted: Vec<String> = (0..dc.devices.len())
+                    .map(|i| hosted_entities(dc, i))
+                    .collect();
+                for (d, hosted) in dc.devices.iter_mut().zip(hosted) {
                     ui.label(RichText::new(&d.name).strong());
                     ui.horizontal(|ui| {
                         changed |= ui
@@ -494,11 +497,7 @@ fn devices_tab(app: &mut NerlWorldApp, ui: &mut Ui) {
                     } else {
                         pill(ui, "invalid IP", palette::ERROR);
                     }
-                    ui.label(
-                        RichText::new(d.entities.join(", "))
-                            .size(12.0)
-                            .color(col.text_weak),
-                    );
+                    ui.label(RichText::new(hosted).size(12.0).color(col.text_weak));
                     ui.end_row();
                 }
             });
@@ -506,9 +505,23 @@ fn devices_tab(app: &mut NerlWorldApp, ui: &mut Ui) {
     ui.add_space(10.0);
     card(ui, Some("Entity placement"), |ui| {
         ui.label(
-            RichText::new("Move an entity to another machine. Ports stay as configured.")
+            RichText::new("Move an entity to another machine. Ports stay as configured. The main server's API endpoint is part of it and moves with it.")
                 .color(col.text_weak),
         );
+        if dc.api_split() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "{} The DC places the main server's API endpoint on another device than the main server.",
+                        nerl_theme::icons::WARNING
+                    ))
+                    .color(palette::WARNING),
+                );
+                if ui.small_button("Move it to the main server's device").clicked() {
+                    changed |= dc.colocate_api_with_main_server();
+                }
+            });
+        }
         if ui
             .button("Place everything on one device")
             .on_hover_text("Handy for a single-machine run")
@@ -519,7 +532,8 @@ fn devices_tab(app: &mut NerlWorldApp, ui: &mut Ui) {
         }
         ui.add_space(4.0);
         let device_names: Vec<String> = dc.devices.iter().map(|d| d.name.clone()).collect();
-        let entities = dc.entity_names();
+        // the API endpoint is shown with (and moves with) the main server
+        let entities = dc.node_names();
         egui::Grid::new("placement_grid")
             .num_columns(4)
             .striped(true)
@@ -550,7 +564,13 @@ fn devices_tab(app: &mut NerlWorldApp, ui: &mut Ui) {
                     ui.label(
                         RichText::new(
                             dc.entity_port(e)
-                                .map(|p| format!("port {p}"))
+                                .map(|p| {
+                                    if e == nerl_model::defs::MAIN_SERVER {
+                                        format!("port {p} · API {}", dc.api_endpoint().port)
+                                    } else {
+                                        format!("port {p}")
+                                    }
+                                })
                                 .unwrap_or_default(),
                         )
                         .size(11.5)
@@ -564,6 +584,28 @@ fn devices_tab(app: &mut NerlWorldApp, ui: &mut Ui) {
         app.configs.touch(Kind::Dc);
         app.configs_changed();
     }
+}
+
+/// Entities of device `i` as the Machines table lists them: the API endpoint
+/// is part of the main server ("mainServer + API"), flagged when a file put it
+/// on another device.
+fn hosted_entities(dc: &nerl_model::DistributedConfig, i: usize) -> String {
+    use nerl_model::defs::{API_SERVER, MAIN_SERVER};
+    dc.devices[i]
+        .entities
+        .iter()
+        .filter_map(|e| {
+            if e == API_SERVER {
+                dc.api_split()
+                    .then(|| "API endpoint of the main server (should be with it)".to_string())
+            } else if e == MAIN_SERVER && dc.api_device() == Some(i) {
+                Some("mainServer + API".to_string())
+            } else {
+                Some(e.clone())
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 // ----------------------------------------------------------------------------
@@ -1101,4 +1143,26 @@ fn validation_panel(app: &mut NerlWorldApp, ui: &mut Ui) {
                 ui.add_space(2.0);
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::hosted_entities;
+    use nerl_model::defs::API_SERVER;
+    use nerl_model::{Device, DistributedConfig};
+
+    #[test]
+    fn machines_list_the_api_with_the_main_server() {
+        let mut dc = DistributedConfig::new_default();
+        assert_eq!(hosted_entities(&dc, 0), "c1, r1, s1, mainServer + API");
+        dc.devices.push(Device {
+            name: "pc2".into(),
+            ipv4: "10.0.0.2".into(),
+            ..Default::default()
+        });
+        dc.devices[0].entities.retain(|e| e != API_SERVER);
+        dc.devices[1].entities.push(API_SERVER.into());
+        assert_eq!(hosted_entities(&dc, 0), "c1, r1, s1, mainServer");
+        assert!(hosted_entities(&dc, 1).starts_with("API endpoint of the main server"));
+    }
 }

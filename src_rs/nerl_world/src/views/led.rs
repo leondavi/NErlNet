@@ -424,7 +424,7 @@ fn execution_details(ui: &mut Ui, app: &NerlWorldApp) -> Option<CardAction> {
         .monitor
         .entities
         .iter()
-        .filter(|e| e.port.is_some() && e.role != "apiServer")
+        .filter(|e| e.port.is_some())
         .collect();
     let up = ported
         .iter()

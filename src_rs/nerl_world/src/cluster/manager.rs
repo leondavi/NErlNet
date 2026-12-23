@@ -120,7 +120,8 @@ impl ClusterManager {
             let entity_ports: Vec<(String, u16)> = d
                 .entities
                 .iter()
-                .filter(|e| e.as_str() != "apiServer") // that port is NerlWorld's own receiver
+                // the main server's API endpoint: its port is NerlWorld's own receiver
+                .filter(|e| e.as_str() != nerl_model::defs::API_SERVER)
                 .filter_map(|e| {
                     dc.entity_port(e)
                         .and_then(|p| p.trim().parse().ok())

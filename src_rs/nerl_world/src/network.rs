@@ -3,6 +3,11 @@
 //! optional per-link emulation (`linksProperties`, parsed by
 //! [`nerl_model::links`] with the rules of `nerlLinksProperties.erl`), routes
 //! and a layered layout.
+//!
+//! The main server's API endpoint (`apiServer`) is part of the main server:
+//! it is not a node of its own. The graph carries it as [`ApiEndpoint`], and
+//! links the connection map draws to it end at the main server node
+//! ([`NetEdge::api`]).
 
 pub use nerl_model::links::LinksProperties;
 use nerl_model::{ConnectionMap, DistributedConfig, EntityKind};
@@ -87,8 +92,8 @@ pub fn links_errors(lp: &LinksProperties) -> Vec<String> {
 /// Kind of a node of the network graph.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NodeKind {
+    /// The main server, with its API endpoint.
     MainServer,
-    ApiServer,
     Router,
     Source,
     Client,
@@ -101,7 +106,6 @@ impl NodeKind {
     pub fn role(self) -> &'static str {
         match self {
             NodeKind::MainServer => "mainServer",
-            NodeKind::ApiServer => "apiServer",
             NodeKind::Router => "router",
             NodeKind::Source => "source",
             NodeKind::Client => "client",
@@ -113,7 +117,7 @@ impl NodeKind {
     /// Layer of the layered layout (0 = top).
     fn layer(self) -> usize {
         match self {
-            NodeKind::MainServer | NodeKind::ApiServer => 0,
+            NodeKind::MainServer => 0,
             NodeKind::Router => 1,
             NodeKind::Source | NodeKind::Client | NodeKind::Other => 2,
             NodeKind::Worker => 3,
@@ -136,6 +140,19 @@ pub struct NetEdge {
     pub b: usize,
     /// Client → worker containment (not a network link).
     pub hosted: bool,
+    /// The main server end of this link is its API endpoint (the connection
+    /// map names `apiServer`): drawn to the API pill of the main server node.
+    pub api: bool,
+}
+
+/// The main server's API endpoint, shown on the main server node.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ApiEndpoint {
+    pub port: String,
+    /// Device the file places it on ("" when unplaced).
+    pub device: String,
+    /// Not on the main server's device (a hand-written file).
+    pub split: bool,
 }
 
 /// The whole network.
@@ -146,6 +163,8 @@ pub struct NetGraph {
     /// (device name, IPv4) in DC order.
     pub devices: Vec<(String, String)>,
     pub links: LinksProperties,
+    /// The main server's API endpoint.
+    pub api: ApiEndpoint,
 }
 
 impl NetGraph {
@@ -159,27 +178,31 @@ impl NetGraph {
                 .collect(),
             ..Default::default()
         };
-        let device_of = |e: &str| {
+        let device_of = |e: &str| -> String {
             dc.device_of(e)
                 .and_then(|i| dc.devices.get(i))
                 .map(|d| d.name.clone())
                 .unwrap_or_default()
         };
         let kind_of = |e: &str| match dc.entity_kind(e) {
-            Some(EntityKind::MainServer) => NodeKind::MainServer,
-            Some(EntityKind::ApiServer) => NodeKind::ApiServer,
+            Some(EntityKind::MainServer | EntityKind::ApiServer) => NodeKind::MainServer,
             Some(EntityKind::Router) => NodeKind::Router,
             Some(EntityKind::Source) => NodeKind::Source,
             Some(EntityKind::Client) => NodeKind::Client,
             None if e == MAIN_SERVER => NodeKind::MainServer,
-            None if e == API_SERVER => NodeKind::ApiServer,
             None => NodeKind::Other,
         };
+        g.api = ApiEndpoint {
+            port: dc.api_endpoint().port.clone(),
+            device: device_of(API_SERVER),
+            split: dc.api_split(),
+        };
         let (vertices, edges) = communication_edges(conn);
-        let mut names: Vec<String> = dc.entity_names();
+        // the API endpoint is drawn on the main server node
+        let mut names: Vec<String> = dc.node_names();
         let mut extra: Vec<String> = vertices
             .into_iter()
-            .filter(|v| !names.contains(v))
+            .filter(|v| !names.contains(v) && v != API_SERVER)
             .collect();
         extra.sort();
         names.extend(extra);
@@ -209,17 +232,34 @@ impl NetGraph {
         let mut seen = HashSet::new();
         let mut sorted: Vec<(String, String)> = edges.into_iter().collect();
         sorted.sort();
-        for (a, b) in sorted {
-            let (Some(&ia), Some(&ib)) = (index.get(&a), index.get(&b)) else {
-                continue;
-            };
-            let key = (ia.min(ib), ia.max(ib));
-            if seen.insert(key) {
-                g.edges.push(NetEdge {
-                    a: key.0,
-                    b: key.1,
-                    hosted: false,
-                });
+        // Links to the API endpoint end at the main server node. Every router
+        // linked to the main server is also linked to its API endpoint at
+        // runtime; those implied links are drawn once (plain links first).
+        fn to_main(n: &str) -> &str {
+            if n == API_SERVER {
+                MAIN_SERVER
+            } else {
+                n
+            }
+        }
+        for api_pass in [false, true] {
+            for (a, b) in &sorted {
+                let api = a == API_SERVER || b == API_SERVER;
+                if api != api_pass {
+                    continue;
+                }
+                let (Some(&ia), Some(&ib)) = (index.get(to_main(a)), index.get(to_main(b))) else {
+                    continue;
+                };
+                let key = (ia.min(ib), ia.max(ib));
+                if ia != ib && seen.insert(key) {
+                    g.edges.push(NetEdge {
+                        a: key.0,
+                        b: key.1,
+                        hosted: false,
+                        api,
+                    });
+                }
             }
         }
         for c in &dc.clients {
@@ -229,11 +269,14 @@ impl NetGraph {
                         a: ia,
                         b: ib,
                         hosted: true,
+                        api: false,
                     });
                 }
             }
         }
-        g.links = parse_links_properties(conn, &names);
+        let mut known = names.clone();
+        known.push(API_SERVER.to_string());
+        g.links = parse_links_properties(conn, &known);
         g
     }
 
@@ -453,7 +496,16 @@ mod tests {
             .filter(|n| n.kind == NodeKind::Router)
             .count();
         assert_eq!(routers, 4);
-        assert!(g.nodes.iter().any(|n| n.kind == NodeKind::ApiServer));
+        // the API endpoint is part of the main server node, not a node of its own
+        assert!(g.nodes.iter().all(|n| n.name != API_SERVER));
+        assert_eq!(g.api.port, dc.api_endpoint().port);
+        assert!(!g.api.split);
+        let main = g.index_of(MAIN_SERVER).unwrap();
+        assert!(
+            g.edges.iter().all(|e| !e.api),
+            "implied API links are drawn once"
+        );
+        assert!(g.edges.iter().any(|e| e.a == main || e.b == main));
         assert!(g.edges.iter().any(|e| e.hosted));
         // Every router-router edge appears once (undirected, deduplicated).
         let mut keys: Vec<(usize, usize)> = g
@@ -497,5 +549,33 @@ mod tests {
         assert!(pos
             .iter()
             .all(|p| (0.0..=1.0).contains(&p[0]) && (0.0..=1.0).contains(&p[1])));
+    }
+
+    #[test]
+    fn api_endpoint_is_part_of_the_main_server_node() {
+        let mut dc = DistributedConfig::new_default();
+        // r1 names the API endpoint only (no mainServer entry): one API link
+        let conn = serde_json::json!({"connectionsMap": {"r1": ["apiServer", "c1", "s1"]}});
+        let g = NetGraph::build(&dc, &conn);
+        assert!(g.nodes.iter().all(|n| n.name != API_SERVER));
+        let (main, r1) = (g.index_of(MAIN_SERVER).unwrap(), g.index_of("r1").unwrap());
+        let api: Vec<&NetEdge> = g.edges.iter().filter(|e| e.api).collect();
+        assert_eq!(api.len(), 1);
+        assert_eq!(
+            (api[0].a.min(api[0].b), api[0].a.max(api[0].b)),
+            (main.min(r1), main.max(r1))
+        );
+        assert!(g.links.errors.is_empty());
+        // a file that puts the API endpoint on another device is flagged
+        dc.devices.push(nerl_model::Device {
+            name: "pc2".into(),
+            ipv4: "10.0.0.2".into(),
+            ..Default::default()
+        });
+        dc.devices[0].entities.retain(|e| e != API_SERVER);
+        dc.devices[1].entities.push(API_SERVER.into());
+        let g = NetGraph::build(&dc, &conn);
+        assert!(g.api.split);
+        assert_eq!(g.api.device, "pc2");
     }
 }

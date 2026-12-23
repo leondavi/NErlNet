@@ -1,6 +1,7 @@
 //! Network map: the connection map drawn as capsule nodes grouped by device,
 //! with live health, link health, per-link traffic, link emulation labels,
-//! route highlighting, drag-to-adjust, zoom/pan and a minimap.
+//! route highlighting, drag-to-adjust, zoom/pan and a minimap. The main
+//! server's API endpoint is drawn as a pill docked to the main server node.
 
 use super::hud::{role_color, role_icon, NodeState};
 use super::led::{led_color, paint_led};
@@ -57,7 +58,7 @@ fn world_size(g: &NetGraph) -> Vec2 {
                 .iter()
                 .filter(|n| {
                     let layer = match n.kind {
-                        NodeKind::MainServer | NodeKind::ApiServer => 0,
+                        NodeKind::MainServer => 0,
                         NodeKind::Router => 1,
                         NodeKind::Worker => 3,
                         _ => 2,
@@ -197,6 +198,9 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
             .get(name)
             .map(|p| Rect::from_center_size(*p, NODE))
     };
+    // the API endpoint pill under the main server node
+    let api_split = g.api.split;
+    let api_of = |r: Rect| paint::api_port_rect(r, 1.0, api_split);
     let mut scene_rect = app.ui.network.scene_rect;
     let mut drags: Vec<(String, Vec2)> = Vec::new();
     let mut clicked: Option<String> = None;
@@ -224,7 +228,10 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
                     .nodes
                     .iter()
                     .filter(|n| &n.device == dname)
-                    .filter_map(|n| rect_of(&n.name))
+                    .filter_map(|n| {
+                        let r = rect_of(&n.name)?;
+                        Some(if n.kind == NodeKind::MainServer { r.union(api_of(r)) } else { r })
+                    })
                     .collect();
                 if rects.is_empty() {
                     continue;
@@ -310,6 +317,15 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
                 } else {
                     1.2 + ((1.0 + bytes).log10() as f32 / 2.0).min(4.0)
                 };
+                // a link to the API endpoint ends at the main server's API pill
+                let api_end = |i: usize, r: Rect| {
+                    if e.api && g.nodes[i].kind == NodeKind::MainServer {
+                        api_of(r)
+                    } else {
+                        r
+                    }
+                };
+                let (ra, rb) = (api_end(e.a, ra), api_end(e.b, rb));
                 let a_pt = paint::ellipse_boundary(ra, rb.center());
                 let b_pt = paint::ellipse_boundary(rb, ra.center());
                 let flow = (running
@@ -429,6 +445,44 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
                     3.5,
                     health_led(h),
                 );
+                if n.kind == NodeKind::MainServer {
+                    let pill = api_of(r);
+                    let note = if g.api.split {
+                        Some(if g.api.device.is_empty() {
+                            format!("{} unplaced", nerl_theme::icons::WARNING)
+                        } else {
+                            format!("{} on {}", nerl_theme::icons::WARNING, g.api.device)
+                        })
+                    } else {
+                        None
+                    };
+                    let api_resp = ui.interact(
+                        pill,
+                        egui::Id::unique(("nerlworld_net_api", &n.name)),
+                        Sense::hover(),
+                    );
+                    let api_hover = api_resp.hovered();
+                    paint::api_port(
+                        &p,
+                        r,
+                        pill,
+                        &colors,
+                        dark,
+                        &paint::ApiPort {
+                            port: &g.api.port,
+                            note: note.as_deref(),
+                            warn: g.api.split,
+                            hover: api_hover,
+                            selected: false,
+                            zoom: 1.0,
+                        },
+                    );
+                    api_resp.on_hover_text(format!(
+                        "API endpoint :{} — part of the main server.\nThe Python ApiServer, hosted by NerlWorld, talks to the main server through it.{}",
+                        g.api.port,
+                        if g.api.split { "\nThe DC places it on another device than the main server." } else { "" }
+                    ));
+                }
                 resp.on_hover_text(format!(
                     "{} ({role})\ndevice {}\nhealth: {}",
                     n.name,
