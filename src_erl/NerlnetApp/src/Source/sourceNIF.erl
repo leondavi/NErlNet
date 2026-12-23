@@ -1,32 +1,105 @@
+%%%-------------------------------------------------------------------
+%%% @author David Leon
+%%%
+%%% Nerlnet - Source NIF (libsource_nif.so)
+%%%
+%%% Native support for Nerlnet sources:
+%%%   * fast CSV -> NerlTensor batches parsing (CSV sources)
+%%%   * live data streams for sensor / camDummy sources: cameras, robots,
+%%%     TCP/UDP/HTTP NRLS frames, user plugins and synthetic test signals.
+%%%
+%%% See src_cpp/source/README.md for the drivers and their arguments.
+%%% License: https://github.com/leondavi/NErlNet/blob/master/LICENSE
+%%%-------------------------------------------------------------------
 -module(sourceNIF).
 -author("David Leon").
 
 -include("sourceNIFdefs.hrl").
 
--export([init/0]).
--export([nif_preload/0]).
--export([set_source_nif/4, source_get_batches_nif/0, source_more_batches_nif/0]).
+-export([init/0, nif_preload/0, nif_lib_path/0]).
+-export([set_source_nif/4, source_start_nif/1, source_stop_nif/1,
+         source_get_batches_nif/3, source_set_output_nif/3, source_more_batches_nif/1,
+         source_push_nif/2, source_info_nif/1,
+         source_parse_csv_nif/4, source_drivers_nif/0]).
+-export([parse_csv/3]).
 
 -on_load(init/0).
 
 init() ->
-    SOURCE_NIF_LIB_PATH = ?NERLNET_PATH++?BUILD_TYPE_RELEASE++"/"++?SOURCE_NIF_LIB,
-    erlang:load_nif(SOURCE_NIF_LIB_PATH, 0).
+    erlang:load_nif(nif_lib_path(), 0).
 
 %% make sure nif can be loaded (activates on_load)
 nif_preload() -> done.
 
-%% Reads a csv file and returns a binary nerltensor of the given data type
-%% This is user responsibility to validate that given file has the correct data type
-%% generally - float can read int, but int data cannot read by float
-%% data type size (# of bytes) must be equal or larger than data type size
-%% E.g. int32 can read int8, int16, int32, but int8 cannot read int16, int32
+%% Library path: $NERLNET_BUILD_DIR or ($NERLNET_PATH | default)/build/release
+nif_lib_path() ->
+    BuildDir = case os:getenv(?NERLNET_BUILD_DIR_ENV) of
+        false ->
+            Base = case os:getenv(?NERLNET_PATH_ENV) of
+                       false -> ?NERLNET_PATH;
+                       ""    -> ?NERLNET_PATH;
+                       Path  -> Path
+                   end,
+            Base ++ ?BUILD_TYPE_RELEASE;
+        Dir -> Dir
+    end,
+    filename:join(BuildDir, ?SOURCE_NIF_LIB).
+
+%%% ------------------------------------------------------------------
+%%% Live sources
+%%% ------------------------------------------------------------------
+
+%% Creates a source. SourceType: csv | camDummy | sensor (or DC code "0"|"1"|"2").
+%% DataType: float | double | int32 | int16. BatchSize: positive integer (or string).
+%% CustomParamsStr: DC source "args", e.g. "driver=tcp;port=5555;shape=64x64x1".
+%% Returns {ok, SourceRef} | {error, Reason :: binary()}
 set_source_nif(_SourceType, _DataType, _BatchSize, _CustomParamsStr) ->
     exit(nif_library_not_loaded).
 
-source_get_batches_nif() ->
+%% Starts the capture thread / sockets of the source.
+source_start_nif(_SourceRef) ->
     exit(nif_library_not_loaded).
 
-source_more_batches_nif() ->
+%% Stops the source (also happens automatically when SourceRef is garbage collected).
+source_stop_nif(_SourceRef) ->
     exit(nif_library_not_loaded).
 
+%% Waits up to TimeoutMs for at least one full batch, returns at most MaxBatches.
+%% Returns {ok, [{NerlTensorBinary, DataType}], more | eos}
+source_get_batches_nif(_SourceRef, _MaxBatches, _TimeoutMs) ->
+    exit(nif_library_not_loaded).
+
+%% Sets the wire type and batch size of the next batches (per experiment phase),
+%% e.g. a sensor producing FP32 transmitted as float16 for a quantized run.
+source_set_output_nif(_SourceRef, _DataType, _BatchSize) ->
+    exit(nif_library_not_loaded).
+
+%% false once the stream ended and all buffered samples were consumed.
+source_more_batches_nif(_SourceRef) ->
+    exit(nif_library_not_loaded).
+
+%% Pushes NRLS frames (binary) into a sensor source (driver push|tcp|udp).
+%% Returns {ok, SamplesAccepted} | {error, Reason}
+source_push_nif(_SourceRef, _NrlsFrames) ->
+    exit(nif_library_not_loaded).
+
+%% Returns a map with driver, shape, sample_size, counters and last_error.
+source_info_nif(_SourceRef) ->
+    exit(nif_library_not_loaded).
+
+%% Names of the sensor drivers compiled into this build.
+source_drivers_nif() ->
+    exit(nif_library_not_loaded).
+
+%%% ------------------------------------------------------------------
+%%% CSV
+%%% ------------------------------------------------------------------
+
+%% Parses CSV text (binary or iolist) into NerlTensor batches.
+%% Returns {ok, [{NerlTensorBinary, DataType}], SampleSize, NumOfSamples} | {error, Reason}
+source_parse_csv_nif(_CsvData, _BatchSize, _DataType, _OptsStr) ->
+    exit(nif_library_not_loaded).
+
+%% Convenience wrapper with default options.
+parse_csv(CsvData, BatchSize, DataType) ->
+    source_parse_csv_nif(CsvData, BatchSize, DataType, ?SOURCE_CSV_NIF_OPTS).

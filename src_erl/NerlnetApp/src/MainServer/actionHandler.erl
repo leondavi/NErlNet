@@ -1,8 +1,14 @@
 %%%-------------------------------------------------------------------
 %%% @author kapelnik
 %%% @copyright (C) 2020, Nerlnet
-%%% @doc
+%%% @doc Actions received by the main server (apiServer requests, results
+%%% and statistics of the entities).
 %%%
+%%% init/2 reads the whole body, dispatch/3 forwards it to mainGenserver
+%%% (200 on success, 400 for an unknown action or a malformed body).
+%%% clientsPhaseUpdate negotiates the results format of the phase: the
+%%% apiServer asks with the header x-nerl-results: nres1, the reply carries
+%%% the format that will be used (x-nerl-results: nres1 | json).
 %%% @end
 %%% Created : 31. Dec 2020 4:41 AM
 %%%-------------------------------------------------------------------
@@ -10,31 +16,82 @@
 -author("kapelnik").
 -behavior(application).
 
--export([init/2, start/2, stop/1]).
+-include("../nerl_tools.hrl").
+-include("mainServerDefs.hrl").
 
+-export([init/2, dispatch/3, start/2, stop/1]).
 
-%%setter handler for editing weights in CSV file, can also send a reply to sender
-init(Req0, [Action, Main_genserver_Pid]) ->
-  %Bindings also can be accesed as once, giving a map of all bindings of Req0:
-  {_,Body,_} = cowboy_req:read_body(Req0),
-  % io:format("mainserver got ACTION: ~p~n",[Body]),
-  case Action of
-    clientsPhaseUpdate -> gen_statem:cast(Main_genserver_Pid, {clientsPhaseUpdate,Body});
-    clientsTraining ->  gen_statem:cast(Main_genserver_Pid, {clientsTraining,Body});
-    clientsPredict ->  gen_statem:cast(Main_genserver_Pid, {clientsPredict,Body});
-    lossFunction ->  gen_statem:cast(Main_genserver_Pid, {lossFunction,Body});
-    predictRes ->  gen_statem:cast(Main_genserver_Pid, {predictRes,Body});
-    statistics ->  gen_statem:cast(Main_genserver_Pid, {statistics,Body});
-    startCasting ->  gen_statem:cast(Main_genserver_Pid, {startCasting,Body});
-    stopCasting ->  gen_statem:cast(Main_genserver_Pid, {stopCasting,Body});
-    restart -> gen_statem:cast(Main_genserver_Pid, {restart,Body})
-  end,
-  Reply = io_lib:format("Body Received: ~p ~n ", [Body]),
-  Req = cowboy_req:reply(200,
-    #{<<"content-type">> => <<"text/plain">>},
-    Reply,
-    Req0),
-  {ok, Req, Main_genserver_Pid}.
+init(Req0, State = [clientsPhaseUpdate, MainGenserverPid]) ->
+  {Req1, Body} = nerl_tools:read_full_body(Req0),
+  Requested = nerlResultsCodec:requested_format(cowboy_req:header(?NERL_RESULTS_HEADER_BIN, Req1)),
+  Format = nerlResultsCodec:resolve_format(Requested, nerlSettings:get([results, format], auto)),
+  Req = case phase_update(Body, Format, State) of
+          ok ->
+            cowboy_req:reply(200, #{<<"content-type">> => <<"text/plain">>,
+                                    ?NERL_RESULTS_HEADER_BIN => atom_to_binary(Format)}, <<"OK">>, Req1);
+          {error, Reason} ->
+            ?LOG_WARNING("Main server action clientsPhaseUpdate rejected: ~p", [Reason]),
+            cowboy_req:reply(400, #{<<"content-type">> => <<"text/plain">>}, reply_body(400), Req1)
+        end,
+  {ok, Req, MainGenserverPid};
+
+init(Req0, State = [Action, MainGenserverPid]) ->
+  {Req1, Body} = nerl_tools:read_full_body(Req0), % no 8 MB truncation
+  Code = case dispatch(Action, Body, State) of
+           ok -> 200;
+           {error, Reason} ->
+             ?LOG_WARNING("Main server action ~p rejected: ~p", [Action, Reason]),
+             400
+         end,
+  Req = cowboy_req:reply(Code, #{<<"content-type">> => <<"text/plain">>}, reply_body(Code), Req1),
+  {ok, Req, MainGenserverPid}.
+
+-spec dispatch(atom(), binary(), list()) -> ok | {error, term()}.
+dispatch(clientsPhaseUpdate, Body, State) -> phase_update(Body, json, State); % no negotiation: legacy json results
+dispatch(Action, Body, [_Action, Pid]) ->
+  case lists:member(Action, [clientsTraining, clientsPredict, lossFunction, lossFunctionBatch, predictRes, statistics,
+                             startCasting, stopCasting, restart]) of
+    true ->
+      case valid_body(Action, Body) of
+        true -> gen_server:cast(Pid, {Action, Body});
+        false -> {error, {bad_body, Action}}
+      end;
+    false -> {error, {unknown_action, Action}}
+  end.
+
+%% The phase is turned into an atom by mainGenserver: only the two phases pass
+%% (a remote request must not create atoms nor leave the apiServer waiting for
+%% an update_phase_done that never comes).
+phase_update(Body, Format, [_Action, Pid]) when Body =:= ?PHASE_TRAINING_BIN; Body =:= ?PHASE_PREDICTION_BIN ->
+  gen_server:cast(Pid, {clientsPhaseUpdate, Body, #{results_format => Format}});
+phase_update(_Body, _Format, _State) ->
+  {error, {bad_body, clientsPhaseUpdate}}.
+
+%% Bodies that mainGenserver turns into atoms (list_to_atom / binary_to_atom)
+%% or decodes with binary_to_term must name existing entities / decode safely;
+%% anything else would create atoms from remote input or crash the server.
+valid_body(startCasting, Body) ->      % "source1,source2" (apiServer)
+  Names = binary:split(Body, <<",">>, [global]),
+  Names =/= [] andalso lists:all(fun is_existing_atom/1, Names);
+valid_body(stopCasting, Body) -> is_existing_atom(Body);
+valid_body(statistics, <<"getStatistics">>) -> true;  % request of the apiServer
+valid_body(statistics, <<>>) -> true;                  % logged as wrong by mainGenserver
+valid_body(statistics, Body) ->                        % term_to_binary({EntityName, StatsStr}) of an entity
+  case nerl_tools:safe_binary_to_term(Body) of
+    {ok, {From, _Stats}} when is_atom(From) -> true;
+    _ -> false
+  end;
+valid_body(_Action, _Body) -> true. % decoded by mainGenserver inside try/catch, or ignored
+
+is_existing_atom(<<>>) -> false;
+is_existing_atom(Name) ->
+  try binary_to_existing_atom(Name) of
+    _ -> true
+  catch error:badarg -> false
+  end.
+
+reply_body(200) -> <<"OK">>;
+reply_body(_) -> <<"Bad request">>.
 
 start(_StartType, _StartArgs) ->
   erlang:error(not_implemented).

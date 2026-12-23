@@ -42,6 +42,7 @@ start_link({MyName, Policy ,NerlnetGraph}) ->
 
 init({MyName , _Policy , NerlnetGraph}) -> %% TODO : Add policy to router
   nerl_tools:setup_logger(?MODULE),
+  nerl_tools:preload_protocol_modules(), % atoms of forwarded messages must exist ([safe] decoding)
   inets:start(),
   ?LOG_NOTICE("Router ~p is connected to: ~p~n",[MyName, [digraph:vertex(NerlnetGraph,Vertex) || Vertex <- digraph:out_neighbours(NerlnetGraph,MyName)]]),
   put(nerlnetGraph, NerlnetGraph),
@@ -51,90 +52,59 @@ init({MyName , _Policy , NerlnetGraph}) -> %% TODO : Add policy to router
   put(router_stats_ets, RouterStatsEts),
   EntitiesList=digraph:vertices(NerlnetGraph),
   nerl_tools:make_routing_table(RoutingTableEtsRef,EntitiesList--[MyName],MyName,NerlnetGraph),
+  %% messages leave through the link senders of this router (nerlTransport):
+  %% this process only routes and queues, it never waits for HTTP
+  nerlTransport:register_entity(MyName, #{graph => NerlnetGraph, stats_ets => RouterStatsEts}),
+  nerlTransport:set_origin(MyName),
   {ok, #router_genserver_state{msgCounter = 1, myName = MyName, etsRef=RoutingTableEtsRef}}.
 
-handle_cast({statistics , _Body} , State=#router_genserver_state{etsRef = Routing_table}) ->
+handle_cast({statistics , _Body} , State) ->
   RouterStatsEts = get(router_stats_ets),
   stats:increment_messages_received(RouterStatsEts),
-
   MyName = get(myName),
   StatsEtsStr = stats:encode_ets_to_http_bin_str(RouterStatsEts),
   StatisticsBody = {MyName , StatsEtsStr},
-  [{_Dest,{_Name , MyRouterAddress , MyRouterPort}}] = ets:lookup(Routing_table , MyName), % Router is always owned by itself
-  nerl_tools:http_router_request(MyRouterAddress, MyRouterPort, [?MAIN_SERVER_ATOM], atom_to_list(statistics), StatisticsBody),
-  stats:increment_messages_sent(RouterStatsEts),
+  case nerlTransport:route(MyName, ?MAIN_SERVER_ATOM) of
+    no_route -> drop_unknown_destination(?MAIN_SERVER_ATOM, RouterStatsEts);
+    NextHop -> forward(NextHop, [?MAIN_SERVER_ATOM], atom_to_list(statistics), StatisticsBody, RouterStatsEts)
+  end,
   {noreply , State};
 
-handle_cast({unicast,{Dest,Body}}, State = #router_genserver_state{msgCounter = MsgCounter,etsRef=Routing_table }) ->
+handle_cast({unicast,{Dest, {Action, Data}}}, State = #router_genserver_state{msgCounter = MsgCounter}) ->
   RouterStatsEts = get(router_stats_ets),
   stats:increment_messages_received(RouterStatsEts),
-  DestAtom = if is_list(Dest)-> list_to_atom(Dest);
-                is_binary(Dest)-> binary_to_atom(Dest);
-                true -> Dest
-            end,
-  [{DestAtom,{Name,Host,Port}}] =  ets:lookup(Routing_table, DestAtom),
+  DestAtom = dest_atom(Dest),
+  MyName = get(myName),
   case DestAtom of
-    Name->
-      %the destination is the next hop, send as regular message
-      {Action,Data}=Body;
-    _->
-      %next hop isnt the destination, continue as geneal router message
-      Action=atom_to_list(?UNICAST_ACTION_ATOM),
-      Data={Dest,Body}
-    end,
-  
-  DataToSend = 
-    if ?API_SERVER_ATOM =:= DestAtom -> Data;
-    true -> term_to_binary(Data)
+    MyName -> handle_own_message(Action, Data);
+    _ ->
+      case route(DestAtom) of
+        undefined -> drop_unknown_destination(Dest, RouterStatsEts);
+        NextHop -> forward(NextHop, [DestAtom], Action, Data, RouterStatsEts)
+      end
   end,
-  
-  nerl_tools:http_request(Host, Port, Action, DataToSend),
-  stats:increment_messages_sent(RouterStatsEts),
-  {noreply, State#router_genserver_state{msgCounter = MsgCounter+1,etsRef=Routing_table }};
+  {noreply, State#router_genserver_state{msgCounter = MsgCounter+1}};
 
-handle_cast({broadcast,{DestList,Body}}, State = #router_genserver_state{etsRef=Routing_table , myName = _MyName}) ->
+handle_cast({broadcast,{DestList, {Action, Data}}}, State) when is_list(DestList) ->
   RouterStatsEts = get(router_stats_ets),
-  %%Destinations = [Dest || Dest <- DestList, Dest =/= get(myName)],
   stats:increment_messages_received(RouterStatsEts),
-  MapFunc=fun(Dest,Acc)->
-    %make a map when keys are addreses to send a message to, and values are lists of destination of the message that go throu key addres
-    [{Dest,{Name,Host,Port}}] = ets:lookup(Routing_table,Dest),
-    case maps:is_key({Name,Host,Port},Acc) of
-      true->
-        %address already in, append Dest to existing value 
-        NewVal=maps:get({Name,Host,Port},Acc)++[Dest];
-      false->
-        %address not in yet, create new value for it
-        NewVal=[Dest]
-    end,
-    maps:put({Name,Host,Port},NewVal,Acc)
+  %% next hop => destinations through it (unknown destinations are dropped and counted)
+  MyName = get(myName),
+  MapFunc = fun(Dest, Acc) ->
+    DestAtom = dest_atom(Dest),
+    case DestAtom =:= MyName orelse route(DestAtom) of
+      true -> handle_own_message(Action, Data), Acc;
+      undefined -> drop_unknown_destination(Dest, RouterStatsEts), Acc;
+      NextHop -> maps:update_with(NextHop, fun(Dests) -> Dests ++ [DestAtom] end, [DestAtom], Acc)
+    end
   end,
+  NextHopMap = lists:foldl(MapFunc, #{}, DestList),
+  maps:foreach(fun(NextHop, Dests) -> forward(NextHop, Dests, Action, Data, RouterStatsEts) end, NextHopMap),
+  {noreply, State};
 
-  NextHopMap=lists:foldl(MapFunc,#{},DestList),
-
-  SendFunc=fun({Name,Host,Port},DestEntityList)->
-    %iterate on the maps keys (addreses) and forword message according to 1 of 3 cases
-    case length(DestEntityList) of
-      1->
-        [Entity]=DestEntityList,
-        case Entity of
-          Name->
-            {Action,Data}=Body;
-          _->
-            Action=atom_to_list(?UNICAST_ACTION_ATOM),
-            Data={Entity,Body}
-        end;
-      _->
-        %multipul destinations continue as broadcast message
-        Action="broadcast",
-        Data={DestEntityList,Body}
-    end,
-    nerl_tools:http_request(Host, Port,Action, term_to_binary(Data)),
-    stats:increment_messages_sent(RouterStatsEts)
-  end,
-  maps:foreach(SendFunc,NextHopMap),
-  {noreply, State#router_genserver_state{etsRef=Routing_table }};
-
+handle_cast({bad_message, _Action}, State) ->
+  stats:increment_bad_messages(get(router_stats_ets)),
+  {noreply, State};
 
 handle_cast(_Request, State) ->
   ?LOG_ERROR("Unrecognized handle cast message! only unicast/broadcast types are allowed"),
@@ -189,3 +159,61 @@ code_change(_OldVsn, State = #router_genserver_state{}, _Extra) ->
 %%%===================================================================
 %%% Internal functions
 %%%===================================================================
+
+dest_atom(Dest) when is_list(Dest) -> list_to_existing_atom_or_undefined(Dest);
+dest_atom(Dest) when is_binary(Dest) -> list_to_existing_atom_or_undefined(binary_to_list(Dest));
+dest_atom(Dest) -> Dest.
+
+list_to_existing_atom_or_undefined(Str) ->
+  try list_to_existing_atom(Str) catch error:badarg -> undefined end.
+
+%% next hop {Name, Host, Port} of a destination, undefined when unknown
+route(undefined) -> undefined;
+route(Dest) ->
+  case nerlTransport:route(get(myName), Dest) of
+    no_route -> undefined;
+    NextHop -> NextHop
+  end.
+
+%% Queues a message on the link towards NextHop without waiting:
+%%   next hop is the (single) destination -> /<Action> with the final body
+%%   one destination behind the next hop  -> /unicast {Dest, {Action, Data}}
+%%   several destinations                 -> /broadcast {Dests, {Action, Data}}
+%% The routing handler already waited for room in the link (back-pressure on
+%% the sender), so the message is queued even when the link is momentarily
+%% over its limit (force): the legacy path never drops a message it accepted.
+forward({Name, Host, Port}, Dests, Action, Data, RouterStatsEts) ->
+  Class = nerlTransport:class_of(Action),
+  Item = case Dests of
+           [Name] -> nerlTransport:final_legacy_item(Class, Name, Action, Data);
+           _ -> nerlTransport:legacy_item(Class, Dests, Action, Data, undefined)
+         end,
+  case nerlTransport:enqueue({get(myName), Host, Port}, Item, force) of
+    ok -> stats:increment_messages_sent(RouterStatsEts);
+    {error, Reason} ->
+      ?LOG_WARNING("Router ~p dropped ~p to ~p: ~p", [get(myName), Action, Dests, Reason]),
+      stats:increment_messages_dropped(RouterStatsEts)
+  end.
+
+%% A message addressed to this router itself (e.g. the main server's statistics
+%% request sent as /unicast or /broadcast with the router among the destinations)
+%% is handled here; it must never be routed: the shortest path from a vertex to
+%% itself is a cycle through an unrelated entity.
+handle_own_message(Action, Data) ->
+  case action_str(Action) of
+    "statistics" -> gen_server:cast(self(), {statistics, Data});
+    Other ->
+      ?LOG_WARNING("Router ~p: unsupported action ~p addressed to the router - ignored", [get(myName), Other]),
+      stats:increment_bad_messages(get(router_stats_ets))
+  end.
+
+action_str(A) when is_atom(A) -> atom_to_list(A);
+action_str(A) when is_binary(A) -> binary_to_list(A);
+action_str(A) when is_list(A) -> A;
+action_str(A) -> A.
+
+%% a message to an entity this router cannot reach is logged and counted, the router keeps running
+drop_unknown_destination(Dest, RouterStatsEts) ->
+  ?LOG_ERROR("Router ~p: no route to destination ~p - message dropped", [get(myName), Dest]),
+  stats:increment_messages_dropped(RouterStatsEts),
+  ok.

@@ -8,6 +8,8 @@
 -define(STATS_ATOM_BATCHES_DROPPED, batches_dropped).
 -define(STATS_ATOM_BATCHES_SENT, batches_sent).
 -define(STATS_ATOM_ACTUAL_FREQUENCY, actual_frequency).
+%% prefix of the per-link transport statistics keys ('link.<peer>.<stat>', K11)
+-define(STATS_LINK_PREFIX, "link.").
 
 -define(STATS_KEYVAL_KEY_IDX, 1).
 -define(STATS_KEYVAL_VAL_IDX, 2).

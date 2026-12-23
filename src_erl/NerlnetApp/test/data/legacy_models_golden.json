@@ -1,0 +1,2525 @@
+{
+ "cases#activation_01": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,4]",
+    "labels_offset": "default",
+    "labels_shape": "[1,8]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=4,out=8); hardtanh(min=0,max=1); hardtanh(min=0,max=1)",
+    "optimizer": "adam"
+   },
+   "warnings": [
+    "layer 1 (Perceptron): activation Threshold (step) is not differentiable - using hardtanh(min=0,max=1)",
+    "layer 2 (Activation): activation Threshold (step) is not differentiable - using hardtanh(min=0,max=1)"
+   ]
+  }
+ },
+ "cases#activation_02": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,4]",
+    "labels_offset": "default",
+    "labels_shape": "[1,8]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=4,out=8); tanh(); tanh()",
+    "optimizer": "adam"
+   },
+   "warnings": [
+    "layer 1 (Perceptron): activation Sign is not differentiable - using tanh",
+    "layer 2 (Activation): activation Sign is not differentiable - using tanh"
+   ]
+  }
+ },
+ "cases#activation_03": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,4]",
+    "labels_offset": "default",
+    "labels_shape": "[1,8]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=4,out=8); sigmoid(); sigmoid()",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "cases#activation_04": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,4]",
+    "labels_offset": "default",
+    "labels_shape": "[1,8]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=4,out=8); tanh(); tanh()",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "cases#activation_05": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,4]",
+    "labels_offset": "default",
+    "labels_shape": "[1,8]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=4,out=8)",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "cases#activation_06": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,4]",
+    "labels_offset": "default",
+    "labels_shape": "[1,8]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=4,out=8); relu(); relu()",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "cases#activation_07": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,4]",
+    "labels_offset": "default",
+    "labels_shape": "[1,8]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=4,out=8); elu(); elu()",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "cases#activation_08": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,4]",
+    "labels_offset": "default",
+    "labels_shape": "[1,8]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=4,out=8); selu(); selu()",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "cases#activation_09": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,4]",
+    "labels_offset": "default",
+    "labels_shape": "[1,8]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=4,out=8); softplus(); softplus()",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "cases#activation_10": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,4]",
+    "labels_offset": "default",
+    "labels_shape": "[1,8]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=4,out=8); softsign(); softsign()",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "cases#activation_11": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,4]",
+    "labels_offset": "default",
+    "labels_shape": "[1,8]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=4,out=8); hardsigmoid(); hardsigmoid()",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "cases#activation_12": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,4]",
+    "labels_offset": "default",
+    "labels_shape": "[1,8]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=4,out=8); gelu(); gelu()",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "cases#activation_13": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,4]",
+    "labels_offset": "default",
+    "labels_shape": "[1,8]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=4,out=8); gelu(approx=tanh); gelu(approx=tanh)",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "cases#activation_14": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,4]",
+    "labels_offset": "default",
+    "labels_shape": "[1,8]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=4,out=8); silu(); silu()",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "cases#activation_15": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,4]",
+    "labels_offset": "default",
+    "labels_shape": "[1,8]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=4,out=8); leaky_relu(); leaky_relu()",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "cases#activation_16": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,4]",
+    "labels_offset": "default",
+    "labels_shape": "[1,8]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=4,out=8); softmax(dim=1); softmax(dim=1)",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "cases#autoencoder": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,10]",
+    "labels_offset": "0",
+    "labels_shape": "[1,10]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "scaling(method=minmax); linear(in=10,out=4); elu(); linear(in=4,out=10)",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "cases#autoencoder_size_mismatch": {
+  "error": [
+   "invalid_legacy_layer",
+   2,
+   "autoencoder output size 8 differs from its input size 10"
+  ]
+ },
+ "cases#bounding_both": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,6]",
+    "labels_offset": "default",
+    "labels_shape": "[1,4]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=6,out=4); bounding(min=-1.5,max=2)",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "cases#bounding_min_only": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,6]",
+    "labels_offset": "default",
+    "labels_shape": "[1,4]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=6,out=4); bounding(min=0)",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "cases#bounding_no_bounds": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,6]",
+    "labels_offset": "default",
+    "labels_shape": "[1,4]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=6,out=4)",
+    "optimizer": "adam"
+   },
+   "warnings": [
+    "layer 2 (Bounding): no bounds given (l<min>u<max>) - layer skipped"
+   ]
+  }
+ },
+ "cases#bounding_none": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,6]",
+    "labels_offset": "default",
+    "labels_shape": "[1,4]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=6,out=4)",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "cases#cnn_conv_dropout": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,64]",
+    "labels_offset": "default",
+    "labels_shape": "[1,3]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "reshape(shape=1x8x8); conv2d(in=1,out=2,k=3); relu(); dropout(p=0.1); flatten(); linear(in=72,out=3)",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "cases#cnn_even_kernel_same": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,64]",
+    "labels_offset": "default",
+    "labels_shape": "[1,3]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "reshape(shape=1x8x8); conv2d(in=1,out=2,k=4); relu(); flatten(); linear(in=50,out=3)",
+    "optimizer": "adam"
+   },
+   "warnings": [
+    "layer 0 (Conv): Same convolution needs odd kernels - using Valid"
+   ]
+  }
+ },
+ "cases#cnn_kernel_channel_mismatch": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,128]",
+    "labels_offset": "default",
+    "labels_shape": "[1,3]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "reshape(shape=8x8x2); permute(dims=0x3x1x2); conv2d(in=2,out=2,k=3); relu(); flatten(); linear(in=72,out=3)",
+    "optimizer": "adam"
+   },
+   "warnings": [
+    "layer 0 (Conv): kernel channels 1 differ from the input channels 2 - using 2"
+   ]
+  }
+ },
+ "cases#cnn_mnist_legacy": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,784]",
+    "labels_offset": "default",
+    "labels_shape": "[1,10]",
+    "loss": "nll",
+    "lr": "0.001",
+    "model_spec": "reshape(shape=1x28x28); conv2d(in=1,out=6,k=5,padding=2); relu(); maxpool2d(k=2); conv2d(in=6,out=12,k=4); relu(); flatten(); linear(in=1452,out=32); relu(); linear(in=32,out=10); log_softmax(dim=1)",
+    "optimizer": "adam"
+   },
+   "warnings": [
+    "loss: CEE with a softmax output -> log_softmax + nll (predictions are log-probabilities)"
+   ]
+  }
+ },
+ "cases#cnn_rgb_extended": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,3072]",
+    "labels_offset": "default",
+    "labels_shape": "[1,10]",
+    "loss": "nll",
+    "lr": "0.001",
+    "model_spec": "reshape(shape=32x32x3); permute(dims=0x3x1x2); conv2d(in=3,out=16,k=3,padding=1); batchnorm2d(features=16); relu(); avgpool2d(k=2); conv2d(in=16,out=32,k=3,stride=2,padding=1); silu(); maxpool2d(k=3); flatten(); linear(in=128,out=10); log_softmax(dim=1)",
+    "optimizer": "adam"
+   },
+   "warnings": [
+    "loss: CEE with a softmax output -> log_softmax + nll (predictions are log-probabilities)"
+   ]
+  }
+ },
+ "cases#empty_layer_size_entry": {
+  "error": [
+   "layer_size_entry",
+   1,
+   "empty layer size entry"
+  ]
+ },
+ "cases#federated_client": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[50,5]",
+    "labels_offset": "default",
+    "labels_shape": "[50,3]",
+    "loss": "nll",
+    "lr": "0.001",
+    "model_spec": "linear(in=5,out=10); relu(); linear(in=10,out=3); log_softmax(dim=1)",
+    "optimizer": "adam",
+    "seed": "525793542"
+   },
+   "warnings": [
+    "loss: CEE with a softmax output -> log_softmax + nll (predictions are log-probabilities)"
+   ]
+  }
+ },
+ "cases#first_perceptron_explicit_input": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,8]",
+    "labels_offset": "default",
+    "labels_shape": "[1,4]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=8,out=10); relu(); linear(in=10,out=4)",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "cases#flatten_image": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,32]",
+    "labels_offset": "default",
+    "labels_shape": "[1,3]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "reshape(shape=4x4x2); permute(dims=0x3x1x2); flatten(); linear(in=32,out=3)",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "cases#invalid_conv_on_vector": {
+  "error": [
+   "invalid_legacy_layer",
+   1,
+   "expects an input of shape HxWxC, got 16"
+  ]
+ },
+ "cases#invalid_default_layer": {
+  "error": [
+   "invalid_legacy_layer",
+   1,
+   "type 0 (Default) is not a concrete layer type"
+  ]
+ },
+ "cases#invalid_dropout": {
+  "error": [
+   "invalid_legacy_layer",
+   1,
+   "dropout percent must be in [0,100)"
+  ]
+ },
+ "cases#invalid_epochs": {
+  "error": [
+   "invalid_field",
+   "epochs",
+   "1.5"
+  ]
+ },
+ "cases#invalid_first_perceptron": {
+  "error": [
+   "invalid_legacy_layer",
+   0,
+   "cannot be the first layer without an explicit input shape i<dims> (e.g. i16x8)"
+  ]
+ },
+ "cases#invalid_heads": {
+  "error": [
+   "invalid_legacy_layer",
+   1,
+   "h<heads> must divide the embedding dimension 10"
+  ]
+ },
+ "cases#invalid_kernel_too_large": {
+  "error": [
+   "invalid_legacy_layer",
+   0,
+   "the kernel does not fit the input (output size is not positive)"
+  ]
+ },
+ "cases#invalid_layer_size_char": {
+  "error": [
+   "layer_size_entry",
+   1,
+   "unexpected character '#' in '3#'"
+  ]
+ },
+ "cases#invalid_layer_size_entry": {
+  "error": [
+   "layer_size_entry",
+   1,
+   "expected a number after 'x' in 'x'"
+  ]
+ },
+ "cases#invalid_length_mismatch": {
+  "error": [
+   "field_length_mismatch",
+   2,
+   3,
+   2
+  ]
+ },
+ "cases#invalid_loss": {
+  "error": [
+   "invalid_field",
+   "lossMethod",
+   "42"
+  ]
+ },
+ "cases#invalid_lr": {
+  "error": [
+   "invalid_field",
+   "lr",
+   "fast"
+  ]
+ },
+ "cases#invalid_lstm_on_vector": {
+  "error": [
+   "invalid_legacy_layer",
+   1,
+   "expects an input of shape TxF (time steps x features), got 16"
+  ]
+ },
+ "cases#invalid_optimizer_arg": {
+  "error": [
+   "invalid_field",
+   "optimizerArgs",
+   "big"
+  ]
+ },
+ "cases#invalid_unknown_activation": {
+  "error": [
+   "invalid_legacy_layer",
+   1,
+   "unknown activation code 99"
+  ]
+ },
+ "cases#invalid_unknown_layer_type": {
+  "error": [
+   "invalid_legacy_layer",
+   1,
+   "unknown layer type 42"
+  ]
+ },
+ "cases#layernorm_rms": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,128]",
+    "labels_offset": "default",
+    "labels_shape": "[1,16]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "reshape(shape=8x16); layernorm(shape=16,eps=0.000001); seq_pool(mode=mean)",
+    "optimizer": "adam"
+   },
+   "warnings": [
+    "layer 1 (LayerNorm): RMSNorm is not available in the layer-spec DSL - using layernorm (mean centered)"
+   ]
+  }
+ },
+ "cases#loss_1": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,4]",
+    "labels_offset": "default",
+    "labels_shape": "[1,3]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=4,out=8); relu(); linear(in=8,out=3)",
+    "optimizer": "adam"
+   },
+   "warnings": [
+    "loss: SSE (sum) -> mse (mean): same minimizer, gradients scaled by 1/N"
+   ]
+  }
+ },
+ "cases#loss_2": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,4]",
+    "labels_offset": "default",
+    "labels_shape": "[1,3]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=4,out=8); relu(); linear(in=8,out=3)",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "cases#loss_3": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,4]",
+    "labels_offset": "default",
+    "labels_shape": "[1,3]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=4,out=8); relu(); linear(in=8,out=3)",
+    "optimizer": "adam"
+   },
+   "warnings": [
+    "loss: NSE (normalized squared error) -> mse"
+   ]
+  }
+ },
+ "cases#loss_4": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,4]",
+    "labels_offset": "default",
+    "labels_shape": "[1,3]",
+    "loss": "smooth_l1",
+    "lr": "0.001",
+    "model_spec": "linear(in=4,out=8); relu(); linear(in=8,out=3)",
+    "optimizer": "adam"
+   },
+   "warnings": [
+    "loss: MinkowskiE (exponent 1.5) -> smooth_l1"
+   ]
+  }
+ },
+ "cases#loss_5": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,4]",
+    "labels_offset": "default",
+    "labels_shape": "[1,3]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=4,out=8); relu(); linear(in=8,out=3)",
+    "optimizer": "adam"
+   },
+   "warnings": [
+    "loss: WSE (weighted squared error) -> mse (class weights are not applied)"
+   ]
+  }
+ },
+ "cases#loss_6": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,4]",
+    "labels_offset": "default",
+    "labels_shape": "[1,3]",
+    "loss": "cross_entropy",
+    "lr": "0.001",
+    "model_spec": "linear(in=4,out=8); relu(); linear(in=8,out=3)",
+    "optimizer": "adam"
+   },
+   "warnings": [
+    "loss: CEE without a softmax / sigmoid output -> cross_entropy over the logits"
+   ]
+  }
+ },
+ "cases#loss_7": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,4]",
+    "labels_offset": "default",
+    "labels_shape": "[1,3]",
+    "loss": "l1",
+    "lr": "0.001",
+    "model_spec": "linear(in=4,out=8); relu(); linear(in=8,out=3)",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "cases#loss_8": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,4]",
+    "labels_offset": "default",
+    "labels_shape": "[1,3]",
+    "loss": "cross_entropy",
+    "lr": "0.001",
+    "model_spec": "linear(in=4,out=8); relu(); linear(in=8,out=3)",
+    "optimizer": "adam"
+   },
+   "warnings": [
+    "loss: CEE3D (token cross entropy) -> cross entropy over the last dim",
+    "loss: CEE without a softmax / sigmoid output -> cross_entropy over the logits"
+   ]
+  }
+ },
+ "cases#loss_by_name": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,4]",
+    "labels_offset": "default",
+    "labels_shape": "[1,3]",
+    "loss": "l1",
+    "lr": "0.001",
+    "model_spec": "linear(in=4,out=3)",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "cases#loss_cee_sigmoid": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,4]",
+    "labels_offset": "default",
+    "labels_shape": "[1,1]",
+    "loss": "bce",
+    "lr": "0.001",
+    "model_spec": "linear(in=4,out=1); sigmoid()",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "cases#loss_minkowski_l1": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,4]",
+    "labels_offset": "default",
+    "labels_shape": "[1,3]",
+    "loss": "l1",
+    "lr": "0.001",
+    "model_spec": "linear(in=4,out=3)",
+    "optimizer": "adam"
+   },
+   "warnings": [
+    "loss: MinkowskiE (exponent 1) -> l1"
+   ]
+  }
+ },
+ "cases#loss_minkowski_l2": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,4]",
+    "labels_offset": "default",
+    "labels_shape": "[1,3]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=4,out=3)",
+    "optimizer": "adam"
+   },
+   "warnings": [
+    "loss: MinkowskiE (exponent 2) -> mse"
+   ]
+  }
+ },
+ "cases#lstm_classifier": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,60]",
+    "labels_offset": "default",
+    "labels_shape": "[1,4]",
+    "loss": "nll",
+    "lr": "0.001",
+    "model_spec": "reshape(shape=20x3); scaling(method=meanstd); lstm(in=3,hidden=32,out=last); linear(in=32,out=4); log_softmax(dim=1)",
+    "optimizer": "adam"
+   },
+   "warnings": [
+    "loss: CEE with a softmax output -> log_softmax + nll (predictions are log-probabilities)"
+   ]
+  }
+ },
+ "cases#lstm_sequences_relu": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,20]",
+    "labels_offset": "default",
+    "labels_shape": "[1,1]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "reshape(shape=10x2); lstm(in=2,hidden=16,out=seq); lstm(in=16,hidden=8,out=last); linear(in=8,out=1)",
+    "optimizer": "adam"
+   },
+   "warnings": [
+    "layer 1 (LSTM): libtorch LSTM cells use tanh - activation code 6 ignored"
+   ]
+  }
+ },
+ "cases#mha_dropout": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,128]",
+    "labels_offset": "default",
+    "labels_shape": "[1,16]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "reshape(shape=8x16); multihead_attention(dim=16,heads=4,dropout=0.1); seq_pool(mode=first)",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "cases#missing_lr": {
+  "error": [
+   "missing_field",
+   "lr"
+  ]
+ },
+ "cases#numbers_as_json_numbers": {
+  "ok": {
+   "train_params": {
+    "epochs": "2",
+    "input_tensor_shape": "[32,5]",
+    "labels_offset": "default",
+    "labels_shape": "[32,3]",
+    "loss": "mse",
+    "lr": "0.01",
+    "model_spec": "linear(in=5,out=3)",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "cases#only_identity_layers": {
+  "error": [
+   "invalid_legacy_layer",
+   0,
+   "the model has no trainable layers"
+  ]
+ },
+ "cases#only_parameter_free_layers": {
+  "error": [
+   "invalid_legacy_layer",
+   0,
+   "the model has no trainable layers"
+  ]
+ },
+ "cases#optimizer_0": {
+  "ok": {
+   "train_params": {
+    "batch_size": "0",
+    "epochs": "1",
+    "input_tensor_shape": "[1,4]",
+    "labels_offset": "default",
+    "labels_shape": "[1,3]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=4,out=3)",
+    "momentum": "0",
+    "optimizer": "sgd"
+   },
+   "warnings": []
+  }
+ },
+ "cases#optimizer_1": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,4]",
+    "labels_offset": "default",
+    "labels_shape": "[1,3]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=4,out=3)",
+    "optimizer": "adam"
+   },
+   "warnings": [
+    "optimizer: CGD (conjugate gradient) is not available - using adam"
+   ]
+  }
+ },
+ "cases#optimizer_2": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,4]",
+    "labels_offset": "default",
+    "labels_shape": "[1,3]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=4,out=3)",
+    "momentum": "0",
+    "optimizer": "sgd"
+   },
+   "warnings": []
+  }
+ },
+ "cases#optimizer_3": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,4]",
+    "labels_offset": "default",
+    "labels_shape": "[1,3]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=4,out=3)",
+    "optimizer": "adam"
+   },
+   "warnings": [
+    "optimizer: QuasiNewton is not available - using adam"
+   ]
+  }
+ },
+ "cases#optimizer_4": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,4]",
+    "labels_offset": "default",
+    "labels_shape": "[1,3]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=4,out=3)",
+    "optimizer": "adam"
+   },
+   "warnings": [
+    "optimizer: LVM (Levenberg-Marquardt) is not available - using adam"
+   ]
+  }
+ },
+ "cases#optimizer_5": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,4]",
+    "labels_offset": "default",
+    "labels_shape": "[1,3]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=4,out=3)",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "cases#optimizer_6": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,4]",
+    "labels_offset": "default",
+    "labels_shape": "[1,3]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=4,out=3)",
+    "optimizer": "adam"
+   },
+   "warnings": [
+    "optimizer: unknown optimizer code 6 - using adam"
+   ]
+  }
+ },
+ "cases#optimizer_adam_args": {
+  "ok": {
+   "train_params": {
+    "betas": "0.8x0.999",
+    "epochs": "1",
+    "eps": "1e-7",
+    "input_tensor_shape": "[1,4]",
+    "labels_offset": "default",
+    "labels_shape": "[1,3]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=4,out=3)",
+    "optimizer": "adam"
+   },
+   "warnings": [
+    "optimizer: argument 'momentum' is not used by adam - ignored"
+   ]
+  }
+ },
+ "cases#optimizer_gd_batch": {
+  "ok": {
+   "train_params": {
+    "batch_size": "0",
+    "epochs": "1",
+    "input_tensor_shape": "[1,4]",
+    "labels_offset": "default",
+    "labels_shape": "[1,3]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=4,out=3)",
+    "momentum": "0",
+    "optimizer": "sgd"
+   },
+   "warnings": [
+    "optimizer: GD trains on the whole batch - batch_size ignored"
+   ]
+  }
+ },
+ "cases#optimizer_sgd_args": {
+  "ok": {
+   "train_params": {
+    "batch_size": "16",
+    "epochs": "1",
+    "grad_clip": "5",
+    "input_tensor_shape": "[1,4]",
+    "labels_offset": "default",
+    "labels_shape": "[1,3]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=4,out=3)",
+    "momentum": "0.9",
+    "nesterov": "1",
+    "optimizer": "sgd"
+   },
+   "warnings": [
+    "optimizer: argument 'decay' is not used by sgd - ignored"
+   ]
+  }
+ },
+ "cases#perceptron_batchnorm_dropout": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,16]",
+    "labels_offset": "default",
+    "labels_shape": "[1,2]",
+    "loss": "nll",
+    "lr": "0.001",
+    "model_spec": "scaling(method=meanstd); linear(in=16,out=32); batchnorm1d(features=32); relu(); dropout(p=0.2); linear(in=32,out=8); silu(); dropout(p=0.05); linear(in=8,out=2); log_softmax(dim=1)",
+    "optimizer": "adam"
+   },
+   "warnings": [
+    "loss: CEE with a softmax output -> log_softmax + nll (predictions are log-probabilities)"
+   ]
+  }
+ },
+ "cases#pooling_none_passthrough": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,64]",
+    "labels_offset": "default",
+    "labels_shape": "[1,3]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "reshape(shape=1x8x8); conv2d(in=1,out=2,k=3); relu(); flatten(); linear(in=72,out=3)",
+    "optimizer": "adam"
+   },
+   "warnings": [
+    "layer 1 (Pooling): declared input 8x8x2 differs from the previous layer output 6x6x2 - using 6x6x2"
+   ]
+  }
+ },
+ "cases#probabilistic_1": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,4]",
+    "labels_offset": "default",
+    "labels_shape": "[1,3]",
+    "loss": "bce",
+    "lr": "0.001",
+    "model_spec": "linear(in=4,out=8); relu(); linear(in=8,out=3); sigmoid()",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "cases#probabilistic_2": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,4]",
+    "labels_offset": "default",
+    "labels_shape": "[1,3]",
+    "loss": "bce",
+    "lr": "0.001",
+    "model_spec": "linear(in=4,out=8); relu(); linear(in=8,out=3); sigmoid()",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "cases#probabilistic_3": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,4]",
+    "labels_offset": "default",
+    "labels_shape": "[1,3]",
+    "loss": "nll",
+    "lr": "0.001",
+    "model_spec": "linear(in=4,out=8); relu(); linear(in=8,out=3); log_softmax(dim=1)",
+    "optimizer": "adam"
+   },
+   "warnings": [
+    "layer 2 (Probabilistic): probabilistic activation Competitive -> softmax",
+    "loss: CEE with a softmax output -> log_softmax + nll (predictions are log-probabilities)"
+   ]
+  }
+ },
+ "cases#probabilistic_4": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,4]",
+    "labels_offset": "default",
+    "labels_shape": "[1,3]",
+    "loss": "nll",
+    "lr": "0.001",
+    "model_spec": "linear(in=4,out=8); relu(); linear(in=8,out=3); log_softmax(dim=1)",
+    "optimizer": "adam"
+   },
+   "warnings": [
+    "loss: CEE with a softmax output -> log_softmax + nll (predictions are log-probabilities)"
+   ]
+  }
+ },
+ "cases#probabilistic_6": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,4]",
+    "labels_offset": "default",
+    "labels_shape": "[1,3]",
+    "loss": "cross_entropy",
+    "lr": "0.001",
+    "model_spec": "linear(in=4,out=8); relu(); linear(in=8,out=3); relu()",
+    "optimizer": "adam"
+   },
+   "warnings": [
+    "layer 2 (Probabilistic): probabilistic activation code 6 is interpreted as an ActivationFunctionsMap code",
+    "loss: CEE without a softmax / sigmoid output -> cross_entropy over the logits"
+   ]
+  }
+ },
+ "cases#probabilistic_softmax_single_output": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,4]",
+    "labels_offset": "default",
+    "labels_shape": "[1,1]",
+    "loss": "bce",
+    "lr": "0.001",
+    "model_spec": "linear(in=4,out=1); sigmoid()",
+    "optimizer": "adam"
+   },
+   "warnings": [
+    "layer 1 (Probabilistic): softmax over a single output - using sigmoid"
+   ]
+  }
+ },
+ "cases#regularization_l1": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,4]",
+    "labels_offset": "default",
+    "labels_shape": "[1,3]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=4,out=3)",
+    "optimizer": "adam"
+   },
+   "warnings": [
+    "regularization: L1 is not available - ignored"
+   ]
+  }
+ },
+ "cases#regularization_l2_weight": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,4]",
+    "labels_offset": "default",
+    "labels_shape": "[1,3]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=4,out=3)",
+    "optimizer": "adam",
+    "weight_decay": "0.0005"
+   },
+   "warnings": []
+  }
+ },
+ "cases#regularization_none": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,4]",
+    "labels_offset": "default",
+    "labels_shape": "[1,3]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=4,out=3)",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "cases#rnn_relu": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,20]",
+    "labels_offset": "default",
+    "labels_shape": "[1,1]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "reshape(shape=10x2); rnn(in=2,hidden=16,nonlinearity=relu,out=last); linear(in=16,out=1)",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "cases#rnn_sigmoid": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,20]",
+    "labels_offset": "default",
+    "labels_shape": "[1,10]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "reshape(shape=10x2); rnn(in=2,hidden=16,nonlinearity=tanh,out=seq); linear(in=16,out=1)",
+    "optimizer": "adam"
+   },
+   "warnings": [
+    "layer 1 (Recurrent): recurrent activation code 3 is not available (tanh|relu) - using tanh"
+   ]
+  }
+ },
+ "cases#scaling_1": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,6]",
+    "labels_offset": "default",
+    "labels_shape": "[1,4]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=6,out=4)",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "cases#scaling_2": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,6]",
+    "labels_offset": "default",
+    "labels_shape": "[1,4]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "scaling(method=minmax); linear(in=6,out=4)",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "cases#scaling_3": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,6]",
+    "labels_offset": "default",
+    "labels_shape": "[1,4]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "scaling(method=meanstd); linear(in=6,out=4)",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "cases#scaling_4": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,6]",
+    "labels_offset": "default",
+    "labels_shape": "[1,4]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "scaling(method=std); linear(in=6,out=4)",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "cases#scaling_5": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,6]",
+    "labels_offset": "default",
+    "labels_shape": "[1,4]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "scaling(method=log); linear(in=6,out=4)",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "cases#scaling_6": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,6]",
+    "labels_offset": "default",
+    "labels_shape": "[1,4]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "scaling(method=image_minmax); linear(in=6,out=4)",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "cases#seq_dense_batchnorm": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,128]",
+    "labels_offset": "default",
+    "labels_shape": "[1,4]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "reshape(shape=8x16); linear(in=16,out=4); relu(); seq_pool(mode=max)",
+    "optimizer": "adam"
+   },
+   "warnings": [
+    "layer 1 (Perceptron): batch normalization over a sequence is not supported - skipped"
+   ]
+  }
+ },
+ "cases#sequence_pooling_none": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,128]",
+    "labels_offset": "default",
+    "labels_shape": "[1,3]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "reshape(shape=8x16); seq_pool(mode=mean); linear(in=16,out=3)",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "cases#softmax_sequence": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,128]",
+    "labels_offset": "default",
+    "labels_shape": "[1,32]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "reshape(shape=8x16); linear(in=16,out=4); softmax(dim=2)",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "cases#transformer_classifier": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,32]",
+    "labels_offset": "default",
+    "labels_shape": "[1,2]",
+    "loss": "nll",
+    "lr": "0.001",
+    "model_spec": "embedding(num=1000,dim=64); positional_encoding(dim=64,max_len=32,dropout=0.1); multihead_attention(dim=64,heads=4); layernorm(shape=64,eps=0.000001); transformer_encoder(d_model=64,nhead=4,ff=128,layers=1,dropout=0.1,activation=gelu,norm_first=0); seq_pool(mode=first); linear(in=64,out=2); log_softmax(dim=1)",
+    "optimizer": "adam"
+   },
+   "warnings": [
+    "layer 0 (Embedding): the sqrt(D) scaling of the legacy positional embedding is not applied",
+    "loss: CEE with a softmax output -> log_softmax + nll (predictions are log-probabilities)"
+   ]
+  }
+ },
+ "cases#transformer_gelu_tanh": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,8]",
+    "labels_offset": "default",
+    "labels_shape": "[1,4]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "embedding(num=50,dim=16); transformer_encoder(d_model=16,nhead=2,ff=32,layers=1,dropout=0,activation=gelu,norm_first=0); seq_pool(mode=mean); linear(in=16,out=4)",
+    "optimizer": "adam"
+   },
+   "warnings": [
+    "layer 1 (TransformerEncoder): GELU-Tanh feed-forward activation -> gelu (exact)"
+   ]
+  }
+ },
+ "cases#transformer_other_activation": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,8]",
+    "labels_offset": "default",
+    "labels_shape": "[1,4]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "embedding(num=50,dim=16); transformer_encoder(d_model=16,nhead=2,ff=64,layers=1,dropout=0,activation=relu,norm_first=0); seq_pool(mode=mean); linear(in=16,out=4)",
+    "optimizer": "adam"
+   },
+   "warnings": [
+    "layer 1 (TransformerEncoder): feed-forward activation code 3 is not available (relu|gelu) - using relu"
+   ]
+  }
+ },
+ "cases#transformer_plain_embedding": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,8]",
+    "labels_offset": "default",
+    "labels_shape": "[1,3]",
+    "loss": "nll",
+    "lr": "0.001",
+    "model_spec": "embedding(num=50,dim=16); dropout(p=0.05); transformer_encoder(d_model=16,nhead=2,ff=64,layers=1,dropout=0,activation=relu,norm_first=0); layernorm(shape=16,eps=0.000001); seq_pool(mode=max); linear(in=16,out=3); log_softmax(dim=1)",
+    "optimizer": "adam"
+   },
+   "warnings": [
+    "layer 2 (LayerNorm): RMSNorm is not available in the layer-spec DSL - using layernorm (mean centered)",
+    "loss: CEE with a softmax output -> log_softmax + nll (predictions are log-probabilities)"
+   ]
+  }
+ },
+ "cases#unscaling_1": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,6]",
+    "labels_offset": "default",
+    "labels_shape": "[1,4]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=6,out=4)",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "cases#unscaling_2": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,6]",
+    "labels_offset": "default",
+    "labels_shape": "[1,4]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=6,out=4); unscaling(method=minmax)",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "cases#unscaling_3": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,6]",
+    "labels_offset": "default",
+    "labels_shape": "[1,4]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=6,out=4); unscaling(method=meanstd)",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "cases#unscaling_4": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,6]",
+    "labels_offset": "default",
+    "labels_shape": "[1,4]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=6,out=4); unscaling(method=std)",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "cases#unscaling_5": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,6]",
+    "labels_offset": "default",
+    "labels_shape": "[1,4]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=6,out=4); unscaling(method=log)",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "cases#unsupported_addition": {
+  "error": [
+   "unsupported_legacy_layer",
+   2,
+   "Addition"
+  ]
+ },
+ "cases#unsupported_causal_attention": {
+  "error": [
+   "unsupported_legacy_layer",
+   1,
+   "MultiHeadAttention(causal mask)"
+  ]
+ },
+ "cases#unsupported_concatenation": {
+  "error": [
+   "unsupported_legacy_layer",
+   2,
+   "Concatenation"
+  ]
+ },
+ "cases#unsupported_gqa": {
+  "error": [
+   "unsupported_legacy_layer",
+   1,
+   "GroupedQueryAttention"
+  ]
+ },
+ "cases#unsupported_layernorm_residual": {
+  "error": [
+   "unsupported_legacy_layer",
+   2,
+   "LayerNorm(residual r<k>)"
+  ]
+ },
+ "cases#unsupported_upsampling": {
+  "error": [
+   "unsupported_legacy_layer",
+   1,
+   "Upsampling"
+  ]
+ },
+ "examples/syntetic_norm/8DevicesTest/dc_synt_8d_8w_4c_6r_4s.json#168d565575dda125c6e99e43f88295f337236d1efb809358fd6ea2d1eb3df7e9": {
+  "ok": {
+   "train_params": {
+    "epochs": "50",
+    "input_tensor_shape": "[50,5]",
+    "labels_offset": "default",
+    "labels_shape": "[50,3]",
+    "loss": "mse",
+    "lr": "0.01",
+    "model_spec": "linear(in=5,out=16); elu(); linear(in=16,out=8); elu(); linear(in=8,out=3); hardsigmoid()",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "examples/tiles3_mnist_example/dc_12w_12c_13d_4s_4r_tiles_rr.json#27623ebcd31c718209e874b6869ca62ec9842a5b05ee469cb12cc14a878d0c58": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[20,252]",
+    "labels_offset": "default",
+    "labels_shape": "[20,10]",
+    "loss": "nll",
+    "lr": "0.01",
+    "model_spec": "reshape(shape=1x9x28); conv2d(in=1,out=6,k=3,padding=1); relu(); maxpool2d(k=2); conv2d(in=6,out=16,k=3); relu(); flatten(); linear(in=384,out=120); relu(); linear(in=120,out=84); relu(); linear(in=84,out=10); log_softmax(dim=1)",
+    "optimizer": "adam",
+    "seed": "1812446942"
+   },
+   "warnings": [
+    "loss: CEE with a softmax output -> log_softmax + nll (predictions are log-probabilities)"
+   ]
+  }
+ },
+ "examples/tiles3_mnist_example/dc_12w_12c_13d_4s_4r_tiles_rr.json#4bf6d1d5bc458db326e5cd17ccfeb4db3550373b8f5b2d260240ef4683184e38": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[20,252]",
+    "labels_offset": "default",
+    "labels_shape": "[20,10]",
+    "loss": "nll",
+    "lr": "0.01",
+    "model_spec": "reshape(shape=1x9x28); conv2d(in=1,out=6,k=3,padding=1); relu(); maxpool2d(k=2); conv2d(in=6,out=16,k=3); relu(); flatten(); linear(in=384,out=120); relu(); linear(in=120,out=84); relu(); linear(in=84,out=10); log_softmax(dim=1)",
+    "optimizer": "adam",
+    "seed": "1829224561"
+   },
+   "warnings": [
+    "loss: CEE with a softmax output -> log_softmax + nll (predictions are log-probabilities)"
+   ]
+  }
+ },
+ "examples/tiles3_mnist_example/dc_12w_12c_13d_4s_4r_tiles_rr.json#8527b95bd75ec8d0eb95d06d5d1cdd1194d5706c5eada665c50240efac424ca4": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[20,252]",
+    "labels_offset": "default",
+    "labels_shape": "[20,10]",
+    "loss": "nll",
+    "lr": "0.01",
+    "model_spec": "reshape(shape=1x9x28); conv2d(in=1,out=6,k=3,padding=1); relu(); maxpool2d(k=2); conv2d(in=6,out=16,k=3); relu(); flatten(); linear(in=384,out=120); relu(); linear(in=120,out=84); relu(); linear(in=84,out=10); log_softmax(dim=1)",
+    "optimizer": "adam",
+    "seed": "1795669323"
+   },
+   "warnings": [
+    "loss: CEE with a softmax output -> log_softmax + nll (predictions are log-probabilities)"
+   ]
+  }
+ },
+ "examples/tiles3_mnist_example/dc_12w_12c_13d_4s_4r_tiles_rr.json#e09032ba977d35e5c39fb9c96dc4cfb3d73a8238b4e94635c031c00ec019a268": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[20,252]",
+    "labels_offset": "default",
+    "labels_shape": "[20,10]",
+    "loss": "nll",
+    "lr": "0.01",
+    "model_spec": "reshape(shape=1x9x28); conv2d(in=1,out=6,k=3,padding=1); relu(); maxpool2d(k=2); conv2d(in=6,out=16,k=3); relu(); flatten(); linear(in=384,out=120); relu(); linear(in=120,out=84); relu(); linear(in=84,out=10); log_softmax(dim=1)",
+    "optimizer": "adam",
+    "seed": "1778891704"
+   },
+   "warnings": [
+    "loss: CEE with a softmax output -> log_softmax + nll (predictions are log-probabilities)"
+   ]
+  }
+ },
+ "inputJsonsFiles/DistributedConfig/dc_10w_14d_8r_3s_10c_synt.json#99264b4582544a42f7eae15af11ee95486450770301de460847a757e3135dc6a": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[50,5]",
+    "labels_offset": "default",
+    "labels_shape": "[50,3]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=5,out=10); relu(); linear(in=10,out=5); relu(); linear(in=5,out=3); hardsigmoid()",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "inputJsonsFiles/DistributedConfig/dc_12w_12c_13d_4s_4r_tiles_rr.json#27623ebcd31c718209e874b6869ca62ec9842a5b05ee469cb12cc14a878d0c58": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[20,252]",
+    "labels_offset": "default",
+    "labels_shape": "[20,10]",
+    "loss": "nll",
+    "lr": "0.01",
+    "model_spec": "reshape(shape=1x9x28); conv2d(in=1,out=6,k=3,padding=1); relu(); maxpool2d(k=2); conv2d(in=6,out=16,k=3); relu(); flatten(); linear(in=384,out=120); relu(); linear(in=120,out=84); relu(); linear(in=84,out=10); log_softmax(dim=1)",
+    "optimizer": "adam",
+    "seed": "1167051825"
+   },
+   "warnings": [
+    "loss: CEE with a softmax output -> log_softmax + nll (predictions are log-probabilities)"
+   ]
+  }
+ },
+ "inputJsonsFiles/DistributedConfig/dc_12w_12c_13d_4s_4r_tiles_rr.json#4bf6d1d5bc458db326e5cd17ccfeb4db3550373b8f5b2d260240ef4683184e38": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[20,252]",
+    "labels_offset": "default",
+    "labels_shape": "[20,10]",
+    "loss": "nll",
+    "lr": "0.01",
+    "model_spec": "reshape(shape=1x9x28); conv2d(in=1,out=6,k=3,padding=1); relu(); maxpool2d(k=2); conv2d(in=6,out=16,k=3); relu(); flatten(); linear(in=384,out=120); relu(); linear(in=120,out=84); relu(); linear(in=84,out=10); log_softmax(dim=1)",
+    "optimizer": "adam",
+    "seed": "1150274206"
+   },
+   "warnings": [
+    "loss: CEE with a softmax output -> log_softmax + nll (predictions are log-probabilities)"
+   ]
+  }
+ },
+ "inputJsonsFiles/DistributedConfig/dc_12w_12c_13d_4s_4r_tiles_rr.json#8527b95bd75ec8d0eb95d06d5d1cdd1194d5706c5eada665c50240efac424ca4": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[20,252]",
+    "labels_offset": "default",
+    "labels_shape": "[20,10]",
+    "loss": "nll",
+    "lr": "0.01",
+    "model_spec": "reshape(shape=1x9x28); conv2d(in=1,out=6,k=3,padding=1); relu(); maxpool2d(k=2); conv2d(in=6,out=16,k=3); relu(); flatten(); linear(in=384,out=120); relu(); linear(in=120,out=84); relu(); linear(in=84,out=10); log_softmax(dim=1)",
+    "optimizer": "adam",
+    "seed": "1116718968"
+   },
+   "warnings": [
+    "loss: CEE with a softmax output -> log_softmax + nll (predictions are log-probabilities)"
+   ]
+  }
+ },
+ "inputJsonsFiles/DistributedConfig/dc_12w_12c_13d_4s_4r_tiles_rr.json#e09032ba977d35e5c39fb9c96dc4cfb3d73a8238b4e94635c031c00ec019a268": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[20,252]",
+    "labels_offset": "default",
+    "labels_shape": "[20,10]",
+    "loss": "nll",
+    "lr": "0.01",
+    "model_spec": "reshape(shape=1x9x28); conv2d(in=1,out=6,k=3,padding=1); relu(); maxpool2d(k=2); conv2d(in=6,out=16,k=3); relu(); flatten(); linear(in=384,out=120); relu(); linear(in=120,out=84); relu(); linear(in=84,out=10); log_softmax(dim=1)",
+    "optimizer": "adam",
+    "seed": "1133496587"
+   },
+   "warnings": [
+    "loss: CEE with a softmax output -> log_softmax + nll (predictions are log-probabilities)"
+   ]
+  }
+ },
+ "inputJsonsFiles/DistributedConfig/dc_5d_4c_4s_4r_12w.json#15606b956b4d1b4a240162a5cb34e61aa8a2658ee851f904ca698c3556d33779": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[20,252]",
+    "labels_offset": "default",
+    "labels_shape": "[20,10]",
+    "loss": "nll",
+    "lr": "0.01",
+    "model_spec": "reshape(shape=1x9x28); conv2d(in=1,out=6,k=3,padding=1); relu(); maxpool2d(k=2); conv2d(in=6,out=16,k=3); relu(); flatten(); linear(in=384,out=120); relu(); linear(in=120,out=84); relu(); linear(in=84,out=10); log_softmax(dim=1)",
+    "optimizer": "adam",
+    "seed": "932983452"
+   },
+   "warnings": [
+    "loss: CEE with a softmax output -> log_softmax + nll (predictions are log-probabilities)"
+   ]
+  }
+ },
+ "inputJsonsFiles/DistributedConfig/dc_5d_4c_4s_4r_12w.json#4a86e14fa4c1dcb346d4c175a3c3bc359ef590beb5b4aad08605ddd0d4ed9f22": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[20,252]",
+    "labels_offset": "default",
+    "labels_shape": "[20,10]",
+    "loss": "nll",
+    "lr": "0.01",
+    "model_spec": "reshape(shape=1x9x28); conv2d(in=1,out=6,k=3,padding=1); relu(); maxpool2d(k=2); conv2d(in=6,out=16,k=3); relu(); flatten(); linear(in=384,out=120); relu(); linear(in=120,out=84); relu(); linear(in=84,out=10); log_softmax(dim=1)",
+    "optimizer": "adam",
+    "seed": "1862572394"
+   },
+   "warnings": [
+    "loss: CEE with a softmax output -> log_softmax + nll (predictions are log-probabilities)"
+   ]
+  }
+ },
+ "inputJsonsFiles/DistributedConfig/dc_5d_4c_4s_4r_12w.json#5c6540e1e312b9a360193b4c0e80c561ae80f9249fdef48c28484ee7f4c9a3de": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[20,252]",
+    "labels_offset": "default",
+    "labels_shape": "[20,10]",
+    "loss": "nll",
+    "lr": "0.01",
+    "model_spec": "reshape(shape=1x9x28); conv2d(in=1,out=6,k=3,padding=1); relu(); maxpool2d(k=2); conv2d(in=6,out=16,k=3); relu(); flatten(); linear(in=384,out=120); relu(); linear(in=120,out=84); relu(); linear(in=84,out=10); log_softmax(dim=1)",
+    "optimizer": "adam",
+    "seed": "174492088"
+   },
+   "warnings": [
+    "loss: CEE with a softmax output -> log_softmax + nll (predictions are log-probabilities)"
+   ]
+  }
+ },
+ "inputJsonsFiles/DistributedConfig/dc_5d_4c_4s_4r_12w.json#905b6a65ff8b1a71f45ace0490bfd655f540fa298555faf83718311718eb69be": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[20,252]",
+    "labels_offset": "default",
+    "labels_shape": "[20,10]",
+    "loss": "nll",
+    "lr": "0.01",
+    "model_spec": "reshape(shape=1x9x28); conv2d(in=1,out=6,k=3,padding=1); relu(); maxpool2d(k=2); conv2d(in=6,out=16,k=3); relu(); flatten(); linear(in=384,out=120); relu(); linear(in=120,out=84); relu(); linear(in=84,out=10); log_softmax(dim=1)",
+    "optimizer": "adam"
+   },
+   "warnings": [
+    "loss: CEE with a softmax output -> log_softmax + nll (predictions are log-probabilities)"
+   ]
+  }
+ },
+ "inputJsonsFiles/DistributedConfig/dc_AEC_1d_2c_1s_4r_4w.json#d8df752e0a2e8f01de8f66e9cec941cdbc65d144ecf90ab7713e69d65e7e82aa": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[100,10]",
+    "labels_offset": "0",
+    "labels_shape": "[100,10]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=10,out=32); elu(); linear(in=32,out=16); elu(); linear(in=16,out=32); elu(); linear(in=32,out=10); elu()",
+    "optimizer": "adam"
+   },
+   "warnings": [
+    "model: ae_classifier anomaly thresholding (modelArgs) is not available on libtorch - predictions are reconstructions"
+   ]
+  }
+ },
+ "inputJsonsFiles/DistributedConfig/dc_AEC_4d_4r_2s_4c_4w.json#d8df752e0a2e8f01de8f66e9cec941cdbc65d144ecf90ab7713e69d65e7e82aa": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[100,10]",
+    "labels_offset": "0",
+    "labels_shape": "[100,10]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=10,out=128); selu(); linear(in=128,out=64); selu(); linear(in=64,out=32); selu(); linear(in=32,out=16); selu(); linear(in=16,out=32); selu(); linear(in=32,out=64); selu(); linear(in=64,out=128); selu(); linear(in=128,out=10); selu()",
+    "optimizer": "adam"
+   },
+   "warnings": [
+    "model: ae_classifier anomaly thresholding (modelArgs) is not available on libtorch - predictions are reconstructions"
+   ]
+  }
+ },
+ "inputJsonsFiles/DistributedConfig/dc_AEC_KDD14_test.json#d8df752e0a2e8f01de8f66e9cec941cdbc65d144ecf90ab7713e69d65e7e82aa": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[100,10]",
+    "labels_offset": "0",
+    "labels_shape": "[100,10]",
+    "loss": "mse",
+    "lr": "0.0001",
+    "model_spec": "linear(in=10,out=64); selu(); linear(in=64,out=32); selu(); linear(in=32,out=16); selu(); linear(in=16,out=32); selu(); linear(in=32,out=64); selu(); linear(in=64,out=10); selu()",
+    "momentum": "0",
+    "optimizer": "sgd"
+   },
+   "warnings": [
+    "model: ae_classifier anomaly thresholding (modelArgs) is not available on libtorch - predictions are reconstructions"
+   ]
+  }
+ },
+ "inputJsonsFiles/DistributedConfig/dc_AEC_baseline.json#d8df752e0a2e8f01de8f66e9cec941cdbc65d144ecf90ab7713e69d65e7e82aa": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[100,10]",
+    "labels_offset": "0",
+    "labels_shape": "[100,10]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=10,out=32); selu(); linear(in=32,out=16); selu(); linear(in=16,out=32); selu(); linear(in=32,out=10); selu()",
+    "optimizer": "adam"
+   },
+   "warnings": [
+    "model: ae_classifier anomaly thresholding (modelArgs) is not available on libtorch - predictions are reconstructions"
+   ]
+  }
+ },
+ "inputJsonsFiles/DistributedConfig/dc_AEC_skab_test.json#d8df752e0a2e8f01de8f66e9cec941cdbc65d144ecf90ab7713e69d65e7e82aa": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[50,8]",
+    "labels_offset": "0",
+    "labels_shape": "[50,8]",
+    "loss": "mse",
+    "lr": "0.00000001",
+    "model_spec": "linear(in=8,out=5); selu(); linear(in=5,out=4); selu(); linear(in=4,out=5); selu(); linear(in=5,out=8); selu()",
+    "optimizer": "adam"
+   },
+   "warnings": [
+    "model: ae_classifier anomaly thresholding (modelArgs) is not available on libtorch - predictions are reconstructions"
+   ]
+  }
+ },
+ "inputJsonsFiles/DistributedConfig/dc_EEG_1d_2c_1s_4r_4w.json#d8df752e0a2e8f01de8f66e9cec941cdbc65d144ecf90ab7713e69d65e7e82aa": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[10,70]",
+    "labels_offset": "default",
+    "labels_shape": "[10,9]",
+    "loss": "mse",
+    "lr": "0.00001",
+    "model_spec": "reshape(shape=1x70x1); conv2d(in=1,out=64,k=5x1); hardsigmoid(); maxpool2d(k=2x1,stride=1); conv2d(in=64,out=64,k=5x1); hardsigmoid(); maxpool2d(k=2x1,stride=1); conv2d(in=64,out=32,k=5x1); hardsigmoid(); flatten(); linear(in=1792,out=32); relu(); linear(in=32,out=16); relu(); linear(in=16,out=9); hardsigmoid()",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "inputJsonsFiles/DistributedConfig/dc_EEG_8d_3c_3s_5r_3w_RR.json#d8df752e0a2e8f01de8f66e9cec941cdbc65d144ecf90ab7713e69d65e7e82aa": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[5,70]",
+    "labels_offset": "default",
+    "labels_shape": "[5,9]",
+    "loss": "mse",
+    "lr": "0.00001",
+    "model_spec": "reshape(shape=1x70x1); conv2d(in=1,out=128,k=5x1); hardsigmoid(); maxpool2d(k=2x1,stride=1); conv2d(in=128,out=128,k=5x1); hardsigmoid(); maxpool2d(k=2x1,stride=1); conv2d(in=128,out=64,k=5x1); hardsigmoid(); flatten(); linear(in=3584,out=64); relu(); linear(in=64,out=32); relu(); linear(in=32,out=16); relu(); linear(in=16,out=9); hardsigmoid()",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "inputJsonsFiles/DistributedConfig/dc_EEG_8d_8c_3s_5r_8w_RR.json#d8df752e0a2e8f01de8f66e9cec941cdbc65d144ecf90ab7713e69d65e7e82aa": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[10,70]",
+    "labels_offset": "default",
+    "labels_shape": "[10,9]",
+    "loss": "mse",
+    "lr": "0.00001",
+    "model_spec": "reshape(shape=1x70x1); conv2d(in=1,out=64,k=5x1); hardsigmoid(); maxpool2d(k=2x1,stride=1); conv2d(in=64,out=64,k=5x1); hardsigmoid(); maxpool2d(k=2x1,stride=1); conv2d(in=64,out=32,k=5x1); hardsigmoid(); flatten(); linear(in=1792,out=32); relu(); linear(in=32,out=16); relu(); linear(in=16,out=9); hardsigmoid()",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "inputJsonsFiles/DistributedConfig/dc_FedTorchTest_5d_2s_2r_4c_4w.json#0771693392e898393c9b2b8235497537b5fbed1fd0c9a5a7ec6aab665d2c1896": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[100,5]",
+    "labels_offset": "default",
+    "labels_shape": "[100,3]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=5,out=6); selu(); linear(in=6,out=6); selu(); linear(in=6,out=4); selu(); linear(in=4,out=3); hardsigmoid()",
+    "optimizer": "adam",
+    "seed": "525793542"
+   },
+   "warnings": []
+  }
+ },
+ "inputJsonsFiles/DistributedConfig/dc_FedTorchTest_5d_2s_2r_4c_4w.json#c081daf49b8332585243b68cb828ebc9b947528601a6852688cea0312b3e3914": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[100,5]",
+    "labels_offset": "default",
+    "labels_shape": "[100,3]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=5,out=6); selu(); linear(in=6,out=6); selu(); linear(in=6,out=4); selu(); linear(in=4,out=3); hardsigmoid()",
+    "optimizer": "adam",
+    "seed": "525793542"
+   },
+   "warnings": []
+  }
+ },
+ "inputJsonsFiles/DistributedConfig/dc_dist_14d.json#0771693392e898393c9b2b8235497537b5fbed1fd0c9a5a7ec6aab665d2c1896": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[50,5]",
+    "labels_offset": "default",
+    "labels_shape": "[50,3]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=5,out=16); elu(); linear(in=16,out=8); elu(); linear(in=8,out=3); hardsigmoid()",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "inputJsonsFiles/DistributedConfig/dc_dist_2d_3c_2s_3r_6w.json#0771693392e898393c9b2b8235497537b5fbed1fd0c9a5a7ec6aab665d2c1896": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[100,5]",
+    "labels_offset": "default",
+    "labels_shape": "[100,3]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=5,out=6); selu(); linear(in=6,out=6); selu(); linear(in=6,out=4); selu(); linear(in=4,out=3); hardsigmoid()",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "inputJsonsFiles/DistributedConfig/dc_fed_5d_5w_2r_2s_4c.json#361269f11553525d646c57f5edcefa9ead63d9082cfa67ccf4c8fd1fcd3face6": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[20,784]",
+    "labels_offset": "default",
+    "labels_shape": "[20,10]",
+    "loss": "nll",
+    "lr": "0.01",
+    "model_spec": "reshape(shape=1x28x28); conv2d(in=1,out=6,k=5,padding=2); relu(); maxpool2d(k=2); conv2d(in=6,out=12,k=4); relu(); flatten(); linear(in=1452,out=32); relu(); linear(in=32,out=10); log_softmax(dim=1)",
+    "optimizer": "adam",
+    "seed": "525793542"
+   },
+   "warnings": [
+    "loss: CEE with a softmax output -> log_softmax + nll (predictions are log-probabilities)"
+   ]
+  }
+ },
+ "inputJsonsFiles/DistributedConfig/dc_fed_5d_5w_2r_2s_4c.json#6d4446d32c91f1c20cc8fc44138900d05c5344076ada3dabbd44a6249862fd0c": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[20,784]",
+    "labels_offset": "default",
+    "labels_shape": "[20,10]",
+    "loss": "nll",
+    "lr": "0.01",
+    "model_spec": "reshape(shape=1x28x28); conv2d(in=1,out=6,k=5,padding=2); relu(); maxpool2d(k=2); conv2d(in=6,out=12,k=4); relu(); flatten(); linear(in=1452,out=32); relu(); linear(in=32,out=10); log_softmax(dim=1)",
+    "optimizer": "adam",
+    "seed": "525793542"
+   },
+   "warnings": [
+    "loss: CEE with a softmax output -> log_softmax + nll (predictions are log-probabilities)"
+   ]
+  }
+ },
+ "inputJsonsFiles/DistributedConfig/dc_fed_dist_14d.json#0771693392e898393c9b2b8235497537b5fbed1fd0c9a5a7ec6aab665d2c1896": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[50,5]",
+    "labels_offset": "default",
+    "labels_shape": "[50,3]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=5,out=16); elu(); linear(in=16,out=8); elu(); linear(in=8,out=3); hardsigmoid()",
+    "optimizer": "adam",
+    "seed": "525793542"
+   },
+   "warnings": []
+  }
+ },
+ "inputJsonsFiles/DistributedConfig/dc_fed_dist_14d.json#c081daf49b8332585243b68cb828ebc9b947528601a6852688cea0312b3e3914": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[50,5]",
+    "labels_offset": "default",
+    "labels_shape": "[50,3]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=5,out=16); elu(); linear(in=16,out=8); elu(); linear(in=8,out=3); hardsigmoid()",
+    "optimizer": "adam",
+    "seed": "525793542"
+   },
+   "warnings": []
+  }
+ },
+ "inputJsonsFiles/DistributedConfig/dc_fed_dist_2d_3c_2s_3r_6w.json#0771693392e898393c9b2b8235497537b5fbed1fd0c9a5a7ec6aab665d2c1896": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[100,5]",
+    "labels_offset": "default",
+    "labels_shape": "[100,3]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=5,out=6); selu(); linear(in=6,out=6); selu(); linear(in=6,out=4); selu(); linear(in=4,out=3); hardsigmoid()",
+    "optimizer": "adam",
+    "seed": "525793542"
+   },
+   "warnings": []
+  }
+ },
+ "inputJsonsFiles/DistributedConfig/dc_fed_dist_2d_3c_2s_3r_6w.json#c081daf49b8332585243b68cb828ebc9b947528601a6852688cea0312b3e3914": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[100,5]",
+    "labels_offset": "default",
+    "labels_shape": "[100,3]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=5,out=6); selu(); linear(in=6,out=6); selu(); linear(in=6,out=4); selu(); linear(in=4,out=3); hardsigmoid()",
+    "optimizer": "adam",
+    "seed": "525793542"
+   },
+   "warnings": []
+  }
+ },
+ "inputJsonsFiles/DistributedConfig/dc_fed_synt_1d_2c_2r_1s_4w_1ws.json#24cfe345509ff1d121e437fc0baf3fb8feba88dda87db11b7c9c7aaff065c40b": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[100,5]",
+    "labels_offset": "default",
+    "labels_shape": "[100,3]",
+    "loss": "mse",
+    "lr": "0.01",
+    "model_spec": "linear(in=5,out=2); relu(); linear(in=2,out=2); relu(); linear(in=2,out=2); hardsigmoid(); linear(in=2,out=3); softmax(dim=1)",
+    "optimizer": "adam",
+    "seed": "525793542"
+   },
+   "warnings": []
+  }
+ },
+ "inputJsonsFiles/DistributedConfig/dc_fed_synt_1d_2c_2r_1s_4w_1ws.json#7c0c5327ad2632a8a1107ed60f03b5bb49fc098332e7b91a12f214d045c6dd74": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[100,5]",
+    "labels_offset": "default",
+    "labels_shape": "[100,3]",
+    "loss": "mse",
+    "lr": "0.01",
+    "model_spec": "linear(in=5,out=2); relu(); linear(in=2,out=2); relu(); linear(in=2,out=2); hardsigmoid(); linear(in=2,out=3); softmax(dim=1)",
+    "optimizer": "adam",
+    "seed": "525793542"
+   },
+   "warnings": []
+  }
+ },
+ "inputJsonsFiles/DistributedConfig/dc_mnist_13d_12w_4r_3s_3tokens.json#8bfb23bac4c5c8b82cde1901d5410f1268f2794ad295ab4947755aa13db43541": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[20,196]",
+    "labels_offset": "default",
+    "labels_shape": "[20,10]",
+    "loss": "nll",
+    "lr": "0.01",
+    "model_spec": "reshape(shape=1x14x14); conv2d(in=1,out=6,k=3,padding=1); relu(); maxpool2d(k=2); conv2d(in=6,out=16,k=3); relu(); flatten(); linear(in=400,out=120); relu(); linear(in=120,out=84); relu(); linear(in=84,out=10); log_softmax(dim=1)",
+    "optimizer": "adam",
+    "seed": "1448219615"
+   },
+   "warnings": [
+    "loss: CEE with a softmax output -> log_softmax + nll (predictions are log-probabilities)"
+   ]
+  }
+ },
+ "inputJsonsFiles/DistributedConfig/dc_mnist_13d_12w_4r_3s_3tokens.json#b7c0c6e0cce7968d2864c4701764fb90a3473b75ba6c173b3a92d8df6d8e5f35": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[20,196]",
+    "labels_offset": "default",
+    "labels_shape": "[20,10]",
+    "loss": "nll",
+    "lr": "0.01",
+    "model_spec": "reshape(shape=1x14x14); conv2d(in=1,out=6,k=3,padding=1); relu(); maxpool2d(k=2); conv2d(in=6,out=16,k=3); relu(); flatten(); linear(in=400,out=120); relu(); linear(in=120,out=84); relu(); linear(in=84,out=10); log_softmax(dim=1)",
+    "optimizer": "adam",
+    "seed": "1464997234"
+   },
+   "warnings": [
+    "loss: CEE with a softmax output -> log_softmax + nll (predictions are log-probabilities)"
+   ]
+  }
+ },
+ "inputJsonsFiles/DistributedConfig/dc_mnist_13d_12w_4r_3s_3tokens.json#ffef532224331dde3a92aa0c30c51efea41eac213c308e137445ae4248c35529": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[20,196]",
+    "labels_offset": "default",
+    "labels_shape": "[20,10]",
+    "loss": "nll",
+    "lr": "0.01",
+    "model_spec": "reshape(shape=1x14x14); conv2d(in=1,out=6,k=3,padding=1); relu(); maxpool2d(k=2); conv2d(in=6,out=16,k=3); relu(); flatten(); linear(in=400,out=120); relu(); linear(in=120,out=84); relu(); linear(in=84,out=10); log_softmax(dim=1)",
+    "optimizer": "adam",
+    "seed": "1431441996"
+   },
+   "warnings": [
+    "loss: CEE with a softmax output -> log_softmax + nll (predictions are log-probabilities)"
+   ]
+  }
+ },
+ "inputJsonsFiles/DistributedConfig/dc_mnist_4w_5d_4r_4s_rr.json#9c5f1261068be7be96487a2cae282aa22e8c1cb482a5bf8d557bc8e1e2b6fef0": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[20,784]",
+    "labels_offset": "default",
+    "labels_shape": "[20,10]",
+    "loss": "nll",
+    "lr": "0.01",
+    "model_spec": "reshape(shape=1x28x28); conv2d(in=1,out=6,k=5,padding=2); relu(); maxpool2d(k=2); conv2d(in=6,out=12,k=4); relu(); flatten(); linear(in=1452,out=32); relu(); linear(in=32,out=10); log_softmax(dim=1)",
+    "optimizer": "adam"
+   },
+   "warnings": [
+    "loss: CEE with a softmax output -> log_softmax + nll (predictions are log-probabilities)"
+   ]
+  }
+ },
+ "inputJsonsFiles/DistributedConfig/dc_paper_25bs_5hz.json#9c5f1261068be7be96487a2cae282aa22e8c1cb482a5bf8d557bc8e1e2b6fef0": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[25,784]",
+    "labels_offset": "default",
+    "labels_shape": "[25,10]",
+    "loss": "nll",
+    "lr": "0.001",
+    "model_spec": "reshape(shape=1x28x28); conv2d(in=1,out=6,k=5,padding=2); relu(); maxpool2d(k=2); conv2d(in=6,out=12,k=4); relu(); flatten(); linear(in=1452,out=32); relu(); linear(in=32,out=10); log_softmax(dim=1)",
+    "optimizer": "adam"
+   },
+   "warnings": [
+    "loss: CEE with a softmax output -> log_softmax + nll (predictions are log-probabilities)"
+   ]
+  }
+ },
+ "inputJsonsFiles/DistributedConfig/dc_paper_cifar.json#9c5f1261068be7be96487a2cae282aa22e8c1cb482a5bf8d557bc8e1e2b6fef0": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[25,3072]",
+    "labels_offset": "default",
+    "labels_shape": "[25,10]",
+    "loss": "nll",
+    "lr": "0.00001",
+    "model_spec": "reshape(shape=32x32x3); permute(dims=0x3x1x2); conv2d(in=3,out=32,k=3,padding=1); relu(); maxpool2d(k=2); conv2d(in=32,out=64,k=3,padding=1); relu(); maxpool2d(k=2); conv2d(in=64,out=128,k=3); relu(); flatten(); linear(in=4608,out=512); relu(); linear(in=512,out=128); hardsigmoid(); linear(in=128,out=10); log_softmax(dim=1)",
+    "optimizer": "adam",
+    "weight_decay": "0.01"
+   },
+   "warnings": [
+    "loss: CEE with a softmax output -> log_softmax + nll (predictions are log-probabilities)"
+   ]
+  }
+ },
+ "inputJsonsFiles/DistributedConfig/dc_paper_test_5d_4r_4s_1c_1w.json#9c5f1261068be7be96487a2cae282aa22e8c1cb482a5bf8d557bc8e1e2b6fef0": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[50,784]",
+    "labels_offset": "default",
+    "labels_shape": "[50,10]",
+    "loss": "nll",
+    "lr": "0.01",
+    "model_spec": "reshape(shape=1x28x28); conv2d(in=1,out=6,k=5,padding=2); relu(); maxpool2d(k=2); conv2d(in=6,out=12,k=4); relu(); flatten(); linear(in=1452,out=32); relu(); linear(in=32,out=10); log_softmax(dim=1)",
+    "optimizer": "adam"
+   },
+   "warnings": [
+    "loss: CEE with a softmax output -> log_softmax + nll (predictions are log-probabilities)"
+   ]
+  }
+ },
+ "inputJsonsFiles/DistributedConfig/dc_synt_8d_8w_2c_4s_4r.json#168d565575dda125c6e99e43f88295f337236d1efb809358fd6ea2d1eb3df7e9": {
+  "ok": {
+   "train_params": {
+    "epochs": "50",
+    "input_tensor_shape": "[50,5]",
+    "labels_offset": "default",
+    "labels_shape": "[50,3]",
+    "loss": "mse",
+    "lr": "0.01",
+    "model_spec": "linear(in=5,out=16); elu(); linear(in=16,out=8); elu(); linear(in=8,out=3); hardsigmoid()",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "inputJsonsFiles/DistributedConfig/dc_synt_8d_8w_4c_6r_4s.json#168d565575dda125c6e99e43f88295f337236d1efb809358fd6ea2d1eb3df7e9": {
+  "ok": {
+   "train_params": {
+    "epochs": "50",
+    "input_tensor_shape": "[100,5]",
+    "labels_offset": "default",
+    "labels_shape": "[100,3]",
+    "loss": "mse",
+    "lr": "0.01",
+    "model_spec": "linear(in=5,out=16); elu(); linear(in=16,out=8); elu(); linear(in=8,out=3); hardsigmoid()",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "inputJsonsFiles/DistributedConfig/dc_synt_distributed_w5_c3_6r_3s_3d.json#1f3078160da415bda29a65e6c854f938c291d38166d0cb6e89cec2fd81678613": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[100,5]",
+    "labels_offset": "default",
+    "labels_shape": "[100,3]",
+    "loss": "mse",
+    "lr": "0.01",
+    "model_spec": "linear(in=5,out=16); elu(); linear(in=16,out=8); elu(); linear(in=8,out=3); hardsigmoid()",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "inputJsonsFiles/DistributedConfig/dc_test_synt_1d_2c_1s_4r_4w.json#d8df752e0a2e8f01de8f66e9cec941cdbc65d144ecf90ab7713e69d65e7e82aa": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[100,5]",
+    "labels_offset": "default",
+    "labels_shape": "[100,3]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=5,out=16); relu(); linear(in=16,out=8); relu(); linear(in=8,out=3); relu()",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "inputJsonsFiles/DistributedConfig/dc_test_synt_1d_2c_2s_4r_4w.json#d8df752e0a2e8f01de8f66e9cec941cdbc65d144ecf90ab7713e69d65e7e82aa": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[50,5]",
+    "labels_offset": "default",
+    "labels_shape": "[50,3]",
+    "loss": "mse",
+    "lr": "0.01",
+    "model_spec": "linear(in=5,out=10); relu(); linear(in=10,out=5); relu(); linear(in=5,out=3); hardsigmoid(); linear(in=3,out=3); softmax(dim=1)",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "inputJsonsFiles/Workers/distributed_worker.json#worker": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,512]",
+    "labels_offset": "default",
+    "labels_shape": "[1,1]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=512,out=254); relu(); linear(in=254,out=64); relu(); linear(in=64,out=32); relu(); linear(in=32,out=2); relu(); linear(in=2,out=1); relu()",
+    "optimizer": "adam"
+   },
+   "warnings": [
+    "optimizer: unknown optimizer code 6 - using adam"
+   ]
+  }
+ },
+ "inputJsonsFiles/Workers/worker_ae_classifier.json#worker": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,11]",
+    "labels_offset": "0",
+    "labels_shape": "[1,11]",
+    "loss": "mse",
+    "lr": "0.01",
+    "model_spec": "linear(in=11,out=6); elu(); linear(in=6,out=4); elu(); linear(in=4,out=6); elu(); linear(in=6,out=11); hardsigmoid()",
+    "optimizer": "adam"
+   },
+   "warnings": [
+    "model: ae_classifier anomaly thresholding (modelArgs) is not available on libtorch - predictions are reconstructions"
+   ]
+  }
+ },
+ "inputJsonsFiles/Workers/worker_fed_client.json#worker": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,5]",
+    "labels_offset": "default",
+    "labels_shape": "[1,3]",
+    "loss": "mse",
+    "lr": "0.01",
+    "model_spec": "linear(in=5,out=10); relu(); linear(in=10,out=5); relu(); linear(in=5,out=3); hardsigmoid(); linear(in=3,out=3); softmax(dim=1)",
+    "optimizer": "adam",
+    "seed": "525793542"
+   },
+   "warnings": []
+  }
+ },
+ "inputJsonsFiles/Workers/worker_fed_server.json#worker": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,5]",
+    "labels_offset": "default",
+    "labels_shape": "[1,3]",
+    "loss": "mse",
+    "lr": "0.01",
+    "model_spec": "linear(in=5,out=10); relu(); linear(in=10,out=5); relu(); linear(in=5,out=3); hardsigmoid(); linear(in=3,out=3); softmax(dim=1)",
+    "optimizer": "adam",
+    "seed": "525793542"
+   },
+   "warnings": []
+  }
+ },
+ "inputJsonsFiles/Workers/worker_latest.json#worker": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,100]",
+    "labels_offset": "default",
+    "labels_shape": "[1,20]",
+    "loss": "mse",
+    "lr": "0.01",
+    "model_spec": "linear(in=100,out=80); relu(); linear(in=80,out=60); relu(); linear(in=60,out=40); relu(); linear(in=40,out=20); relu()",
+    "momentum": "0",
+    "optimizer": "sgd"
+   },
+   "warnings": [
+    "layer 1 (Probabilistic): probabilistic activation code 6 is interpreted as an ActivationFunctionsMap code",
+    "layer 2 (Probabilistic): probabilistic activation code 6 is interpreted as an ActivationFunctionsMap code",
+    "layer 3 (Probabilistic): probabilistic activation code 6 is interpreted as an ActivationFunctionsMap code",
+    "layer 4 (Probabilistic): probabilistic activation code 6 is interpreted as an ActivationFunctionsMap code",
+    "layer 5 (Scaling): declared input 1 differs from the previous layer output 20 - using 20"
+   ]
+  }
+ },
+ "inputJsonsFiles/Workers/worker_synt_ori_new.json#worker": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,5]",
+    "labels_offset": "default",
+    "labels_shape": "[1,3]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=5,out=10); relu(); linear(in=10,out=5); relu(); linear(in=5,out=3); hardsigmoid()",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "inputJsonsFiles/Workers/worker_test_synt_1d_2c_1s_4r_4w.json#worker": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[1,5]",
+    "labels_offset": "default",
+    "labels_shape": "[1,3]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=5,out=10); relu(); linear(in=10,out=5); relu(); linear(in=5,out=3); hardsigmoid()",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "inputJsonsFiles/debug/dc_debug_synt.json#d8df752e0a2e8f01de8f66e9cec941cdbc65d144ecf90ab7713e69d65e7e82aa": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[10,5]",
+    "labels_offset": "default",
+    "labels_shape": "[10,3]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=5,out=16); elu(); linear(in=16,out=8); elu(); linear(in=8,out=3); hardsigmoid()",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "inputJsonsFiles/vision/dc_paper_mnist_3d_1s_4r_1c_1w.json#9c5f1261068be7be96487a2cae282aa22e8c1cb482a5bf8d557bc8e1e2b6fef0": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[25,784]",
+    "labels_offset": "default",
+    "labels_shape": "[25,10]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "reshape(shape=1x28x28); conv2d(in=1,out=6,k=5,padding=2); relu(); maxpool2d(k=2); conv2d(in=6,out=12,k=4); relu(); flatten(); linear(in=1452,out=64); relu(); linear(in=64,out=32); relu(); linear(in=32,out=10); hardsigmoid()",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ },
+ "tests/inputJsonsFiles/dc_test_synt_1d_2c_1s_4r_4w.json.noip#d8df752e0a2e8f01de8f66e9cec941cdbc65d144ecf90ab7713e69d65e7e82aa": {
+  "ok": {
+   "train_params": {
+    "epochs": "1",
+    "input_tensor_shape": "[50,5]",
+    "labels_offset": "default",
+    "labels_shape": "[50,3]",
+    "loss": "mse",
+    "lr": "0.001",
+    "model_spec": "linear(in=5,out=16); elu(); linear(in=16,out=8); elu(); linear(in=8,out=3); hardsigmoid()",
+    "optimizer": "adam"
+   },
+   "warnings": []
+  }
+ }
+}

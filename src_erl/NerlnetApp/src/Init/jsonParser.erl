@@ -10,13 +10,26 @@
 -include("../nerl_tools.hrl").
 -include("../dc_definitions_ag.hrl").
 -include("../worker_definitions_ag.hrl").
+-include("../Bridge/torchWorkers/torchDefs.hrl").
+-ifdef(TEST).
+-export([onnx_training_artifacts/1, get_onnx_models/1]). %% unit tests: test/onnxIntegration_tests.erl
+-endif.
 -export([parseJsons/3, json_to_ets/2]).
+%% numeric DC fields (JSON numbers or numeric strings), exported for the unit tests
+-export([json_int/2, json_int_field/2, parse_settings/1]).
+-export([normalize_param_value/1]). %% unit tests: test/jsonParserParams_tests.erl
 
 -if(?DC_DISTRIBUTED_SYSTEM_TYPE_NONE_IDX_STR =/= "0").
 -error("Auto generated definitions are not valid, none-distributed system type should be 0").
 -endif.
 
--define(SINGLE_STRONG_COMPONENT,1). %% apiServer alone + all network 
+-define(SINGLE_STRONG_COMPONENT,1).
+%% ONNX Runtime model fields of a model_sha entry
+-define(ONNX_PATH_FIELD_BIN, <<"onnx_path">>).
+-define(ONNX_CHECKSUM_FIELD_BIN, <<"onnx_checksum">>).
+-define(ONNX_FP16_PATH_FIELD_BIN, <<"onnx_fp16_path">>).
+-define(ONNX_TRAINING_ARTIFACT_KEYS, [<<"training_model">>, <<"eval_model">>, <<"optimizer_model">>, <<"checkpoint">>]).
+-define(ONNX_TRAINING_ARTIFACTS_FIELD_BIN, <<"onnx_training_artifacts">>). %% apiServer alone + all network 
 -define(ETS_DATA_IDX, 2).
 -define(PORT_IDX, 1). % port is always at the first index of any entity that has a port!
 -define(NERLNET_DATA_ETS_LOG_DST, "/usr/local/lib/nerlnet-lib/log/nerlnet_data_ets.log").
@@ -27,7 +40,7 @@ get_special_entities(DCMap, DeviceEntities)->
   SpecialEntities = [ Entity || Entity <- DeviceEntities, is_special_entity(Entity)],
   Func = fun(SpecialEntityName) ->
     EntityMap = maps:get(atom_to_binary(SpecialEntityName), DCMap),
-    Port = list_to_integer(binary_to_list(maps:get(?DC_PORT_FIELD_STR_BIN, EntityMap))),
+    Port = json_int_field(EntityMap, ?DC_PORT_FIELD_STR_BIN),
     Args = binary_to_list(maps:get(?DC_ARGS_FIELD_STR_BIN, EntityMap)),
     {SpecialEntityName, {Port, Args}}
   end,
@@ -37,7 +50,7 @@ get_clients_map([],ClientsMap) -> ClientsMap;
 get_clients_map([Client|Clients],ClientsMap)->
   ClientName = binary_to_atom(maps:get(?DC_NAME_FIELD_STR_BIN,Client)),
   Workers = [ list_to_atom(WorkerStr) || WorkerStr <- re:split(binary_to_list(maps:get(?DC_WORKERS_FIELD_STR_BIN,Client)),",",[{return,list}])],    %% TODO: implement as function
-  Port =  list_to_integer(binary_to_list(maps:get(?DC_PORT_FIELD_STR_BIN,Client))),
+  Port =  json_int_field(Client, ?DC_PORT_FIELD_STR_BIN),
   NewMap = maps:put(ClientName, {Workers, Port}, ClientsMap),
   get_clients_map(Clients,NewMap).
 
@@ -63,7 +76,7 @@ get_device_clients(DCMap, DeviceEntities, PrintLog) ->
   DeviceClients = [ ClientMap || ClientMap <- AllClients, lists:member(binary_to_atom(maps:get(?DC_NAME_FIELD_STR_BIN, ClientMap)), DeviceEntities) ],
   Func = fun(ClientMap) -> 
     Name = binary_to_atom(maps:get(?DC_NAME_FIELD_STR_BIN,ClientMap)),
-    Port = list_to_integer(binary_to_list(maps:get(?DC_PORT_FIELD_STR_BIN, ClientMap))),
+    Port = json_int_field(ClientMap, ?DC_PORT_FIELD_STR_BIN),
     ClientWorkers = [ list_to_atom(WorkerStr) || WorkerStr <- re:split(binary_to_list(maps:get(?DC_WORKERS_FIELD_STR_BIN,ClientMap)),",",[{return,list}])],
     WorkersMaps = maps:get(?DC_WORKERS_FIELD_STR_BIN, DCMap), 
     WorkerShaList = lists:map(fun(WorkerMap) -> % Returns a list of tuples [{WorkerName, SHA},...]
@@ -111,11 +124,11 @@ get_string_field(Map, Key) ->
 get_string_field(Map, Key, Default) ->
   case maps:get(Key, Map, undefined) of
     undefined -> Default;
-    Value -> normalize_param_text(Value)
+    Value -> normalize_param_value(Value)
   end.
 
 extract_train_params(ModelParams) ->
-  case maps:get(<<"train_params">>, ModelParams, undefined) of
+  TrainParams = case maps:get(<<"train_params">>, ModelParams, undefined) of
     undefined -> #{};
     ParamsMap when is_map(ParamsMap) ->
       maps:from_list([
@@ -123,11 +136,25 @@ extract_train_params(ModelParams) ->
         || {Key, Value} <- maps:to_list(ParamsMap)
       ]);
     _Other -> #{}
+  end,
+  %% torch workers: a layer-spec model ("torch_model_spec") replaces a TorchScript file
+  case maps:get(?TORCH_MODEL_SPEC_FIELD_STR_BIN, ModelParams, undefined) of
+    undefined -> TrainParams;
+    Spec -> TrainParams#{?TORCH_MODEL_SPEC_TRAIN_PARAM => normalize_param_value(Spec)}
   end.
 
 normalize_param_key(Key) -> normalize_param_text(Key).
 
+%% JSON values of the DC file (jsx: strings are binaries, arrays are lists).
+%% An array keeps its JSON text ([100,10] -> "[100,10]", the shape format the
+%% bridges accept) instead of becoming a charlist ("d\n").
+normalize_param_value(Value) when is_list(Value) -> json_array_text(Value);
 normalize_param_value(Value) -> normalize_param_text(Value).
+
+json_array_text(List) ->
+  try binary_to_list(iolist_to_binary(jsx:encode(List)))
+  catch error:_ -> lists:flatten(io_lib:format("~p", [List]))
+  end.
 
 normalize_param_text(Text) when is_binary(Text) -> binary_to_list(Text);
 normalize_param_text(Text) when is_list(Text) -> Text;
@@ -162,6 +189,36 @@ maybe_add_torch_metadata(Sha, InfraType, ModelParams, TorchAcc) ->
     _ -> TorchAcc
   end.
 
+%% ONNX Runtime models: "onnx_path" (model file), "onnx_checksum" and the optional
+%% "onnx_training_artifacts" (ORT training artifacts) of models with infraType onnx / 3
+get_onnx_models(ShaToModelMaps) ->
+  maps:fold(fun(ShaBin, ModelParams, Acc) ->
+    InfraType = string:lowercase(get_string_field(ModelParams, ?WORKER_FIELD_KEY_INFRA_TYPE_BIN)),
+    case lists:member(InfraType, ["onnx", "3"]) of
+      false -> Acc;
+      true ->
+        Path = string:trim(get_string_field(ModelParams, ?ONNX_PATH_FIELD_BIN)),
+        Meta = #{path => Path,
+                 artifact_name => case Path of "" -> ""; _ -> filename:basename(Path) end,
+                 checksum => get_string_field(ModelParams, ?ONNX_CHECKSUM_FIELD_BIN),
+                 fp16_path => string:trim(get_string_field(ModelParams, ?ONNX_FP16_PATH_FIELD_BIN)),
+                 training_artifacts => onnx_training_artifacts(maps:get(?ONNX_TRAINING_ARTIFACTS_FIELD_BIN, ModelParams, undefined))},
+        maps:put(binary_to_list(ShaBin), Meta, Acc)
+    end
+  end, #{}, ShaToModelMaps).
+
+%% normalized collaborations (nerlFedConfig); configuration errors stop the device with a clear message
+parse_collaborations(JsonDCMap) ->
+  try nerlFedConfig:from_dc(JsonDCMap) of
+    Collaborations ->
+      [?LOG_NOTICE("Collaboration ~s (~p, token ~p): ~p", [maps:get(name, C), maps:get(paradigm, C), maps:get(token, C), maps:get(roles, C)])
+       || C <- Collaborations],
+      Collaborations
+  catch throw:{nerlfed_config_error, Msg} ->
+    ?LOG_ERROR("Invalid collaboration configuration: ~s", [Msg]),
+    throw({invalid_collaborations, Msg})
+  end.
+
 generate_workers_map([],WorkersMap,_ClientName)->WorkersMap;
 generate_workers_map([Worker|Workers],WorkersMap,ClientName)->
   generate_workers_map(Workers,maps:put(Worker, ClientName,WorkersMap),ClientName). 
@@ -178,25 +235,75 @@ get_device_sources(DCMap, DeviceEntities) ->
   HostSources = [ SourceMap || SourceMap <- maps:get(?DC_KEY_SOURCES_STR_BIN,DCMap), lists:member(binary_to_atom(maps:get(?DC_NAME_FIELD_STR_BIN, SourceMap)), DeviceEntities) ],
   Func = fun(SourceMap) -> 
     SourceName = binary_to_atom(maps:get(?DC_NAME_FIELD_STR_BIN,SourceMap)),
-    SourcePort = list_to_integer(binary_to_list(maps:get(?DC_PORT_FIELD_STR_BIN, SourceMap))),
-    SourcePolicy = list_to_integer(binary_to_list(maps:get(?DC_POLICY_FIELD_STR_BIN, SourceMap))), 
-    SourceEpochs = list_to_integer(binary_to_list(maps:get(?DC_EPOCHS_FIELD_STR_BIN, SourceMap))),
+    SourcePort = json_int_field(SourceMap, ?DC_PORT_FIELD_STR_BIN),
+    SourcePolicy = json_int_field(SourceMap, ?DC_POLICY_FIELD_STR_BIN), 
+    SourceEpochs = json_int_field(SourceMap, ?DC_EPOCHS_FIELD_STR_BIN),
     SourceType = binary_to_atom(maps:get(?DC_TYPE_FIELD_STR_BIN, SourceMap)),
-    SourceFrequency = list_to_integer(binary_to_list((maps:get(?DC_KEY_FREQUENCY_STR_BIN, SourceMap)))),
-    {SourceName,{SourcePort,SourcePolicy,SourceFrequency,SourceEpochs,SourceType}}
+    SourceFrequency = json_int_field(SourceMap, ?DC_KEY_FREQUENCY_STR_BIN),
+    SourceArgs = binary_to_list(maps:get(?DC_ARGS_FIELD_STR_BIN, SourceMap, <<>>)), % optional - sensor driver spec
+    {SourceName,{SourcePort,SourcePolicy,SourceFrequency,SourceEpochs,SourceType,SourceArgs}}
   end,
-  [Func(S) || S <- HostSources]. % list of tuples: [{SourceName,SourcePort,SourceMethod}]
+  [Func(S) || S <- HostSources]. % list of tuples: [{SourceName,{Port,Policy,Frequency,Epochs,Type,Args}}]
 
 get_device_routers(DCMap, DeviceEntities) ->
   RouterMapsList = maps:get(?DC_KEY_ROUTERS_STR_BIN,DCMap),
   RouterNamesAndMaps = lists:map(fun(RouterMap) -> {binary_to_atom(maps:get(?DC_NAME_FIELD_STR_BIN, RouterMap)) , RouterMap} end, RouterMapsList),
   DeviceRouters = [{RouterName , RouterMap} || {RouterName , RouterMap} <- RouterNamesAndMaps, lists:member(RouterName, DeviceEntities)], 
   Func = fun({RouterName , RouterMap}) -> 
-    RouterPort = list_to_integer(binary_to_list(maps:get(?DC_PORT_FIELD_STR_BIN, RouterMap))),
-    RouterPolicy = list_to_integer(binary_to_list(maps:get(?DC_POLICY_FIELD_STR_BIN, RouterMap))),
+    RouterPort = json_int_field(RouterMap, ?DC_PORT_FIELD_STR_BIN),
+    RouterPolicy = json_int_field(RouterMap, ?DC_POLICY_FIELD_STR_BIN),
     {RouterName,{RouterPort,RouterPolicy}}
   end,
   [Func(R) || R <- DeviceRouters]. 
+
+%% ------------------- numeric DC fields -------------------
+%% DC json numeric fields (ports, policies, epochs, frequency, batchSize) may be
+%% JSON numbers (50) or numeric strings ("50"). Invalid values throw
+%% {deploy_error, {invalid_dc_field, Field, Value}} (reported by nerlnetDeploy).
+
+%% @doc Integer value of a numeric DC field.
+-spec json_int(Field :: term(), Value :: term()) -> integer().
+json_int(_Field, Value) when is_integer(Value) -> Value;
+json_int(Field, Value) when is_float(Value) ->
+  case Value == trunc(Value) of
+    true -> trunc(Value);
+    false -> invalid_dc_field(Field, Value)
+  end;
+json_int(Field, Value) when is_binary(Value) ->
+  try binary_to_integer(string:trim(Value))
+  catch error:badarg -> invalid_dc_field(Field, Value)
+  end;
+json_int(Field, Value) when is_list(Value) ->
+  case unicode:characters_to_binary(Value) of
+    Bin when is_binary(Bin) ->
+      try binary_to_integer(string:trim(Bin))
+      catch error:badarg -> invalid_dc_field(Field, Value)
+      end;
+    _ -> invalid_dc_field(Field, Value)
+  end;
+json_int(Field, Value) -> invalid_dc_field(Field, Value).
+
+%% @doc Integer value of the numeric field Key of a decoded DC json object.
+-spec json_int_field(Map :: map(), Key :: binary()) -> integer().
+json_int_field(Map, Key) ->
+  case maps:find(Key, Map) of
+    {ok, Value} -> json_int(Key, Value);
+    error -> throw({deploy_error, {missing_dc_field, Key, maps:get(?DC_NAME_FIELD_STR_BIN, Map, undefined)}})
+  end.
+
+invalid_dc_field(Field, Value) ->
+  ?LOG_ERROR("DC json field ~p must be an integer (a number or a numeric string), got ~p", [Field, Value]),
+  throw({deploy_error, {invalid_dc_field, Field, Value}}).
+
+%% @doc nerlnetSettings typed by nerlSettings (batchSize/frequency accept numbers or numeric strings).
+-spec parse_settings(map()) -> map().
+parse_settings(NerlNetSettings) ->
+  case nerlSettings:parse(NerlNetSettings) of
+    {ok, Settings} -> Settings;
+    {error, Reason} ->
+      ?LOG_ERROR("Invalid nerlnetSettings in the DC json: ~p", [Reason]),
+      throw({deploy_error, {invalid_nerlnet_settings, Reason}})
+  end.
 
 %% ------------------- nerlnet data ets creation -----------------
 %% Stores json files data into ets table called nerlnet_data
@@ -209,10 +316,11 @@ json_to_ets(IPv4, JsonDCMap) ->
   ets:insert(nerlnet_data, {ipv4_bin, list_to_binary(IPv4)}), %% ? is this needed
   ?LOG_NOTICE("Device IP=~p~n",[IPv4]),
 
-  % Get NerlNetSettings, batch size, frequency etc..
-  NerlNetSettings = maps:get(?DC_KEY_NERLNET_SETTINGS_STR_BIN,JsonDCMap),
-  BatchSize = list_to_integer(binary_to_list(maps:get(?DC_KEY_BATCH_SIZE_STR_BIN,NerlNetSettings))),
-  Frequency = list_to_integer(binary_to_list(maps:get(?DC_KEY_FREQUENCY_STR_BIN,NerlNetSettings))),
+  % Get NerlNetSettings, batch size, frequency etc.. (typed by nerlSettings, numbers or numeric strings)
+  NerlNetSettings = parse_settings(maps:get(?DC_KEY_NERLNET_SETTINGS_STR_BIN,JsonDCMap)),
+  nerlSettings:store(NerlNetSettings), % {nerlnet_settings, Map} - read with nerlSettings:get/1,2
+  BatchSize = maps:get(batchSize, NerlNetSettings),
+  Frequency = maps:get(frequency, NerlNetSettings),
   
   ets:insert(nerlnet_data, {?DC_KEY_FREQUENCY_ATOM,Frequency}),
   ets:insert(nerlnet_data, {?DC_KEY_BATCH_SIZE_ATOM,BatchSize}),
@@ -229,6 +337,15 @@ json_to_ets(IPv4, JsonDCMap) ->
   {SHAToModelArgsMap, TorchModelsMap} = get_models(MapSHAToModelArgs), 
   ets:insert(nerlnet_data, {sha_to_models_map, SHAToModelArgsMap}),
   ets:insert(nerlnet_data, {torch_models_map, TorchModelsMap}),
+  ets:insert(nerlnet_data, {onnx_models_map, get_onnx_models(MapSHAToModelArgs)}),
+  % raw model fields (legacy OpenNN-style definitions are converted to libtorch from these)
+  % batchSize is added (when absent) so converted legacy models get the right batch dimension
+  ets:insert(nerlnet_data, {sha_to_model_fields, maps:from_list([{binary_to_list(Sha), add_batch_size_field(Fields, BatchSize)}
+                                                                  || {Sha, Fields} <- maps:to_list(MapSHAToModelArgs)])}),
+
+  % collaborative learning: "collaborations" + legacy distributedSystemType groups
+  Collaborations = parse_collaborations(JsonDCMap),
+  ets:insert(nerlnet_data, {collaborations, Collaborations}),
 
   {IPv4ToDeviceNameMap, DeviceNameToIPv4EntitiesMap} = get_devices(JsonDCMap), % get all hosts 
   ets:insert(nerlnet_data, {ipv4_to_devices,IPv4ToDeviceNameMap}),
@@ -367,3 +484,18 @@ add_edges(Graph, Vertex1, Vertex2) ->
     true -> digraph:add_edge(Graph,Vertex2,Vertex1)
   end.
 
+%% Model fields enriched with the DC batch size for nerlLegacyModel (keeps an explicit value).
+add_batch_size_field(Fields, BatchSize) when is_map(Fields), is_integer(BatchSize) ->
+  case maps:is_key(<<"batchSize">>, Fields) of
+    true -> Fields;
+    false -> Fields#{<<"batchSize">> => integer_to_binary(BatchSize)}
+  end;
+add_batch_size_field(Fields, _BatchSize) -> Fields.
+
+%% "onnx_training_artifacts": either an object {training_model, eval_model, optimizer_model,
+%% checkpoint} (paths) -> #{"training_model" => Path, ...}, or a directory / file path string.
+onnx_training_artifacts(undefined) -> "";
+onnx_training_artifacts(Artifacts) when is_map(Artifacts) ->
+  maps:from_list([{binary_to_list(Key), string:trim(normalize_param_text(maps:get(Key, Artifacts)))}
+                  || Key <- ?ONNX_TRAINING_ARTIFACT_KEYS, maps:is_key(Key, Artifacts)]);
+onnx_training_artifacts(Path) -> string:trim(normalize_param_text(Path)).

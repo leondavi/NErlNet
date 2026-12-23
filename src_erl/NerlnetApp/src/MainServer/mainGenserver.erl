@@ -1,8 +1,17 @@
 %%%-------------------------------------------------------------------
 %%% @author Tal Kapelnik, Haran Cohen, Guy Perets, David Leon
 %%% @copyright (C) 2024, Nerlnet
-%%% @doc
+%%% @doc Main server of a Nerlnet cluster.
 %%%
+%%% Messages to the apiServer (acks, phase results) are handed to the linked
+%%% mainApiNotifier process (protocol v2, FIFO, never blocks this server).
+%%% Phase results are kept as {KeyBin, NerlTensorBin} records in
+%%% phase_res_data_ets and reach the apiServer as
+%%%   - NRES v1 chunks (results format nres1, negotiated per phase by
+%%%     clientsPhaseUpdate): flushed every results.chunkBytes bytes or
+%%%     results.flushIntervalMs ms, the LAST chunk right before the ack that
+%%%     ends the phase
+%%%   - one legacy json message (results format json) before that ack.
 %%% @end
 %%% Created : 27. Apr 2021 3:35 AM
 %%%-------------------------------------------------------------------
@@ -79,24 +88,24 @@ init({MyName,ClientsNames,BatchSize,WorkersMap,NerlnetGraph , DeviceName}) ->
   % Getting the router that main server is connected with
   {MyRouterHost,MyRouterPort} = nerl_tools:getShortPath(MyName,hd(ClientsNames),get(nerlnet_graph)),
   ets:insert(MainServerEts, {my_router,{MyRouterHost,MyRouterPort}}),
+  {ok, NotifierPid} = start_api_notifier(NerlnetGraph, {MyRouterHost, MyRouterPort}),
+  %% messages through routers leave via this entity's link senders (per-link stats, K11)
+  nerlTransport:register_entity(MyName, #{graph => NerlnetGraph, stats_ets => get_entity_stats_ets(?MAIN_SERVER_ATOM)}),
+  nerlTransport:set_origin(MyName),
+  put(api_notifier, NotifierPid),
+  init_results_state(),
   {ok, #main_genserver_state{myName = MyNameStr , state=idle, total_sources=0, sources_data_ready_ctr = 0}}.
 
 
-handle_cast({initCSV, _Index, TotalSources, SourceName, WorkersList, Phase, NumOfBatches, NerlTensorType, DataCompressed}, State = #main_genserver_state{state = idle, sourcesWaitingList = SourcesWaitingList, total_sources = TotalSourcesOld, sources_data_ready_ctr = SourcesDataReadyCtrOld}) ->
-  {RouterHost,RouterPort} = ets:lookup_element(get(main_server_ets), my_router, ?DATA_IDX),
-  ActionStr = atom_to_list(updateCSV),
-  {TotalSourcesInt, _Rest} = string:to_integer(TotalSources),
-  % MessageBody = WorkersList ++ "#" ++ NumOfBatches ++ "#" ++ NerlTensorType ++ "#" ++ Data,
-  WorkersListSeperated = string:split(WorkersList, ",", all),
-  MessageBody = {WorkersListSeperated, Phase, NumOfBatches, NerlTensorType, DataCompressed},
-  nerl_tools:http_router_request(RouterHost,RouterPort, [SourceName], ActionStr, MessageBody), % update the source with its data
-  UpdatedSourceWaitingList = SourcesWaitingList++[list_to_atom(SourceName)],
-  {SourcesDataReadyCtr, NewTotalSources} = 
-  if 
-    TotalSourcesOld =/= TotalSourcesInt -> {0, TotalSourcesInt};
-    true -> {SourcesDataReadyCtrOld, TotalSourcesOld}
-  end,
-  {noreply, State#main_genserver_state{sourcesWaitingList = UpdatedSourceWaitingList, total_sources = NewTotalSources, sources_data_ready_ctr = SourcesDataReadyCtr}};
+handle_cast({initCSV, _Index, TotalSources, SourceName, WorkersList, Phase, NumOfBatches, NerlTensorType, DataCompressed}, State = #main_genserver_state{state = idle}) ->
+  %% remote input: the source must be an entity of the experiment, the total a number
+  case {string:to_integer(TotalSources), known_atom(SourceName)} of
+    {{TotalSourcesInt, _Rest}, SourceAtom} when is_integer(TotalSourcesInt), SourceAtom =/= undefined ->
+      {noreply, init_csv(TotalSourcesInt, SourceAtom, WorkersList, Phase, NumOfBatches, NerlTensorType, DataCompressed, State)};
+    Bad ->
+      bad_message(initCSV, {TotalSources, SourceName, Bad}),
+      {noreply, State}
+  end;
 
 % TODO Guy - I think this pattern is redundant - it is not relevant to the main server state
 handle_cast({initCSV, _Index, _TotalSources, _SourceName ,_SourceData}, State) ->
@@ -105,42 +114,35 @@ handle_cast({initCSV, _Index, _TotalSources, _SourceName ,_SourceData}, State) -
 
 handle_cast({restart, _Body} , State = #main_genserver_state{}) ->
   ?LOG_NOTICE("*************NERLNET RESTARTING*************"),
-  URL = "http://" ++ nerl_tools:getdeviceIP() ++ ":8484/restart",
-  {ok , _} = httpc:request(post, {URL, [],"application/x-www-form-urlencoded",[]}, [], []),
+  StatsEts = get_entity_stats_ets(?MAIN_SERVER_ATOM),
+  stats:increment_messages_received(StatsEts),
+  restart_devices(get(nerlnet_graph), get(api_notifier)), % runs in its own process
   {noreply, State#main_genserver_state{}};
 
 handle_cast({jsonReceived,Body}, State = #main_genserver_state{}) ->
   StatsEts = get_entity_stats_ets(?MAIN_SERVER_ATOM),
   stats:increment_messages_received(StatsEts),
-  {DeviceName , TotalNumberOfDevices} = binary_to_term(Body),
-  case TotalNumberOfDevices of 
-    0 -> ack(atom_to_list(received_jsons_done)); %% if the exeperiment runs on a single device
-    _ -> ok
+  case nerl_tools:safe_binary_to_term(Body) of
+    {ok, {DeviceName, TotalNumberOfDevices}} when is_integer(TotalNumberOfDevices) ->
+      json_received(DeviceName, TotalNumberOfDevices, StatsEts);
+    Bad -> bad_message(jsonReceived, Bad)
   end,
-  MainServerDeviceName = get(device_name),
-  case DeviceName of
-    MainServerDeviceName -> ?LOG_NOTICE("Device ~p received the json files and is ready to start", [DeviceName]);
-    _OtherDevice ->
-      ?LOG_NOTICE("Device ~p received the json files and is ready to start", [DeviceName]),
-      ets:update_counter(get(main_server_ets), json_received_counter, 1),
-      NumOfDevicesReady = ets:lookup_element(get(main_server_ets), json_received_counter, ?DATA_IDX),
-      if NumOfDevicesReady == TotalNumberOfDevices -> 
-        ack(atom_to_list(received_jsons_done));
-        true -> ok
-      end
-  end,
-  stats:increment_messages_sent(StatsEts),
   {noreply, State#main_genserver_state{}};
 
 % Updating mainserver process dict with active phase!
-handle_cast({clientsPhaseUpdate , Phase}, State = #main_genserver_state{myName = MyName}) ->
+% (old handlers cast without options: legacy json results)
+handle_cast({clientsPhaseUpdate , Phase}, State = #main_genserver_state{}) ->
+  handle_cast({clientsPhaseUpdate , Phase, #{results_format => json}}, State);
+
+handle_cast({clientsPhaseUpdate , Phase, PhaseOpts}, State = #main_genserver_state{myName = MyName}) ->
   put(curr_phase_ack , update_phase_done),
-  ?LOG_INFO("Received clientsPhaseUpdate message with phase ~p",[binary_to_list(Phase)]),
+  new_results_phase(maps:get(results_format, PhaseOpts, json)),
+  ?LOG_INFO("Received clientsPhaseUpdate message with phase ~p",[Phase]),
   StatsEts = get_entity_stats_ets(?MAIN_SERVER_ATOM),
-  case binary_to_atom(Phase) of
-    training ->   stats:increment_messages_received(StatsEts),put(active_phase, training), 
+  case catch iolist_to_binary(Phase) of
+    <<"training">> ->   stats:increment_messages_received(StatsEts),put(active_phase, training), 
                   update_clients_phase(clientTraining, MyName);
-    prediction -> stats:increment_messages_received(StatsEts),put(active_phase, prediction),
+    <<"prediction">> -> stats:increment_messages_received(StatsEts),put(active_phase, prediction),
                   update_clients_phase(clientPredict, MyName);
     _Else -> ?LOG_ERROR("Wrong phase was received: ~p",[Phase]), stats:increment_bad_messages(StatsEts)
   end,
@@ -198,31 +200,12 @@ handle_cast({statistics,Body}, State = #main_genserver_state{myName = MyName}) -
 
       true ->
           %% statistics arrived from Entity
-          {From, StatsEtsEncStr} = binary_to_term(Body),
-          set_entity_stats_ets_str(From, StatsEtsEncStr),
-          
-          % increase counter_received_stats ets by 1
-          ets:update_counter(get(main_server_ets), counter_received_stats, 1),
-          stats:increment_messages_received(StatsEts),
-
-          ReceivedCounterStatsValue = ets:lookup_element(get(main_server_ets), counter_received_stats, ?DATA_IDX),
-          EntitiesNamesList = ets:lookup_element(get(main_server_ets), entities_names_list, ?DATA_IDX),
-          TotalNumOfEntities = length(EntitiesNamesList), % without MainServer!
-          if ReceivedCounterStatsValue == TotalNumOfEntities ->  %% got stats from all entities  
-            ets:update_element(get(main_server_ets), counter_received_stats, {?STATS_KEYVAL_VAL_IDX, 0}),
-            Func = fun(Entity) ->
-              EntityStatsEncStr = get_entity_stats_ets_str(Entity),
-              atom_to_list(Entity) ++ ?API_SERVER_WITHIN_ENTITY_SEPERATOR ++ EntityStatsEncStr ++ ?API_SERVER_ENTITY_SEPERATOR
-            end,
-            MainServerEncStatsEts = stats:encode_ets_to_http_bin_str(get_entity_stats_ets_str(?MAIN_SERVER_ATOM)),
-            MainServerStr = atom_to_list(?MAIN_SERVER_ATOM) ++ ?API_SERVER_WITHIN_ENTITY_SEPERATOR ++ MainServerEncStatsEts ++ ?API_SERVER_ENTITY_SEPERATOR,
-            StatsToSend = lists:flatten([Func(Entity) || Entity <- EntitiesNamesList] ++ MainServerStr), % add main server to the list
-            {RouterHost,RouterPort} = ets:lookup_element(get(main_server_ets), my_router, ?DATA_IDX),
-            ActionStr = atom_to_list(statistics),
-            nerl_tools:http_router_request(RouterHost,RouterPort, [?API_SERVER_ATOM], ActionStr, list_to_binary(StatsToSend)); % update the source with its data
-            
-          true -> wait_for_more_stats 
-        end
+          case nerl_tools:safe_binary_to_term(Body) of
+            {ok, {From, StatsEtsEncStr}} when is_atom(From) ->
+              set_entity_stats_ets_str(From, StatsEtsEncStr),
+              entity_statistics_received();
+            Bad -> bad_message(statistics, Bad)
+          end
       end,
     {noreply, State#main_genserver_state{}};
 
@@ -231,58 +214,27 @@ handle_cast({statistics,Body}, State = #main_genserver_state{myName = MyName}) -
 handle_cast({sourceDone,Body}, State = #main_genserver_state{myName = MyName, sourcesCastingList = SourcesCastingList}) ->
   StatsEts = get_entity_stats_ets(?MAIN_SERVER_ATOM),
   stats:increment_messages_received(StatsEts),
-  SourceName = binary_to_term(Body),
-  UpdatedSourcesCastingList = SourcesCastingList--[SourceName],
-
-  case UpdatedSourcesCastingList of
-    [] -> % the list is empty - all sources were done casting their batches
-      ?LOG_NOTICE("[Main-Server] All sources finished casting"),
-      PhaseAtom = clientIdle,
-      update_clients_phase(PhaseAtom, MyName),
-      ListOfClients = ets:lookup_element(get(main_server_ets), clients_names_list, ?DATA_IDX),
-      stats:increment_messages_sent(StatsEts),
-      NextState = State#main_genserver_state{state = idle, sourcesCastingList = UpdatedSourcesCastingList, clientsWaitingList = ListOfClients, total_sources = 0};
-    _ -> NextState = State#main_genserver_state{state = casting, sourcesCastingList = UpdatedSourcesCastingList}
-  end,
-  {noreply, NextState};
+  case decoded_name(Body) of
+    undefined -> bad_message(sourceDone, Body), {noreply, State};
+    SourceName -> source_done(SourceName, MyName, SourcesCastingList, StatsEts, State)
+  end;
 
 % Each update CSV process generates sourceAck that is sent to main server when all sources are ready
 handle_cast({sourceAckDataReady,Body}, State = #main_genserver_state{sourcesWaitingList = WaitingList, total_sources = TotalSources, sources_data_ready_ctr = SourcesDataReadyCtr}) ->
     StatsEts = get_entity_stats_ets(?MAIN_SERVER_ATOM),
     stats:increment_messages_received(StatsEts),
-    SourceName = binary_to_term(Body),
-    NewWaitingList = WaitingList--[SourceName],
-    SourcesDataReadyCtrNew = SourcesDataReadyCtr + 1, % The total sources comes from the APIServer - The ApiServer sends each source data in different streams, therefore, 
-                                                      % we can't count on the waiting list since it can be empty during the process
-    if
-    SourcesDataReadyCtrNew =:= TotalSources -> ack(atom_to_list(update_csv_done)), {noreply, State#main_genserver_state{sourcesWaitingList = NewWaitingList, sources_data_ready_ctr = 0}};
-    true-> {noreply, State#main_genserver_state{sourcesWaitingList = NewWaitingList, sources_data_ready_ctr = SourcesDataReadyCtrNew}}
+    case decoded_name(Body) of
+      undefined -> bad_message(dataReady, Body), {noreply, State};
+      SourceName -> source_data_ready(SourceName, WaitingList, TotalSources, SourcesDataReadyCtr, State)
     end;
-
 
 handle_cast({clientAck,Body}, State = #main_genserver_state{clientsWaitingList = WaitingList}) ->
   StatsEts = get_entity_stats_ets(?MAIN_SERVER_ATOM),
   stats:increment_messages_received(StatsEts),
-  ClientName = binary_to_term(Body),
-  NewWaitingList = WaitingList--[ClientName], % waitingList is initialized in clientsTraining or clientsPredict handl cast calls
-  if length(NewWaitingList) == 0 ->
-            PhaseResultsDataMap = generate_phase_result_data_map(),
-            NothingToSend = string:is_empty(PhaseResultsDataMap),
-            if 
-              NothingToSend -> pass;
-              true ->  Action = case get(active_phase) of
-                                        training -> trainRes;
-                                        prediction -> predRes
-                                    end,
-                            {RouterHost,RouterPort} = ets:lookup_element(get(main_server_ets), my_router, ?DATA_IDX), % get main_server's router
-                            nerl_tools:http_router_request(RouterHost, RouterPort, [?API_SERVER_ATOM], atom_to_list(Action), {json, PhaseResultsDataMap}),
-                            stats:increment_messages_sent(StatsEts),
-                            clean_phase_result_data_to_send_ets() % getting ready for next phase after data was sent to APIServer
-            end,
-            ack(atom_to_list(get(curr_phase_ack)));
-    true-> ok 
-  end,
-  {noreply, State#main_genserver_state{clientsWaitingList = NewWaitingList}};
+  case decoded_name(Body) of
+    undefined -> bad_message(clientAck, Body), {noreply, State};
+    ClientName -> client_ack(ClientName, WaitingList, State)
+  end;
 
 %%TODO change Client_Names to list of clients
 handle_cast({startCasting,SourcesNames}, State = #main_genserver_state{state = idle, sourcesCastingList=CastingList, sourcesWaitingList = [], clientsWaitingList = []}) ->
@@ -292,10 +244,11 @@ handle_cast({startCasting,SourcesNames}, State = #main_genserver_state{state = i
   SourcesList = re:split(binary_to_list(SourcesNames), "," , [{return, list}]), 
   %% NumOfSampleToSend = lists:last(Splitted),
   %% Sources = lists:sublist(Splitted,length(Splitted)-1),
-  SourcesAtoms = [list_to_atom(Source_Name) || Source_Name <- SourcesList],
-  
-  sources_start_casting(SourcesList), % each source gets a unicast message of start casting action
-  stats:increment_messages_sent(StatsEts, length(SourcesList)),
+  %% only sources of the experiment (no atoms from remote input)
+  {SourcesAtoms, Unknown} = lists:partition(fun(A) -> A =/= undefined end, [known_atom(N) || N <- SourcesList]),
+  Unknown =/= [] andalso bad_message(startCasting, SourcesNames),
+  sources_start_casting(SourcesAtoms), % each source gets a unicast message of start casting action
+  stats:increment_messages_sent(StatsEts, length(SourcesAtoms)),
   {noreply, State#main_genserver_state{ state = casting, sourcesCastingList = CastingList++SourcesAtoms}};
 
 
@@ -312,7 +265,10 @@ handle_cast({stopCasting, SourceName}, State = #main_genserver_state{state = cas
     % TODO - implement in source this function when SourceStatem is in cast mode
     ?LOG_ERROR("Unsupported yet"),
     %{RouterHost,RouterPort} = maps:get(list_to_atom(binary_to_list(Source_Names)),ConnectionMap),
-    nerl_tools:http_router_request(RouterHost, RouterPort, [binary_to_atom(SourceName)], atom_to_list(stopCasting), ""),
+    case known_atom(SourceName) of
+      undefined -> bad_message(stopCasting, SourceName);
+      SourceAtom -> nerl_tools:http_router_request(RouterHost, RouterPort, [SourceAtom], atom_to_list(stopCasting), "")
+    end,
     {noreply, State#main_genserver_state{state = idle}};
 
 handle_cast({lossFunction,<<>>}, State = #main_genserver_state{}) ->
@@ -326,22 +282,23 @@ handle_cast({lossFunction,<<>>}, State = #main_genserver_state{}) ->
 handle_cast({lossFunction,Body}, State = #main_genserver_state{myName = MyName}) ->
   StatsEts = get_entity_stats_ets(?MAIN_SERVER_ATOM),
   stats:increment_messages_received(StatsEts),
-  try
-    case binary_to_term(Body) of
-        {WorkerName , SourceName , {LossNerlTensor , LossNerlTensorType} , TimeNIF , WorkerToken, BatchID , BatchTS} ->
-        Key = atom_to_list(WorkerName) ++ ?PHASE_RES_VALUES_IN_KEY_SEPARATOR ++ atom_to_list(SourceName) ++ 
-              ?PHASE_RES_VALUES_IN_KEY_SEPARATOR ++ integer_to_list(BatchID) ++ ?PHASE_RES_VALUES_IN_KEY_SEPARATOR ++ 
-              integer_to_list(BatchTS) ++ ?PHASE_RES_VALUES_IN_KEY_SEPARATOR ++ float_to_list(TimeNIF) ++
-              ?PHASE_RES_VALUES_IN_KEY_SEPARATOR ++ WorkerToken ++ ?PHASE_RES_VALUES_IN_KEY_SEPARATOR ++
-              atom_to_list(LossNerlTensorType),
-              % data is encoded in key with separators as follows:
-              % WorkerName + SourceName + BatchID + BatchTS + TimeNIF + WorkerToken + LossNerlTensorType
-        store_phase_result_data_to_send_ets(Key, binary_to_list(LossNerlTensor));
-      _ELSE ->
-        ?LOG_ERROR("~p Wrong loss function pattern received from client and its worker ~p", [MyName, Body])
-    end
+  try store_loss(MyName, binary_to_term(Body, [safe]))
   catch Err:E ->
         ?LOG_ERROR("~p Error receiving loss function ~p",[MyName, {Err,E}])
+  end,
+  {noreply, State#main_genserver_state{}};
+
+% loss reports batched by a client: list of lossFunction bodies (decoded terms)
+handle_cast({lossFunctionBatch,Body}, State = #main_genserver_state{myName = MyName}) ->
+  StatsEts = get_entity_stats_ets(?MAIN_SERVER_ATOM),
+  stats:increment_messages_received(StatsEts),
+  try binary_to_term(Body, [safe]) of
+    Reports when is_list(Reports) -> lists:foreach(fun(Report) -> store_loss(MyName, Report) end, Reports);
+    Other -> stats:increment_bad_messages(StatsEts),
+             ?LOG_ERROR("~p Wrong loss function batch received: ~p", [MyName, Other])
+  catch Err:E ->
+        stats:increment_bad_messages(StatsEts),
+        ?LOG_ERROR("~p Error receiving loss function batch ~p",[MyName, {Err,E}])
   end,
   {noreply, State#main_genserver_state{}};
 
@@ -352,20 +309,26 @@ handle_cast({predictRes,Body}, State) ->
   _BatchSize = ets:lookup_element(get(main_server_ets), batch_size, ?DATA_IDX),
   stats:increment_messages_received(StatsEts),
   try 
-      {WorkerName, SourceName, {NerlTensor, NerlTensorType}, TimeNIF , WorkerToken, BatchID, BatchTS} = binary_to_term(Body),
-      Key = atom_to_list(WorkerName) ++ ?PHASE_RES_VALUES_IN_KEY_SEPARATOR ++ atom_to_list(SourceName) ++ 
-            ?PHASE_RES_VALUES_IN_KEY_SEPARATOR ++ integer_to_list(BatchID) ++ ?PHASE_RES_VALUES_IN_KEY_SEPARATOR ++ 
-            integer_to_list(BatchTS) ++ ?PHASE_RES_VALUES_IN_KEY_SEPARATOR ++ float_to_list(TimeNIF) ++ 
-            ?PHASE_RES_VALUES_IN_KEY_SEPARATOR ++ WorkerToken ++ ?PHASE_RES_VALUES_IN_KEY_SEPARATOR ++
-            atom_to_list(NerlTensorType),
-            % data is encoded in key with separators as follows:
-            % WorkerName + SourceName + BatchID + BatchTS + TimeNIF + WorkerToken + NerlTensorType
-      store_phase_result_data_to_send_ets(Key, binary_to_list(NerlTensor))
+      {WorkerName, SourceName, {NerlTensor, NerlTensorType}, TimeNIF , WorkerToken, BatchID, BatchTS} = binary_to_term(Body, [safe]),
+      % data is encoded in key with separators as follows:
+      % WorkerName + SourceName + BatchID + BatchTS + TimeNIF + WorkerToken + NerlTensorType
+      Key = nerlResultsCodec:result_key(WorkerName, SourceName, BatchID, BatchTS, TimeNIF, WorkerToken, NerlTensorType),
+      store_phase_result_data_to_send_ets(Key, NerlTensor)
   catch Err:E ->  
     ?LOG_ERROR(?LOG_HEADER++"Error receiving predict result ~p",[{Err,E}])
   end,
   {noreply, State};
 
+
+% outcome of a delivery of mainApiNotifier (statistics of the main server)
+handle_cast({api_notifier_report, Event}, State = #main_genserver_state{}) ->
+  StatsEts = get_entity_stats_ets(?MAIN_SERVER_ATOM),
+  case Event of
+    {sent, _Kind} -> stats:increment_messages_sent(StatsEts);
+    {fallback, _Kind, _Why} -> stats:increment_messages_sent(StatsEts);
+    _Failed -> stats:increment_bad_messages(StatsEts)
+  end,
+  {noreply, State};
 
 handle_cast(Request, State = #main_genserver_state{}) ->
   ?LOG_ERROR("main server cast ignored request ~p",[Request]),
@@ -377,6 +340,13 @@ handle_cast(Request, State = #main_genserver_state{}) ->
 {noreply, NewState :: #main_genserver_state{}} |
 {noreply, NewState :: #main_genserver_state{}, timeout() | hibernate} |
 {stop, Reason :: term(), NewState :: #main_genserver_state{}}).
+handle_info(flush_results, State = #main_genserver_state{}) ->
+  put(results_flush_timer, undefined),
+  case get(results_format) =:= nres1 andalso ets:info(get(phase_res_data_ets), size) > 0 of
+    true -> flush_results(false);
+    false -> ok
+  end,
+  {noreply, State};
 handle_info(_Info, State = #main_genserver_state{}) ->
 {noreply, State}.
 
@@ -451,39 +421,270 @@ sources_start_casting([CurrSource|RemainingSources]) ->
   sources_start_casting(RemainingSources).
 
 
+%% Acks go through mainApiNotifier (direct POST /ackPy, FIFO with the results)
 ack(MsgStr) ->
-  {RouterHost,RouterPort} = ets:lookup_element(get(main_server_ets), my_router, ?DATA_IDX),
-  Body = MsgStr,
-  HttpRouterRequestFunc = fun() -> 
-        nerl_tools:http_router_request(RouterHost, RouterPort, [?API_SERVER_ATOM], ?API_SERVER_ACTION_ACK, Body)
-      end,
-  {ok, Response} = retransmission_to_apiserver(HttpRouterRequestFunc, ?VALIDATION_OF_TRANSMISSION_WITH_API_SERVER_NUMOF_TRIALS),
+  mainApiNotifier:ack(get(api_notifier), MsgStr).
+
+start_api_notifier(NerlnetGraph, {RouterHost, RouterPort}) ->
+  {ApiHost, ApiPort} = case digraph:vertex(NerlnetGraph, ?API_SERVER_ATOM) of
+                         {?API_SERVER_ATOM, {Host, Port, _DeviceName}} -> {Host, Port};
+                         false -> {undefined, undefined}
+                       end,
+  MainServerPid = self(),
+  mainApiNotifier:start_link(#{api_host => ApiHost, api_port => ApiPort,
+      router_fun => fun(Action, Body) -> nerl_tools:http_router_request(RouterHost, RouterPort, [?API_SERVER_ATOM], Action, Body) end,
+      report_fun => fun(Event) -> gen_server:cast(MainServerPid, {api_notifier_report, Event}) end}).
+
+%%% ------------------------------------------------------------------
+%%% Phase results
+%%% ------------------------------------------------------------------
+init_results_state() ->
+  put(results_format, json),
+  put(results_phase_seq, 0),
+  put(results_chunk_seq, 0),
+  put(results_pending_bytes, 0),
+  put(results_flush_timer, undefined),
+  put(results_chunk_bytes, nerlSettings:get([results, chunkBytes])),
+  put(results_flush_interval_ms, nerlSettings:get([results, flushIntervalMs])).
+
+new_results_phase(Format) ->
+  case ets:info(get(phase_res_data_ets), size) of
+    0 -> ok;
+    Stale ->
+      ?LOG_WARNING("Dropping ~p results that were not sent before the new phase", [Stale]),
+      clean_phase_result_data_to_send_ets()
+  end,
+  cancel_flush_timer(),
+  put(results_format, Format),
+  put(results_phase_seq, get(results_phase_seq) + 1),
+  put(results_chunk_seq, 0),
+  put(results_pending_bytes, 0),
+  ?LOG_INFO("Phase results format: ~p", [Format]).
+
+%% statistics of one entity stored; all in: one report to the apiServer
+entity_statistics_received() ->
   StatsEts = get_entity_stats_ets(?MAIN_SERVER_ATOM),
-  stats:increment_messages_sent(StatsEts),
-  case Response of 
-    {{_Protocol, _Code = 404, _Meaning}, _Headers, _Body} -> 
-          ?LOG_WARNING("Main Server retries again ack send"), ack(MsgStr);    %% Ack not received, retry again
-    {{_Protocol, _Code = 200, _Meaning}, _Headers, _Body} -> done;
-    _Other -> ?LOG_ERROR("Bad response from ApiServer"), bad_response
+  ets:update_counter(get(main_server_ets), counter_received_stats, 1),
+  stats:increment_messages_received(StatsEts),
+  ReceivedCounterStatsValue = ets:lookup_element(get(main_server_ets), counter_received_stats, ?DATA_IDX),
+  EntitiesNamesList = ets:lookup_element(get(main_server_ets), entities_names_list, ?DATA_IDX),
+  TotalNumOfEntities = length(EntitiesNamesList), % without MainServer!
+  if ReceivedCounterStatsValue == TotalNumOfEntities ->  %% got stats from all entities
+    ets:update_element(get(main_server_ets), counter_received_stats, {?STATS_KEYVAL_VAL_IDX, 0}),
+    Func = fun(Entity) ->
+      EntityStatsEncStr = get_entity_stats_ets_str(Entity),
+      atom_to_list(Entity) ++ ?API_SERVER_WITHIN_ENTITY_SEPERATOR ++ EntityStatsEncStr ++ ?API_SERVER_ENTITY_SEPERATOR
+    end,
+    MainServerEncStatsEts = stats:encode_ets_to_http_bin_str(get_entity_stats_ets_str(?MAIN_SERVER_ATOM)),
+    MainServerStr = atom_to_list(?MAIN_SERVER_ATOM) ++ ?API_SERVER_WITHIN_ENTITY_SEPERATOR ++ MainServerEncStatsEts ++ ?API_SERVER_ENTITY_SEPERATOR,
+    StatsToSend = lists:flatten([Func(Entity) || Entity <- EntitiesNamesList] ++ MainServerStr), % add main server to the list
+    {RouterHost,RouterPort} = ets:lookup_element(get(main_server_ets), my_router, ?DATA_IDX),
+    ActionStr = atom_to_list(statistics),
+    nerl_tools:http_router_request(RouterHost,RouterPort, [?API_SERVER_ATOM], ActionStr, list_to_binary(StatsToSend));
+  true -> wait_for_more_stats
   end.
 
-% ack validation
-retransmission_to_apiserver(HttpRouterRequestFunc, 0) -> HttpRouterRequestFunc();
-retransmission_to_apiserver(HttpRouterRequestFunc, Trials) ->
-  receive
-    {apiserver_ack_validation, _Body} -> ok
-  after ?VALIDATION_OF_TRANSMISSION_WITH_API_SERVER_INTERVAL_MS ->  HttpRouterRequestFunc(), retransmission_to_apiserver(HttpRouterRequestFunc, Trials - 1) % TODO fix magic number
+%% a source finished casting; the last one moves the clients to idle
+source_done(SourceName, MyName, SourcesCastingList, StatsEts, State) ->
+  UpdatedSourcesCastingList = SourcesCastingList--[SourceName],
+  NextState =
+    case UpdatedSourcesCastingList of
+      [] -> % the list is empty - all sources were done casting their batches
+        ?LOG_NOTICE("[Main-Server] All sources finished casting"),
+        update_clients_phase(clientIdle, MyName),
+        ListOfClients = ets:lookup_element(get(main_server_ets), clients_names_list, ?DATA_IDX),
+        stats:increment_messages_sent(StatsEts),
+        State#main_genserver_state{state = idle, sourcesCastingList = UpdatedSourcesCastingList, clientsWaitingList = ListOfClients, total_sources = 0};
+      _ -> State#main_genserver_state{state = casting, sourcesCastingList = UpdatedSourcesCastingList}
+    end,
+  {noreply, NextState}.
+
+%% the data of a source is ready; the apiServer streams each source separately,
+%% so readiness is counted against the total of sources it announced
+source_data_ready(SourceName, WaitingList, TotalSources, SourcesDataReadyCtr, State) ->
+  NewWaitingList = WaitingList--[SourceName],
+  SourcesDataReadyCtrNew = SourcesDataReadyCtr + 1,
+  if
+    SourcesDataReadyCtrNew =:= TotalSources ->
+      ack(atom_to_list(update_csv_done)),
+      {noreply, State#main_genserver_state{sourcesWaitingList = NewWaitingList, sources_data_ready_ctr = 0}};
+    true -> {noreply, State#main_genserver_state{sourcesWaitingList = NewWaitingList, sources_data_ready_ctr = SourcesDataReadyCtrNew}}
   end.
 
+%% a client reached the new phase; the last one completes the phase
+client_ack(ClientName, WaitingList, State) ->
+  NewWaitingList = WaitingList--[ClientName], % waitingList is initialized in clientsTraining or clientsPredict handl cast calls
+  if length(NewWaitingList) == 0 ->
+       CurrPhaseAck = get(curr_phase_ack),
+       % results first: the notifier delivers them before the ack (FIFO)
+       send_phase_results(CurrPhaseAck =:= start_casting_done),
+       ack(atom_to_list(CurrPhaseAck));
+     true -> ok
+  end,
+  {noreply, State#main_genserver_state{clientsWaitingList = NewWaitingList}}.
 
-store_phase_result_data_to_send_ets(Key, NerlTensorData) ->
-  KeyBin = list_to_binary(Key),
-  ets:insert(get(phase_res_data_ets),{KeyBin, NerlTensorData}).
+%% updateCSV of one source (validated initCSV)
+init_csv(TotalSourcesInt, SourceAtom, WorkersList, Phase, NumOfBatches, NerlTensorType, DataCompressed,
+         State = #main_genserver_state{sourcesWaitingList = SourcesWaitingList, total_sources = TotalSourcesOld,
+                                       sources_data_ready_ctr = SourcesDataReadyCtrOld}) ->
+  {RouterHost,RouterPort} = ets:lookup_element(get(main_server_ets), my_router, ?DATA_IDX),
+  ActionStr = atom_to_list(updateCSV),
+  WorkersListSeperated = string:split(WorkersList, ",", all),
+  MessageBody = {WorkersListSeperated, Phase, NumOfBatches, NerlTensorType, DataCompressed},
+  nerl_tools:http_router_request(RouterHost,RouterPort, [SourceAtom], ActionStr, MessageBody), % update the source with its data
+  UpdatedSourceWaitingList = SourcesWaitingList++[SourceAtom],
+  {SourcesDataReadyCtr, NewTotalSources} =
+    if
+      TotalSourcesOld =/= TotalSourcesInt -> {0, TotalSourcesInt};
+      true -> {SourcesDataReadyCtrOld, TotalSourcesOld}
+    end,
+  State#main_genserver_state{sourcesWaitingList = UpdatedSourceWaitingList, total_sources = NewTotalSources,
+                             sources_data_ready_ctr = SourcesDataReadyCtr}.
 
+%% a device reports it got the JSONs: {DeviceName, NumberOfOtherDevices}
+json_received(DeviceName, TotalNumberOfDevices, StatsEts) ->
+  case TotalNumberOfDevices of
+    0 -> ack(atom_to_list(received_jsons_done)); %% if the exeperiment runs on a single device
+    _ -> ok
+  end,
+  MainServerDeviceName = get(device_name),
+  case DeviceName of
+    MainServerDeviceName -> ?LOG_NOTICE("Device ~p received the json files and is ready to start", [DeviceName]);
+    _OtherDevice ->
+      ?LOG_NOTICE("Device ~p received the json files and is ready to start", [DeviceName]),
+      ets:update_counter(get(main_server_ets), json_received_counter, 1),
+      NumOfDevicesReady = ets:lookup_element(get(main_server_ets), json_received_counter, ?DATA_IDX),
+      if NumOfDevicesReady == TotalNumberOfDevices ->
+        ack(atom_to_list(received_jsons_done));
+        true -> ok
+      end
+  end,
+  stats:increment_messages_sent(StatsEts).
 
-generate_phase_result_data_map() ->
-  ListOfData = ets:tab2list(get(phase_res_data_ets)),
-  ListOfData.
+%% Remote input never creates atoms: names of existing entities only (undefined otherwise)
+known_atom(Name) when is_atom(Name) -> Name;
+known_atom(Name) when is_binary(Name) -> known_atom(binary_to_list(Name));
+known_atom(Name) when is_list(Name) ->
+  try list_to_existing_atom(string:trim(Name)) catch error:_ -> undefined end;
+known_atom(_) -> undefined.
+
+%% a malformed message is logged and counted; the main server keeps running
+bad_message(What, Detail) ->
+  ?LOG_ERROR("Main server dropped a malformed ~p message: ~P", [What, Detail, 20]),
+  catch stats:increment_bad_messages(get_entity_stats_ets(?MAIN_SERVER_ATOM)),
+  ok.
+
+%% decoded entity name of an ack body (term_to_binary(Name)) or undefined
+decoded_name(Body) ->
+  case nerl_tools:safe_binary_to_term(Body) of
+    {ok, Name} when is_atom(Name) -> Name;
+    {ok, Name} when is_list(Name); is_binary(Name) -> known_atom(Name);
+    _ -> undefined
+  end.
+
+%% one loss report of a worker (lossFunction body, also an element of lossFunctionBatch)
+store_loss(_MyName, {WorkerName , SourceName , {LossNerlTensor , LossNerlTensorType} , TimeNIF , WorkerToken, BatchID , BatchTS}) ->
+  % data is encoded in key with separators as follows:
+  % WorkerName + SourceName + BatchID + BatchTS + TimeNIF + WorkerToken + LossNerlTensorType
+  Key = nerlResultsCodec:result_key(WorkerName, SourceName, BatchID, BatchTS, TimeNIF, WorkerToken, LossNerlTensorType),
+  store_phase_result_data_to_send_ets(Key, LossNerlTensor);
+store_loss(MyName, {WorkerName , SourceName , nan , _TimeNIF , _WorkerToken, BatchID , _BatchTS}) ->
+  % diverged batch (loss is nan / inf): counted by the worker statistics (nan_loss_count)
+  ?LOG_WARNING("~p: nan loss of worker ~p (source ~p, batch ~p)", [MyName, WorkerName, SourceName, BatchID]);
+store_loss(MyName, Other) ->
+  ?LOG_ERROR("~p Wrong loss function pattern received from client and its worker ~p", [MyName, Other]).
+
+store_phase_result_data_to_send_ets(KeyBin, NerlTensorBin) ->
+  ets:insert(get(phase_res_data_ets), {KeyBin, NerlTensorBin}),
+  case get(results_format) of
+    nres1 ->
+      PendingBytes = get(results_pending_bytes) + nerlResultsCodec:record_size(KeyBin, NerlTensorBin),
+      put(results_pending_bytes, PendingBytes),
+      case PendingBytes >= get(results_chunk_bytes) of
+        true -> flush_results(false);
+        false -> ensure_flush_timer()
+      end;
+    json -> ok
+  end.
+
+%% PhaseEnd = all clients are idle after casting: the results of the phase are complete
+send_phase_results(PhaseEnd) ->
+  case get(results_format) of
+    nres1 when PhaseEnd -> flush_results(true); % LAST chunk (may hold no record)
+    nres1 -> ok;
+    json ->
+      case ets:tab2list(get(phase_res_data_ets)) of
+        [] -> ok;
+        Records ->
+          Action = case get(active_phase) of
+                     prediction -> ?API_SERVER_ACTION_PRED_RES;
+                     _Training -> ?API_SERVER_ACTION_TRAIN_RES
+                   end,
+          mainApiNotifier:legacy_results(get(api_notifier), Action, Records),
+          clean_phase_result_data_to_send_ets() % getting ready for next phase after data was sent to APIServer
+      end
+  end.
+
+flush_results(Last) ->
+  cancel_flush_timer(),
+  Records = ets:tab2list(get(phase_res_data_ets)),
+  clean_phase_result_data_to_send_ets(),
+  ChunkSeq = get(results_chunk_seq),
+  Header = #{phase => get(active_phase), last => Last, phase_seq => get(results_phase_seq), chunk_seq => ChunkSeq},
+  mainApiNotifier:results_chunk(get(api_notifier), Header, Records),
+  put(results_chunk_seq, ChunkSeq + 1),
+  put(results_pending_bytes, 0).
+
+ensure_flush_timer() ->
+  case get(results_flush_timer) of
+    undefined -> put(results_flush_timer, erlang:send_after(get(results_flush_interval_ms), self(), flush_results));
+    _Running -> ok
+  end.
+
+cancel_flush_timer() ->
+  case get(results_flush_timer) of
+    undefined -> ok;
+    TimerRef -> erlang:cancel_timer(TimerRef), put(results_flush_timer, undefined)
+  end.
 
 clean_phase_result_data_to_send_ets() ->
   ets:delete_all_objects(get(phase_res_data_ets)).
+
+%%% ------------------------------------------------------------------
+%%% Restart: every Nerlnet device goes back to waiting for its JSONs
+%%% ------------------------------------------------------------------
+%% The other devices are reset in parallel (POST :8484/reset), then
+%% restart_done is acked and finally this device is reset (that stops this
+%% server and its notifier, so it must come last). Runs in its own process.
+restart_devices(NerlnetGraph, NotifierPid) ->
+  {?MAIN_SERVER_ATOM, {MyIP, _MyPort, _MyDevice}} = digraph:vertex(NerlnetGraph, ?MAIN_SERVER_ATOM),
+  DevicesIPs = lists:usort([IP || V <- digraph:vertices(NerlnetGraph) -- [?API_SERVER_ATOM],
+                                  {_, {IP, _Port, _Device}} <- [digraph:vertex(NerlnetGraph, V)]]),
+  OtherIPs = DevicesIPs -- [MyIP],
+  spawn(fun() ->
+      Self = self(),
+      Pids = [spawn(fun() -> Self ! {reset_result, IP, reset_device(IP)} end) || IP <- OtherIPs],
+      Results = [receive {reset_result, IP, Result} -> {IP, Result}
+                 after ?DEVICE_RESET_TIMEOUT_MS + 1000 -> {IP, timeout} end || {IP, _Pid} <- lists:zip(OtherIPs, Pids)],
+      case [R || R = {_IP, Res} <- Results, Res =/= ok] of
+        [] -> ok;
+        Failed -> ?LOG_ERROR("Restart: devices that were not reset: ~p", [Failed])
+      end,
+      mainApiNotifier:ack(NotifierPid, atom_to_list(restart_done)),
+      catch mainApiNotifier:sync(NotifierPid),
+      ?LOG_NOTICE("Restart: resetting this device (~s)", [MyIP]),
+      case catch nerlnetInitiator:reset() of
+        ok -> ok;
+        Other -> ?LOG_ERROR("Restart: reset of this device failed: ~p", [Other])
+      end
+    end),
+  ok.
+
+reset_device(IP) ->
+  URL = "http://" ++ IP ++ ":" ++ integer_to_list(?NERLNET_INIT_PORT) ++ ?DEVICE_RESET_PATH,
+  case httpc:request(post, {URL, [], ?HTTP_CONTENT_TYPE_FORM_URLENCODED, <<>>},
+                     [{timeout, ?DEVICE_RESET_TIMEOUT_MS}, {connect_timeout, ?DEVICE_RESET_CONNECT_TIMEOUT_MS}],
+                     [{body_format, binary}]) of
+    {ok, {{_, Code, _}, _, _}} when Code >= 200, Code < 300 -> ok;
+    Other -> Other
+  end.

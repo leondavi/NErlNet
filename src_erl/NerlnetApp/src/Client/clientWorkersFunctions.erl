@@ -4,32 +4,75 @@
 
 -include("../nerl_tools.hrl").
 -include("../worker_definitions_ag.hrl").
+-include("../Bridge/Federated/nerlFed.hrl").
 
+-ifdef(TEST).
+-export([onnx_artifact_params/2, prepare_onnx_train_params/3]). %% unit tests: test/onnxIntegration_tests.erl
+-endif.
 -export([create_workers/4]).
 -export([get_worker_pid/2 , get_worker_stats_ets/2 , get_workers_names/1]).
 
+%% Distributed behaviour (controller fun + its data) of a worker.
+%% Collaborations (federated / hierarchical / gossip / fusion, including legacy
+%% distributedSystemType 1-6 lowered by nerlFedConfig) give the role; type 7
+%% (tiles) and 0 (none) keep the plain worker behaviour.
 get_distributed_worker_behavior(ClientEtsRef, DistributedSystemType , WorkerName , DistributedSystemArgs , DistributedSystemToken) ->
-case DistributedSystemType of
-      ?DC_DISTRIBUTED_SYSTEM_TYPE_TILES_IDX_STR ->
-        DistributedBehaviorFunc = fun workerNN:controller/2,
-        DistributedWorkerData = {tiles, DistributedSystemArgs, DistributedSystemToken};
-      ?DC_DISTRIBUTED_SYSTEM_TYPE_NONE_IDX_STR ->
-        DistributedBehaviorFunc = fun workerNN:controller/2,
-        DistributedWorkerData = none;
-      ?DC_DISTRIBUTED_SYSTEM_TYPE_FEDCLIENTAVG_IDX_STR ->
-        DistributedBehaviorFunc = fun workerFederatedClient:controller/2,
-        DistributedWorkerData = {_WorkerName = WorkerName , _Args = DistributedSystemArgs, _Token = DistributedSystemToken};
-      %% Parse args eg. batch_sync_count
-      ?DC_DISTRIBUTED_SYSTEM_TYPE_FEDSERVERAVG_IDX_STR ->
-        WorkersMap = ets:lookup_element(ClientEtsRef, workerToClient, ?DATA_IDX),
-        WorkersList = [Worker || {Worker, _Val} <- maps:to_list(WorkersMap)],
-        DistributedBehaviorFunc = fun workerFederatedServer:controller/2,
-        NumOfFedServers = ets:lookup_element(ClientEtsRef, num_of_fed_servers, ?DATA_IDX),
-        UpdatedNumOfFedServers = NumOfFedServers + 1,
-        ets:update_element(ClientEtsRef, num_of_fed_servers, {?DATA_IDX, UpdatedNumOfFedServers}),
-        DistributedWorkerData = {_ServerName = WorkerName , _Args = DistributedSystemArgs, _Token = DistributedSystemToken , _WorkersList = WorkersList}
+  case nerlFedConfig:role_of(WorkerName, get_collaborations()) of
+    {Role, Info, Collab} ->
+      case lists:member(Role, [server, aggregator, fuser]) of
+        true -> % no local training data: not counted as a training worker
+          NumOfFedServers = ets:lookup_element(ClientEtsRef, num_of_fed_servers, ?DATA_IDX),
+          ets:update_element(ClientEtsRef, num_of_fed_servers, {?DATA_IDX, NumOfFedServers + 1});
+        false -> ok
       end,
-{DistributedBehaviorFunc , DistributedWorkerData}.
+      {role_controller(Role), {Role, Info, Collab, WorkerName}};
+    none ->
+      case DistributedSystemType of
+        ?DC_DISTRIBUTED_SYSTEM_TYPE_TILES_IDX_STR -> {fun workerNN:controller/2, {tiles, DistributedSystemArgs, DistributedSystemToken}};
+        _ -> {fun workerNN:controller/2, none}
+      end
+  end.
+
+role_controller(client) -> fun workerFederatedClient:controller/2;
+role_controller(server) -> fun workerFederatedServer:controller/2;
+role_controller(aggregator) -> fun workerFederatedServer:controller/2;
+role_controller(peer) -> fun nerlFedPeer:controller/2;
+role_controller(member) -> fun nerlFedFusion:controller/2;
+role_controller(fuser) -> fun nerlFedFusion:controller/2.
+
+%% collaborations of the experiment (nerlFedConfig, stored by jsonParser)
+get_collaborations() ->
+  case catch ets:lookup_element(nerlnet_data, collaborations, ?DATA_IDX) of
+    {'EXIT', _} -> [];
+    Collabs -> Collabs
+  end.
+
+%% Collaboration train params:
+%%   seed       - the same initial weights in every member (derived from the token
+%%                unless the model sets one), so round 0 starts aligned
+%%   fedprox_mu - FedProx proximal coefficient for client workers
+add_collaboration_train_params(WorkerName, TrainParams) ->
+  case nerlFedConfig:role_of(WorkerName, get_collaborations()) of
+    none -> TrainParams;
+    {Role, _Info, Collab = #{token := Token}} ->
+      Seeded = maps:merge(#{?FL_TRAIN_PARAM_SEED => integer_to_list(erlang:phash2(Token, 1 bsl 31))}, TrainParams),
+      case {Role, Collab} of
+        {client, #{strategy := #{name := fedprox, params := Params}}} ->
+          Mu = maps:get(mu, Params, ?FL_DEFAULT_FEDPROX_MU),
+          Seeded#{?FL_TRAIN_PARAM_FEDPROX_MU => lists:flatten(io_lib:format("~p", [float(Mu)]))};
+        _ -> Seeded
+      end
+  end.
+
+%% DC model fields as backend train params when the key is absent and the field is set
+add_model_field_train_params(TrainParams, Fields) ->
+  lists:foldl(fun({Key, Value}, Acc) ->
+                Str = string:trim(normalize_string(Value)),
+                case maps:is_key(Key, Acc) orelse Str =:= "" orelse string:lowercase(Str) =:= "none" of
+                  true -> Acc;
+                  false -> Acc#{Key => Str}
+                end
+              end, TrainParams, Fields).
 
 %% Create workers for clients
 %% 
@@ -39,34 +82,30 @@ create_workers(ClientName, ClientEtsRef , ShaToModelArgsMap , EtsStats) ->
   ClientsMap = maps:from_list(ets:lookup_element(nerlnet_data, deviceClients, ?DATA_IDX)), % This is the format of hostClients {Name,{Port,ClientWorkers,ClientWorkersMaps}}
   ClientWorkers = element(CLIENT_WORKES_MAPS_TUPLE_IDX,maps:get(ClientName, ClientsMap)), 
   WorkersETS = ets:new(workers_ets,[set]),
-  TorchModelsMap = get_torch_models_map(),
+  TorchModelsMap = get_nerlnet_data(torch_models_map),
+  OnnxModelsMap = get_nerlnet_data(onnx_models_map),
 
   Func = fun(WorkerName) -> 
     ModelID = erlang:unique_integer([positive]),
     WorkerStatsETS = stats:generate_workers_stats_ets(),
     {ok , SHA} = maps:find(WorkerName , ets:lookup_element(ClientEtsRef, workers_to_sha_map, ?DATA_IDX)),
     {ModelType, ModelArgs, LayersSizes, LayersTypes, LayersFunctions, LossMethod, LossArgs,
-    LearningRate, Epochs, Optimizer, OptimizerArgs, InfraType, DistributedSystemType, 
+    LearningRate, Epochs, Optimizer, OptimizerArgs, DeclaredInfraType, DistributedSystemType, 
     DistributedSystemArgs, DistributedSystemToken, TrainParams} = maps:get(SHA, ShaToModelArgsMap),
-    ResolvedModelArgs = maybe_apply_torch_model_args(InfraType, ModelArgs, SHA, TorchModelsMap),
-    PreparedTrainParams = prepare_train_params(InfraType, TrainParams, SHA, TorchModelsMap, ResolvedModelArgs),
-    DistributedTypeInteger = list_to_integer(DistributedSystemType),
-    if 
-      DistributedTypeInteger > 0 -> % not none (distributed)
-        if length(DistributedSystemToken) == 5 -> 
-          ?LOG_INFO("~p Running a Distributed independent system on this device with Token: ~p",[WorkerName, DistributedSystemToken]);
-          true -> throw("Distributed non-independent system (e.g., Federated Learning) must have a token which is NOT none. Add it to the Distributed Config json file under distributedSystemToken field, make sure it is 5 characters long")
-        end;
-      true -> ok
-    end,
+    {InfraType, ResolvedModelArgs, BackendTrainParams0} =
+      prepare_backend(backend_of(DeclaredInfraType), WorkerName, SHA, ModelArgs, TrainParams, TorchModelsMap, OnnxModelsMap),
+    %% model level fields of the DC reach the backend as train params (explicit train_params win)
+    BackendTrainParams = add_model_field_train_params(BackendTrainParams0,
+                           [{"lr", LearningRate}, {"epochs", Epochs}, {"optimizer", Optimizer},
+                            {"optimizer_args", OptimizerArgs}, {"loss", LossMethod}]),
+    PreparedTrainParams = add_collaboration_train_params(WorkerName, BackendTrainParams),
     MyClientPid = self(),
-    % TODO add documentation about this case of 
-    % move this case to module called client_controller
     {DistributedBehaviorFunc , DistributedWorkerData} = get_distributed_worker_behavior(ClientEtsRef, DistributedSystemType , WorkerName , DistributedSystemArgs , DistributedSystemToken),
     W2wComPid = w2wCom:start_link({WorkerName, MyClientPid}), % TODO Switch to monitor instead of link
+    w2wCom:set_stats_ets(W2wComPid, WorkerStatsETS),
 
-        WorkerArgs = {ModelID , ModelType , ResolvedModelArgs , LayersSizes, LayersTypes, LayersFunctions, LearningRate , Epochs, 
-          Optimizer, OptimizerArgs , LossMethod , LossArgs, InfraType, DistributedSystemType , DistributedSystemToken, DistributedSystemArgs, PreparedTrainParams},
+    WorkerArgs = {ModelID , ModelType , ResolvedModelArgs , LayersSizes, LayersTypes, LayersFunctions, LearningRate , Epochs, 
+                  Optimizer, OptimizerArgs , LossMethod , LossArgs, InfraType, DistributedSystemType , DistributedSystemToken, DistributedSystemArgs, PreparedTrainParams},
     WorkerPid = workerGeneric:start_link({WorkerName , WorkerArgs , DistributedBehaviorFunc , DistributedWorkerData , MyClientPid , WorkerStatsETS , W2wComPid}),
     gen_server:cast(W2wComPid, {update_gen_worker_pid, WorkerPid}),
     ets:insert(WorkersETS, {WorkerName, {WorkerPid, WorkerArgs}}), 
@@ -79,6 +118,72 @@ create_workers(ClientName, ClientEtsRef , ShaToModelArgsMap , EtsStats) ->
   end,
   lists:foreach(Func, ClientWorkers),   %% TODO: collect forbidden names (keys of ets:insert)
   ets:insert(ClientEtsRef, {workers_ets, WorkersETS}).
+
+%%% ------------------------------------------------------------------
+%%% Backends: libtorch (primary) and ONNX Runtime. Legacy OpenNN-style
+%%% definitions (infraType "opennn" / "0" / missing) run on libtorch: their
+%%% layer fields are converted by nerlLegacyModel:to_torch_train_params/1.
+%%% ------------------------------------------------------------------
+
+backend_of(InfraType) ->
+  case string:lowercase(string:trim(normalize_string(InfraType))) of
+    "torch" -> torch;
+    "2" -> torch;
+    "onnx" -> onnx;
+    "3" -> onnx;
+    Legacy when Legacy =:= ""; Legacy =:= "0"; Legacy =:= "opennn"; Legacy =:= "onn" -> legacy;
+    Other -> throw({unsupported_infra_type, Other})
+  end.
+
+%% -> {InfraType for workerGeneric, ModelArgs, TrainParams}
+prepare_backend(torch, _WorkerName, SHA, ModelArgs, TrainParams, TorchModelsMap, _OnnxModelsMap) ->
+  ResolvedModelArgs = maybe_apply_torch_model_args("torch", ModelArgs, SHA, TorchModelsMap),
+  {"torch", ResolvedModelArgs, prepare_train_params("torch", TrainParams, SHA, TorchModelsMap, ResolvedModelArgs)};
+prepare_backend(onnx, _WorkerName, SHA, ModelArgs, TrainParams, _TorchModelsMap, OnnxModelsMap) ->
+  {"onnx", ModelArgs, prepare_onnx_train_params(TrainParams, SHA, OnnxModelsMap)};
+prepare_backend(legacy, WorkerName, SHA, ModelArgs, TrainParams, _TorchModelsMap, _OnnxModelsMap) ->
+  Fields = maps:get(SHA, get_nerlnet_data(sha_to_model_fields), #{}),
+  case legacy_to_torch(Fields) of
+    {ok, LegacyParams, Warnings} ->
+      [?LOG_WARNING("~p (legacy OpenNN definition, runs on libtorch): ~s", [WorkerName, W]) || W <- Warnings],
+      %% explicit train_params of the model override the converted ones
+      {"torch", ModelArgs, maps:merge(ensure_string_map(LegacyParams), ensure_string_map(TrainParams))};
+    {error, Reason} ->
+      ?LOG_ERROR("~p: legacy OpenNN model ~s cannot be converted to libtorch: ~p", [WorkerName, SHA, Reason]),
+      throw({legacy_model_conversion_failed, WorkerName, Reason})
+  end.
+
+%% converter of legacy layer definitions (Bridge/torchWorkers/nerlLegacyModel)
+legacy_to_torch(Fields) ->
+  case code:ensure_loaded(nerlLegacyModel) of
+    {module, nerlLegacyModel} -> nerlLegacyModel:to_torch_train_params(Fields);
+    {error, What} -> {error, {nerl_legacy_model_unavailable, What}}
+  end.
+
+prepare_onnx_train_params(TrainParams, SHA, OnnxModelsMap) ->
+  Normalized = ensure_string_map(TrainParams),
+  ShaKey = normalize_string(SHA),
+  case maps:get(ShaKey, OnnxModelsMap, undefined) of
+    undefined -> Normalized;
+    Meta ->
+      ModelPath = staged_or_declared(ShaKey, maps:get(path, Meta, ""), ?ONNX_MODELS_BASE_DIR),
+      Fp16Params = case maps:get(fp16_path, Meta, "") of
+                     "" -> #{};
+                     Fp16Path -> #{"model_fp16_path" => staged_or_declared(ShaKey, Fp16Path, ?ONNX_MODELS_BASE_DIR)}
+                   end,
+      maps:merge(Normalized, maps:merge(#{"model_path" => ModelPath,
+                                          "model_sha" => ShaKey,
+                                          "model_checksum" => maps:get(checksum, Meta, "")},
+                                        maps:merge(Fp16Params, onnx_artifact_params(ShaKey, maps:get(training_artifacts, Meta, "")))))
+  end.
+
+%% the apiServer stages shipped files under <Base>/<sha>/<file name>
+staged_or_declared(ShaKey, DeclaredPath, BaseDir) ->
+  Staged = filename:join([filename:absname(BaseDir), sanitize_sha(ShaKey), filename:basename(string:trim(DeclaredPath))]),
+  case filelib:is_file(Staged) orelse filelib:is_dir(Staged) of
+    true -> Staged;
+    false -> DeclaredPath
+  end.
 
 get_worker_stats_ets(ClientEtsRef , WorkerName) ->
   WorkersETS = ets:lookup_element(ClientEtsRef, workers_ets, ?DATA_IDX),
@@ -128,8 +233,9 @@ ensure_string_map(_) -> #{}.
 
 
 
-get_torch_models_map() ->
-  case catch ets:lookup_element(nerlnet_data, torch_models_map, ?DATA_IDX) of
+%% a map stored by jsonParser in nerlnet_data (#{} when absent)
+get_nerlnet_data(Key) ->
+  case catch ets:lookup_element(nerlnet_data, Key, ?DATA_IDX) of
     {'EXIT', _} -> #{};
     Map -> Map
   end.
@@ -255,8 +361,18 @@ is_alphanumeric(Char) when Char >= $A, Char =< $Z -> true;
 is_alphanumeric(Char) when Char >= $a, Char =< $z -> true;
 is_alphanumeric(_) -> false.
 
-
-
-
-
-
+%% ONNX Runtime training artifacts -> the train params read by the ONNX bridge
+%% ("training_model", "eval_model", "optimizer_model", "checkpoint"; see src_cpp/onnxBridge/onnxDefinitions.h).
+%% Object form: each file is staged under <base>/<sha>/<file>. Directory form: the directory's
+%% files are staged side by side with the standard ORT artifact names.
+onnx_artifact_params(_ShaKey, "") -> #{};
+onnx_artifact_params(ShaKey, Artifacts) when is_map(Artifacts) ->
+  maps:map(fun(_Key, Path) -> staged_or_declared(ShaKey, Path, ?ONNX_MODELS_BASE_DIR) end, Artifacts);
+onnx_artifact_params(ShaKey, ArtifactsDir) ->
+  Staged = filename:join(filename:absname(?ONNX_MODELS_BASE_DIR), sanitize_sha(ShaKey)),
+  Dir = case filelib:is_dir(Staged) of true -> Staged; false -> ArtifactsDir end,
+  #{"training_artifacts" => Dir,
+    "training_model" => filename:join(Dir, "training_model.onnx"),
+    "eval_model" => filename:join(Dir, "eval_model.onnx"),
+    "optimizer_model" => filename:join(Dir, "optimizer_model.onnx"),
+    "checkpoint" => filename:join(Dir, "checkpoint")}.

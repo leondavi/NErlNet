@@ -1,30 +1,38 @@
 %%%-------------------------------------------------------------------
 %%% @author kapelnik
 %%% @copyright (C) 2021, Nerlnet
-%%% @doc
+%%% @doc Catch-all route ("/[...]") of every Nerlnet dispatcher.
 %%%
+%%% Replies 404 with {"error": "no_route", "path": Path, "entity": Entity}
+%%% and logs a warning, so a mistyped or unsupported action is visible to the
+%%% sender instead of being acknowledged with 200.
+%%% Dispatch state: [EntityName] (the listener/entity that got the request).
 %%% @end
 %%% Created : 01. Jan 2021 4:58 AM
 %%%-------------------------------------------------------------------
 -module(noMatchingRouteHandler).
 -author("kapelnik").
 
+-include("../nerl_tools.hrl").
 
 %% API
 -export([init/2]).
-%%Whoops! something probebly went wrong when sending this URL request
-init(Req0, State) ->
-  _Scheme = cowboy_req:scheme(Req0),
-  _Host = cowboy_req:host(Req0),
-  _Port = cowboy_req:port(Req0),
-  Path = cowboy_req:path(Req0),
-  _Qs = cowboy_req:qs(Req0),
-  {ok,Body,_} = cowboy_req:read_body(Req0),
-  Reply = io_lib:format("Somthing went wrong..Path attempted: ~p,~nBody: ~p~n", [Path,Body]),
 
-  Req = cowboy_req:reply(200,
-    #{<<"content-type">> => <<"text/plain">>},
-    Reply,
-    Req0),
+init(Req0, State) ->
+  Path = cowboy_req:path(Req0),
+  Method = cowboy_req:method(Req0),
+  Entity = entity_name(State),
+  ?LOG_WARNING("~p: no route for ~s ~s (from ~p)", [Entity, Method, Path, peer(Req0)]),
+  Body = jsx:encode(#{<<"error">> => <<"no_route">>,
+                      <<"path">> => Path,
+                      <<"entity">> => atom_to_binary(Entity)}),
+  %% The request body is not read: cowboy discards it or closes the connection.
+  Req = cowboy_req:reply(404, #{<<"content-type">> => <<"application/json">>}, Body, Req0),
   {ok, Req, State}.
-%%httpc:request(post,{"http://localhost:8080/weights_vector/update, [],"application/x-www-form-urlencoded","[1.02,3.000005]"}, [], []).
+
+entity_name([Name | _]) when is_atom(Name) -> Name;
+entity_name(_) -> unknown.
+
+peer(Req) ->
+  {IP, _Port} = cowboy_req:peer(Req),
+  inet:ntoa(IP).

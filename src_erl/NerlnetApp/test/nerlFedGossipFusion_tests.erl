@@ -1,0 +1,91 @@
+%%%-------------------------------------------------------------------
+%%% @author David Leon
+%%% @copyright (C) 2026, Nerlnet
+%%% @doc EUnit tests of gossip mixing (Metropolis weights, silent neighbours,
+%%% consensus on a ring) and prediction fusion (soft voting, majority).
+%%% @end
+%%%-------------------------------------------------------------------
+-module(nerlFedGossipFusion_tests).
+-author("David Leon").
+
+-include_lib("eunit/include/eunit.hrl").
+
+t(L) -> nerlFedTensor:from_list(L, double).
+v(T) -> nerlFedTensor:to_list(T).
+
+ring(Peers) ->
+  [C] = nerlFedConfig:parse_collaborations([#{<<"name">> => <<"g">>, <<"paradigm">> => <<"gossip">>,
+                                               <<"roles">> => #{<<"peers">> => Peers}}], #{}),
+  C.
+
+gossip_fusion_test_() ->
+  {setup, fun() -> nerlFedTensor:set_backend(erlang) end, fun(_) -> nerlFedTensor:set_backend(auto) end,
+   [fun mix_weights/0, fun mix_silent_neighbour/0, fun ring_consensus/0, fun fusion_sum_prob/0, fun fusion_majority/0,
+    fun fuser_emits_each_batch_once/0]}.
+
+mix_weights() ->
+  W = nerlFedConfig:metropolis_weights(p1, ring([<<"p1">>, <<"p2">>, <<"p3">>, <<"p4">>])),
+  Mixed = nerlFedPeer:mix(t([3.0]), #{p2 => t([0.0]), p4 => t([6.0])}, W),
+  ?assert(abs(hd(v(Mixed)) - 3.0) < 1.0e-12).       % (3 + 0 + 6) / 3
+
+mix_silent_neighbour() ->
+  W = nerlFedConfig:metropolis_weights(p1, ring([<<"p1">>, <<"p2">>, <<"p3">>, <<"p4">>])),
+  %% p4 sent nothing: its weight stays with p1
+  Mixed = nerlFedPeer:mix(t([3.0]), #{p2 => t([0.0])}, W),
+  ?assert(abs(hd(v(Mixed)) - 2.0) < 1.0e-12).       % 2/3 * 3 + 1/3 * 0
+
+%% synchronous gossip rounds on a ring converge to the average (doubly stochastic mixing)
+ring_consensus() ->
+  Peers = [p1, p2, p3, p4, p5],
+  C = ring([atom_to_binary(P) || P <- Peers]),
+  Init = maps:from_list(lists:zip(Peers, [t([float(I)]) || I <- [1, 5, 9, 2, 8]])),
+  Final = lists:foldl(fun(_, Models) ->
+                        maps:map(fun(P, X) ->
+                                   Ns = nerlFedConfig:neighbours(P, C),
+                                   nerlFedPeer:mix(X, maps:with(Ns, Models), nerlFedConfig:metropolis_weights(P, C))
+                                 end, Models)
+                      end, Init, lists:seq(1, 60)),
+  [?assert(abs(hd(v(X)) - 5.0) < 1.0e-3) || X <- maps:values(Final)].
+
+fusion_sum_prob() ->
+  A = nerlFedTensor:from_list([0.9, 0.1, 0.2, 0.8], {2, 2, 1}, float),
+  B = nerlFedTensor:from_list([0.5, 0.5, 0.6, 0.4], {2, 2, 1}, float),
+  F = nerlFedFusion:fuse(sum_prob, [A, B]),
+  [?assert(abs(X - Y) < 1.0e-6) || {X, Y} <- lists:zip(v(F), [0.7, 0.3, 0.4, 0.6])],
+  ?assertEqual({2, 2, 1}, nerlFedTensor:dims(F)).
+
+fusion_majority() ->
+  M1 = nerlFedTensor:from_list([0.9, 0.1, 0.0,   0.2, 0.7, 0.1], {2, 3, 1}, float),
+  M2 = nerlFedTensor:from_list([0.6, 0.3, 0.1,   0.1, 0.1, 0.8], {2, 3, 1}, float),
+  M3 = nerlFedTensor:from_list([0.2, 0.7, 0.1,   0.3, 0.6, 0.1], {2, 3, 1}, float),
+  ?assertEqual([1.0, 0.0, 0.0, 0.0, 1.0, 0.0], v(nerlFedFusion:fuse(majority, [M1, M2, M3]))),
+  %% a single member is passed through
+  ?assertEqual(M1, nerlFedFusion:fuse(majority, [M1])).
+
+%% Fuser: member m1 predicts every batch and ends its stream before the first
+%% prediction of the slower member m2 arrives. m1's eos flushes the pending
+%% batches (fused with m1 only); m2's predictions of the same batches must not
+%% produce a second predictRes per batch.
+fuser_emits_each_batch_once() ->
+  Ets = ets:new(fuser_test, [set]),
+  ets:insert(Ets, [{client_pid, self()}, {worker_name, fz}]),
+  Collab = #{token => "tok", name => "fz", strategy => #{name => sum_prob}},
+  Fl = fun(Msg) -> nerlFedFusion:controller(fl, {Ets, Msg}) end,
+  ok = nerlFedFusion:controller(init, {Ets, {fuser, #{members => [m1, m2]}, Collab, fz}}),
+  P = t([0.25, 0.75]),
+  [Fl({fl_fusion, "tok", m1, s1, B, P}) || B <- [0, 1]],
+  Fl({fl_fusion, "tok", m1, eos}),
+  [Fl({fl_fusion, "tok", m2, s1, B, P}) || B <- [0, 1]],
+  Fl({fl_fusion, "tok", m2, eos}),
+  nerlFedFusion:controller(pre_idle, {Ets, train}),
+  Results = fused_batches(),
+  ?assertEqual([0, 1], lists:sort(Results)),
+  ets:delete(Ets),
+  erase(nerl_fed_fusion).
+
+fused_batches() ->
+  receive
+    {'$gen_cast', {predictRes, fz, s1, _Fused, _T, "tok", BatchID, _Ts}} -> [BatchID | fused_batches()];
+    {'$gen_cast', _VirtualStream} -> fused_batches()
+  after 0 -> []
+  end.

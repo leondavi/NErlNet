@@ -1,45 +1,72 @@
 %%%-------------------------------------------------------------------
 %%% @author kapelnik
 %%% @copyright (C) 2021, Nerlnet
-%%% @doc
+%%% @doc Device management handler of the initiator listener (port 8484).
 %%%
+%%% Dispatch state: [Action, InitiatorPid] with Action one of
+%%%   isNerlnetDevice - discovery: lets the python side broadcast on the subnet
+%%%                     and find every Nerlnet device. Reply (text/plain):
+%%%                     nerlnet_available#host_name#"IP"
+%%%   reset           - nerlnetInitiator:reset/0, reply {"state": ..., "version": ...}
+%%%   restart         - legacy alias of reset (used to restart the OS service)
+%%%   status          - GET /status, reply {"state": ..., "version": ...}
+%%%
+%%% From python:
+%%%   requests.post('http://<device>:8484/isNerlnetDevice', data='')
+%%%   requests.get('http://<device>:8484/status').json()
+%%% From erlang (debug):
+%%%   httpc:request(post,{"http://localhost:8484/isNerlnetDevice", [],"application/x-www-form-urlencoded",[]}, [], []).
 %%% @end
 %%% Created : 01. Jan 2021 4:58 AM
 %%%-------------------------------------------------------------------
 -module(iotHandler).
 -author("kapelnik").
 
+-include("../nerl_tools.hrl").
 
 %% API
 -export([init/2]).
-%this handler lets the python gui the option to make a broadcast http request and get all the nerlnet devices available on the subnet
-% This handler waits for an http request from python. the syntax should be as follow:
-%From python:
-% response = requests.post('http://localhost:8484/isNerlnetDevice', data='')
-%From erlang(maybe for debug):
-%%httpc:request(post,{"http://localhost:8484/isNerlnetDevice", [],"application/x-www-form-urlencoded",[]]}, [], []).
-init(Req0, [Action , ApplicationPid]) ->
-  case Action of
-    restart -> 
-      os:cmd("nohup sh -c 'sleep 5 && /usr/local/lib/nerlnet-lib/NErlNet/NerlnetRun.sh --run-mode stop' &"),
-      io:format("Nerlnet Stopped~n"),
-      os:cmd("nohup sh -c 'sleep 20 && /usr/local/lib/nerlnet-lib/NErlNet/NerlnetRun.sh --run-mode release-bg' &"),
-      io:format("Restarting Nerlnet~n")
-  end,
-  _Scheme = cowboy_req:scheme(Req0),
-  _Host = cowboy_req:host(Req0),
-  _Port = cowboy_req:port(Req0),
-  _Path = cowboy_req:path(Req0),
-  _Qs = cowboy_req:qs(Req0),
-  {ok,_Body,_} = cowboy_req:read_body(Req0),
-  %% io:format("Body at iot Handler: ~p,~n", [Body]),
-  %Notify the application that python is ready and send the addreses received in this http request:
-  
-  Reply = io_lib:format("nerlnet_available#host_name#~p", [nerl_tools:getdeviceIP()]),
-  %% io:format("reply: ~p~n", [Reply]),
 
-  Req = cowboy_req:reply(200,
-    #{<<"content-type">> => <<"text/plain">>},
-    Reply,
-    Req0),
-  {ok, Req, ApplicationPid}.
+-define(JSON_HEADERS, #{<<"content-type">> => <<"application/json">>}).
+-define(TEXT_HEADERS, #{<<"content-type">> => <<"text/plain">>}).
+-define(MAX_BODY_BYTES, 65536). % management requests carry no meaningful body
+
+init(Req0, State = [Action, _InitiatorPid]) ->
+  Req1 = discard_body(Req0),
+  Req = handle(Action, Req1),
+  {ok, Req, State}.
+
+handle(isNerlnetDevice, Req) ->
+  Reply = io_lib:format("nerlnet_available#host_name#~p", [device_ip()]),
+  cowboy_req:reply(200, ?TEXT_HEADERS, Reply, Req);
+handle(restart, Req) ->
+  handle(reset, Req);
+handle(reset, Req) ->
+  case nerlnetInitiator:reset() of
+    ok ->
+      cowboy_req:reply(200, ?JSON_HEADERS, nerlnetInitiator:status_json(), Req);
+    {error, Reason} ->
+      ?LOG_ERROR("Reset request failed: ~p", [Reason]),
+      Body = jsx:encode(#{<<"error">> => <<"reset_failed">>,
+                          <<"reason">> => iolist_to_binary(io_lib:format("~0p", [Reason]))}),
+      cowboy_req:reply(500, ?JSON_HEADERS, Body, Req)
+  end;
+handle(status, Req) ->
+  cowboy_req:reply(200, ?JSON_HEADERS, nerlnetInitiator:status_json(), Req).
+
+%% The initiator knows the device IP; fall back to probing the interfaces.
+device_ip() ->
+  case nerlnetInitiator:device_ip() of
+    undefined -> nerl_tools:getdeviceIP();
+    IP -> IP
+  end.
+
+discard_body(Req0) ->
+  case cowboy_req:has_body(Req0) of
+    false -> Req0;
+    true ->
+      case cowboy_req:read_body(Req0, #{length => ?MAX_BODY_BYTES}) of
+        {ok, _Body, Req} -> Req;
+        {more, _Partial, Req} -> Req % oversized management body: ignore the rest
+      end
+  end.
