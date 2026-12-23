@@ -1,55 +1,62 @@
+/*****************************************************
+ * Nerlnet Source NIF - Erlang interface (module sourceNIF)
+ *
+ * Exposed functions (see src_erl/NerlnetApp/src/Source/sourceNIF.erl):
+ *
+ *   set_source_nif(SourceType, DataType, BatchSize, ArgsStr)
+ *       -> {ok, SourceRef} | {error, Reason}                       [dirty IO]
+ *   source_start_nif(SourceRef)            -> ok | {error, Reason}  [dirty IO]
+ *   source_stop_nif(SourceRef)             -> ok                    [dirty IO]
+ *   source_get_batches_nif(SourceRef, MaxBatches, TimeoutMs)
+ *       -> {ok, [{Binary, DataType}], more | eos}                   [dirty IO]
+ *   source_set_output_nif(SourceRef, DataType, BatchSize) -> ok      (per phase)
+ *   source_more_batches_nif(SourceRef)     -> boolean()
+ *   source_push_nif(SourceRef, NrlsFramesBinary)
+ *       -> {ok, SamplesAccepted} | {error, Reason}
+ *   source_info_nif(SourceRef)             -> map()
+ *   source_parse_csv_nif(CsvBinary, BatchSize, DataType, OptsStr)
+ *       -> {ok, [{Binary, DataType}], SampleSize, NumSamples} | {error, Reason}
+ *                                                                   [dirty CPU]
+ *   source_drivers_nif()                   -> [binary()]
+ *
+ * SourceType: csv | camDummy | sensor (atom, string or DC code "0"|"1"|"2").
+ * DataType:   float | double | int32 | int16 (legacy layout) or the compact,
+ *             quantized float16 | bfloat16 | uint8 | int8 (uint32 dims header).
+ * ArgsStr:    "driver=tcp;port=5555;shape=64x64x1" (DC source "args" field).
+ *
+ * No C++ exception ever crosses the NIF boundary: failures become
+ * {error, Reason} (Reason is a binary) or badarg for malformed arguments.
+ *****************************************************/
 #pragma once
 
-#include "nifpp.h"
-#include "SourceCSV.h"
-#include <Logger.h>
+#include <erl_nif.h>
 
+#include <memory>
 
+#include "Source.h"
 
-static ERL_NIF_TERM set_source_nif(ErlNifEnv* env, int argc, const ERL_NIF_TERM argv[])
+namespace nerlsource
 {
-    enum {ARG_SOURCE_TYPE, ARG_DATA_TYPE, ARG_BATCH_SIZE, ARG_CUSTOM_PARAMS_STR};
-}
 
-static ERL_NIF_TERM source_get_batches_nif(ErlNifEnv* env, int argc, const ERL_NIF_TERM argv[])
+// Erlang resource holding one live source. Destroyed (and its threads
+// stopped) when the last Erlang reference is garbage collected.
+struct SourceResource
 {
-    
-}
-
-static ERL_NIF_TERM source_more_batches_nif(ErlNifEnv* env, int argc, const ERL_NIF_TERM argv[])
-{
-    
-}
-
-static ErlNifFunc nif_funcs[] =
-{
-    {"set_source_nif",4, set_source_nif},
-    {"source_get_batches_nif", 0 , source_get_batches_nif},
-    {"source_more_batches_nif", 0 , source_more_batches_nif}
+    std::shared_ptr<StreamSource> source;
 };
 
+} // namespace nerlsource
 
-// load_info is the second argument to erlang:load_nif/2.
-// *priv_data can be set to point to some private data if the library needs to keep a state between NIF calls.
-// enif_priv_data returns this pointer. *priv_data is initialized to NULL when load is called.
-// The library fails to load if load returns anything other than 0. load can be NULL if initialization is not needed.
-static int load(ErlNifEnv* env, void** priv, ERL_NIF_TERM load_info)
+extern "C"
 {
-    //nifpp::register_resource<GetcppBridgeController>(env, nullptr, "GetcppBridgeController");
-    //nifpp::register_resource<cppBridgeController>(env, nullptr, "cppBridgeController");
-   // nifpp::register_resource<SANN::Model>(env, nullptr, "cppBridgeController");
-    return 0;
+ERL_NIF_TERM set_source_nif(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[]);
+ERL_NIF_TERM source_start_nif(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[]);
+ERL_NIF_TERM source_stop_nif(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[]);
+ERL_NIF_TERM source_get_batches_nif(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[]);
+ERL_NIF_TERM source_set_output_nif(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[]);
+ERL_NIF_TERM source_more_batches_nif(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[]);
+ERL_NIF_TERM source_push_nif(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[]);
+ERL_NIF_TERM source_info_nif(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[]);
+ERL_NIF_TERM source_parse_csv_nif(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[]);
+ERL_NIF_TERM source_drivers_nif(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[]);
 }
-
-ERL_NIF_INIT(sourceNIF, nif_funcs, NULL, NULL, NULL, NULL)
-
-// This is the magic macro to initialize a NIF library. It is to be evaluated in global file scope.
-// ERL_NIF_INIT(MODULE, ErlNifFunc funcs[], load, NULL, upgrade, unload)
-// MODULE -  The first argument must be the name of the Erlang module as a C-identifier. It will be stringified by the macro.
-// ErlNifFunc - The second argument is the array of ErlNifFunc structures containing name, arity, and function pointer of each NIF.
-// load -  is called when the NIF library is loaded and no previously loaded library exists for this module.
-// NULL - The fourth argument NULL is ignored. It was earlier used for the deprecated reload callback which is no longer supported since OTP 20.
-// The remaining arguments are pointers to callback functions that can be used to initialize the library.
-
-//ERL_NIF_INIT(nerlNIF,nif_funcs,NULL,NULL,NULL,NULL)
-

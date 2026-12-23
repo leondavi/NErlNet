@@ -2,6 +2,7 @@
 
 #include <map>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -24,8 +25,7 @@ public:
     const WorkerParams &get_worker_params() const { return _worker_params; }
     virtual std::shared_ptr<std::vector<int>> get_distributed_system_train_labels_count()
     {
-        LogError << "Distributed System Weighted Avg count label is unsupported";
-        throw("Distributed System Weighted Avg count label is unsupported");
+        throw std::invalid_argument("Distributed System Weighted Avg count label is unsupported by this worker");
     }
 
 protected:

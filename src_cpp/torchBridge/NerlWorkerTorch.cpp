@@ -1,632 +1,635 @@
+/*****************************************************
+ * Authors: David Leon
+ *
+ * NerlWorkerTorch - implementation (see NerlWorkerTorch.h)
+ *
+ * Copyright (c) 2021 Nerlnet
+ *****************************************************/
 #include "NerlWorkerTorch.h"
 
-#include <stdexcept>
-#include <vector>
 #include <algorithm>
-#include <cctype>
-#include <utility>
+#include <numeric>
 #include <sstream>
 
-#include <torch/optim.h>
+#include <Logger.h>
 
+#include "TorchDevice.h"
+#include "TorchOptim.h"
+
+namespace nerlnet::torchbridge
+{
 namespace
 {
-std::string &blank_string()
-{
-	static std::string empty;
-	return empty;
-}
-}
 
-namespace nerlnet
-{
+/// Serializes seeded model construction (torch::manual_seed is process wide).
+std::mutex g_build_mutex;
 
-namespace
+int64_t product(const std::vector<int64_t> &dims, size_t from)
 {
-	TorchTensor clone_tensor(const TorchTensor &src)
-	{
-		if (!src.defined())
-		{
-			throw std::invalid_argument("Undefined tensor passed to torch worker");
-		}
-		return src.clone();
-	}
+    int64_t total = 1;
+    for (size_t i = from; i < dims.size(); i++) total *= dims[i];
+    return total;
 }
 
-	int64_t NerlWorkerTorch::BatchLayout::required_elements() const
-	{
-		return sample_elem_span;
-	}
-
-	bool NerlWorkerTorch::BatchLayout::valid() const
-	{
-		return input_elem_count > 0 && label_elem_count > 0 && sample_elem_span > 0 && input_sample_span > 0 && label_sample_span > 0 && !input_shape.empty() && !label_shape.empty();
-	}
-
-	NerlWorkerTorch::NerlWorkerTorch(int distributed_system_type,
-						 std::string distributed_system_args_str,
-						 TrainingParams training_params)
-		: NerlWorker(distributed_system_type,
-					 std::move(distributed_system_args_str),
-					 training_params),
-		_training_params(std::move(training_params))
-	{
-		LogInfo << "Torch worker ctor start ds_type=" << distributed_system_type
-				<< " param_count=" << _training_params.size() << std::endl;
-		for (const auto &Entry : _training_params)
-		{
-			LogInfo << "Torch worker param key='" << Entry.first << "'" << std::endl;
-		}
-		load_script_module();
-		LogInfo << "Torch worker script module load finished (has_module=" << _has_script_module << ")" << std::endl;
-		initialize_training_config();
-		LogInfo << "Torch worker training config initialized" << std::endl;
-	}
-
-	void NerlWorkerTorch::load_script_module()
-	{
-		std::string resolved_path = get_param_or_default({"model_path"}, "");
-		if (resolved_path.empty())
-		{
-			LogWarning << "Torch worker created without a model_path train_param" << std::endl;
-			return;
-		}
-
-		LogInfo << "Torch worker attempting to load TorchScript model from '" << resolved_path << "'" << std::endl;
-		try
-		{
-			_script_module = torch::jit::load(resolved_path);
-			_script_module.eval();
-			_has_script_module = true;
-			_model_path = resolved_path;
-			LogInfo << "Loaded TorchScript model from " << resolved_path << std::endl;
-		}
-		catch (const std::exception &ex)
-		{
-			LogWarning << "Failed to load TorchScript model from " << resolved_path << ": " << ex.what() << std::endl;
-		}
-	}
-
-	void NerlWorkerTorch::initialize_training_config()
-	{
-		_configured_learning_rate = get_float_param({"lr", "learning_rate"}, 0.0F);
-		_configured_epochs = get_int_param({"epochs"}, 1);
-		_optimizer_name = to_lower_copy(get_param_or_default({"optimizer", "optim"}, "sgd"));
-		_randomize_weights_on_load = get_bool_param({"w_init_rand"}, false);
-		if (_configured_epochs < 1)
-		{
-			_configured_epochs = 1;
-		}
-
-		if (_randomize_weights_on_load)
-		{
-			maybe_randomize_module_weights();
-		}
-
-		initialize_batch_layout();
-		initialize_optimizer();
-
-		LogInfo << "Torch worker configured with lr=" << _configured_learning_rate
-				<< ", epochs=" << _configured_epochs
-				<< ", optimizer=" << _optimizer_name
-			<< ", randomize_on_load=" << _randomize_weights_on_load
-				<< ", has_layout=" << _has_batch_layout
-				<< ", has_optimizer=" << _has_optimizer << std::endl;
-	}
-
-	void NerlWorkerTorch::initialize_batch_layout()
-	{
-		auto input_shape = parse_shape_param({"input_tensor_shape"});
-		auto label_shape = parse_shape_param({"labels_shape"});
-		if (input_shape.empty() || label_shape.empty())
-		{
-			LogWarning << "Torch worker missing input/label shape metadata in train_params" << std::endl;
-			_has_batch_layout = false;
-			return;
-		}
-
-		BatchLayout layout;
-		layout.input_shape = std::move(input_shape);
-		layout.label_shape = std::move(label_shape);
-		layout.input_elem_count = count_elements(layout.input_shape);
-		layout.label_elem_count = count_elements(layout.label_shape);
-		if (layout.input_elem_count <= 0 || layout.label_elem_count <= 0)
-		{
-			LogWarning << "Torch worker received non-positive element counts for input/label shapes" << std::endl;
-			_has_batch_layout = false;
-			return;
-		}
-
-		layout.expected_batch_size = layout.input_shape.front();
-		const int64_t label_expected_batch = layout.label_shape.front();
-		if (layout.expected_batch_size <= 0 || label_expected_batch <= 0)
-		{
-			LogWarning << "Torch worker received non-positive batch dimension in shape metadata" << std::endl;
-			_has_batch_layout = false;
-			return;
-		}
-		if (layout.expected_batch_size != label_expected_batch)
-		{
-			LogWarning << "Torch worker input/label shapes disagree on batch dimension" << std::endl;
-			_has_batch_layout = false;
-			return;
-		}
-
-		layout.input_sample_span = count_suffix_elements(layout.input_shape);
-		layout.label_sample_span = count_suffix_elements(layout.label_shape);
-		if (layout.input_sample_span <= 0 || layout.label_sample_span <= 0)
-		{
-			LogWarning << "Torch worker unable to derive per-sample span from shape metadata" << std::endl;
-			_has_batch_layout = false;
-			return;
-		}
-		if (layout.input_sample_span * layout.expected_batch_size != layout.input_elem_count ||
-			layout.label_sample_span * layout.expected_batch_size != layout.label_elem_count)
-		{
-			LogWarning << "Torch worker shape metadata inconsistent with element counts" << std::endl;
-			_has_batch_layout = false;
-			return;
-		}
-
-		const std::string offset_spec = get_param_or_default({"labels_offset"}, "default");
-		layout.labels_offset = resolve_labels_offset(offset_spec, layout.input_sample_span);
-		if (layout.labels_offset < 0)
-		{
-			layout.labels_offset = layout.input_sample_span;
-		}
-
-		const int64_t labels_end = layout.labels_offset + layout.label_sample_span;
-		layout.sample_elem_span = std::max(layout.input_sample_span, labels_end);
-
-		_batch_layout = layout;
-		_has_batch_layout = _batch_layout.valid();
-		if (!_has_batch_layout)
-		{
-			LogWarning << "Torch worker computed invalid batch layout" << std::endl;
-		}
-	}
-
-	void NerlWorkerTorch::initialize_optimizer()
-	{
-		if (!_has_script_module)
-		{
-			LogWarning << "Torch worker cannot build optimizer without a script module" << std::endl;
-			_has_optimizer = false;
-			return;
-		}
-
-		if (_configured_learning_rate <= 0.0F)
-		{
-			_configured_learning_rate = 1.0e-3F;
-		}
-
-		try
-		{
-			_trainable_parameters.clear();
-			for (const auto &named_param : _script_module.named_parameters(/*recurse=*/true))
-			{
-				_trainable_parameters.push_back(named_param.value);
-			}
-			if (_trainable_parameters.empty())
-			{
-				LogWarning << "Torch worker found no trainable parameters in script module" << std::endl;
-				_has_optimizer = false;
-				return;
-			}
-
-			if (_optimizer_name == "adam")
-			{
-				torch::optim::AdamOptions options(_configured_learning_rate);
-				_optimizer = std::make_unique<torch::optim::Adam>(_trainable_parameters, options);
-			}
-			else
-			{
-				torch::optim::SGDOptions options(_configured_learning_rate);
-				options.momentum(0.9);
-				_optimizer = std::make_unique<torch::optim::SGD>(_trainable_parameters, options);
-			}
-			_has_optimizer = static_cast<bool>(_optimizer);
-		}
-		catch (const std::exception &ex)
-		{
-			LogWarning << "Torch worker failed to build optimizer: " << ex.what() << std::endl;
-			_has_optimizer = false;
-		}
-	}
-
-TorchTensor NerlWorkerTorch::ensure_training_dtype(const TorchTensor &batch) const
+std::string shape_str(const std::vector<int64_t> &shape)
 {
-	auto options = batch.options();
-	if (options.dtype() == torch::kFloat || options.dtype() == torch::kDouble)
-	{
-		return batch;
-	}
-	return batch.to(torch::kFloat);
+    std::ostringstream oss;
+    oss << c10::IntArrayRef(shape);
+    return oss.str();
 }
 
-NerlWorkerTorch::TrainingSlices NerlWorkerTorch::split_training_batch(const TorchTensor &prepared) const
+std::string device_str(const torch::Device &device)
 {
-	if (!_has_batch_layout)
-	{
-		throw std::runtime_error("Torch worker batch layout not initialized");
-	}
-
-	TorchTensor contiguous = prepared.contiguous();
-	TorchTensor flattened = contiguous.reshape({contiguous.numel()});
-	const int64_t sample_span = _batch_layout.required_elements();
-	if (sample_span <= 0)
-	{
-		throw std::runtime_error("Torch worker invalid sample span");
-	}
-	if (flattened.numel() % sample_span != 0)
-	{
-		std::ostringstream oss;
-		oss << "Torch worker batch elements (" << flattened.numel()
-			<< ") not divisible by sample span (" << sample_span << ")";
-		throw std::runtime_error(oss.str());
-	}
-
-	const int64_t sample_count = flattened.numel() / sample_span;
-	if (sample_count <= 0)
-	{
-		throw std::runtime_error("Torch worker derived non-positive sample count");
-	}
-
-	TorchTensor sample_matrix = flattened.reshape({sample_count, sample_span});
-	if (_batch_layout.input_sample_span > sample_span)
-	{
-		std::ostringstream oss;
-		oss << "Torch worker input span (" << _batch_layout.input_sample_span
-			<< ") exceeds sample span (" << sample_span << ")";
-		throw std::runtime_error(oss.str());
-	}
-	if (_batch_layout.labels_offset + _batch_layout.label_sample_span > sample_span)
-	{
-		std::ostringstream oss;
-		oss << "Torch worker labels exceed sample span. offset=" << _batch_layout.labels_offset
-			<< " label_span=" << _batch_layout.label_sample_span
-			<< " sample_span=" << sample_span;
-		throw std::runtime_error(oss.str());
-	}
-
-	TorchTensor input_matrix = sample_matrix.narrow(1, 0, _batch_layout.input_sample_span);
-	TorchTensor label_matrix = sample_matrix.narrow(1, _batch_layout.labels_offset, _batch_layout.label_sample_span);
-
-	std::vector<int64_t> input_view_shape = _batch_layout.input_shape;
-	if (!input_view_shape.empty())
-	{
-		input_view_shape[0] = sample_count;
-	}
-	else
-	{
-		input_view_shape.push_back(sample_count);
-	}
-	std::vector<int64_t> label_view_shape = _batch_layout.label_shape;
-	if (!label_view_shape.empty())
-	{
-		label_view_shape[0] = sample_count;
-	}
-	else
-	{
-		label_view_shape.push_back(sample_count);
-	}
-
-	TorchTensor inputs = input_matrix.reshape(torch::IntArrayRef(input_view_shape));
-	TorchTensor labels = label_matrix.reshape(torch::IntArrayRef(label_view_shape));
-	return {inputs, labels};
+    return device.str();
 }
 
-TorchTensor NerlWorkerTorch::train_batch(const TorchTensor &batch)
+constexpr int kWeightedAvgClientType = 3; // WORKER_DISTRIBUTED_SYSTEM_TYPE_FEDCLIENTWEIGHTEDAVGCLASSIFICATION
+constexpr int kWeightedAvgServerType = 4;
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// Construction
+// ---------------------------------------------------------------------------
+
+NerlWorkerTorch::NerlWorkerTorch(int distributed_system_type, std::string distributed_system_args_str, TrainParamsMap train_params)
+    : NerlWorker(distributed_system_type, std::move(distributed_system_args_str), train_params),
+      _train_params(std::move(train_params)),
+      _config(parse_train_config(_train_params))
 {
-	TorchTensor prepared = ensure_training_dtype(batch);
-	if (!_has_batch_layout)
-	{
-		LogWarning << "Torch worker missing batch layout metadata; returning placeholder loss" << std::endl;
-		TorchTensor loss = prepared.mean().unsqueeze(0);
-		_last_loss = loss.clone();
-		_last_prediction = prepared.clone();
-		return loss;
-	}
+    _device = resolve_device(_config.device);
+    build_model();
+    init_layout();
+    rebuild_scheduler();
+    rebuild_optimizer();
+    LogInfo << "[torchBridge] worker ready: " << _model->kind() << " model, " << _model->num_layers() << " layers, "
+            << count_params() << " params on " << device_str(_device) << " (" << c10::toString(_model_dtype)
+            << "), optimizer=" << _config.optimizer << " loss=" << _config.loss << std::endl;
+}
 
-	TrainingSlices slices = split_training_batch(prepared);
-	if (!_has_script_module || !_has_optimizer)
-	{
-		LogWarning << "Torch worker missing script module or optimizer; returning placeholder loss" << std::endl;
-		TorchTensor loss = slices.inputs.mean().unsqueeze(0);
-		_last_loss = loss.clone();
-		_last_prediction = slices.inputs.clone();
-		return loss;
-	}
+void NerlWorkerTorch::build_model()
+{
+    {
+        std::lock_guard<std::mutex> lock(g_build_mutex);
+        if (_config.seed)
+        {
+            torch::manual_seed(static_cast<uint64_t>(*_config.seed)); // identical init across federated workers
+        }
+        if (!_config.model_spec.empty())
+        {
+            _model = make_spec_model(_config.model_spec);
+        }
+        else if (!_config.model_path.empty())
+        {
+            _model = load_script_model(_config.model_path);
+            if (_config.w_init_rand)
+            {
+                _model->randomize_parameters();
+            }
+        }
+        else
+        {
+            throw TorchBridgeError("torch worker needs a model: set torch_model_spec (layer-spec DSL, train param "
+                                   "'model_spec') or pt_path (TorchScript file, train param 'model_path')");
+        }
+        _model->apply_weight_init(_config.init); // seeded as well
+    }
 
-	try
-	{
-		_optimizer->zero_grad();
-		TorchTensor prediction = forward_or_clone(slices.inputs, true);
-		if (!prediction.defined())
-		{
-			throw std::runtime_error("Torch worker forward pass returned undefined tensor");
-		}
-		if (prediction.scalar_type() != slices.labels.scalar_type())
-		{
-			prediction = prediction.to(slices.labels.scalar_type());
-		}
-		if (prediction.numel() != slices.labels.numel())
-		{
-			std::ostringstream oss;
-			oss << "Torch worker prediction element mismatch. pred=" << prediction.numel()
-				<< " labels=" << slices.labels.numel();
-			throw std::runtime_error(oss.str());
-		}
-		if (prediction.sizes() != slices.labels.sizes())
-		{
-			prediction = prediction.reshape(slices.labels.sizes());
-		}
+    switch (_config.model_dtype)
+    {
+        case ModelDtypePolicy::Float16: _model_dtype = torch::kHalf; break;
+        case ModelDtypePolicy::BFloat16: _model_dtype = torch::kBFloat16; break;
+        default: _model_dtype = torch::kFloat; break;
+    }
+    _model->to(_device, _model_dtype);
 
-		TorchTensor loss = torch::mse_loss(prediction, slices.labels);
-		loss.backward();
-		_optimizer->step();
+    // Shape check: catches spec / input_tensor_shape mismatches at creation, naming the failing layer.
+    if (!_config.input_shape.empty())
+    {
+        const std::vector<int64_t> sample_shape(_config.input_shape.begin() + 1, _config.input_shape.end());
+        _output_shape = dry_run_model(*_model, sample_shape.empty() ? std::vector<int64_t>{1} : sample_shape);
+    }
+    _model->set_training(true);
+    _training_mode = true;
+}
 
-		_last_loss = loss.detach();
-		_last_prediction = prediction.detach();
-		return _last_loss.clone();
-	}
-	catch (const std::exception &ex)
-	{
-		LogWarning << "Torch worker training failed: " << ex.what() << std::endl;
-		TorchTensor fallback = slices.inputs.mean().unsqueeze(0);
-		_last_loss = fallback.clone();
-		_last_prediction = slices.inputs.clone();
-		return fallback;
-	}
+void NerlWorkerTorch::init_layout()
+{
+    _layout = BatchLayout{};
+    if (_config.input_shape.empty())
+    {
+        LogWarning << "[torchBridge] train param input_tensor_shape is missing: the model is not shape checked and "
+                      "train batches cannot be split into inputs / labels" << std::endl;
+        return;
+    }
+    for (int64_t d : _config.input_shape)
+    {
+        if (d <= 0) throw TorchBridgeError("input_tensor_shape " + shape_str(_config.input_shape) + " must hold positive sizes");
+    }
+    _layout.input_shape = _config.input_shape;
+    _layout.input_span = product(_layout.input_shape, 1);
+
+    if (!_config.labels_shape.empty())
+    {
+        _layout.label_shape = _config.labels_shape;
+    }
+    else if (!_output_shape.empty())
+    {
+        // Labels default to one value per model output (one-hot / regression targets).
+        _layout.label_shape = _output_shape;
+        LogInfo << "[torchBridge] labels_shape inferred from the model output: " << shape_str(_output_shape) << std::endl;
+    }
+    for (int64_t d : _layout.label_shape)
+    {
+        if (d <= 0) throw TorchBridgeError("labels_shape " + shape_str(_layout.label_shape) + " must hold positive sizes");
+    }
+    _layout.label_span = _layout.label_shape.empty() ? 0 : product(_layout.label_shape, 1);
+
+    const std::string offset = _config.labels_offset;
+    if (offset.empty() || offset == "default")
+    {
+        _layout.labels_offset = _layout.input_span;
+    }
+    else
+    {
+        try
+        {
+            _layout.labels_offset = std::stoll(offset);
+        }
+        catch (const std::exception &)
+        {
+            throw TorchBridgeError("train param 'labels_offset' must be an integer or 'default', got '" + offset + "'");
+        }
+        if (_layout.labels_offset < 0) throw TorchBridgeError("train param 'labels_offset' must be >= 0");
+    }
+    _layout.sample_span = std::max(_layout.input_span, _layout.labels_offset + _layout.label_span);
+    _layout.valid = _layout.label_span > 0;
+}
+
+void NerlWorkerTorch::rebuild_optimizer()
+{
+    std::vector<TorchTensor> params;
+    for (auto &entry : _model->named_parameters())
+    {
+        if (entry.second.requires_grad()) params.push_back(entry.second);
+    }
+    _optimizer = make_optimizer(_config, params, _model_dtype == torch::kHalf);
+    _accum_count = 0;
+    apply_scheduled_lr();
+}
+
+void NerlWorkerTorch::rebuild_scheduler()
+{
+    _scheduler = std::make_unique<LrScheduler>(_config);
+    if (_optimizer)
+    {
+        set_learning_rate(*_optimizer, _config.learning_rate);
+        apply_scheduled_lr();
+    }
+}
+
+void NerlWorkerTorch::apply_scheduled_lr()
+{
+    if (_optimizer && _scheduler && _scheduler->active())
+    {
+        set_learning_rate(*_optimizer, _scheduler->current_lr());
+    }
+}
+
+void NerlWorkerTorch::after_optimizer_step(const TorchTensor &loss)
+{
+    _optimizer_steps++;
+    if (_scheduler->active() && !_config.schedule.per_epoch)
+    {
+        _scheduler->step(_scheduler->name() == "plateau" ? loss.item<double>() : 0.0);
+        apply_scheduled_lr(); // the optimizer always holds the lr of its next update
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+void NerlWorkerTorch::apply_threads() const
+{
+    // OpenMP builds keep the thread count per OS thread: set it on the calling dirty scheduler.
+    if (_config.num_threads > 0 && at::get_num_threads() != _config.num_threads)
+    {
+        at::set_num_threads(static_cast<int>(_config.num_threads));
+    }
+}
+
+void NerlWorkerTorch::set_mode(bool training)
+{
+    if (_training_mode != training)
+    {
+        _model->set_training(training);
+        _training_mode = training;
+    }
+}
+
+c10::ScalarType NerlWorkerTorch::target_model_dtype(c10::ScalarType input_dtype) const
+{
+    switch (_config.model_dtype)
+    {
+        case ModelDtypePolicy::Float32: return torch::kFloat;
+        case ModelDtypePolicy::Float16: return torch::kHalf;
+        case ModelDtypePolicy::BFloat16: return torch::kBFloat16;
+        case ModelDtypePolicy::MatchInput: return is_half_precision(input_dtype) ? input_dtype : torch::kFloat;
+        case ModelDtypePolicy::Auto:
+            if (!_device.is_cpu() && is_half_precision(input_dtype))
+            {
+                return _device.is_mps() ? torch::kHalf : input_dtype;
+            }
+            return torch::kFloat;
+    }
+    return torch::kFloat;
+}
+
+void NerlWorkerTorch::ensure_model_dtype(c10::ScalarType dtype)
+{
+    if (dtype == _model_dtype) return;
+    LogInfo << "[torchBridge] model dtype " << c10::toString(_model_dtype) << " -> " << c10::toString(dtype)
+            << " (model_dtype=" << model_dtype_policy_name(_config.model_dtype) << "), optimizer state reset" << std::endl;
+    _model->to(_device, dtype);
+    _model_dtype = dtype;
+    rebuild_optimizer();
+}
+
+std::vector<int64_t> NerlWorkerTorch::with_batch(const std::vector<int64_t> &shape, int64_t batch)
+{
+    if (shape.size() <= 1)
+    {
+        return {batch, 1}; // [batch] -> one value per sample
+    }
+    std::vector<int64_t> out = shape;
+    out[0] = batch;
+    return out;
+}
+
+TorchTensor NerlWorkerTorch::prepare_inputs(const TorchTensor &raw, int64_t samples)
+{
+    TorchTensor x = raw;
+    if (!_layout.input_shape.empty())
+    {
+        x = x.reshape(with_batch(_layout.input_shape, samples));
+    }
+    const c10::ScalarType input_dtype = x.scalar_type();
+    if (!x.is_floating_point())
+    {
+        x = x.to(torch::kFloat);
+        if (_config.input_scale != 1.0) x = x * _config.input_scale;
+    }
+    ensure_model_dtype(target_model_dtype(input_dtype));
+    const bool async = _device.is_cuda(); // CPU memory is pageable: async copies only pay off on CUDA
+    return x.to(_device, _model_dtype, /*non_blocking=*/async);
+}
+
+TorchTensor NerlWorkerTorch::prediction_features(const TorchTensor &batch, int64_t &samples) const
+{
+    const int64_t rows = batch.size(0);
+    const int64_t numel = batch.numel();
+    if (_layout.input_span <= 0)
+    {
+        samples = rows;
+        return batch; // no layout: forward the batch as decoded
+    }
+    const TorchTensor flat = batch.reshape({numel});
+    const int64_t per_row = rows > 0 ? numel / rows : 0;
+    if (per_row == _layout.input_span || (per_row != _layout.sample_span && numel % _layout.input_span == 0))
+    {
+        samples = numel / _layout.input_span; // rows of inputs only
+        return flat;
+    }
+    if (_layout.sample_span > 0 && numel % _layout.sample_span == 0)
+    {
+        samples = numel / _layout.sample_span; // rows of inputs | labels: drop the labels
+        return flat.reshape({samples, _layout.sample_span}).narrow(1, 0, _layout.input_span);
+    }
+    std::ostringstream oss;
+    oss << "predict batch with " << numel << " elements (shape " << batch.sizes() << ") does not match input_tensor_shape "
+        << shape_str(_layout.input_shape) << " (" << _layout.input_span << " values per sample)";
+    throw TorchBridgeError(oss.str());
+}
+
+std::vector<TorchTensor> NerlWorkerTorch::weight_tensors() const
+{
+    std::vector<TorchTensor> tensors;
+    for (auto &entry : _model->named_parameters()) tensors.push_back(entry.second);
+    if (_config.fl_include_buffers)
+    {
+        for (auto &entry : _model->named_buffers())
+        {
+            if (entry.second.is_floating_point()) tensors.push_back(entry.second); // skip num_batches_tracked
+        }
+    }
+    return tensors;
+}
+
+void NerlWorkerTorch::record_label_counts(const TorchTensor &labels)
+{
+    const int ds_type = get_distributed_system_type();
+    if (ds_type != kWeightedAvgClientType && ds_type != kWeightedAvgServerType) return;
+    torch::NoGradGuard no_grad;
+    TorchTensor counts;
+    if (labels.dim() >= 2 && labels.size(1) > 1)
+    {
+        counts = labels.reshape({labels.size(0), -1}).sum(0); // one-hot rows
+    }
+    else
+    {
+        const int64_t classes = _output_shape.size() >= 2 ? _output_shape[1] : 0;
+        counts = torch::bincount(labels.reshape({-1}).round().to(torch::kLong).cpu(), {}, classes).to(torch::kFloat);
+    }
+    counts = counts.to(torch::kCPU, torch::kFloat).contiguous();
+    _label_counts.assign(counts.data_ptr<float>(), counts.data_ptr<float>() + counts.numel());
+}
+
+// ---------------------------------------------------------------------------
+// Train / predict
+// ---------------------------------------------------------------------------
+
+NerlWorkerTorch::TrainResult NerlWorkerTorch::train_batch(const TorchTensor &batch)
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    if (!_layout.valid)
+    {
+        throw TorchBridgeError("cannot train: train params must define input_tensor_shape (and labels_shape, "
+                               "unless it can be inferred from the model output)");
+    }
+    apply_threads();
+
+    const int64_t numel = batch.numel();
+    if (numel % _layout.sample_span != 0)
+    {
+        std::ostringstream oss;
+        oss << "train batch with " << numel << " elements (shape " << batch.sizes() << ") is not a whole number of samples of "
+            << _layout.sample_span << " values (inputs " << _layout.input_span << " + labels " << _layout.label_span
+            << " at offset " << _layout.labels_offset << ")";
+        throw TorchBridgeError(oss.str());
+    }
+    const int64_t samples = numel / _layout.sample_span;
+    const TorchTensor rows = batch.reshape({samples, _layout.sample_span}); // view, no copy
+    const TorchTensor inputs = prepare_inputs(rows.narrow(1, 0, _layout.input_span), samples);
+    TorchTensor labels = rows.narrow(1, _layout.labels_offset, _layout.label_span).reshape(with_batch(_layout.label_shape, samples));
+    labels = labels.to(_device, torch::kFloat);
+    record_label_counts(labels);
+
+    set_mode(true);
+    std::vector<TorchTensor> params; // clipped parameters
+    if (_config.grad_clip > 0.0)
+    {
+        for (auto &entry : _model->named_parameters())
+        {
+            if (entry.second.requires_grad()) params.push_back(entry.second);
+        }
+    }
+    const bool closure_mode = optimizer_needs_closure(_config.optimizer); // lbfgs re-evaluates the loss
+    const int64_t accum = closure_mode ? 1 : _config.grad_accum_steps;
+
+    const int64_t mini = (_config.batch_size > 0) ? std::min(_config.batch_size, samples) : samples;
+    TorchTensor last_loss;
+    for (int64_t epoch = 0; epoch < _config.epochs; epoch++)
+    {
+        const TorchTensor order = _config.shuffle ? torch::randperm(samples, torch::TensorOptions().dtype(torch::kLong).device(_device))
+                                                  : TorchTensor();
+        for (int64_t start = 0; start < samples; start += mini)
+        {
+            const int64_t len = std::min(mini, samples - start);
+            TorchTensor x = inputs, y = labels;
+            if (order.defined())
+            {
+                const TorchTensor idx = order.narrow(0, start, len);
+                x = inputs.index_select(0, idx);
+                y = labels.index_select(0, idx);
+            }
+            else if (len != samples)
+            {
+                x = inputs.narrow(0, start, len);
+                y = labels.narrow(0, start, len);
+            }
+
+            if (closure_mode)
+            {
+                apply_scheduled_lr();
+                const TorchTensor loss = _optimizer->step([&]() -> TorchTensor {
+                    _optimizer->zero_grad();
+                    TorchTensor closure_loss = compute_loss(_config, _model->forward(x), y);
+                    closure_loss.backward();
+                    if (_config.grad_clip > 0.0) torch::nn::utils::clip_grad_norm_(params, _config.grad_clip);
+                    return closure_loss;
+                });
+                if (!torch::isfinite(loss).item<bool>()) return TrainResult{loss.item<float>(), false};
+                last_loss = loss.detach();
+                after_optimizer_step(last_loss);
+                continue;
+            }
+
+            if (_accum_count == 0) _optimizer->zero_grad(); // a new accumulation window
+            const TorchTensor loss = compute_loss(_config, _model->forward(x), y);
+            if (!torch::isfinite(loss).item<bool>())
+            {
+                // Drop the window: a NaN / inf step would corrupt the weights.
+                _optimizer->zero_grad();
+                _accum_count = 0;
+                return TrainResult{loss.item<float>(), false};
+            }
+            (accum > 1 ? loss / static_cast<double>(accum) : loss).backward();
+            last_loss = loss.detach();
+            if (++_accum_count < accum) continue; // keep accumulating (also across received batches)
+            apply_scheduled_lr();
+            if (_config.grad_clip > 0.0) torch::nn::utils::clip_grad_norm_(params, _config.grad_clip);
+            _optimizer->step();
+            _accum_count = 0;
+            after_optimizer_step(last_loss);
+        }
+        if (_scheduler->active() && _config.schedule.per_epoch)
+        {
+            _scheduler->step(last_loss.item<double>());
+            apply_scheduled_lr();
+        }
+    }
+    return TrainResult{last_loss.item<float>(), true};
 }
 
 TorchTensor NerlWorkerTorch::predict_batch(const TorchTensor &batch)
 {
-	TorchTensor prepared = ensure_training_dtype(batch);
-	TorchTensor prediction = forward_or_clone(prepared, false);
-	_last_prediction = prediction.clone();
-	return prediction;
+    std::lock_guard<std::mutex> lock(_mutex);
+    apply_threads();
+    int64_t samples = 0;
+    const TorchTensor features = prediction_features(batch, samples);
+    const TorchTensor x = prepare_inputs(features, samples); // dtype / device moves happen outside inference mode
+    set_mode(false);
+    c10::InferenceMode inference;
+    return _model->forward(x).to(torch::kCPU).contiguous();
 }
 
-TorchTensor NerlWorkerTorch::forward_or_clone(const TorchTensor &input, bool training_mode)
+NerlTensorType NerlWorkerTorch::prediction_type(NerlTensorType input_type) const
 {
-	if (_has_script_module)
-	{
-		try
-		{
-			if (training_mode)
-			{
-				_script_module.train();
-			}
-			else
-			{
-				_script_module.eval();
-			}
-			std::vector<torch::jit::IValue> inputs;
-			inputs.emplace_back(input);
-			torch::jit::IValue output = _script_module.forward(inputs);
-			if (output.isTensor())
-			{
-				return output.toTensor();
-			}
-			LogWarning << "TorchScript model returned non-tensor output" << std::endl;
-		}
-		catch (const std::exception &ex)
-		{
-			LogWarning << "TorchScript forward failed: " << ex.what() << std::endl;
-		}
-	}
-	return clone_tensor(input);
+    if (_config.output_type) return *_config.output_type;
+    return input_type == NerlTensorType::Double ? NerlTensorType::Double : NerlTensorType::Float;
 }
 
-	std::vector<int64_t> NerlWorkerTorch::parse_shape_param(const std::initializer_list<const char *> &keys) const
-	{
-		const std::string spec = get_param_or_default(keys, "");
-		if (spec.empty())
-		{
-			return {};
-		}
-		return parse_shape_spec(spec);
-	}
+// ---------------------------------------------------------------------------
+// Federated learning: weights exchange
+// ---------------------------------------------------------------------------
 
-	std::vector<int64_t> NerlWorkerTorch::parse_shape_spec(const std::string &text)
-	{
-		std::vector<int64_t> dims;
-		std::string token;
-		auto flush_token = [&]() {
-			if (!token.empty())
-			{
-				dims.push_back(std::stoll(token));
-				token.clear();
-			}
-		};
-
-		for (char ch : text)
-		{
-			if ((ch >= '0' && ch <= '9') || ch == '-' || ch == '+')
-			{
-				token.push_back(ch);
-			}
-			else
-			{
-				flush_token();
-			}
-		}
-		flush_token();
-
-		return dims;
-	}
-
-	int64_t NerlWorkerTorch::count_elements(const std::vector<int64_t> &dims)
-	{
-		if (dims.empty())
-		{
-			return 0;
-		}
-		int64_t total = 1;
-		for (int64_t dim : dims)
-		{
-			if (dim <= 0)
-			{
-				return 0;
-			}
-			total *= dim;
-		}
-		return total;
-	}
-
-	int64_t NerlWorkerTorch::count_suffix_elements(const std::vector<int64_t> &dims)
-	{
-		if (dims.empty())
-		{
-			return 0;
-		}
-		if (dims.size() == 1)
-		{
-			return 1;
-		}
-		int64_t total = 1;
-		for (size_t i = 1; i < dims.size(); ++i)
-		{
-			const int64_t dim = dims[i];
-			if (dim <= 0)
-			{
-				return 0;
-			}
-			total *= dim;
-		}
-		return total;
-	}
-
-	int64_t NerlWorkerTorch::resolve_labels_offset(const std::string &value, int64_t default_offset) const
-	{
-		if (value.empty() || value == "default")
-		{
-			return default_offset;
-		}
-		try
-		{
-			return std::stoll(value);
-		}
-		catch (const std::exception &)
-		{
-			LogWarning << "Torch worker failed to parse labels_offset='" << value << "', using default" << std::endl;
-			return default_offset;
-		}
-	}
-
-std::string NerlWorkerTorch::get_param_or_default(const std::initializer_list<const char *> &keys,
-									const std::string &fallback) const
+TorchTensor NerlWorkerTorch::get_weights()
 {
-	for (const auto *key : keys)
-	{
-		auto it = _training_params.find(key);
-		if (it != _training_params.end() && !it->second.empty())
-		{
-			return it->second;
-		}
-	}
-	return fallback;
+    std::lock_guard<std::mutex> lock(_mutex);
+    torch::NoGradGuard no_grad;
+    std::vector<TorchTensor> parts;
+    for (const auto &t : weight_tensors())
+    {
+        parts.push_back(t.detach().reshape({-1}).to(torch::kCPU, torch::kFloat));
+    }
+    if (parts.empty()) return torch::empty({0}, torch::kFloat);
+    return torch::cat(parts).contiguous();
 }
 
-float NerlWorkerTorch::get_float_param(const std::initializer_list<const char *> &keys,
-									float fallback) const
+void NerlWorkerTorch::set_weights(const TorchTensor &flat_in)
 {
-	const std::string value = get_param_or_default(keys, "");
-	if (value.empty())
-	{
-		return fallback;
-	}
-	try
-	{
-		return std::stof(value);
-	}
-	catch (const std::exception &)
-	{
-		LogWarning << "Unable to parse float training param value '" << value << "'" << std::endl;
-		return fallback;
-	}
+    std::lock_guard<std::mutex> lock(_mutex);
+    if (!flat_in.is_floating_point())
+    {
+        throw TorchBridgeError("set_weights: weights must be a floating point tensor, got " + std::string(c10::toString(flat_in.scalar_type())));
+    }
+    const TorchTensor flat = flat_in.reshape({-1});
+    const std::vector<TorchTensor> tensors = weight_tensors();
+    int64_t expected = 0;
+    for (const auto &t : tensors) expected += t.numel();
+    if (flat.numel() != expected)
+    {
+        throw TorchBridgeError("set_weights: expected " + std::to_string(expected) + " values (model weights), got " +
+                               std::to_string(flat.numel()));
+    }
+    if (!torch::isfinite(flat).all().item<bool>())
+    {
+        throw TorchBridgeError("set_weights: weights contain NaN or inf values, model left unchanged");
+    }
+    torch::NoGradGuard no_grad;
+    int64_t offset = 0;
+    for (const auto &t : tensors)
+    {
+        const int64_t n = t.numel();
+        t.copy_(flat.narrow(0, offset, n).view(t.sizes()));
+        offset += n;
+    }
+    // Gradients accumulated for the old weights are meaningless now; lbfgs' curvature history too.
+    if (_config.fl_reset_optimizer || optimizer_needs_closure(_config.optimizer))
+    {
+        rebuild_optimizer();
+    }
+    else
+    {
+        _optimizer->zero_grad();
+        _accum_count = 0;
+    }
 }
 
-int NerlWorkerTorch::get_int_param(const std::initializer_list<const char *> &keys,
-							   int fallback) const
+int64_t NerlWorkerTorch::param_count()
 {
-	const std::string value = get_param_or_default(keys, "");
-	if (value.empty())
-	{
-		return fallback;
-	}
-	try
-	{
-		return std::stoi(value);
-	}
-	catch (const std::exception &)
-	{
-		LogWarning << "Unable to parse integer training param value '" << value << "'" << std::endl;
-		return fallback;
-	}
+    std::lock_guard<std::mutex> lock(_mutex);
+    return count_params();
 }
 
-bool NerlWorkerTorch::get_bool_param(const std::initializer_list<const char *> &keys,
-							   bool fallback) const
+int64_t NerlWorkerTorch::count_params() const
 {
-	const std::string raw_value = get_param_or_default(keys, "");
-	if (raw_value.empty())
-	{
-		return fallback;
-	}
-	const std::string value = to_lower_copy(raw_value);
-	if (value == "true" || value == "1" || value == "yes" || value == "on")
-	{
-		return true;
-	}
-	if (value == "false" || value == "0" || value == "no" || value == "off")
-	{
-		return false;
-	}
-	LogWarning << "Unable to parse boolean training param value '" << raw_value << "'" << std::endl;
-	return fallback;
+    int64_t total = 0;
+    for (auto &entry : _model->named_parameters()) total += entry.second.numel();
+    return total;
 }
 
-void NerlWorkerTorch::maybe_randomize_module_weights()
+int64_t NerlWorkerTorch::weights_count()
 {
-	if (!_randomize_weights_on_load || _weights_randomized)
-	{
-		return;
-	}
-	if (!_has_script_module)
-	{
-		LogWarning << "Torch worker requested to randomize weights but no script module is loaded" << std::endl;
-		return;
-	}
-
-	try
-	{
-		torch::NoGradGuard guard;
-		size_t randomized_params = 0;
-		for (auto named_param : _script_module.named_parameters(/*recurse=*/true))
-		{
-			torch::Tensor tensor = named_param.value;
-			if (!tensor.defined())
-			{
-				continue;
-			}
-			tensor.normal_(0.0, 0.02);
-			++randomized_params;
-		}
-		_weights_randomized = randomized_params > 0;
-		LogInfo << "Torch worker randomized " << randomized_params << " parameters via w_init_rand" << std::endl;
-	}
-	catch (const std::exception &ex)
-	{
-		LogWarning << "Torch worker failed to randomize weights: " << ex.what() << std::endl;
-	}
+    std::lock_guard<std::mutex> lock(_mutex);
+    int64_t total = 0;
+    for (const auto &t : weight_tensors()) total += t.numel();
+    return total;
 }
 
-std::string NerlWorkerTorch::to_lower_copy(std::string value)
+// ---------------------------------------------------------------------------
+// Runtime configuration / checkpoints
+// ---------------------------------------------------------------------------
+
+void NerlWorkerTorch::update_train_params(const TrainParamsMap &updates)
 {
-	std::transform(value.begin(), value.end(), value.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-	return value;
+    std::lock_guard<std::mutex> lock(_mutex);
+    TrainParamsMap merged = _train_params;
+    for (const auto &entry : updates) merged[entry.first] = entry.second;
+    TorchTrainConfig next = parse_train_config(merged); // validates before anything changes
+
+    if (next.model_spec != _config.model_spec || next.model_path != _config.model_path)
+    {
+        throw TorchBridgeError("update_train_params cannot replace the model (model_spec / model_path); create a new worker");
+    }
+    const torch::Device next_device = resolve_device(next.device);
+    bool optimizer_changed = false, scheduler_changed = false;
+    for (const auto &entry : updates)
+    {
+        optimizer_changed = optimizer_changed || is_optimizer_param(entry.first);
+        scheduler_changed = scheduler_changed || is_scheduler_param(entry.first);
+    }
+    const bool layout_changed = next.input_shape != _config.input_shape || next.labels_shape != _config.labels_shape ||
+                                next.labels_offset != _config.labels_offset;
+    const bool device_changed = next_device != _device;
+
+    _train_params = std::move(merged);
+    _config = std::move(next);
+    if (device_changed)
+    {
+        _device = next_device;
+        _model->to(_device, _model_dtype);
+    }
+    if (layout_changed) init_layout();
+    if (scheduler_changed) rebuild_scheduler(); // a new schedule starts from its step 0
+    if (optimizer_changed || device_changed) rebuild_optimizer();
+    LogInfo << "[torchBridge] train params updated: lr=" << _config.learning_rate << " epochs=" << _config.epochs
+            << " optimizer=" << _config.optimizer << " lr_scheduler=" << _config.schedule.name << " loss=" << _config.loss
+            << " device=" << device_str(_device) << std::endl;
 }
 
-} // namespace nerlnet
+void NerlWorkerTorch::save_model(const std::string &path)
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    _model->save(path);
+}
+
+void NerlWorkerTorch::load_model(const std::string &path)
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    _model->load(path);
+    rebuild_optimizer(); // optimizer state belonged to the previous weights
+}
+
+NerlWorkerTorch::Info NerlWorkerTorch::info()
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    Info i;
+    i.kind = _model->kind();
+    i.device = device_str(_device);
+    i.dtype = c10::toString(_model_dtype);
+    i.model_dtype_policy = model_dtype_policy_name(_config.model_dtype);
+    i.optimizer = _config.optimizer;
+    i.loss = _config.loss;
+    i.lr = get_learning_rate(*_optimizer);
+    i.lr_scheduler = _config.schedule.name;
+    i.optimizer_steps = _optimizer_steps;
+    i.scheduler_steps = _scheduler->steps();
+    i.param_count = count_params();
+    for (const auto &t : weight_tensors()) i.weights_count += t.numel();
+    i.layers = _model->num_layers();
+    i.output_shape = _output_shape;
+    return i;
+}
+
+std::shared_ptr<std::vector<int>> NerlWorkerTorch::get_distributed_system_train_labels_count()
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    auto counts = std::make_shared<std::vector<int>>();
+    counts->reserve(_label_counts.size());
+    for (float c : _label_counts) counts->push_back(static_cast<int>(std::lround(c)));
+    return counts;
+}
+
+} // namespace nerlnet::torchbridge

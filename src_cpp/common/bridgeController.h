@@ -1,79 +1,123 @@
-#pragma once 
+/*****************************************************
+ * Authors: David Leon
+ *
+ * BridgeController - process wide registry of NerlWorkers (model id -> worker).
+ * Thread safe: NIFs run concurrently on (dirty) schedulers, so every access is
+ * guarded by a shared_mutex (shared for lookups, exclusive for insert/erase).
+ *
+ * Copyright (c) 2021 Nerlnet
+ *****************************************************/
+#pragma once
 
-#include <unordered_map>
 #include <memory>
+#include <mutex>
+#include <shared_mutex>
 #include <stdexcept>
+#include <string>
+#include <unordered_map>
+#include <vector>
 
 #include <nifpp.h>
 
-#include "nerlWorker.h" // adding the api of opennn for creating a model
+#include "nerlWorker.h"
 
-
+namespace nerlnet
+{
 
 // Neural network manager singleton
-namespace nerlnet{
-class BridgeController {
+class BridgeController
+{
+protected:
+    BridgeController() = default;
+    ~BridgeController() = default;
 
-private:
-    static BridgeController instance;
-protected: // Enabling use of the clause only in other classes
-    ~BridgeController() {}
-    std::unordered_map<unsigned long, std::shared_ptr<NerlWorker>> _MidNumModel; // <Mid,Model struct> Dictionary: choosing a model with  model id key
-                                                                                  // SANN::Model to opennn::NeuralNetwork
-    BridgeController(){}
+    std::unordered_map<unsigned long, std::shared_ptr<NerlWorker>> _MidNumModel; // model id -> worker
+    mutable std::shared_mutex _mutex;
+
 public:
-    /**
-     * Singletons should not be cloneable.
-     */
-    BridgeController(BridgeController &other) = delete; //If another instance is crated , delet it (& = adress)
-    /**
-     * Singletons should not be assignable.
-     */
-    void operator=(const BridgeController &) = delete; //disables creating a reference of x in y (& after var = reference)
+    BridgeController(const BridgeController &other) = delete;   // Singletons should not be cloneable
+    void operator=(const BridgeController &) = delete;          // Singletons should not be assignable
 
-    static BridgeController& GetInstance()
+    static BridgeController &GetInstance()
     {
         static BridgeController instance;
-        return instance;//return the newly created object
+        return instance;
     }
 
-    std::shared_ptr<NerlWorker> getModelPtr(unsigned long mid){ //shared_ptr is able to point on data edited by number of files/comps.
-        return this->_MidNumModel[mid]; //this=opennnBridgeController, go to the selected model's id.
-    }
-
-    void get_models_ids_list(std::vector<unsigned long> &output_vec)
+    /// Returns the worker of model id mid, or nullptr when no such model exists (no phantom entries).
+    std::shared_ptr<NerlWorker> getModelPtr(unsigned long mid) const
     {
-        std::unordered_map<unsigned long, std::shared_ptr<NerlWorker>>::iterator it;
-        for(it = this->_MidNumModel.begin(); it != this->_MidNumModel.end(); ++it)
+        std::shared_lock<std::shared_mutex> lock(_mutex);
+        auto it = _MidNumModel.find(mid);
+        return it == _MidNumModel.end() ? nullptr : it->second;
+    }
+
+    /**
+     * Returns the worker of model id mid cast to WorkerType.
+     * Throws std::invalid_argument if the model does not exist or has another type.
+     */
+    template <typename WorkerType>
+    std::shared_ptr<WorkerType> getModelPtrAs(unsigned long mid) const
+    {
+        std::shared_ptr<NerlWorker> worker = getModelPtr(mid);
+        if (!worker)
         {
-            output_vec.push_back(it->first);
+            throw std::invalid_argument("model id " + std::to_string(mid) + " does not exist");
+        }
+        std::shared_ptr<WorkerType> typed = std::dynamic_pointer_cast<WorkerType>(worker);
+        if (!typed)
+        {
+            throw std::invalid_argument("model id " + std::to_string(mid) + " belongs to another infrastructure");
+        }
+        return typed;
+    }
+
+    void get_models_ids_list(std::vector<unsigned long> &output_vec) const
+    {
+        std::shared_lock<std::shared_mutex> lock(_mutex);
+        output_vec.reserve(output_vec.size() + _MidNumModel.size());
+        for (const auto &entry : _MidNumModel)
+        {
+            output_vec.push_back(entry.first);
         }
     }
 
     // Insert new record to the MidNumModel map (new model ptr)
-    void setData(std::shared_ptr<NerlWorker> modelPtr, unsigned long modelId ) {
-        if ( !this->_MidNumModel.insert( std::make_pair( modelId, modelPtr ) ).second ) {
-            throw("ModelID already exists!");
-        } //Initialize the new data, acording to the selected model id, and its pointer.
+    void setData(std::shared_ptr<NerlWorker> modelPtr, unsigned long modelId)
+    {
+        if (!modelPtr)
+        {
+            throw std::invalid_argument("cannot register a null worker");
+        }
+        std::unique_lock<std::shared_mutex> lock(_mutex);
+        if (!_MidNumModel.emplace(modelId, std::move(modelPtr)).second)
+        {
+            throw std::invalid_argument("model id " + std::to_string(modelId) + " already exists");
+        }
     }
 
-    void deleteModel(unsigned long mid){
-        if (this->_MidNumModel.find(mid) == _MidNumModel.end())
+    void deleteModel(unsigned long mid)
+    {
+        std::shared_ptr<NerlWorker> removed; // destroyed after the lock is released
         {
-            throw std::runtime_error("unexpected bridge controller behavior - maps are not identical!");
+            std::unique_lock<std::shared_mutex> lock(_mutex);
+            auto it = _MidNumModel.find(mid);
+            if (it == _MidNumModel.end())
+            {
+                throw std::invalid_argument("model id " + std::to_string(mid) + " does not exist");
+            }
+            removed = std::move(it->second);
+            _MidNumModel.erase(it);
         }
-        this->_MidNumModel.erase(mid); // TODO: Check for memmory leaks
     }
 };
+
 } // namespace nerlnet
 
-
-static ERL_NIF_TERM get_active_models_ids_list_nif(ErlNifEnv* env, int argc, const ERL_NIF_TERM argv[])
+static ERL_NIF_TERM get_active_models_ids_list_nif(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
 {
     using namespace nerlnet;
     std::vector<unsigned long> mids_list;
-    BridgeController& onnBrCtrl = BridgeController::GetInstance();
-    onnBrCtrl.get_models_ids_list(mids_list);
-
+    BridgeController::GetInstance().get_models_ids_list(mids_list);
     return nifpp::make(env, mids_list);
 }

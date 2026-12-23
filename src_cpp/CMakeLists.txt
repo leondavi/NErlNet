@@ -8,18 +8,8 @@
 project(src_cpp)
 
 add_subdirectory(common)
-add_subdirectory(opennnBridge)
+add_subdirectory(nerltensor)   # backend independent NerlTensor codec + nerlTensorNIF
 add_subdirectory(source)
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/SynapBridge")
-    add_subdirectory(SynapBridge)
-else()
-    message(STATUS "SynapBridge directory not found; skipping")
-endif()
-
-if(NERLSYNAPNIF)
-    message("[NERLNET] SynapNIF bridge is enabled")
-    add_subdirectory(SynapNIF)
-endif()
 
 if(NERLWOLF)
     message("[NERLNET] Wolfram Engine nif extension is enabled")
@@ -29,4 +19,9 @@ endif()
 if(NERLTORCH)
     message("[NERLNET] Libtorch nif extension is enabled")
     add_subdirectory(torchBridge)
+endif()
+
+if(NERLONNX)
+    message("[NERLNET] ONNX Runtime nif extension is enabled")
+    add_subdirectory(onnxBridge)
 endif()
