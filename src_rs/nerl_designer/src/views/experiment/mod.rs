@@ -161,7 +161,7 @@ impl ExperimentView {
     pub fn ui(&mut self, ui: &mut Ui, st: &mut State) {
         let mode = ThemeMode::of_ui(ui);
         let c = colors(mode);
-        nerl_theme::paint::vignette(ui.painter(), ui.max_rect(), &c, mode.is_dark());
+        nerl_theme::paint::vignette(&ui.painter().with_clip_rect(ui.max_rect()), ui.max_rect(), &c, mode.is_dark());
 
         let issues: Vec<Issue> = st.issues().iter().filter(|i| i.doc == nerl_model::Doc::Exp).cloned().collect();
         if let Some((p, s)) = st.focus_phase.take() {
