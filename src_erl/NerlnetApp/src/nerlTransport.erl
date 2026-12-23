@@ -34,6 +34,7 @@
 -export([register_entity/2, unregister_entity/1, set_origin/1, origin/0, bind_local_entities/0]).
 -export([route/2, link_for/2, enqueue/3, forward_frames/3, await_forward_room/3]).
 -export([frame_item/5, legacy_item/5, final_legacy_item/4, frame_to_legacy/3, legacy_api_body/1]).
+-export([decode_router_body/1, wire_size/1]).
 -export([local_deliver/3, link_pids/1, links_info/0]).
 -export([count/1, count/2, count_entity/3, counters/0, entity_stats/1]).
 
@@ -124,8 +125,10 @@ enqueue(Key, Item, Mode) ->
 
 %% @doc Forwards frames received by entity Self to their (non-local)
 %% destinations: TTL check, regroup by next hop, rewritten header, payload
-%% passed through untouched. Returns the number of queued frames.
--spec forward_frames(atom(), [#nerl_frame{}], nowait | {wait, non_neg_integer()}) -> {ok, non_neg_integer()} | {error, term()}.
+%% passed through untouched. Returns the number of queued frames and the sum
+%% of their payload bytes (one count per next hop a frame is queued for).
+-spec forward_frames(atom(), [#nerl_frame{}], nowait | {wait, non_neg_integer()}) ->
+        {ok, non_neg_integer(), non_neg_integer()} | {error, term()}.
 forward_frames(Self, Frames, Mode) ->
   Cfg = config(),
   {PerLink, Errors} = lists:foldl(fun(F, Acc) -> forward_frame(Self, F, Cfg, Acc) end, {#{}, []}, Frames),
@@ -136,7 +139,9 @@ forward_frames(Self, Frames, Mode) ->
                           end
                       end, Errors, PerLink),
   case first_error(Results) of
-    ok -> {ok, maps:fold(fun(_, Items, N) -> N + length(Items) end, 0, PerLink)};
+    ok -> {ok, maps:fold(fun(_, Items, N) -> N + length(Items) end, 0, PerLink),
+           maps:fold(fun(_, Items, B) -> lists:foldl(fun(#link_item{bytes = IB}, Acc) -> Acc + IB end, B, Items) end,
+                     0, PerLink)};
     Err -> Err
   end.
 
@@ -224,21 +229,34 @@ frame_item(Class, Action, Src, Dests, Payload, MaxChunk) ->
 
 %% @doc Legacy router request: /unicast term_to_binary({Dest, {Action, Body}})
 %% or /broadcast term_to_binary({Dests, {Action, Body}}). EncodedBody is the
-%% already encoded request body or undefined.
+%% already encoded request body or undefined. A Body still encoded
+%% ({?ENCODED_BODY, BodyExt}, see decode_router_body/1) is not decoded: the
+%% request body is built around it.
 -spec legacy_item(0..3, [dest()], action(), term(), binary() | undefined) -> #link_item{}.
 legacy_item(Class, Dests, Action, Body, EncodedBody) ->
-  {Path, Bin} = case {Dests, EncodedBody} of
-                  {[Dest], undefined} -> {"unicast", term_to_binary({Dest, {Action, Body}})};
-                  {_, undefined} -> {"broadcast", term_to_binary({Dests, {Action, Body}})};
-                  {[_], Enc} -> {"unicast", Enc};
-                  {_, Enc} -> {"broadcast", Enc}
+  {Path, Bin} = case {Dests, EncodedBody, Body} of
+                  {[Dest], undefined, {?ENCODED_BODY, Ext}} -> {"unicast", nerlFrame:legacy_unicast_ext(Dest, Action, Ext)};
+                  {_, undefined, {?ENCODED_BODY, Ext}} -> {"broadcast", nerlFrame:legacy_broadcast_ext(Dests, Action, Ext)};
+                  {[Dest], undefined, _} -> {"unicast", term_to_binary({Dest, {Action, Body}})};
+                  {_, undefined, _} -> {"broadcast", term_to_binary({Dests, {Action, Body}})};
+                  {[_], Enc, _} -> {"unicast", Enc};
+                  {_, Enc, _} -> {"broadcast", Enc}
                 end,
-  #link_item{kind = legacy, class = Class, dests = [to_bin(D) || D <- Dests], bytes = byte_size(Bin),
+  #link_item{kind = legacy, class = Class, dests = [to_bin(D) || D <- Dests], bytes = iolist_size(Bin),
              barrier = is_barrier(Action), path = Path, ctype = ?HTTP_CONTENT_TYPE_FORM_URLENCODED, body = Bin}.
 
 %% @doc Legacy request to the destination itself: /<Action> with
 %% term_to_binary(Body), or the apiServer body (JSON / text) for the apiServer.
+%% A Body still encoded ({?ENCODED_BODY, BodyExt}) is sent as it is (decoded
+%% only for the apiServer).
 -spec final_legacy_item(0..3, dest(), action(), term()) -> #link_item{}.
+final_legacy_item(Class, ?API_SERVER_ATOM, Action, {?ENCODED_BODY, Ext}) ->
+  case nerl_tools:safe_binary_to_term(<<131, Ext/binary>>) of
+    {ok, Body} -> final_legacy_item(Class, ?API_SERVER_ATOM, Action, Body);
+    {error, _} -> encoded_final_item(Class, ?API_SERVER_ATOM, Action, Ext)
+  end;
+final_legacy_item(Class, Dest, Action, {?ENCODED_BODY, Ext}) ->
+  encoded_final_item(Class, Dest, Action, Ext);
 final_legacy_item(Class, Dest, Action, Body) ->
   {CType, Bin} = case Dest of
                    ?API_SERVER_ATOM -> legacy_api_body(Body);
@@ -246,6 +264,25 @@ final_legacy_item(Class, Dest, Action, Body) ->
                  end,
   #link_item{kind = legacy, class = Class, dests = [to_bin(Dest)], bytes = iolist_size(Bin),
              barrier = is_barrier(Action), path = to_list(Action), ctype = CType, body = Bin}.
+
+encoded_final_item(Class, Dest, Action, Ext) ->
+  #link_item{kind = legacy, class = Class, dests = [to_bin(Dest)], bytes = 1 + byte_size(Ext),
+             barrier = is_barrier(Action), path = to_list(Action), ctype = ?HTTP_CONTENT_TYPE_FORM_URLENCODED,
+             body = [<<131>>, Ext]}.
+
+%% @doc Decodes a legacy router body (/unicast, /broadcast) for forwarding:
+%% {ok, {Dest | Dests, {Action, Body}}}. A body with the plain layout of
+%% term_to_binary/1 (nerlFrame:split_legacy_router_body/1) is not decoded:
+%% Body is {?ENCODED_BODY, BodyExt} (a sub-binary of the request body), so the
+%% router neither decodes nor encodes the message again; the destination
+%% decodes it (safe). Any other body is decoded whole with [safe].
+-spec decode_router_body(binary()) -> {ok, term()} | {error, term()}.
+decode_router_body(Body) when is_binary(Body) ->
+  case nerlFrame:split_legacy_router_body(Body) of
+    {ok, Dests, Action, BodyExt} -> {ok, {Dests, {Action, {?ENCODED_BODY, BodyExt}}}};
+    not_plain -> nerl_tools:safe_binary_to_term(Body)
+  end;
+decode_router_body(Other) -> nerl_tools:safe_binary_to_term(Other).
 
 %% @doc Converts a frame item for a legacy peer: the destination gets
 %% /<Action> with the payload as body (the payload is the legacy final-hop
@@ -280,6 +317,17 @@ legacy_api_body(B) when is_binary(B) -> {?HTTP_CONTENT_TYPE_FORM_URLENCODED, B};
 legacy_api_body(L) when is_list(L) ->
   {?HTTP_CONTENT_TYPE_FORM_URLENCODED, try iolist_to_binary(L) catch error:badarg -> unicode:characters_to_binary(L) end};
 legacy_api_body(Other) -> {?HTTP_CONTENT_TYPE_FORM_URLENCODED, term_to_binary(Other)}.
+
+%% @doc Bytes of a message as the statistics count them (stats:add_bytes_*):
+%% its external term size, erlang:external_size/1. A body a router forwards
+%% still encoded ({?ENCODED_BODY, BodyExt}, also inside the forwarded
+%% {Action, {Dests, {MsgAction, Body}}} message) counts as the body it encodes,
+%% so both router paths count the same bytes.
+-spec wire_size(term()) -> non_neg_integer().
+wire_size({?ENCODED_BODY, Ext}) when is_binary(Ext) -> 1 + byte_size(Ext);
+wire_size({Kind, {Dests, {Action, {?ENCODED_BODY, Ext}}}}) when is_binary(Ext) ->
+  erlang:external_size({Kind, {Dests, {Action, []}}}) - 1 + byte_size(Ext); % [] is 1 byte (NIL_EXT)
+wire_size(Term) -> erlang:external_size(Term).
 
 %%% ==================================================================
 %%% Traffic classes (K8)

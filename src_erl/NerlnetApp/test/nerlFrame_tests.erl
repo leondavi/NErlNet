@@ -175,3 +175,50 @@ legacy_splice_test_() ->
    ?_assertEqual({c1, {"", ok}}, binary_to_term(iolist_to_binary(nerlFrame:legacy_unicast_body(c1, "", term_to_binary(ok))))),
    ?_assertEqual({c1, {"a", big}}, binary_to_term(iolist_to_binary(
                                      nerlFrame:legacy_unicast_body(c1, "a", term_to_binary(big, [compressed])))))].
+
+%%% ------------------------------------------------------------------
+%%% Legacy router bodies split without decoding the message body
+%%% ------------------------------------------------------------------
+router_body_bodies() ->
+  [ok, [], 3.25, -7, 1 bsl 70, <<>>, <<1, 2, 3>>, binary:copy(<<9>>, 70000), "str", [1.0, 2.5, -3.0],
+   {s1, c1, "w1", 7, <<1, 2, 3>>}, #{a => [1, 2], <<"k">> => {x}}, {nerlTensor, <<0:8000>>, float}].
+
+%% split_legacy_router_body/1 + legacy_*_ext/3 give back exactly the bytes of
+%% term_to_binary/1, and the body decodes to the original term
+router_body_split_test_() ->
+  [[?_assertMatch({ok, c1, "batch", _}, nerlFrame:split_legacy_router_body(term_to_binary({c1, {"batch", B}}))),
+    ?_assertEqual(B, begin
+                       {ok, _, _, Ext} = nerlFrame:split_legacy_router_body(term_to_binary({c1, {"batch", B}})),
+                       binary_to_term(<<131, Ext/binary>>)
+                     end),
+    ?_assertEqual(term_to_binary({c1, {"batch", B}}),
+                  begin
+                    {ok, D, A, Ext} = nerlFrame:split_legacy_router_body(term_to_binary({c1, {"batch", B}})),
+                    iolist_to_binary(nerlFrame:legacy_unicast_ext(D, A, Ext))
+                  end),
+    ?_assertEqual(term_to_binary({[c1, c2, s1], {"pass", B}}),
+                  begin
+                    {ok, Ds, A, Ext} = nerlFrame:split_legacy_router_body(term_to_binary({[c1, c2, s1], {"pass", B}})),
+                    iolist_to_binary(nerlFrame:legacy_broadcast_ext(Ds, A, Ext))
+                  end)]
+   || B <- router_body_bodies()].
+
+router_body_split_shapes_test_() ->
+  Split = fun nerlFrame:split_legacy_router_body/1,
+  [?_assertMatch({ok, [], "", <<119, 2, "ok">>}, Split(term_to_binary({[], {"", ok}}))),
+   ?_assertMatch({ok, [c1], "a", _}, Split(term_to_binary({[c1], {"a", 1}}))),
+   %% anything but the plain layout is left to binary_to_term
+   ?_assertEqual(not_plain, Split(term_to_binary({c1, {"batch", lists:duplicate(1000, 0)}}, [compressed]))),
+   ?_assertEqual(not_plain, Split(term_to_binary({c1, {batch, 1}}))),        % atom action
+   ?_assertEqual(not_plain, Split(term_to_binary({c1, {<<"batch">>, 1}}))),  % binary action
+   ?_assertEqual(not_plain, Split(term_to_binary({"c1", {"batch", 1}}))),    % string destination
+   ?_assertEqual(not_plain, Split(term_to_binary({c1, {"batch", 1}, x}))),
+   ?_assertEqual(not_plain, Split(term_to_binary({c1, "batch", 1}))),
+   ?_assertEqual(not_plain, Split(<<131, 104, 2, 119, 20, "nerl_no_such_atom_xy", 104, 2, 106, 97, 1>>)),
+   ?_assertEqual(not_plain, Split(<<131, 104, 2, 119, 2, "c1", 104, 2, 106>>)), % no body
+   ?_assertEqual(not_plain, Split(<<131, 104, 2, 108, 0, 0, 0, 1, 119, 2, "c1", 119, 2, "c2", 104, 2, 106, 97, 1>>)), % improper list
+   ?_assertEqual(not_plain, Split(<<1, 2, 3>>)),
+   ?_assertEqual(not_plain, Split(<<>>))] ++
+  %% truncated bodies never crash
+  [?_assertMatch(R when R =:= not_plain orelse element(1, R) =:= ok, Split(binary:part(Bin, 0, N)))
+   || Bin <- [term_to_binary({[c1, c2], {"pass", {1, 2}}})], N <- lists:seq(0, byte_size(Bin))].

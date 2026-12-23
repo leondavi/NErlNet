@@ -265,11 +265,13 @@ count_sent(StatsEts, Body) ->
     increment_messages_sent(StatsEts),
     add_bytes_sent(StatsEts, Body).
 
+%% (nerlTransport:wire_size/1: a body a router forwards without decoding it
+%% counts as the body it encodes)
 add_bytes_received(StatsEts, Message) ->
-    increment_bytes_received(StatsEts, erlang:external_size(Message)).
+    increment_bytes_received(StatsEts, nerlTransport:wire_size(Message)).
 
 add_bytes_sent(StatsEts, Body) ->
-    increment_bytes_sent(StatsEts, erlang:external_size(Body)).
+    increment_bytes_sent(StatsEts, nerlTransport:wire_size(Body)).
 
 get_bad_messages(StatsEts) ->
     ets:lookup_element(StatsEts, ?STATS_ATOM_BAD_MSG , ?STATS_KEYVAL_VAL_IDX).

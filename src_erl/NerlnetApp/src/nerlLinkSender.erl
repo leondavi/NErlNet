@@ -48,7 +48,9 @@
 %%%
 %%% Connection: Nerlnet entities (cowboy) are reached through a minimal
 %%% HTTP/1.1 client running in a linked connection process (conn_loop/1):
-%%% persistent socket, request bodies written as iolists (no copy), up to
+%%% persistent socket, request bodies written as iolists (no copy), responses
+%%% read in raw mode into a buffer and parsed in the process
+%%% (erlang:decode_packet/3, no port call per header line), up to
 %%% `pipelining` requests in flight. The results of one step of the connection
 %%% process (a response, plus the requests a failure leaves unanswered) reach
 %%% the link in one {http_batch, Epoch, [{Ref, Result}]} message, in request
@@ -544,29 +546,43 @@ maybe_send(St) -> emu_pump(St).
 %%     entry of every overlapping request is a chunk of one other message M:
 %%     the rest of K follows by the rule above, after M is complete.
 pipelinable(_Post, #st{inflight = Inflight}) when map_size(Inflight) =:= 0 -> true;
-pipelinable(#{entries := Entries}, #st{inflight = Inflight}) ->
-  not retryable(Entries) andalso
-    begin
-      Dests = lists:usort(lists:append([D || {#link_item{dests = D}, _, _} <- Entries])),
-      case [L || P <- maps:values(Inflight), (L = last_overlap(maps:get(entries, P), Dests)) =/= none] of
-        [] -> true;
-        Lasts ->
-          case {lists:usort([chunk_key(F) || {_, F, _} <- Entries]), lists:usort(Lasts)} of
-            {[{chunk, K}], [{chunk, K}]} -> true;
-            {[{chunk, _}], [{chunk, _}]} -> not lists:any(fun({_, F, _}) -> nerlFrame:is_last(F) end, Entries);
-            _ -> false
-          end
+pipelinable(#{meta := #{retryable := true}}, _St) -> false;
+pipelinable(#{meta := #{dests := Dests, keys := Keys, has_last := HasLast}}, #st{inflight = Inflight}) ->
+  case [L || P <- maps:values(Inflight), (L = last_overlap(P, Dests)) =/= none] of
+    [] -> true;
+    Lasts ->
+      case {Keys, lists:usort(Lasts)} of
+        {[{chunk, K}], [{chunk, K}]} -> true;
+        {[{chunk, _}], [{chunk, _}]} -> not HasLast;
+        _ -> false
       end
-    end.
+  end.
 
 %% message key of the last entry of a request in flight reaching Dests
-last_overlap(Entries, Dests) ->
-  lists:foldl(fun({#link_item{dests = D}, F, _}, Acc) ->
-                  case lists:any(fun(X) -> lists:member(X, Dests) end, D) of
-                    true -> chunk_key(F);
-                    false -> Acc
-                  end
-              end, none, Entries).
+last_overlap(#{meta := #{last := Last}}, Dests) ->
+  case lists:max([none | [Hit || D <- Dests, (Hit = maps:get(D, Last, none)) =/= none]]) of
+    none -> none;
+    {_Index, Key} -> Key
+  end.
+
+%% Summary of a request, built once with it (pipelinable/2 runs for a held
+%% request on every message the link receives): retryable, its destinations,
+%% the message keys of its entries, whether it holds a last chunk, and per
+%% destination {Index, MessageKey} of its last entry reaching it.
+post_meta([{#link_item{dests = D, class = C}, F, _}]) -> % one entry (most requests when the link keeps up)
+  K = chunk_key(F),
+  #{retryable => element(C + 1, ?CLASS_RETRIES) > 0, dests => lists:usort(D), keys => [K],
+    has_last => F =/= undefined andalso nerlFrame:is_last(F), last => maps:from_keys(D, {1, K})};
+post_meta(Entries) ->
+  {_, Last, Dests, Keys, HasLast} =
+    lists:foldl(fun({#link_item{dests = D}, F, _}, {I, LastAcc, DAcc, KAcc, HL}) ->
+                    K = chunk_key(F),
+                    Hit = {I, K},
+                    {I + 1, lists:foldl(fun(X, M) -> M#{X => Hit} end, LastAcc, D), D ++ DAcc, [K | KAcc],
+                     HL orelse (F =/= undefined andalso nerlFrame:is_last(F))}
+                end, {1, #{}, [], [], false}, Entries),
+  #{retryable => retryable(Entries), dests => lists:usort(Dests), keys => lists:usort(Keys),
+    has_last => HasLast, last => Last}.
 
 chunk_key(F = #nerl_frame{src = Src, msg_id = Id}) ->
   case nerlFrame:is_chunk(F) of
@@ -610,35 +626,36 @@ arm_retry(St = #st{retry_timer = undefined, retry_at = At}) ->
   St#st{retry_timer = erlang:send_after(max(0, At - now_ms()), self(), retry_due)};
 arm_retry(St) -> St.
 
-queue_post(St) -> collect(St, [], 0).
+queue_post(St) -> collect(St, [], 0, 0).
 
-%% Collects frames for one POST. Acc = [{Item, Frame, LastPartOfMessage}]
-collect(St, Acc, Bytes) ->
+%% Collects frames for one POST. Acc = [{Item, Frame, LastPartOfMessage}],
+%% N = length(Acc)
+collect(St, Acc, N, Bytes) ->
   Budget = St#st.max_chunk + 65536,
-  case length(Acc) >= St#st.max_frames orelse Bytes >= Budget of
+  case N >= St#st.max_frames orelse Bytes >= Budget of
     true -> finish(Acc, St);
     false ->
       case eligible_queues(St) of
         [] -> finish(Acc, St);
         Eligible ->
           {Q, Wrr} = wrr_pick(Eligible, St#st.wrr, ?WRR_WEIGHTS),
-          take(Q, St#st{wrr = Wrr}, Acc, Bytes, Budget)
+          take(Q, St#st{wrr = Wrr}, Acc, N, Bytes, Budget)
       end
   end.
 
-take(Q, St = #st{cursor = #cursor{queue = Q, item = Item, chunks = [Chunk | More]}}, Acc, Bytes, Budget) ->
+take(Q, St = #st{cursor = #cursor{queue = Q, item = Item, chunks = [Chunk | More]}}, Acc, N, Bytes, Budget) ->
   FB = chunk_bytes(Chunk),
   case Acc =/= [] andalso Bytes + FB > Budget of
     true -> finish(Acc, St);
     false ->
       case More of
         [] -> {_, St2} = pop(Q, St#st{cursor = undefined}),
-              collect(St2, [{Item, Chunk, true} | Acc], Bytes + FB);
+              collect(St2, [{Item, Chunk, true} | Acc], N + 1, Bytes + FB);
         _ -> collect(St#st{cursor = #cursor{queue = Q, item = Item, chunks = More}},
-                     [{Item, Chunk, false} | Acc], Bytes + FB)
+                     [{Item, Chunk, false} | Acc], N + 1, Bytes + FB)
       end
   end;
-take(Q, St = #st{queues = Queues, wire = Wire, max_chunk = Max}, Acc, Bytes, Budget) ->
+take(Q, St = #st{queues = Queues, wire = Wire, max_chunk = Max}, Acc, N, Bytes, Budget) ->
   {value, {Item, _}} = queue:peek(element(Q + 1, Queues)),
   case Item of
     #link_item{kind = legacy} when Acc =:= [] ->
@@ -657,7 +674,7 @@ take(Q, St = #st{queues = Queues, wire = Wire, max_chunk = Max}, Acc, Bytes, Bud
             true -> finish(Acc, St);
             false ->
               Chunks = nerlFrame:chunk(F, Max),
-              take(Q, St#st{cursor = #cursor{queue = Q, item = Item, chunks = Chunks}}, Acc, Bytes, Budget)
+              take(Q, St#st{cursor = #cursor{queue = Q, item = Item, chunks = Chunks}}, Acc, N, Bytes, Budget)
           end;
         false ->
           FB = case Header of undefined -> nerlFrame:frame_bytes(F); _ -> byte_size(Header) + PLen end,
@@ -665,7 +682,7 @@ take(Q, St = #st{queues = Queues, wire = Wire, max_chunk = Max}, Acc, Bytes, Bud
             true -> finish(Acc, St);
             false ->
               {_, St2} = pop(Q, St),
-              collect(St2, [{Item, F, true} | Acc], Bytes + FB)
+              collect(St2, [{Item, F, true} | Acc], N + 1, Bytes + FB)
           end
       end
   end.
@@ -682,9 +699,11 @@ frame_post(Entries) ->
               {#nerl_frame{chunk_cnt = 1}, #link_item{header = H}} when is_binary(H) -> [H, F#nerl_frame.payload];
               _ -> nerlFrame:encode(F)
             end || {Item, F, _Last} <- Entries],
-  #{kind => frame, entries => Entries, body => IoData}.
+  #{kind => frame, entries => Entries, body => IoData, meta => post_meta(Entries)}.
 
-legacy_post(Item) -> #{kind => legacy, entries => [{Item, undefined, true}], item => Item}.
+legacy_post(Item) ->
+  Entries = [{Item, undefined, true}],
+  #{kind => legacy, entries => Entries, item => Item, meta => post_meta(Entries)}.
 
 %% a request holding items that may be retried (control/fl)
 retryable(Entries) -> lists:any(fun({#link_item{class = C}, _, _}) -> element(C + 1, ?CLASS_RETRIES) > 0 end, Entries).
@@ -870,7 +889,7 @@ post_bytes(#{kind := legacy, item := #link_item{body = Body}}) -> iolist_size(to
 issue(Post0 = #{kind := Kind, entries := Entries}, St0 = #st{url_base = Base, conn = Conn, post_seq = Seq0}) ->
   Seq = Seq0 + 1,
   St = St0#st{post_seq = Seq},
-  Post = Post0#{seq => Seq, retryable => retryable(Entries), epoch => St#st.conn_epoch,
+  Post = Post0#{seq => Seq, retryable => map_get(retryable, map_get(meta, Post0)), epoch => St#st.conn_epoch,
                 keys => maps:get(keys, Post0, [{Seq, I} || I <- lists:seq(1, length(Entries))])},
   {Path, CType, Body} =
     case Kind of
@@ -1029,7 +1048,7 @@ downgrade(#{entries := Entries, keys := Keys, seq := Seq}, St = #st{key = Key, p
 start_conn(Host, Port, Window) ->
   Owner = self(),
   spawn_link(fun() -> conn_loop(#{owner => Owner, host => Host, port => Port, window => Window,
-                                  sock => undefined, sent => queue:new(), epoch => 0, replies => []}) end).
+                                  sock => undefined, buf => <<>>, sent => queue:new(), epoch => 0, replies => []}) end).
 
 conn_loop(C = #{sent := Sent, window := Window, sock := Sock}) ->
   Outstanding = queue:len(Sent),
@@ -1085,31 +1104,36 @@ conn_send(C = #{sock := Sock0, sent := Sent0}, Ref, _Epoch, Path, CType, Body) -
 conn_connect(C = #{sock := undefined, host := Host, port := Port}) ->
   Opts = [binary, {active, false}, {packet, raw}, {nodelay, true}, {keepalive, true},
           {sndbuf, ?LINK_SOCKET_BUFFER_BYTES}, {recbuf, ?LINK_SOCKET_BUFFER_BYTES},
-          {send_timeout, ?LINK_HTTP_REQUEST_TIMEOUT_MS}, {send_timeout_close, true}],
+          {send_timeout, ?LINK_HTTP_REQUEST_TIMEOUT_MS}, {send_timeout_close, true},
+          %% user-level receive buffer of the driver: responses are small (recbuf
+          %% would size it to 4 MB, allocated for every read)
+          {buffer, ?LINK_RECV_BUFFER_BYTES}],
   case gen_tcp:connect(Host, Port, Opts, ?LINK_HTTP_CONNECT_TIMEOUT_MS) of
     {ok, Sock} -> {ok, C#{sock => Sock}};
     {error, Reason} -> {error, Reason, C}
   end;
 conn_connect(C) -> {ok, C}.
 
-%% Waits for the status line of the oldest response, or for a request to
-%% pipeline meanwhile. The status line comes as one message in active mode
-%% ({active, once}); if a request comes first, it may still arrive and waits
-%% in the mailbox for conn_read/1 (the socket is never re-armed meanwhile, so
-%% the header lines are read with recv).
+%% Waits for the first bytes of the oldest response, or for a request to
+%% pipeline meanwhile. The socket stays in raw passive mode: the first bytes
+%% come as one message in active mode ({active, once}); if a request comes
+%% first, they may still arrive and wait in the mailbox for conn_read/1 (the
+%% socket is never re-armed meanwhile). Bytes of a response read with the one
+%% before it (pipelining) are already in the buffer.
+conn_await(C = #{buf := Buf}) when Buf =/= <<>> -> conn_read(C, none);
 conn_await(C = #{sock := Sock}) ->
   receive
-    {http, Sock, _} = Pending -> conn_read(C, Pending);
+    {tcp, Sock, _} = Pending -> conn_read(C, Pending);
     {tcp_closed, Sock} = Pending -> conn_read(C, Pending);
     {tcp_error, Sock, _} = Pending -> conn_read(C, Pending)
   after 0 ->
-    case inet:setopts(Sock, [{packet, http_bin}, {active, once}]) of
+    case inet:setopts(Sock, [{active, once}]) of
       ok ->
         receive
           {request, Ref, Epoch, Path, CType, Body} ->
             _ = inet:setopts(Sock, [{active, false}]),
             conn_send(C, Ref, Epoch, Path, CType, Body);
-          {http, Sock, _} = First -> conn_read(C, First);
+          {tcp, Sock, _} = First -> conn_read(C, First);
           {tcp_closed, Sock} = First -> conn_read(C, First);
           {tcp_error, Sock, _} = First -> conn_read(C, First)
         after ?LINK_HTTP_REQUEST_TIMEOUT_MS -> conn_read(C, {tcp_error, Sock, timeout})
@@ -1121,22 +1145,22 @@ conn_await(C = #{sock := Sock}) ->
 %% reads the response of the oldest request in flight
 conn_read(C = #{sock := Sock}) ->
   First = receive
-            {http, Sock, _} = M -> M;
+            {tcp, Sock, _} = M -> M;
             {tcp_closed, Sock} = M -> M;
             {tcp_error, Sock, _} = M -> M
           after 0 -> none
           end,
   conn_read(C, First).
 
-conn_read(C = #{sock := Sock, sent := Sent}, First) ->
+conn_read(C = #{sock := Sock, sent := Sent, buf := Buf}, First) ->
   {{value, {Ref, Reused}}, Rest} = queue:out(Sent),
-  C1 = C#{sent => Rest},
-  case conn_response(Sock, First) of
-    {ok, {_, 408, _}, _Headers, _Body, _KeepAlive} when Reused ->
+  C1 = C#{sent => Rest, buf => <<>>},
+  case conn_response(Sock, Buf, First) of
+    {ok, {_, 408, _}, _Headers, _Body, _KeepAlive, _More} when Reused ->
       %% cowboy closing the idle connection as the request arrived
       conn_fail(conn_reply(C1, Ref, {error, not_processed}), not_processed);
-    {ok, Status, Headers, Body, KeepAlive} ->
-      C2 = conn_reply(C1, Ref, {Status, Headers, Body}),
+    {ok, Status, Headers, Body, KeepAlive, More} ->
+      C2 = conn_reply(C1#{buf => More}, Ref, {Status, Headers, Body}),
       case KeepAlive of
         true -> C2;
         false -> conn_fail(C2, not_processed) % pipelined requests after "connection: close"
@@ -1149,42 +1173,68 @@ conn_read(C = #{sock := Sock, sent := Sent}, First) ->
     {error, Reason} -> conn_fail(conn_reply(C1, Ref, {error, Reason}), Reason)
   end.
 
-%% First: the status line already received in active mode, or none
-conn_response(Sock, First) ->
-  StatusLine = case First of
-                 none ->
-                   ok = inet:setopts(Sock, [{packet, http_bin}]),
-                   gen_tcp:recv(Sock, 0, ?LINK_HTTP_REQUEST_TIMEOUT_MS);
-                 {http, Sock, Packet} -> {ok, Packet}; % the socket is passive again
-                 {tcp_closed, Sock} -> {error, closed}; % (socket closed: no setopts)
-                 {tcp_error, Sock, Reason0} -> {error, Reason0}
-               end,
-  case StatusLine of
-    {ok, {http_response, {VMaj, VMin}, Code, Reason}} ->
-      case conn_headers(Sock, []) of
-        {ok, Headers} ->
-          ok = inet:setopts(Sock, [{packet, raw}]),
+%% Parses one response from the buffer (Buf, plus First: the bytes received in
+%% active mode, or none), reading more with recv when it ends early; the
+%% status line and the headers are parsed with erlang:decode_packet/3, not by
+%% the socket (no port call per header line). Returns the bytes after the
+%% response (the start of the next pipelined response).
+conn_response(Sock, Buf, First) ->
+  case First of
+    none -> conn_status(Sock, Buf);
+    {tcp, Sock, Data} -> conn_status(Sock, <<Buf/binary, Data/binary>>); % the socket is passive again
+    {tcp_closed, Sock} when Buf =:= <<>> -> {error, {no_response, closed}}; % not a byte of the response
+    {tcp_error, Sock, Reason} when Buf =:= <<>> -> {error, {no_response, Reason}};
+    {tcp_closed, Sock} -> conn_status(Sock, Buf);
+    {tcp_error, Sock, _} -> conn_status(Sock, Buf)
+  end.
+
+conn_status(Sock, Buf) ->
+  case erlang:decode_packet(http_bin, Buf, []) of
+    {ok, {http_response, {VMaj, VMin}, Code, Reason}, Rest} ->
+      case conn_headers(Sock, Rest, []) of
+        {ok, Headers, AfterHeaders} ->
           KeepAlive = conn_keep_alive({VMaj, VMin}, Headers),
-          case conn_body(Sock, Headers, KeepAlive) of
-            {ok, Body, KeepAlive2} ->
+          case conn_body(Sock, Headers, KeepAlive, AfterHeaders) of
+            {ok, Body, KeepAlive2, More} ->
               {ok, {"HTTP/" ++ integer_to_list(VMaj) ++ "." ++ integer_to_list(VMin), Code, binary_to_list(Reason)},
-               Headers, Body, KeepAlive2};
+               Headers, Body, KeepAlive2, More};
             {error, _} = Err -> Err
           end;
         {error, _} = Err -> Err
       end;
-    {ok, Other} -> {error, {bad_response, Other}};
-    {error, Reason} -> {error, {no_response, Reason}} % not a byte of the response
+    {ok, Other, _} -> {error, {bad_response, Other}};
+    {more, _} ->
+      case conn_recv(Sock, 0) of
+        {ok, Data} -> conn_status(Sock, <<Buf/binary, Data/binary>>);
+        {error, Reason} when Buf =:= <<>> -> {error, {no_response, Reason}}; % not a byte of the response
+        {error, _} = Err -> Err
+      end;
+    {error, Reason} -> {error, {bad_response, Reason}}
   end.
 
-conn_headers(Sock, Acc) ->
-  case gen_tcp:recv(Sock, 0, ?LINK_HTTP_REQUEST_TIMEOUT_MS) of
-    {ok, {http_header, _, Name, _, Value}} -> conn_headers(Sock, [{header_name(Name), Value} | Acc]);
-    {ok, http_eoh} -> {ok, lists:reverse(Acc)};
-    {ok, Other} -> {error, {bad_header, Other}};
-    {error, _} = Err -> Err
+conn_headers(Sock, Buf, Acc) ->
+  case erlang:decode_packet(httph_bin, Buf, []) of
+    {ok, {http_header, _, Name, _, Value}, Rest} -> conn_headers(Sock, Rest, [{header_name(Name), Value} | Acc]);
+    {ok, http_eoh, Rest} -> {ok, lists:reverse(Acc), Rest};
+    {ok, Other, _} -> {error, {bad_header, Other}};
+    {more, _} ->
+      case conn_recv(Sock, 0) of
+        {ok, Data} -> conn_headers(Sock, <<Buf/binary, Data/binary>>, Acc);
+        {error, _} = Err -> Err
+      end;
+    {error, Reason} -> {error, {bad_header, Reason}}
   end.
 
+conn_recv(Sock, Len) -> gen_tcp:recv(Sock, Len, ?LINK_HTTP_REQUEST_TIMEOUT_MS).
+
+%% the headers Nerlnet looks at and the ones cowboy sends: no lowercase
+%% conversion per response
+header_name('Content-Length') -> <<"content-length">>;
+header_name('Content-Type') -> <<"content-type">>;
+header_name('Connection') -> <<"connection">>;
+header_name('Transfer-Encoding') -> <<"transfer-encoding">>;
+header_name('Date') -> <<"date">>;
+header_name('Server') -> <<"server">>;
 header_name(Name) when is_atom(Name) -> string:lowercase(atom_to_binary(Name));
 header_name(Name) -> string:lowercase(Name).
 
@@ -1197,50 +1247,91 @@ header_has(Name, Token, Headers) ->
     false -> false
   end.
 
-conn_body(Sock, Headers, KeepAlive) ->
+conn_body(Sock, Headers, KeepAlive, Buf) ->
   case {lists:keyfind(<<"content-length">>, 1, Headers), header_has(<<"transfer-encoding">>, <<"chunked">>, Headers)} of
-    {_, true} -> conn_chunked(Sock, [], KeepAlive);
+    {_, true} -> conn_chunked(Sock, Buf, [], KeepAlive);
     {{_, LenBin}, false} ->
-      case binary_to_integer(string:trim(LenBin)) of
-        0 -> {ok, <<>>, KeepAlive};
-        Len ->
-          case gen_tcp:recv(Sock, Len, ?LINK_HTTP_REQUEST_TIMEOUT_MS) of
-            {ok, Body} -> {ok, Body, KeepAlive};
+      case content_length(LenBin) of
+        {ok, Len} ->
+          case conn_take(Sock, Len, Buf) of
+            {ok, Body, More} -> {ok, Body, KeepAlive, More};
             {error, _} = Err -> Err
-          end
+          end;
+        error -> {error, {bad_content_length, LenBin}}
       end;
-    {false, false} -> conn_until_close(Sock, []) % body delimited by the end of the connection
+    {false, false} -> conn_until_close(Sock, [Buf]) % body delimited by the end of the connection
   end.
 
-conn_chunked(Sock, Acc, KeepAlive) ->
-  ok = inet:setopts(Sock, [{packet, line}]),
-  case gen_tcp:recv(Sock, 0, ?LINK_HTTP_REQUEST_TIMEOUT_MS) of
-    {ok, Line} ->
-      [SizeHex | _] = binary:split(string:trim(Line), <<";">>),
-      ok = inet:setopts(Sock, [{packet, raw}]),
-      case binary_to_integer(SizeHex, 16) of
-        0 -> conn_trailer(Sock), {ok, iolist_to_binary(lists:reverse(Acc)), KeepAlive};
-        Size ->
-          case gen_tcp:recv(Sock, Size + 2, ?LINK_HTTP_REQUEST_TIMEOUT_MS) of
-            {ok, <<Chunk:Size/binary, _CRLF/binary>>} -> conn_chunked(Sock, [Chunk | Acc], KeepAlive);
+content_length(LenBin) ->
+  try binary_to_integer(trim_ows(LenBin)) of
+    Len when Len >= 0 -> {ok, Len};
+    _ -> error
+  catch error:badarg -> error
+  end.
+
+%% optional white space around a header value
+trim_ows(<<C, Rest/binary>>) when C =:= $\s; C =:= $\t -> trim_ows(Rest);
+trim_ows(Bin) -> trim_ows_end(Bin, byte_size(Bin)).
+
+trim_ows_end(Bin, 0) -> Bin;
+trim_ows_end(Bin, N) ->
+  case binary:at(Bin, N - 1) of
+    C when C =:= $\s; C =:= $\t -> trim_ows_end(Bin, N - 1);
+    _ -> binary:part(Bin, 0, N)
+  end.
+
+%% the first Len bytes of the buffer, read from the socket when it holds fewer
+conn_take(_Sock, Len, Buf) when byte_size(Buf) >= Len ->
+  <<Body:Len/binary, More/binary>> = Buf,
+  {ok, Body, More};
+conn_take(Sock, Len, Buf) ->
+  case conn_recv(Sock, Len - byte_size(Buf)) of
+    {ok, Data} -> {ok, <<Buf/binary, Data/binary>>, <<>>};
+    {error, _} = Err -> Err
+  end.
+
+%% a line ending with CRLF from the buffer (chunk sizes, trailers)
+conn_line(Sock, Buf) ->
+  case binary:split(Buf, <<"\r\n">>) of
+    [Line, Rest] -> {ok, Line, Rest};
+    [_] ->
+      case conn_recv(Sock, 0) of
+        {ok, Data} -> conn_line(Sock, <<Buf/binary, Data/binary>>);
+        {error, _} = Err -> Err
+      end
+  end.
+
+conn_chunked(Sock, Buf, Acc, KeepAlive) ->
+  case conn_line(Sock, Buf) of
+    {ok, Line, Rest} ->
+      [SizeHex | _] = binary:split(trim_ows(Line), <<";">>),
+      case catch binary_to_integer(trim_ows(SizeHex), 16) of
+        0 ->
+          case conn_trailer(Sock, Rest) of
+            {ok, More} -> {ok, iolist_to_binary(lists:reverse(Acc)), KeepAlive, More};
             {error, _} = Err -> Err
-          end
+          end;
+        Size when is_integer(Size), Size > 0 ->
+          case conn_take(Sock, Size + 2, Rest) of
+            {ok, <<Chunk:Size/binary, _CRLF/binary>>, More} -> conn_chunked(Sock, More, [Chunk | Acc], KeepAlive);
+            {error, _} = Err -> Err
+          end;
+        _ -> {error, {bad_chunk_size, Line}}
       end;
     {error, _} = Err -> Err
   end.
 
-conn_trailer(Sock) ->
-  ok = inet:setopts(Sock, [{packet, line}]),
-  case gen_tcp:recv(Sock, 0, ?LINK_HTTP_REQUEST_TIMEOUT_MS) of
-    {ok, <<"\r\n">>} -> inet:setopts(Sock, [{packet, raw}]);
-    {ok, _TrailerField} -> conn_trailer(Sock);
-    _ -> inet:setopts(Sock, [{packet, raw}])
+conn_trailer(Sock, Buf) ->
+  case conn_line(Sock, Buf) of
+    {ok, <<>>, More} -> {ok, More};
+    {ok, _TrailerField, More} -> conn_trailer(Sock, More);
+    {error, _} = Err -> Err
   end.
 
 conn_until_close(Sock, Acc) ->
-  case gen_tcp:recv(Sock, 0, ?LINK_HTTP_REQUEST_TIMEOUT_MS) of
+  case conn_recv(Sock, 0) of
     {ok, Data} -> conn_until_close(Sock, [Data | Acc]);
-    {error, closed} -> {ok, iolist_to_binary(lists:reverse(Acc)), false};
+    {error, closed} -> {ok, iolist_to_binary(lists:reverse(Acc)), false, <<>>};
     {error, _} = Err -> Err
   end.
 
@@ -1264,16 +1355,16 @@ conn_fail(C = #{sent := Sent, epoch := Epoch}, Reason) ->
                    C#{sent => queue:new(), epoch => Epoch + 1}, queue:to_list(Sent)),
   conn_close(C1).
 
-conn_close(C = #{sock := undefined}) -> C;
+conn_close(C = #{sock := undefined}) -> C#{buf => <<>>};
 conn_close(C = #{sock := Sock}) ->
   catch gen_tcp:close(Sock),
   conn_flush_socket(Sock),
-  C#{sock => undefined}.
+  C#{sock => undefined, buf => <<>>}.
 
 %% socket messages of active mode left for a closed socket
 conn_flush_socket(Sock) ->
   receive
-    {http, Sock, _} -> conn_flush_socket(Sock);
+    {tcp, Sock, _} -> conn_flush_socket(Sock);
     {tcp_closed, Sock} -> conn_flush_socket(Sock);
     {tcp_error, Sock, _} -> conn_flush_socket(Sock)
   after 0 -> ok

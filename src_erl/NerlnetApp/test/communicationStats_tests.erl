@@ -25,7 +25,10 @@ communication_stats_test_() ->
                     main_server_counts_bytes(Ports)
                   after
                     nerlTransport_tests:stop_sinks(Sinks),
-                    nerlTransport_tests:cleanup(Holder)
+                    nerlTransport_tests:cleanup(Holder),
+                    %% late deliveries from the sinks must not leak into the next test module
+                    timer:sleep(50),
+                    nerlTransport_tests:flush()
                   end
                 end}.
 

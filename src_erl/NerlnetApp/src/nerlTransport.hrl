@@ -80,6 +80,11 @@
                      dsts = [] :: [binary()],
                      payload = <<>> :: binary()}).
 
+%% Body of a message a router forwards without decoding it:
+%% {?ENCODED_BODY, BodyExt}, BodyExt = term_to_binary(Body) without its version
+%% byte (nerlTransport:decode_router_body/1, final_legacy_item/4, legacy_item/5)
+-define(ENCODED_BODY, '$nerl_encoded_body').
+
 %% ---------------------------------------------------------------------------
 %% Link sender items (one queued message)
 %%   kind frame:  frame (payload = whole message or one forwarded chunk),
@@ -130,6 +135,7 @@
 -define(LINK_KEEP_ALIVE_TIMEOUT_MS, 4000).
 -define(LISTENER_IDLE_TIMEOUT_MS, 300000).
 -define(LINK_SOCKET_BUFFER_BYTES, 4 * 1024 * 1024). % large chunks in few syscalls
+-define(LINK_RECV_BUFFER_BYTES, 65536).            % driver buffer for responses (gen_tcp buffer option)
 -define(LINK_IDLE_EXPIRE_CHECK_MS, 50).    % expiry tick of parked senders
 -define(LINK_SHUTDOWN_MS, 2000).
 %% link emulation (K10)

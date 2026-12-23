@@ -69,6 +69,7 @@ credits_drop_test() ->
 %%% ------------------------------------------------------------------
 dispatch_new_actions_test() ->
   Self = self(),
+  flush_mailbox(), % messages left by earlier test modules in this process
   ok = clientStateHandler:dispatch(batchMulti, <<"b">>, [Self]),
   ?assertEqual({'$gen_cast', {sample_multi, <<"b">>}}, receive M1 -> M1 after 100 -> none end),
   ok = castingHandler:dispatch(credit, <<"c">>, [Self]),
@@ -124,3 +125,6 @@ slack() ->
            _ -> 1.0
          end
   end.
+
+flush_mailbox() ->
+  receive _ -> flush_mailbox() after 0 -> ok end.
