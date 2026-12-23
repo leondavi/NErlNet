@@ -1,0 +1,529 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Examples — Nerlnet</title>
+  <meta name="description" content="Ready-to-run Nerlnet experiments: a single-machine baseline, federated averaging, libtorch and ONNX Runtime workers with FP16, and multi-device studies — with how to run each in NerlWorld or Jupyter.">
+  <meta name="theme-color" content="#07070a">
+  <meta name="color-scheme" content="dark light">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="assets/nerlnet-splash.png">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Nerlnet examples">
+  <meta property="og:description" content="Ready-to-run distributed and federated ML experiments for Nerlnet.">
+  <meta property="og:image" content="assets/nerlnet-splash.png">
+  <link rel="preload" href="assets/fonts/Inter-Regular.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/fonts/Inter-SemiBold.woff2" as="font" type="font/woff2" crossorigin>
+  <script src="js/boot.js"></script>
+  <link rel="stylesheet" href="css/styles.css">
+  <script type="module" src="js/site.js"></script>
+</head>
+<body data-page="examples">
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div class="shell">
+<!-- RAIL:start (generated from one template; keep identical across pages) -->
+  <header class="topbar">
+    <a class="brand" href="index.html" aria-label="Nerlnet home">
+      <img src="assets/nerlnet-mark.svg" alt="" width="30" height="30">
+      <span class="brand__text"><span class="brand__word">NERL<b>NET</b></span></span>
+    </a>
+    <span class="topbar__page">Examples</span>
+    <span class="topbar__spacer"></span>
+    <button class="icon-btn theme-btn" type="button" aria-label="Switch theme">
+      <svg class="i-moon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M16.5 12.2A7 7 0 017.8 3.5a7 7 0 108.7 8.7z" stroke-linejoin="round"/></svg>
+      <svg class="i-sun" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 1.8v2M10 16.2v2M1.8 10h2M16.2 10h2M4.2 4.2l1.4 1.4M14.4 14.4l1.4 1.4M4.2 15.8l1.4-1.4M14.4 5.6l1.4-1.4" stroke-linecap="round"/></svg>
+    </button>
+    <button class="menu-btn" type="button" aria-expanded="false" aria-controls="rail" aria-label="Open navigation"><span></span></button>
+  </header>
+
+  <aside class="rail" id="rail" aria-label="Site">
+    <div class="rail__brand">
+      <a class="brand" href="index.html" aria-label="Nerlnet home">
+        <img src="assets/nerlnet-mark.svg" alt="" width="34" height="34">
+        <span class="brand__text"><span class="brand__word">NERL<b>NET</b></span><span class="brand__sub">distributed ML on the edge</span></span>
+      </a>
+    </div>
+    <div class="rail__scroll">
+      <p class="rail__label" id="rail-pages">Pages</p>
+      <nav aria-labelledby="rail-pages">
+        <ol class="pages">
+          <li class="page" data-page="index">
+            <a class="page__link" href="index.html">
+              <span class="page__icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M10 2.5l6.5 3.75v7.5L10 17.5l-6.5-3.75v-7.5z" stroke-linejoin="round"/><circle cx="10" cy="10" r="2.2"/></svg></span>
+              <span class="page__text"><b>Overview</b><small>Platform, install &amp; citation</small></span>
+            </a>
+          </li>
+          <li class="page" data-page="examples">
+            <a class="page__link" href="examples.html">
+              <span class="page__icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M7.5 2.5h5M8.5 2.5v5L4 15.2A1.5 1.5 0 005.3 17.5h9.4a1.5 1.5 0 001.3-2.3L11.5 7.5v-5" stroke-linejoin="round" stroke-linecap="round"/><path d="M6.2 12h7.6"/></svg></span>
+              <span class="page__text"><b>Examples</b><small>Ready-to-run experiments</small></span>
+            </a>
+          </li>
+          <li class="page" data-page="nerldesigner">
+            <a class="page__link" href="nerldesigner.html">
+              <span class="page__icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="2.5" y="3" width="5" height="4" rx="1.2"/><rect x="12.5" y="3" width="5" height="4" rx="1.2"/><rect x="7.5" y="13" width="5" height="4" rx="1.2"/><path d="M5 7v2.5h10V7M10 9.5V13"/></svg></span>
+              <span class="page__text"><b>NerlDesigner</b><small>Design &amp; validate clusters</small></span>
+            </a>
+          </li>
+          <li class="page" data-page="nerlworld">
+            <a class="page__link" href="nerlworld.html">
+              <span class="page__icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M2.5 10h15M10 2.5c2.2 2.3 3.2 4.8 3.2 7.5S12.2 15.2 10 17.5C7.8 15.2 6.8 12.7 6.8 10S7.8 4.8 10 2.5z"/></svg></span>
+              <span class="page__text"><b>NerlWorld</b><small>Run, monitor &amp; compare</small></span>
+            </a>
+          </li>
+        </ol>
+      </nav>
+      <p class="rail__label" id="rail-res">Resources</p>
+      <ul class="pages" aria-labelledby="rail-res">
+        <li class="page"><a class="page__link" href="https://github.com/leondavi/NErlNet/blob/master/docs/Install.md" rel="noopener">
+          <span class="page__icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M10 3v9M6 8.5l4 4 4-4M3.5 15.5h13" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+          <span class="page__text"><b>Install guide</b><small>docs/Install.md</small></span></a></li>
+        <li class="page"><a class="page__link" href="https://github.com/leondavi/NErlNet/blob/master/docs/CHANGELOG.md" rel="noopener">
+          <span class="page__icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M5 2.5h7l3.5 3.5v11.5H5z" stroke-linejoin="round"/><path d="M8 9.5h5M8 12.5h5"/></svg></span>
+          <span class="page__text"><b>Changelog</b><small>What changed per release</small></span></a></li>
+      </ul>
+    </div>
+    <div class="rail__foot">
+      <div class="rail__row">
+        <div class="stepper" role="group" aria-label="Move between sections">
+          <button type="button" data-step="prev" aria-label="Previous section"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 10l4-4 4 4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+          <button type="button" data-step="next" aria-label="Next section"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 6l4 4 4-4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+        </div>
+        <div class="stepper__label"><small>Section</small><span data-step-label>Top of page</span></div>
+      </div>
+      <div class="rail__row">
+        <a class="icon-btn" href="https://github.com/leondavi/NErlNet" rel="noopener" aria-label="Nerlnet on GitHub" title="GitHub">
+          <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+        </a>
+        <button class="icon-btn theme-btn" type="button" aria-label="Switch theme">
+          <svg class="i-moon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M16.5 12.2A7 7 0 017.8 3.5a7 7 0 108.7 8.7z" stroke-linejoin="round"/></svg>
+          <svg class="i-sun" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 1.8v2M10 16.2v2M1.8 10h2M16.2 10h2M4.2 4.2l1.4 1.4M14.4 14.4l1.4 1.4M4.2 15.8l1.4-1.4M14.4 5.6l1.4-1.4" stroke-linecap="round"/></svg>
+        </button>
+        <span class="grow"></span>
+        <span class="ver-badge">v<b data-version></b></span>
+      </div>
+    </div>
+  </aside>
+<!-- RAIL:end -->
+  <main class="main" id="main">
+    <header class="page-hero">
+      <div class="wrap">
+        <div class="page-hero__grid">
+          <nav class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">Nerlnet</a><span aria-hidden="true">/</span><span>Examples</span></nav>
+          <h1>Experiments you can <span class="grad">run today.</span></h1>
+          <p class="lede">Every example is a folder of three JSON files — a distributed config (<code class="inline">dc_</code>), a connection map (<code class="inline">conn_</code>) and an experiment flow (<code class="inline">exp_</code>). Open one in NerlDesigner to explore it, run it in NerlWorld or from Python, then make it your own.</p>
+          <div class="page-hero__meta">
+            <span class="tag tag--mint">single machine</span><span class="tag tag--violet">federated</span><span class="tag tag--teal">libtorch · ONNX Runtime</span><span class="tag tag--amber">FP16 on the wire</span><span class="tag">multi-device</span>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <div class="wrap guide">
+
+      <!-- ===================================================== How to run any example -->
+      <section class="gsec" id="run-any" data-toc="Running an example" data-toc-n="00">
+        <div class="gsec__head">
+          <span class="gsec__num" aria-hidden="true">00</span>
+          <h2>Running an example</h2>
+          <p>Install once (<a href="index.html#start">Get started</a>), then pick the route you prefer. Each card below lists the exact folder and files.</p>
+        </div>
+        <div class="vswitch" data-vswitch>
+          <div class="vswitch__list" role="tablist" aria-orientation="vertical" aria-label="Ways to run an example">
+            <button class="vswitch__opt" role="tab" id="rt-world" aria-controls="rp-world" aria-selected="true"><b>NerlWorld</b><span>desktop app · recommended</span></button>
+            <button class="vswitch__opt" role="tab" id="rt-py" aria-controls="rp-py" aria-selected="false" tabindex="-1"><b>Python &amp; Jupyter</b><span>ApiServer</span></button>
+            <button class="vswitch__opt" role="tab" id="rt-design" aria-controls="rp-design" aria-selected="false" tabindex="-1"><b>Explore in NerlDesigner</b><span>read &amp; edit the cluster</span></button>
+          </div>
+          <div class="vswitch__panels">
+            <div class="vswitch__panel" role="tabpanel" id="rp-world" aria-labelledby="rt-world">
+              <div class="code"><div class="code__head"><span class="file">Single-machine example</span><span class="src">README.md · Quick start</span>
+                <button class="copy-btn" type="button"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="2"/><path d="M11 5V3.5A1.5 1.5 0 009.5 2h-6A1.5 1.5 0 002 3.5v6A1.5 1.5 0 003.5 11H5"/></svg><span>Copy</span></button></div>
+<pre class="hl" data-lang="bash" tabindex="0"><code>nerlnet run daemon start --device-ip 127.0.0.1
+nerlnet world examples/local_single_machine     # press "Run experiment"</code></pre></div>
+              <p class="flow__note" style="margin-top:12px">NerlWorld opens the folder as a workspace, validates it, runs every phase with live progress and writes results under the workspace's <code class="inline">results/</code>. Nerlnet runs one experiment per start: restart it (<code class="inline">nerlnet run daemon restart</code>, or let NerlWorld manage the device) before the next run. <a class="link" href="nerlworld.html">NerlWorld guide →</a></p>
+            </div>
+            <div class="vswitch__panel" role="tabpanel" id="rp-py" aria-labelledby="rt-py" hidden>
+              <div class="code"><div class="code__head"><span class="file">From a script or notebook</span><span class="src">examples/local_single_machine/README.md</span>
+                <button class="copy-btn" type="button"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="2"/><path d="M11 5V3.5A1.5 1.5 0 009.5 2h-6A1.5 1.5 0 002 3.5v6A1.5 1.5 0 003.5 11H5"/></svg><span>Copy</span></button></div>
+<pre class="hl" data-lang="python" tabindex="0"><code>from apiServer import ApiServer
+
+api = ApiServer()
+ex = "examples/local_single_machine"
+api.initialization("local", f"{ex}/dc_local_1d_2s_2c_4w.json", f"{ex}/conn_local_1d_2s_2c_4w.json",
+                   f"{ex}/exp_local_1d_2s_2c_4w.json", f"{ex}/data/local_blobs_5f_3c.csv")
+api.send_jsons_to_devices()
+train_stats, prediction_stats = api.run_all_experiment_phases()</code></pre></div>
+              <p class="flow__note" style="margin-top:12px"><code class="inline">nerlnet jupyter</code> opens JupyterLab with the Nerlnet environment; the single-machine folder ships <code class="inline">local_single_machine.ipynb</code>. Datasets hosted on Hugging Face download with <code class="inline">api.download_dataset(i)</code> into <code class="inline">~/.cache/nerlnet/data</code>.</p>
+            </div>
+            <div class="vswitch__panel" role="tabpanel" id="rp-design" aria-labelledby="rt-design" hidden>
+              <div class="code"><div class="code__head"><span class="file">Open any example folder as a project</span>
+                <button class="copy-btn" type="button"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="2"/><path d="M11 5V3.5A1.5 1.5 0 009.5 2h-6A1.5 1.5 0 002 3.5v6A1.5 1.5 0 003.5 11H5"/></svg><span>Copy</span></button></div>
+<pre class="hl" data-lang="bash" tabindex="0"><code>nerlnet designer examples/local_single_machine</code></pre></div>
+              <p class="flow__note" style="margin-top:12px">The Overview page of NerlDesigner also lists bundled examples, and <b>Run in NerlWorld</b> saves the project and opens it there. <a class="link" href="nerldesigner.html">NerlDesigner guide →</a></p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===================================================== Start here -->
+      <section class="gsec" id="start-here" data-toc="Start here" data-toc-n="01">
+        <div class="group-head" style="margin-top:0">
+          <span class="eyebrow"><span class="num">01</span> Start here</span>
+          <h2>Single machine — the reference experiment</h2>
+          <p>The only examples that are complete out of the box: everything on <code class="inline">127.0.0.1</code>, a committed dataset, a NerlWorld workspace file and measured results.</p>
+        </div>
+
+        <article class="ex" id="local" aria-labelledby="local-title">
+          <div class="ex__head">
+            <div>
+              <h3 id="local-title">Single-machine baseline</h3>
+              <p class="ex__path">examples/local_single_machine/</p>
+            </div>
+            <div class="ex__tags"><span class="tag tag--mint">start here</span><span class="tag">libtorch</span><span class="tag">1 device</span><span class="tag">round-robin · broadcast</span></div>
+          </div>
+          <p class="ex__lead">The smallest complete Nerlnet experiment: a router, two CSV sources and two clients hosting four libtorch workers that share one model written in the layer-spec DSL. <code class="inline">s1</code> deals its batches round-robin (w1 and w2 train on different batches) while <code class="inline">s2</code> broadcasts (w3 and w4 receive identical batches).</p>
+          <div class="ex__grid">
+            <div class="ex__col">
+              <dl class="facts">
+                <dt>Topology</dt><dd>1 device · 1 router · 2 sources · 2 clients · 4 workers</dd>
+                <dt>Model</dt><dd><code class="inline">linear(in=5,out=32); relu(); linear(in=32,out=16); relu(); linear(in=16,out=3); log_softmax(dim=1)</code> · Adam, lr 0.01, nll loss</dd>
+                <dt>Dataset</dt><dd>3 Gaussian blobs in 5 dimensions, 12,000 rows, committed (<code class="inline">generate_dataset.py</code> re-creates it)</dd>
+                <dt>Phases</dt><dd>training (rows 0–8,999) · prediction on held-out rows 9,000–11,999</dd>
+                <dt>Needs</dt><dd>default install (libtorch); no download</dd>
+              </dl>
+              <ul class="files" aria-label="Files">
+                <li><b>dc</b><code>dc_local_1d_2s_2c_4w.json</code></li>
+                <li><b>conn</b><code>conn_local_1d_2s_2c_4w.json</code></li>
+                <li><b>exp</b><code>exp_local_1d_2s_2c_4w.json</code></li>
+                <li><b>world</b><code>nerlworld.json</code></li>
+                <li><b>nb</b><code>local_single_machine.ipynb</code></li>
+              </ul>
+            </div>
+            <div class="ex__col">
+              <div class="code"><div class="code__head"><span class="file">Run it</span>
+                <button class="copy-btn" type="button"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="2"/><path d="M11 5V3.5A1.5 1.5 0 009.5 2h-6A1.5 1.5 0 002 3.5v6A1.5 1.5 0 003.5 11H5"/></svg><span>Copy</span></button></div>
+<pre class="hl" data-lang="bash" tabindex="0"><code>nerlnet run daemon start --device-ip 127.0.0.1
+nerlnet world examples/local_single_machine     # NerlWorld: press "Run experiment"
+# or: nerlnet jupyter → local_single_machine.ipynb → run all cells</code></pre></div>
+              <h4 class="h3" style="font-size:1rem">Expected results <span class="faint" style="font-weight:400;font-size:.85rem">· as documented in the example README</span></h4>
+              <div class="table-wrap">
+                <table class="table table--num">
+                  <caption class="visually-hidden">Measured results of the single-machine example</caption>
+                  <thead><tr><th scope="col">Worker</th><th scope="col">Source</th><th scope="col">Batches</th><th scope="col">Loss first → last</th><th scope="col">Accuracy</th></tr></thead>
+                  <tbody>
+                    <tr><td>w1</td><td>s1 · round-robin</td><td>60</td><td>0.92 → 0.24</td><td>91.5 %</td></tr>
+                    <tr><td>w2</td><td>s1 · round-robin</td><td>60</td><td>0.90 → 0.15</td><td>92.9 %</td></tr>
+                    <tr><td>w3</td><td>s2 · broadcast</td><td>60</td><td>0.92 → 0.25</td><td>92.0 %</td></tr>
+                    <tr><td>w4</td><td>s2 · broadcast</td><td>60</td><td>0.92 → 0.25</td><td>92.0 %</td></tr>
+                  </tbody>
+                </table>
+              </div>
+              <p class="muted small">Measured on an Apple Silicon laptop (CPU workers, one thread each); both phases take a few seconds. Loss is the mean of the first / last 10 % of each worker's batches; accuracy is on the 3,000 held-out samples. Small differences between runs are normal.</p>
+            </div>
+          </div>
+          <figure class="shot">
+            <button class="shot__frame" type="button"><img src="assets/shots/nw-setup.webp" width="1440" height="872" loading="lazy" decoding="async" alt="NerlWorld Setup step with the single-machine example loaded: the three experiment files, the dataset local_blobs_5f_3c.csv with 5 features and 3 labels, batch size 50, and a ready-to-run validation badge."><span class="visually-hidden"> (enlarge)</span></button>
+            <figcaption>The example opened in NerlWorld — files loaded, dataset scanned, ready to run</figcaption>
+          </figure>
+        </article>
+
+        <article class="ex" id="fedavg" aria-labelledby="fedavg-title">
+          <div class="ex__head">
+            <div>
+              <h3 id="fedavg-title">Federated averaging on one machine</h3>
+              <p class="ex__path">examples/local_single_machine/fedavg/</p>
+            </div>
+            <div class="ex__tags"><span class="tag tag--violet">FedAvg</span><span class="tag">non-IID (Dirichlet α = 1.0)</span><span class="tag">1 device</span></div>
+          </div>
+          <p class="ex__lead">The same model as a federated <code class="inline">collaborations</code> entry: a server worker <code class="inline">ws</code> and three client workers, one source per client, with label-skewed data from Dirichlet partitioning. The global model is evaluated on the server worker.</p>
+          <div class="ex__grid">
+            <div class="ex__col">
+              <dl class="facts">
+                <dt>Topology</dt><dd>1 device · 1 router · 3 sources · 2 clients · 4 workers (c1: w1, w2 · c2: w3, ws)</dd>
+                <dt>Collaboration</dt><dd><code class="inline">fedLocal</code> · paradigm federated · strategy fedavg · 10 local steps · weighting by number of samples · min 3 clients</dd>
+                <dt>Data</dt><dd>the base example's CSV, partitioned per source with Dirichlet α = 1.0 (seed 2026)</dd>
+                <dt>Phases</dt><dd>training: s1 → w1, s2 → w2, s3 → w3 · prediction: s1 → w1, w2, w3, ws</dd>
+              </dl>
+              <ul class="files" aria-label="Files">
+                <li><b>dc</b><code>dc_local_fedavg_1d_3s_2c_4w.json</code></li>
+                <li><b>conn</b><code>conn_local_fedavg_1d_3s_2c_4w.json</code></li>
+                <li><b>exp</b><code>exp_local_fedavg_1d_3s_2c_4w.json</code></li>
+                <li><b>world</b><code>nerlworld.json</code></li>
+              </ul>
+            </div>
+            <div class="ex__col">
+              <div class="code"><div class="code__head"><span class="file">Run it</span>
+                <button class="copy-btn" type="button"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="2"/><path d="M11 5V3.5A1.5 1.5 0 009.5 2h-6A1.5 1.5 0 002 3.5v6A1.5 1.5 0 003.5 11H5"/></svg><span>Copy</span></button></div>
+<pre class="hl" data-lang="bash" tabindex="0"><code>nerlnet run daemon start --device-ip 127.0.0.1
+nerlnet world examples/local_single_machine/fedavg
+# Jupyter: local_single_machine.ipynb with VARIANT = "fedavg"</code></pre></div>
+              <div class="results" aria-label="Documented results">
+                <div><b>7</b><span>recorded FL rounds</span></div>
+                <div><b>93.2 %</b><span>global model accuracy (ws)</span></div>
+                <div><b>92.8–93.2 %</b><span>client accuracy</span></div>
+              </div>
+              <p class="muted small">From the example README: three participants per round until the client with the least data runs out of batches; every client trained on a skewed label mix. Inspect rounds with <code class="inline">train_stats.get_fl_rounds_df()</code> and the label mix with <code class="inline">get_partition_histograms_df()</code>.</p>
+            </div>
+          </div>
+        </article>
+      </section>
+
+      <!-- ===================================================== Backends -->
+      <section class="gsec" id="backends" data-toc="Backends &amp; precision" data-toc-n="02">
+        <div class="group-head" style="margin-top:0">
+          <span class="eyebrow"><span class="num">02</span> Backends &amp; precision</span>
+          <h2>libtorch, ONNX Runtime and FP16 batches</h2>
+          <p>Three single-device configurations that share one shape (a router, a source, two clients, four workers) and differ in the worker backend and wire precision. Their device address is the placeholder <code class="inline">x.x.x.x</code>: set it before running.</p>
+        </div>
+        <div class="callout callout--warn" style="margin-bottom:18px">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M10 3l8 14H2z" stroke-linejoin="round"/><path d="M10 8.5v3.5M10 14.5v.1" stroke-linecap="round"/></svg>
+          <p><b>Before you run them</b> — set the device <code class="inline">ipv4</code> (for one machine: <code class="inline">127.0.0.1</code>, then start Nerlnet with <code class="inline">--device-ip 127.0.0.1</code>; NerlDesigner's device inspector has a <b>This host</b> button), and download the synthetic dataset: <code class="inline">api.download_dataset(2)</code> (synthetic_norm, 5 features, 3 labels).</p>
+        </div>
+
+        <article class="ex" id="torch-fp16" aria-labelledby="tf-title">
+          <div class="ex__head">
+            <div><h3 id="tf-title">libtorch layer spec with FP16 batches</h3><p class="ex__path">examples/torch/s1_w4_spec_fp16/</p></div>
+            <div class="ex__tags"><span class="tag tag--teal">libtorch</span><span class="tag tag--amber">float16 wire</span><span class="tag">model_dtype: match_input</span></div>
+          </div>
+          <p class="ex__lead">A layer-spec model trained with advanced parameters while the source streams <code class="inline">float16</code> batches — half the FP32 bytes on the wire. Workers use <code class="inline">model_dtype: match_input</code>, so the model computes in FP16 (losses are computed in float32).</p>
+          <div class="ex__grid">
+            <dl class="facts">
+              <dt>Model</dt><dd><code class="inline">linear(in=5,out=32); relu(); dropout(p=0.1); linear(in=32,out=16); relu(); linear(in=16,out=3)</code></dd>
+              <dt>Training</dt><dd>AdamW (weight decay 1e-4), lr 0.005, cross-entropy with label smoothing 0.05, cosine schedule with 10 warm-up steps, gradient clipping 1.0, Kaiming init</dd>
+              <dt>Phases</dt><dd>training: 200 batches → w1–w4 · prediction: 200 batches from row 20,000</dd>
+              <dt>Needs</dt><dd>libtorch build (default), dataset index 2</dd>
+            </dl>
+            <ul class="files" aria-label="Files">
+              <li><b>dc</b><code>dc_torch_spec_fp16_s1_w4.json</code></li>
+              <li><b>conn</b><code>conn_torch_spec_fp16_s1_w4.json</code></li>
+              <li><b>exp</b><code>exp_torch_spec_fp16_s1_w4.json</code></li>
+              <li><b>doc</b><code>README.md</code></li>
+            </ul>
+          </div>
+        </article>
+
+        <article class="ex" id="torchscript" aria-labelledby="ts-title">
+          <div class="ex__head">
+            <div><h3 id="ts-title">TorchScript model workers</h3><p class="ex__path">examples/torch/s1_w4_syntetic/</p></div>
+            <div class="ex__tags"><span class="tag tag--teal">libtorch</span><span class="tag">TorchScript .pt</span></div>
+          </div>
+          <p class="ex__lead">libtorch workers that load a TorchScript file (<code class="inline">pt_path</code>, <code class="inline">pt_format: torchscript</code>) instead of a layer spec. The model file is not committed: the first cell of the notebook generates <code class="inline">models/synthetic_torch_example.pt</code> (an MLP 5 → 30 → 5 → 3).</p>
+          <div class="ex__grid">
+            <dl class="facts">
+              <dt>Training</dt><dd>Adam, lr 0.001, 3 epochs per batch, batch 50</dd>
+              <dt>Phases</dt><dd>training: 200 batches → w1–w4 · prediction: 200 batches from row 20,000</dd>
+              <dt>Needs</dt><dd>Python with PyTorch (to generate the <code class="inline">.pt</code>), dataset index 2</dd>
+            </dl>
+            <ul class="files" aria-label="Files">
+              <li><b>dc</b><code>dc_torch_s1_w4.json</code></li>
+              <li><b>conn</b><code>conn_torch_s1_w4.json</code></li>
+              <li><b>exp</b><code>exp_torch_s1_w4.json</code></li>
+              <li><b>nb</b><code>TorchS1W4Synthetic.ipynb</code></li>
+            </ul>
+          </div>
+        </article>
+
+        <article class="ex" id="onnx" aria-labelledby="onnx-title">
+          <div class="ex__head">
+            <div><h3 id="onnx-title">ONNX Runtime workers with FP16</h3><p class="ex__path">examples/onnx/s1_w4_synthetic/</p></div>
+            <div class="ex__tags"><span class="tag tag--teal">ONNX Runtime</span><span class="tag tag--amber">float16 wire</span><span class="tag">CoreML · CUDA · CPU</span></div>
+          </div>
+          <p class="ex__lead">ONNX Runtime workers fed float16 batches: w1 and w2 run an FP32 model and convert the input, w3 and w4 run the FP16 model (<code class="inline">onnx_fp16_path</code>, <code class="inline">model_dtype: match_input</code>). The execution provider is chosen automatically — CoreML on Apple Silicon, CUDA when available, else CPU.</p>
+          <div class="ex__grid">
+            <div class="ex__col">
+              <dl class="facts">
+                <dt>Models</dt><dd><code class="inline">models/synthetic_mlp.onnx</code> and <code class="inline">synthetic_mlp_fp16.onnx</code> (5 → 16 → 3, exported from the DSL)</dd>
+                <dt>Phases</dt><dd>training and prediction, 200 float16 batches each</dd>
+                <dt>Needs</dt><dd><code class="inline">./NerlnetInstall.sh --infra onnx</code> (or <code class="inline">all</code>), dataset index 2</dd>
+              </dl>
+              <ul class="files" aria-label="Files">
+                <li><b>dc</b><code>dc_onnx_s1_w4.json</code> · <code>dc_onnx_training_s1_w4.json</code></li>
+                <li><b>conn</b><code>conn_onnx_s1_w4.json</code></li>
+                <li><b>exp</b><code>exp_onnx_s1_w4.json</code></li>
+                <li><b>doc</b><code>README.md</code></li>
+              </ul>
+            </div>
+            <div class="ex__col">
+              <div class="callout callout--note">
+                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M10 9v5M10 6.2v.1" stroke-linecap="round"/></svg>
+                <p><b>Shows the flow, not accuracy.</b> The shipped weights are untrained. Inference-only builds answer training batches with an error reported as a <code class="inline">nan</code> loss, while prediction runs normally. On-device training (Linux x86_64) needs training artifacts generated with <code class="inline">src_py/onnxTools/generate_training_artifacts.py</code> and <code class="inline">dc_onnx_training_s1_w4.json</code> — see the example README.</p>
+              </div>
+            </div>
+          </div>
+        </article>
+      </section>
+
+      <!-- ===================================================== Federated configs -->
+      <section class="gsec" id="federated" data-toc="Federated paradigms" data-toc-n="03">
+        <div class="group-head" style="margin-top:0">
+          <span class="eyebrow"><span class="num">03</span> Federated paradigms</span>
+          <h2>Four collaborations, one host</h2>
+          <p>Single-host (<code class="inline">127.0.0.1</code>) libtorch configurations in <code class="inline">inputJsonsFiles/</code>, documented in <a href="https://github.com/leondavi/NErlNet/blob/master/docs/DistributedLearning.md" rel="noopener">docs/DistributedLearning.md</a>. Run them like any other experiment and read per-round metrics with <code class="inline">stats.get_fl_rounds_df()</code>.</p>
+        </div>
+        <div class="table-wrap">
+          <table class="table">
+            <caption class="visually-hidden">Federated example configurations</caption>
+            <thead><tr><th scope="col">Files (dc_ / conn_ / exp_)</th><th scope="col">Paradigm &amp; roles</th><th scope="col">Strategy &amp; options</th><th scope="col">Partitioning</th></tr></thead>
+            <tbody>
+              <tr><td><code class="inline">fl_fedavg_1d_3c_4s_5w</code></td><td>federated · server <code class="inline">ws</code>, clients w1–w4</td><td>FedAvg, 20 local steps, min 3 clients</td><td>Dirichlet α 0.1</td></tr>
+              <tr><td><code class="inline">fl_hierarchical_1d_3c_4s_7w</code></td><td>hierarchical · global <code class="inline">wg</code> ← aggregators aggA, aggB</td><td>FedAvgM; float16 delta uplink, float16 downlink</td><td>IID</td></tr>
+              <tr><td><code class="inline">fl_gossip_ring_1d_2c_4s_4w</code></td><td>gossip · peers p1–p4 on a ring</td><td>bfloat16 uplink</td><td>shards, 2 per source</td></tr>
+              <tr><td><code class="inline">fl_fusion_1d_2c_3s_4w</code></td><td>fusion · members m1–m3, fuser <code class="inline">f</code></td><td>soft voting (sum_prob)</td><td>IID</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="callout callout--tip" style="margin-top:16px">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M10 9v5M10 6.2v.1" stroke-linecap="round"/></svg>
+          <p><b>Dataset path.</b> These files point at <code class="inline">/tmp/nerlnet/data/…/synthetic_norm/synthetic_full.csv</code>. Download the dataset (index 2) and choose the CSV in NerlWorld's Setup step (run-time override) or edit <code class="inline">csvFilePath</code>. Prefer building your own? NerlDesigner's FL wizard generates a complete federated cluster from a recipe.</p>
+        </div>
+        <figure class="shot" style="margin-top:20px">
+          <button class="shot__frame" type="button"><img src="assets/shots/nd-fl-cluster.webp" width="1440" height="872" loading="lazy" decoding="async" alt="NerlDesigner cluster canvas with a federated cluster generated by the FL wizard: a coordinator client cs hosting server worker ws, four clients and four sources, with the collaboration hull and its inspector showing the FedAvg strategy and round settings."><span class="visually-hidden"> (enlarge)</span></button>
+          <figcaption>A FedAvg cluster generated by NerlDesigner's FL wizard (recipe “FedAvg · 4 clients”)</figcaption>
+        </figure>
+      </section>
+
+      <!-- ===================================================== Multi-device -->
+      <section class="gsec" id="multi-device" data-toc="Multi-device studies" data-toc-n="04">
+        <div class="group-head" style="margin-top:0">
+          <span class="eyebrow"><span class="num">04</span> Multi-device studies</span>
+          <h2>Clusters of real machines</h2>
+          <p>Configurations recorded on clusters of VMs (<code class="inline">10.0.0.x</code>). To reproduce them, give each device the IPv4 of one of your machines in NerlDesigner, install the same Nerlnet version everywhere and start Nerlnet on each device.</p>
+        </div>
+
+        <article class="ex" id="eight" aria-labelledby="eight-title">
+          <div class="ex__head">
+            <div><h3 id="eight-title">8 devices, 6-router ring</h3><p class="ex__path">examples/syntetic_norm/8DevicesTest/</p></div>
+            <div class="ex__tags"><span class="tag">8 devices</span><span class="tag">multi-hop routing</span><span class="tag">libtorch</span></div>
+          </div>
+          <p class="ex__lead">A plain distributed run (no federated learning) where sources sit several router hops away from their workers: two training phases and a cross-source prediction phase over 8 workers.</p>
+          <div class="ex__grid">
+            <dl class="facts">
+              <dt>Topology</dt><dd>8 devices · 6 routers in a ring · 4 sources · 4 clients · 8 workers</dd>
+              <dt>Model</dt><dd><code class="inline">linear(in=5,out=16); elu(); linear(in=16,out=8); elu(); linear(in=8,out=3); hardsigmoid()</code> · Adam, mse</dd>
+              <dt>Phases</dt><dd>training_phase1, training_phase2, prediction_phase (200 batches per source piece)</dd>
+              <dt>Note</dt><dd>its CSV path uses a <code class="inline">synthetic/</code> folder; the downloaded dataset is in <code class="inline">synthetic_norm/</code></dd>
+            </dl>
+            <ul class="files" aria-label="Files">
+              <li><b>dc</b><code>dc_synt_8d_8w_4c_6r_4s.json</code></li>
+              <li><b>conn</b><code>conn_synt_8d_8w_4c_6r_4s.json</code></li>
+              <li><b>exp</b><code>exp_synt_8d_8w_4c_6r_4s.json</code></li>
+              <li><b>nb</b><code>8DevicesExperimentNotebook.ipynb</code></li>
+            </ul>
+          </div>
+        </article>
+
+        <article class="ex" id="tiles" aria-labelledby="tiles-title">
+          <div class="ex__head">
+            <div><h3 id="tiles-title">Tiles MNIST on 13 devices</h3><p class="ex__path">examples/tiles3_mnist_example/</p></div>
+            <div class="ex__tags"><span class="tag">13 devices</span><span class="tag tag--violet">tiles</span><span class="tag">CNN</span></div>
+          </div>
+          <p class="ex__lead">Spatially partitioned training (distributed system type <code class="inline">tiles</code>): each MNIST image is split into tiles of 9 × 28 pixels, and 12 CNN workers in four groups train on them across 13 machines, with tile-aware prediction statistics.</p>
+          <div class="ex__grid">
+            <dl class="facts">
+              <dt>Topology</dt><dd>13 devices · 4 routers · 4 round-robin sources · 12 clients with one worker each</dd>
+              <dt>Model</dt><dd>reshape 1×9×28 → 2 conv layers → 3 linear layers → log-softmax · Adam, nll</dd>
+              <dt>Phases</dt><dd>three training phases and one prediction phase, 500 batches per source piece</dd>
+              <dt>Note</dt><dd>the notebook selects JSON files by index and its dataset folder name predates the current Hugging Face list — check the CSV path</dd>
+            </dl>
+            <ul class="files" aria-label="Files">
+              <li><b>dc</b><code>dc_12w_12c_13d_4s_4r_tiles_rr.json</code></li>
+              <li><b>conn</b><code>conn_4Router12Client4S.json</code></li>
+              <li><b>exp</b><code>exp_tiles_13d_12c_4s_4r_12w_rr.json</code></li>
+              <li><b>nb</b><code>tiles_3_multiple_training.ipynb</code></li>
+            </ul>
+          </div>
+        </article>
+      </section>
+
+      <!-- ===================================================== Research notebooks -->
+      <section class="gsec" id="notebooks" data-toc="Research notebooks" data-toc-n="05">
+        <div class="group-head" style="margin-top:0">
+          <span class="eyebrow"><span class="num">05</span> Research notebooks</span>
+          <h2>Notebooks from earlier studies</h2>
+          <p>Kept for reference: they show the analysis API at work on clusters of VMs, select configurations from <code class="inline">inputJsonsFiles/</code> by index and contain the outputs of their original runs.</p>
+        </div>
+        <details class="acc">
+          <summary>Synthetic-data cluster studies <span class="acc__hint">examples/syntetic_norm/</span></summary>
+          <div class="acc__body">
+            <p>Workspace folder for JupyterLab (start each notebook with <code class="inline">import set_jupyter_env</code>). Notebooks: <code class="inline">14DevicesDistributed</code> (15 machines, routing and dropped-batch analysis), <code class="inline">14DeviceDistFedExp</code> (the same cluster with federated averaging), <code class="inline">12DevicesFederatedTestExp</code>, <code class="inline">12DevicesTestFed</code> and <code class="inline">NerlnetExampleSynt.ipynb</code>, which explains sources, routers, clients and workers alongside communication, loss and confusion statistics.</p>
+          </div>
+        </details>
+        <details class="acc">
+          <summary>Autoencoder anomaly detection <span class="acc__hint">examples/AEC/AEC_Exp.ipynb</span></summary>
+          <div class="acc__body">
+            <p>An unsupervised autoencoder used as an anomaly detector on the Forest Cover dataset (Hugging Face): reconstruction-loss boundaries, false-alarm, detection and missed-alarm rates and per-sample loss histograms (<code class="inline">generate_stats_aec</code>, <code class="inline">get_aec_loss</code>, <code class="inline">get_aec_boundaries</code>).</p>
+          </div>
+        </details>
+        <details class="acc">
+          <summary>EEG valence recognition <span class="acc__hint">inputJsonsFiles/ · dc_EEG_*</span></summary>
+          <div class="acc__body">
+            <p>1-D CNN configurations for EEG valence recognition on the DEAP dataset (70 features, 9 labels) for 1 and 8 devices. The dataset is not public and the experiment files point at private paths; NerlDesigner's worker templates include a “1-D CNN (EEG)” model to start from.</p>
+          </div>
+        </details>
+      </section>
+
+      <!-- ===================================================== Next -->
+      <section class="gsec" id="next" data-toc="Next steps" data-toc-n="06">
+        <div class="gsec__head">
+          <span class="gsec__num" aria-hidden="true">06</span>
+          <h2>Next steps</h2>
+          <p>Adapt an example to your data, or design a new cluster from scratch.</p>
+        </div>
+        <div class="pager">
+          <a href="nerldesigner.html"><small>Guide</small><b>Design with NerlDesigner →</b><span>Change the topology, the model and the phases with live validation.</span></a>
+          <a href="nerlworld.html"><small>Guide</small><b>Run with NerlWorld →</b><span>Launch, monitor, compare runs and export results.</span></a>
+          <a href="https://github.com/leondavi/NErlNet/tree/master/examples" rel="noopener"><small>Repository</small><b>Browse examples/ ↗</b><span>Every file of every example on GitHub.</span></a>
+        </div>
+      </section>
+    </div>
+<!-- FOOTER:start -->
+    <footer class="site-footer">
+      <div class="wrap">
+        <div class="footer__grid">
+          <div class="footer__about">
+            <a class="brand" href="index.html" aria-label="Nerlnet home">
+              <img src="assets/nerlnet-mark.svg" alt="" width="30" height="30">
+              <span class="brand__text"><span class="brand__word">NERL<b>NET</b></span></span>
+            </a>
+            <p>An open-source framework for researching and deploying distributed machine learning on IoT and edge devices. Version <span data-version></span>.</p>
+          </div>
+          <div>
+            <h2>Learn</h2>
+            <ul>
+              <li><a href="index.html#start">Get started</a></li>
+              <li><a href="examples.html">Examples</a></li>
+              <li><a href="nerldesigner.html">NerlDesigner guide</a></li>
+              <li><a href="nerlworld.html">NerlWorld guide</a></li>
+            </ul>
+          </div>
+          <div>
+            <h2>Docs</h2>
+            <ul>
+              <li><a href="https://github.com/leondavi/NErlNet/blob/master/docs/Install.md" rel="noopener">Install guide</a></li>
+              <li><a href="https://github.com/leondavi/NErlNet/blob/master/docs/DistributedLearning.md" rel="noopener">Distributed learning</a></li>
+              <li><a href="https://github.com/leondavi/NErlNet/blob/master/docs/CHANGELOG.md" rel="noopener">Changelog</a></li>
+              <li><a href="index.html#cite">Cite Nerlnet</a></li>
+            </ul>
+          </div>
+          <div>
+            <h2>Community</h2>
+            <ul>
+              <li><a href="https://github.com/leondavi/NErlNet" rel="noopener">GitHub</a></li>
+              <li><a href="https://discord.gg/xwBTbzER" rel="noopener">Discord</a></li>
+              <li><a href="https://github.com/leondavi/NErlNet/blob/master/docs/CONTRIBUTING.md" rel="noopener">Contributing</a></li>
+              <li><a href="https://github.com/leondavi/NErlNet/blob/master/docs/CODE_OF_CONDUCT.md" rel="noopener">Code of conduct</a></li>
+            </ul>
+          </div>
+        </div>
+        <div class="footer__legal">
+          <span>Nerlnet is free software released under the <a href="https://github.com/leondavi/NErlNet/blob/master/LICENSE" rel="noopener">GNU General Public License v3.0</a>.</span>
+          <span>© David Leon.</span>
+        </div>
+      </div>
+    </footer>
+<!-- FOOTER:end -->
+  </main>
+  </div>
+</body>
+</html>

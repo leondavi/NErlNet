@@ -6,9 +6,9 @@
 export const ENTITIES = {
   designer: {
     title: 'NerlDesigner',
-    tags: [['Rust', ''], ['new', 'new']],
-    body: 'Native desktop app (in development) for designing distributed configurations, workers, connection maps and experiment flows. It writes the same JSON files the platform consumes. Its sibling app, NerlWorld, focuses on preparing and executing experiments and gathering results.',
-    where: ['src_rs/'],
+    tags: [['Rust', ''], ['desktop app', 'new']],
+    body: 'Native desktop app for designing clusters: devices, entities and router links on a canvas, worker models with a layer designer, the experiment flow, federated collaborations and per-link network emulation — validated live. It writes the same JSON files the platform consumes; "Run in NerlWorld" hands the project over to its sibling app.',
+    where: ['src_rs/nerl_designer/', 'src_rs/nerl_model/'],
     config: 'Produces dc_*.json, conn_*.json, exp_*.json',
     talks: 'JSON configs',
   },
@@ -23,7 +23,7 @@ export const ENTITIES = {
   api: {
     title: 'API Server',
     tags: [['Python', ''], ['Flask', '']],
-    body: 'The researcher-facing entry point, used from Jupyter. It parses the JSONs, sends them to every device, ships dataset pieces to sources, steps through experiment phases, and receives results through a Flask receiver to build statistics objects.',
+    body: 'The researcher-facing entry point, driven from Jupyter, scripts or NerlWorld. It parses the JSONs, sends them to every device, ships dataset pieces to sources, steps through experiment phases, and receives results through a Flask receiver to build statistics objects.',
     where: ['src_py/apiServer/apiServer.py', 'src_py/apiServer/transmitter.py', 'src_py/apiServer/receiver.py', 'src_py/apiServer/stats.py'],
     config: '"apiServer": { "port": … } in the distributed configuration',
     talks: 'Main server over HTTP',
@@ -47,15 +47,15 @@ export const ENTITIES = {
   source: {
     title: 'Source',
     tags: [['Erlang', ''], ['gen_statem', ''], ['C++ NIF', '']],
-    body: 'Turns data into a stream: splits its dataset piece into batches (nerlTensors) and sends them to its workers at a configured frequency, for a number of epochs, using the casting, round-robin or random policy. Source types include CSV and a dummy camera type.',
+    body: 'Turns data into a stream: splits its dataset piece into batches (nerlTensors) and sends them to its workers at a configured frequency, for a number of epochs, using the casting, round-robin or random policy. Source types are CSV files, a synthetic stream and live sensors.',
     where: ['src_erl/NerlnetApp/src/Source/sourceStatem.erl', 'src_erl/NerlnetApp/src/Source/sourceSendingPolicies.erl', 'src_cpp/source/'],
     config: '"sources": [{ "name", "port", "frequency", "policy", "epochs", "type" }]',
     talks: 'Workers (via routers and clients)',
   },
   sensors: {
     title: 'Live sensors',
-    tags: [['attach API', ''], ['new', 'new']],
-    body: 'A sensor attach API (in development), built with the completed C++ source NIF, lets cameras, robots and other live data streams feed Nerlnet sources — so routing, sending policies and statistics apply to real-time inputs too.',
+    tags: [['source type 2', ''], ['live', 'new']],
+    body: 'Live sensors — cameras, robots, any producer — feed Nerlnet sources over TCP, UDP, HTTP, an in-process C plugin API or the Python SDK, so routing, sending policies and statistics apply to real-time inputs too.',
     where: ['src_cpp/source/', 'src_erl/NerlnetApp/src/Source/'],
     config: 'Attached to a source entity',
     talks: 'Sources',
@@ -77,11 +77,11 @@ export const ENTITIES = {
     talks: 'Its client; other workers via w2wCom',
   },
   ps: {
-    title: 'Parameter server',
-    tags: [['fedServerAvg', 'cyan'], ['w2wCom', '']],
-    body: 'In federated averaging, one worker is the server (fedServerAvg) and the others are clients (fedClientAvg). Every SyncMaxCount trained batches each client sends its weights; when all active clients have reported, the server averages them with its own and sends the new weights back.',
-    where: ['src_erl/NerlnetApp/src/Bridge/onnWorkers/workerFederatedServer.erl', 'src_erl/NerlnetApp/src/Bridge/onnWorkers/workerFederatedClient.erl', 'src_erl/NerlnetApp/src/Bridge/Common/w2wCom.erl'],
-    config: '"distributedSystemType": "2", "distributedSystemArgs": "SyncMaxCount=…", shared token',
+    title: 'Federated server',
+    tags: [['collaborations', 'cyan'], ['w2wCom', '']],
+    body: 'In a federated collaboration one worker is the server and the others are clients: after a number of local steps each client sends its update, the server aggregates them with the chosen strategy (FedAvg, FedProx, FedAdam, median, Krum …) and sends the new weights back. Hierarchical, gossip and fusion paradigms are declared the same way.',
+    where: ['src_erl/NerlnetApp/src/Bridge/Federated/nerlFedServer.erl', 'src_erl/NerlnetApp/src/Bridge/Federated/nerlFedClient.erl', 'src_erl/NerlnetApp/src/Bridge/Common/w2wCom.erl'],
+    config: '"collaborations": [{ "paradigm": "federated", "roles": { "server", "clients" }, "strategy": … }] (legacy: distributedSystemType 1 / 2)',
     talks: 'Federated client workers',
   },
   nif: {

@@ -1,0 +1,523 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>NerlWorld guide — Nerlnet</title>
+  <meta name="description" content="How to use NerlWorld, the Nerlnet experiment runner: prepare a workspace, check the environment, start Nerlnet locally or over SSH, run and monitor experiments, and compare and export results.">
+  <meta name="theme-color" content="#07070a">
+  <meta name="color-scheme" content="dark light">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="assets/nerlnet-splash.png">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="NerlWorld guide — Nerlnet">
+  <meta property="og:description" content="Prepare, run, monitor and compare Nerlnet experiments, step by step.">
+  <meta property="og:image" content="assets/nerlnet-splash.png">
+  <link rel="preload" href="assets/fonts/Inter-Regular.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/fonts/Inter-SemiBold.woff2" as="font" type="font/woff2" crossorigin>
+  <script src="js/boot.js"></script>
+  <link rel="stylesheet" href="css/styles.css">
+  <script type="module" src="js/site.js"></script>
+</head>
+<body data-page="nerlworld">
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div class="shell">
+<!-- RAIL:start (generated from one template; keep identical across pages) -->
+  <header class="topbar">
+    <a class="brand" href="index.html" aria-label="Nerlnet home">
+      <img src="assets/nerlnet-mark.svg" alt="" width="30" height="30">
+      <span class="brand__text"><span class="brand__word">NERL<b>NET</b></span></span>
+    </a>
+    <span class="topbar__page">NerlWorld guide</span>
+    <span class="topbar__spacer"></span>
+    <button class="icon-btn theme-btn" type="button" aria-label="Switch theme">
+      <svg class="i-moon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M16.5 12.2A7 7 0 017.8 3.5a7 7 0 108.7 8.7z" stroke-linejoin="round"/></svg>
+      <svg class="i-sun" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 1.8v2M10 16.2v2M1.8 10h2M16.2 10h2M4.2 4.2l1.4 1.4M14.4 14.4l1.4 1.4M4.2 15.8l1.4-1.4M14.4 5.6l1.4-1.4" stroke-linecap="round"/></svg>
+    </button>
+    <button class="menu-btn" type="button" aria-expanded="false" aria-controls="rail" aria-label="Open navigation"><span></span></button>
+  </header>
+
+  <aside class="rail" id="rail" aria-label="Site">
+    <div class="rail__brand">
+      <a class="brand" href="index.html" aria-label="Nerlnet home">
+        <img src="assets/nerlnet-mark.svg" alt="" width="34" height="34">
+        <span class="brand__text"><span class="brand__word">NERL<b>NET</b></span><span class="brand__sub">distributed ML on the edge</span></span>
+      </a>
+    </div>
+    <div class="rail__scroll">
+      <p class="rail__label" id="rail-pages">Pages</p>
+      <nav aria-labelledby="rail-pages">
+        <ol class="pages">
+          <li class="page" data-page="index">
+            <a class="page__link" href="index.html">
+              <span class="page__icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M10 2.5l6.5 3.75v7.5L10 17.5l-6.5-3.75v-7.5z" stroke-linejoin="round"/><circle cx="10" cy="10" r="2.2"/></svg></span>
+              <span class="page__text"><b>Overview</b><small>Platform, install &amp; citation</small></span>
+            </a>
+          </li>
+          <li class="page" data-page="examples">
+            <a class="page__link" href="examples.html">
+              <span class="page__icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M7.5 2.5h5M8.5 2.5v5L4 15.2A1.5 1.5 0 005.3 17.5h9.4a1.5 1.5 0 001.3-2.3L11.5 7.5v-5" stroke-linejoin="round" stroke-linecap="round"/><path d="M6.2 12h7.6"/></svg></span>
+              <span class="page__text"><b>Examples</b><small>Ready-to-run experiments</small></span>
+            </a>
+          </li>
+          <li class="page" data-page="nerldesigner">
+            <a class="page__link" href="nerldesigner.html">
+              <span class="page__icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="2.5" y="3" width="5" height="4" rx="1.2"/><rect x="12.5" y="3" width="5" height="4" rx="1.2"/><rect x="7.5" y="13" width="5" height="4" rx="1.2"/><path d="M5 7v2.5h10V7M10 9.5V13"/></svg></span>
+              <span class="page__text"><b>NerlDesigner</b><small>Design &amp; validate clusters</small></span>
+            </a>
+          </li>
+          <li class="page" data-page="nerlworld">
+            <a class="page__link" href="nerlworld.html">
+              <span class="page__icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M2.5 10h15M10 2.5c2.2 2.3 3.2 4.8 3.2 7.5S12.2 15.2 10 17.5C7.8 15.2 6.8 12.7 6.8 10S7.8 4.8 10 2.5z"/></svg></span>
+              <span class="page__text"><b>NerlWorld</b><small>Run, monitor &amp; compare</small></span>
+            </a>
+          </li>
+        </ol>
+      </nav>
+      <p class="rail__label" id="rail-res">Resources</p>
+      <ul class="pages" aria-labelledby="rail-res">
+        <li class="page"><a class="page__link" href="https://github.com/leondavi/NErlNet/blob/master/docs/Install.md" rel="noopener">
+          <span class="page__icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M10 3v9M6 8.5l4 4 4-4M3.5 15.5h13" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+          <span class="page__text"><b>Install guide</b><small>docs/Install.md</small></span></a></li>
+        <li class="page"><a class="page__link" href="https://github.com/leondavi/NErlNet/blob/master/docs/CHANGELOG.md" rel="noopener">
+          <span class="page__icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M5 2.5h7l3.5 3.5v11.5H5z" stroke-linejoin="round"/><path d="M8 9.5h5M8 12.5h5"/></svg></span>
+          <span class="page__text"><b>Changelog</b><small>What changed per release</small></span></a></li>
+      </ul>
+    </div>
+    <div class="rail__foot">
+      <div class="rail__row">
+        <div class="stepper" role="group" aria-label="Move between sections">
+          <button type="button" data-step="prev" aria-label="Previous section"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 10l4-4 4 4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+          <button type="button" data-step="next" aria-label="Next section"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 6l4 4 4-4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+        </div>
+        <div class="stepper__label"><small>Section</small><span data-step-label>Top of page</span></div>
+      </div>
+      <div class="rail__row">
+        <a class="icon-btn" href="https://github.com/leondavi/NErlNet" rel="noopener" aria-label="Nerlnet on GitHub" title="GitHub">
+          <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+        </a>
+        <button class="icon-btn theme-btn" type="button" aria-label="Switch theme">
+          <svg class="i-moon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M16.5 12.2A7 7 0 017.8 3.5a7 7 0 108.7 8.7z" stroke-linejoin="round"/></svg>
+          <svg class="i-sun" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 1.8v2M10 16.2v2M1.8 10h2M16.2 10h2M4.2 4.2l1.4 1.4M14.4 14.4l1.4 1.4M4.2 15.8l1.4-1.4M14.4 5.6l1.4-1.4" stroke-linecap="round"/></svg>
+        </button>
+        <span class="grow"></span>
+        <span class="ver-badge">v<b data-version></b></span>
+      </div>
+    </div>
+  </aside>
+<!-- RAIL:end -->
+  <main class="main" id="main">
+    <header class="page-hero">
+      <div class="wrap">
+        <div class="page-hero__grid">
+          <nav class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">Nerlnet</a><span aria-hidden="true">/</span><span>Guides</span><span aria-hidden="true">/</span><span>NerlWorld</span></nav>
+          <h1>NerlWorld, <span class="grad">step by step.</span></h1>
+          <p class="lede">NerlWorld is the native desktop app for running Nerlnet: it prepares a workspace, checks your environment, brings Nerlnet up on every device — locally or over SSH — runs the experiment with live progress, and keeps every run with its configs, results and a reproducibility manifest.</p>
+          <div class="page-hero__meta"><span class="tag tag--teal">Rust · egui</span><span class="tag">Linux · macOS</span><span class="tag">src_rs/nerl_world</span><span class="tag">drives the Python ApiServer</span></div>
+        </div>
+      </div>
+    </header>
+
+    <div class="wrap guide">
+
+      <!-- ===================================================== 01 Launch -->
+      <section class="gsec" id="launch" data-toc="Install &amp; launch">
+        <div class="gsec__head">
+          <span class="gsec__num" aria-hidden="true">01</span>
+          <h2>Install &amp; launch</h2>
+          <p>Built by the installer when a Rust toolchain is available; opens a workspace folder.</p>
+        </div>
+        <div class="prose">
+          <div class="code"><div class="code__head"><span class="file">Any of these opens NerlWorld</span>
+            <button class="copy-btn" type="button"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="2"/><path d="M11 5V3.5A1.5 1.5 0 009.5 2h-6A1.5 1.5 0 002 3.5v6A1.5 1.5 0 003.5 11H5"/></svg><span>Copy</span></button></div>
+<pre class="hl" data-lang="bash" tabindex="0"><code>nerlnet world examples/local_single_machine   # through the nerlnet command
+nerlworld [workspace_dir]                     # the installed app (~/.local/bin)
+./NerlWorld.sh [workspace_dir]                # from a checkout; rebuilds when sources changed
+nerlworld --page results my_experiment        # open on a given step</code></pre></div>
+          <ul class="substeps">
+            <li><div><b>A workspace is a folder</b> with <code>dc_*.json</code>, <code>conn_*.json</code> and <code>exp_*.json</code>, plus <code>nerlworld.json</code> (workspace settings: which files, a CSV override, how each device is launched, run options, variants) and <code>results/</code>. Without <code>nerlworld.json</code> the first files found are used.</div></li>
+            <li><div><b>No folder given?</b> NerlWorld reopens the most recent workspace. A workspace with all three configs opens on the Setup step.</div></li>
+            <li><div><b>Python.</b> NerlWorld drives the Python ApiServer through a bridge and picks the Nerlnet virtual environment automatically; choose another interpreter in <em>Doctor › Settings</em>.</div></li>
+          </ul>
+          <div class="callout callout--tip">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M10 9v5M10 6.2v.1" stroke-linecap="round"/></svg>
+            <p><b>First run?</b> Start Nerlnet for the single-machine example with <code>nerlnet run daemon start --device-ip 127.0.0.1</code>, open <code>nerlnet world examples/local_single_machine</code> and press <b>▶ Run experiment</b> — or let NerlWorld launch Nerlnet itself (step 07).</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===================================================== 02 The window -->
+      <section class="gsec" id="window" data-toc="The window">
+        <div class="gsec__head">
+          <span class="gsec__num" aria-hidden="true">02</span>
+          <h2>Prepare → Execution → Results</h2>
+          <p>Three sections of four steps each, always in the same order. Every section and step has a status LED.</p>
+        </div>
+        <div class="prose">
+          <figure class="shot">
+            <button class="shot__frame" type="button">
+              <img src="assets/shots/nw-setup.webp" width="1440" height="872" loading="lazy" decoding="async" alt="NerlWorld window on the Setup step with numbered callouts: section chips, the step list with LEDs, the step bar, the Setup tabs, Open in NerlDesigner, the validation panel, the Run experiment button, the machine strip and the footer navigation."><span class="visually-hidden"> (enlarge)</span>
+              <span class="pin" style="--x:26.4%;--y:3.2%" aria-hidden="true">1</span>
+              <span class="pin" style="--x:12.2%;--y:32.6%" aria-hidden="true">2</span>
+              <span class="pin" style="--x:57.6%;--y:9.2%" aria-hidden="true">3</span>
+              <span class="pin" style="--x:57.6%;--y:25.2%" aria-hidden="true">4</span>
+              <span class="pin" style="--x:72.4%;--y:18.5%" aria-hidden="true">5</span>
+              <span class="pin" style="--x:91%;--y:30.5%" aria-hidden="true">6</span>
+              <span class="pin" style="--x:12.6%;--y:80%" aria-hidden="true">7</span>
+              <span class="pin" style="--x:82.4%;--y:3.2%" aria-hidden="true">8</span>
+              <span class="pin" style="--x:77%;--y:94.4%" aria-hidden="true">9</span>
+            </button>
+            <figcaption>The single-machine example on the Setup step</figcaption>
+          </figure>
+          <ol class="legend-list">
+            <li><span><b>Section chips</b> — 1 Prepare → 2 Execution → 3 Results, each with an LED and “n/4” steps done. Click to open the section.</span></li>
+            <li><span><b>Step list</b> — Workspace, Setup, Variants, Doctor · Cluster, Machines &amp; network, Run, Monitor · Runs, Results, Compare, Export. A check mark means the step is done.</span></li>
+            <li><span><b>Step bar</b> — the four steps of the current section and “Step N of 4 · purpose”.</span></li>
+            <li><span><b>Setup tabs</b> — Files &amp; dataset, Devices, Sources, Workers &amp; models, Phases &amp; data slices.</span></li>
+            <li><span><b>Open in NerlDesigner</b> — deep editing of layers, topology and entities; press <em>Revert</em> afterwards to reload.</span></li>
+            <li><span><b>Validation</b> — “ready to run”, or the errors and warnings with hints.</span></li>
+            <li><span><b>▶ Run experiment</b> (<kbd>⌘↩</kbd>) — prepares a run folder and starts the experiment.</span></li>
+            <li><span><b>Machine strip</b> — “x/y machines up”; while a run is active the header also shows its progress and state.</span></li>
+            <li><span><b>Back / Next</b> — move through the steps; <kbd>⌘1</kbd>/<kbd>⌘2</kbd>/<kbd>⌘3</kbd> jump to a section, <kbd>⌘[</kbd> <kbd>⌘]</kbd> to the previous / next step.</span></li>
+          </ol>
+        </div>
+      </section>
+
+      <!-- ===================================================== 03 Workspace -->
+      <section class="gsec" id="workspace" data-toc="Workspace">
+        <div class="gsec__head">
+          <span class="gsec__num" aria-hidden="true">03</span>
+          <h2>Prepare · Workspace</h2>
+          <p>Open a folder, create an empty workspace, or start from an example or your library.</p>
+        </div>
+        <div class="prose">
+          <figure class="shot">
+            <button class="shot__frame" type="button"><img src="assets/shots/nw-workspace.webp" width="1440" height="872" loading="lazy" decoding="async" alt="NerlWorld Workspace step: Open a workspace card with Open folder and Create a new empty workspace, the Recent workspaces card and Start from an example listing the example folders of the repository with their dc, conn and exp files and Use buttons."><span class="visually-hidden"> (enlarge)</span></button>
+            <figcaption>Workspace — open, create or start from an example</figcaption>
+          </figure>
+          <ul>
+            <li><strong>Open a workspace</strong> — <em>Open folder…</em>, or <em>Create in…</em> with a name for a new empty workspace.</li>
+            <li><strong>Start from an example</strong> lists every folder under <code>examples/</code> (two levels deep) that holds a complete set; <em>Use →</em> copies its three JSON files into <code>~/NerlWorld/&lt;name&gt;</code>.</li>
+            <li><strong>Your library</strong> lists the folders from <code>~/.nerlnet/settings.json</code> (<code>json_dirs</code>), shared with NerlDesigner and the Python API server.</li>
+          </ul>
+          <div class="callout callout--note">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M10 9v5M10 6.2v.1" stroke-linecap="round"/></svg>
+            <p><b>Keep the example's settings.</b> <em>Use →</em> copies only the JSON files, not <code>nerlworld.json</code> or <code>data/</code>. To keep the launch mode and the CSV override of the single-machine example, open its folder directly: <code>nerlnet world examples/local_single_machine</code> (runs go to its git-ignored <code>results/</code>).</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===================================================== 04 Setup -->
+      <section class="gsec" id="setup" data-toc="Setup">
+        <div class="gsec__head">
+          <span class="gsec__num" aria-hidden="true">04</span>
+          <h2>Prepare · Setup</h2>
+          <p>Files, machines, sources, models and data slices — everything that decides how the experiment executes.</p>
+        </div>
+        <div class="prose">
+          <ol class="substeps">
+            <li><div><b>Files &amp; dataset.</b> Pick the distributed config, connection map and experiment flow (state pills: loaded, edited, invalid, missing; “{ }” previews the JSON). Edit <code>csvFilePath</code>, features, labels, header names and type; the <em>Batches</em> card writes the batch size to both the DC and the experiment. <em>Run-time overrides</em> choose another CSV and the experiment name used for run folders.</div></li>
+            <li><div><b>Devices.</b> Edit each machine's IPv4 (<em>this host</em> fills in this computer's address) and the entity placement — <em>Place everything on one device</em> is handy for a single-machine run.</div></li>
+            <li><div><b>Sources, Workers &amp; models, Phases &amp; data slices.</b> Type, policy, frequency and epochs per source (plus driver arguments for sensors); which model each worker runs and its backend; the slices of every phase with their wire type — <em>Lay out back-to-back</em> fixes overlapping ranges.</div></li>
+            <li><div><b>Save to files</b> writes your edits back; <em>Revert</em> reloads from disk. Runs never modify your files — unsaved edits and variants are applied to a copy inside the run folder.</div></li>
+          </ol>
+          <div class="callout callout--warn">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M10 3l8 14H2z" stroke-linejoin="round"/><path d="M10 8.5v3.5M10 14.5v.1" stroke-linecap="round"/></svg>
+            <p><b>The API server runs here.</b> NerlWorld hosts the apiServer itself, so the device that hosts <code>apiServer</code> must be this computer — validation reports an error otherwise. Port 8484 is reserved for each device's Nerlnet initiator.</p>
+          </div>
+          <figure class="shot">
+            <button class="shot__frame" type="button"><img src="assets/shots/nw-setup-light.webp" width="1440" height="872" loading="lazy" decoding="async" alt="The Setup step in NerlWorld's light theme with the experiment files, dataset and batches cards."><span class="visually-hidden"> (enlarge)</span></button>
+            <figcaption>Setup in the light theme (<em>Doctor › Settings › Theme</em>, or the sun/moon button)</figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <!-- ===================================================== 05 Variants -->
+      <section class="gsec" id="variants" data-toc="Variants &amp; sweeps">
+        <div class="gsec__head">
+          <span class="gsec__num" aria-hidden="true">05</span>
+          <h2>Prepare · Variants — quantized runs, FL overrides, sweeps</h2>
+          <p>Optional: precision, federated strategy and sweeps, applied to a copy of the configs for each run.</p>
+        </div>
+        <div class="prose">
+          <div class="split">
+            <div class="prose" style="gap:12px">
+              <h3 style="margin-top:0">Precision</h3>
+              <p><em>Wire type for all pieces</em> sets the NerlTensor type sources transmit — FP32, FP16, BF16, UINT8, INT8, INT16, INT32 or FP64 — or per source piece; <em>Model dtype</em> (auto, float32, float16, bfloat16, match_input) sets what workers compute in. NerlWorld shows the estimated wire volume and its reduction.</p>
+              <p>With compact wire types and float32 compute, inputs are dequantized on arrival; choose <code>match_input</code> to compute in the wire precision. 8-bit types carry integers only, so the dataset must already be quantized.</p>
+              <h3>Federated learning &amp; partitioning</h3>
+              <p>For a DC with collaborations: strategy (fedavg, fedavgm, fedprox, fedadam, fedyogi, fedadagrad, median, trimmed_mean, krum), local steps, client fraction, minimum clients, round deadline, privacy (central or local DP), compression and data partitioning (contiguous, iid, dirichlet, shards).</p>
+              <h3>Sweep</h3>
+              <p>Tick several wire types, strategies, Dirichlet α values or seeds and press <em>▶ Run sweep (N runs)</em>. Runs execute back to back — managed devices are restarted between them — and Compare opens with the sweep pre-selected.</p>
+            </div>
+            <figure class="shot">
+              <button class="shot__frame" type="button"><img src="assets/shots/nw-variants.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Variants step: the Precision card with wire types as configured, FP32, FP16, BF16, UINT8, INT8, INT16, INT32 and FP64, model dtype choices and the estimated wire volume, and the Federated learning and data partitioning card."><span class="visually-hidden"> (enlarge)</span></button>
+              <figcaption>Variants — precision and federated overrides</figcaption>
+            </figure>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===================================================== 06 Doctor -->
+      <section class="gsec" id="doctor" data-toc="Doctor">
+        <div class="gsec__head">
+          <span class="gsec__num" aria-hidden="true">06</span>
+          <h2>Prepare · Doctor</h2>
+          <p>Environment checks and the ready-to-run checklist.</p>
+        </div>
+        <div class="prose">
+          <div class="split">
+            <figure class="shot">
+              <button class="shot__frame" type="button"><img src="assets/shots/nw-doctor.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Environment doctor: the Ready to run checklist with workspace open, configs loaded, no validation errors, Nerlnet listening on 0 of 1 devices and environment checks, followed by the Settings card with the repository, Python interpreter, reduce motion and theme."><span class="visually-hidden"> (enlarge)</span></button>
+              <figcaption>Doctor — “Ready to run?” and settings</figcaption>
+            </figure>
+            <div class="prose" style="gap:12px">
+              <p><strong>Ready to run?</strong> — workspace open; DC, connection map and experiment flow loaded; no validation errors; Nerlnet listening on every device; environment checks pass. <em>Go to Execution ›</em> continues to Run when all devices are ready, otherwise to Cluster.</p>
+              <p><strong>Checks</strong> are grouped as Nerlnet (checkout, install), Erlang (OTP 25+, rebar3), Build (worker backends, source and NerlTensor NIFs, the Erlang release), Python (interpreter, ApiServer requirements, optional PyTorch), Network (<code>subnets.nerlconfig</code>, init port 8484, ssh, ping) and Tools. Every failing check comes with a fix command; tick <em>problems only</em> to hide the rest.</p>
+              <p><strong>Settings</strong> — the NErlNet repository, the Python interpreter for the bridge, <em>Reduce motion</em> (no glow pulses or particles) and the theme.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===================================================== 07 Cluster -->
+      <section class="gsec" id="cluster" data-toc="Cluster: local &amp; SSH">
+        <div class="gsec__head">
+          <span class="gsec__num" aria-hidden="true">07</span>
+          <h2>Execution · Cluster — local and SSH devices</h2>
+          <p>Bring Nerlnet up on every device and confirm it listens before running.</p>
+        </div>
+        <div class="prose">
+          <figure class="shot">
+            <button class="shot__frame" type="button"><img src="assets/shots/nw-cluster.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Cluster step: a gauge of devices ready, the device card local at 127.0.0.1 with its entities, Check, Launch, Stop and Restart buttons, the launch mode set to This machine with run arguments --run-mode release and bind IP 127.0.0.1 (auto), and the device log below."><span class="visually-hidden"> (enlarge)</span></button>
+            <figcaption>Cluster — the single-machine device set to “This machine”</figcaption>
+          </figure>
+          <p>Each device card has a launch mode. The default is <strong>Manual</strong>; choose <strong>This machine</strong> or <strong>SSH</strong> to let NerlWorld start and stop Nerlnet (<em>Launch managed</em>, <em>Stop managed</em>, <em>Check all</em>). If a device already answers on port 8484, NerlWorld does not start a second instance.</p>
+          <div class="table-wrap">
+            <table class="table">
+              <caption class="visually-hidden">Device launch modes</caption>
+              <thead><tr><th scope="col">Mode</th><th scope="col">What NerlWorld does</th></tr></thead>
+              <tbody>
+                <tr><td>Manual</td><td>Nothing — run <code class="inline">nerlnet run</code> (or <code class="inline">./NerlnetRun.sh</code>) on the device yourself, then press <em>Check</em>.</td></tr>
+                <tr><td>This machine</td><td>Runs <code class="inline">NerlnetRun.sh</code> with the device's run arguments (default <code class="inline">--run-mode release</code>) as a managed process with a live log.</td></tr>
+                <tr><td>SSH</td><td>Connects with key-based login (no password prompts) and runs Nerlnet on the device. Leave <em>remote NErlNet</em> empty to run the device's per-user <code class="inline">nerlnet run</code> command (<code class="inline">~/.local/bin/nerlnet</code>), or give a checkout folder to run its <code class="inline">./NerlnetRun.sh</code>. Closing the connection stops the remote process.</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <ul>
+            <li><strong>Device IP for single-machine runs</strong> — when the mode is <em>This machine</em> and the device's IPv4 is <code>127.0.0.1</code>, NerlWorld appends <code>--device-ip 127.0.0.1</code> automatically (the bind IP field reads “127.0.0.1 (auto)”), so no <code>subnets.nerlconfig</code> entry is needed. A different bind IP can be set per device.</li>
+            <li><strong>Remote devices</strong> must already have Nerlnet installed (same version); NerlWorld copies no files — the ApiServer sends the configs at run time.</li>
+            <li><strong>Readiness</strong> — a device is <em>ready</em> when its init port 8484 opens; device states read not checked, offline, reachable · Nerlnet not running, starting Nerlnet…, ready, running an experiment or failed.</li>
+          </ul>
+        </div>
+      </section>
+
+      <!-- ===================================================== 08 Machines & network -->
+      <section class="gsec" id="machines" data-toc="Machines &amp; network">
+        <div class="gsec__head">
+          <span class="gsec__num" aria-hidden="true">08</span>
+          <h2>Execution · Machines &amp; network</h2>
+          <p>Machine reachability and the connection map, probed continuously.</p>
+        </div>
+        <div class="prose">
+          <div class="split">
+            <figure class="shot">
+              <button class="shot__frame" type="button"><img src="assets/shots/nw-machines.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Machines tab: a gauge of machines up, counters for reachable, degraded, unreachable and unknown machines, and the row for device local at 127.0.0.1 with its status, entities, ports and Probe, Logs, Start, Stop, Restart and Reset actions."><span class="visually-hidden"> (enlarge)</span></button>
+              <figcaption>Machines — reachability, ports and daemon actions</figcaption>
+            </figure>
+            <figure class="shot">
+              <button class="shot__frame" type="button"><img src="assets/shots/nw-network.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Network map tab: the cluster drawn as a graph with apiServer, mainServer, router r1, clients, sources and workers, a link-status legend, Auto layout and Fit buttons and a minimap."><span class="visually-hidden"> (enlarge)</span></button>
+              <figcaption>Network map — click a source to highlight its routes</figcaption>
+            </figure>
+          </div>
+          <ul>
+            <li><strong>Machines</strong> are <em>reachable</em>, <em>degraded</em> (init port closed, some entity ports closed, or median latency above 250 ms), <em>unreachable</em> or <em>unknown</em>. Each row shows the Nerlnet version, entities, open ports, p50 latency and the last error, with Reset, Restart, Stop, Start, Logs and Probe. <kbd>F5</kbd> probes now.</li>
+            <li><strong>Network map</strong> — drag nodes, scroll or pinch to zoom, <em>Auto layout</em>, <em>Fit</em>, hide link labels. Links are coloured by state (both ends up, waiting for configs, an end is down); the line under the toolbar summarises link emulation from the connection map.</li>
+          </ul>
+        </div>
+      </section>
+
+      <!-- ===================================================== 09 Run & monitor -->
+      <section class="gsec" id="run" data-toc="Run &amp; monitor">
+        <div class="gsec__head">
+          <span class="gsec__num" aria-hidden="true">09</span>
+          <h2>Execution · Run and Monitor</h2>
+          <p>Run the experiment with live progress; watch health, events, alerts and logs.</p>
+        </div>
+        <div class="prose">
+          <ol class="substeps">
+            <li><div><b>Check “Ready to run?”</b> on the Run step, open <em>Run options</em> if needed — step mode (pause after each phase), check devices before starting, restart managed devices between sweep runs, config delivery and phase timeouts — and press <b>Run experiment</b>.</div></li>
+            <li><div><b>Follow the timeline:</b> start ApiServer → send configs to devices → for each phase: ship data to sources, set phase on clients, stream batches, collect results, communication statistics, compute metrics → export results. Tiles show elapsed time, phase, active entities, mean loss, accuracy and wire volume (plus FL round and stragglers for federated runs), next to a live cluster map, the training-loss chart and a filterable console.</div></li>
+            <li><div><b>Stop or step.</b> <em>Cancel</em> stops the run (restart Nerlnet on the devices before the next one); in step mode use <em>Run next phase</em> or <em>Finish &amp; export</em>. If devices do not answer on port 8484 before the start, choose <em>Open Cluster</em>, <em>Run anyway</em> or <em>Abort</em>.</div></li>
+          </ol>
+          <div class="split">
+            <figure class="shot">
+              <button class="shot__frame" type="button"><img src="assets/shots/nw-run.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Run step before a run: the Run experiment button, collapsible Run options and the Ready to run checklist, with a note that a run never modifies your files."><span class="visually-hidden"> (enlarge)</span></button>
+              <figcaption>Run — the checklist before the first run</figcaption>
+            </figure>
+            <figure class="shot">
+              <button class="shot__frame" type="button"><img src="assets/shots/nw-monitor.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Monitor step: devices up and entities up gauges, alerts, events, init latency and initiator tiles, the live cluster map with the device local and its entities, and the inspector panel."><span class="visually-hidden"> (enlarge)</span></button>
+              <figcaption>Monitor — live cluster, alerts and probes</figcaption>
+            </figure>
+          </div>
+          <p><strong>Monitor</strong> probes every 1–30 s (default 3 s) and can <em>Record</em> metrics and events next to the current run's results. Its tabs are <em>Events</em>, <em>Alerts</em> (rules: entity or device down for longer than N s, batch drop rate, stragglers per FL round, main-server errors, worker NIF timeouts, optional desktop notifications), <em>Daemon logs</em> (fetch or follow a device's log) and <em>Controls</em> (daemon status/start/restart/stop per device, reset the cluster, collect statistics in step mode, stop the run).</p>
+        </div>
+      </section>
+
+      <!-- ===================================================== 10 Results -->
+      <section class="gsec" id="results" data-toc="Runs, results &amp; export">
+        <div class="gsec__head">
+          <span class="gsec__num" aria-hidden="true">10</span>
+          <h2>Results · Runs, Results, Compare, Export</h2>
+          <p>Every run of the workspace, its charts, side-by-side comparisons and files to share.</p>
+        </div>
+        <div class="prose">
+          <div class="callout callout--note">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M10 9v5M10 6.2v.1" stroke-linecap="round"/></svg>
+            <p><b>About these three screenshots:</b> they show a workspace filled with demonstration run data to illustrate the layout. The numbers in them are not measurements — see the <a href="examples.html#local">Examples</a> page for documented results.</p>
+          </div>
+          <figure class="shot">
+            <button class="shot__frame" type="button"><img src="assets/shots/nw-runs.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Runs step: a filterable table of three runs with when, experiment, variant (BF16, FP16, FP32), status completed, duration and wire volume, each with Open, Compare and folder buttons. Demonstration data."><span class="visually-hidden"> (enlarge)</span></button>
+            <figcaption>Runs — every run of this workspace (demonstration data)</figcaption>
+          </figure>
+          <ul>
+            <li><strong>Runs</strong> — when, experiment, variant, status, duration and wire format; <em>Open</em>, <em>+ Compare</em> and the run folder. A <strong>⚠ Partial results</strong> badge marks runs where a results chunk never reached the API server — the statistics then use the received batches only, and the Results LED turns amber.</li>
+            <li><strong>Results</strong> — pick a run (the newest is selected automatically). Tabs: <em>Overview</em> (duration, phases, accuracy, final loss, wire volume, precision, FL rounds), <em>Training</em> (loss per worker, batches received / dropped), <em>Prediction</em> (performance per worker and class, confusion matrices), <em>Communication</em>, <em>Federated</em> (global accuracy and loss, client spread, participation, bytes and duration per round) and <em>Reproducibility</em> (manifest, configs used, precision and federated settings).</li>
+            <li><strong>Charts</strong> — smoothing (raw, EMA, moving window), log scale, series selection, reset view, and export to PNG, SVG or CSV.</li>
+          </ul>
+          <div class="split">
+            <figure class="shot">
+              <button class="shot__frame" type="button"><img src="assets/shots/nw-results.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Results step, Overview tab of a run: tiles for duration, phases, accuracy, F1, final loss, wire volume, precision and FL rounds, and a phases table. Demonstration data."><span class="visually-hidden"> (enlarge)</span></button>
+              <figcaption>Results — the Overview tab (demonstration data)</figcaption>
+            </figure>
+            <figure class="shot">
+              <button class="shot__frame" type="button"><img src="assets/shots/nw-compare.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Compare step: a sweep of three runs (BF16, FP16, FP32) in a table with accuracy, F1, final loss, duration, bytes and throughput, and bar charts of accuracy, bytes on the wire and duration. Demonstration data."><span class="visually-hidden"> (enlarge)</span></button>
+              <figcaption>Compare — a precision sweep side by side (demonstration data)</figcaption>
+            </figure>
+          </div>
+          <ul>
+            <li><strong>Compare</strong> — add a sweep or single runs; set a target accuracy; bars for accuracy, bytes on the wire and duration; federated-accuracy and training-loss overlays; <em>Export CSV…</em>.</li>
+            <li><strong>Export</strong> — re-export figures and tables, save a window PNG, open the run folder, export a comparison table. Each run folder (<code>results/&lt;date-time&gt;_&lt;name&gt;[_variant]</code>) holds <code>configs/</code>, <code>manifest.json</code>, <code>results.json</code>, per-phase CSV files, SVG figures and the console log.</li>
+          </ul>
+        </div>
+      </section>
+
+      <!-- ===================================================== 11 LEDs -->
+      <section class="gsec" id="leds" data-toc="Status LEDs &amp; cards">
+        <div class="gsec__head">
+          <span class="gsec__num" aria-hidden="true">11</span>
+          <h2>Status LEDs and hover cards</h2>
+          <p>Every section and step carries an LED; hover it for details, click to pin the card.</p>
+        </div>
+        <div class="prose">
+          <div class="split">
+            <div class="table-wrap" style="align-self:start">
+              <table class="table">
+                <caption class="visually-hidden">LED colours</caption>
+                <thead><tr><th scope="col">LED</th><th scope="col">Meaning</th></tr></thead>
+                <tbody>
+                  <tr><td><span class="led" style="--c:#6b7280"></span>Grey</td><td>Idle — nothing to show yet</td></tr>
+                  <tr><td><span class="led" style="--c:#34d399"></span>Green</td><td>OK (pulsing: running)</td></tr>
+                  <tr><td><span class="led" style="--c:#60a5fa"></span>Blue</td><td>Starting</td></tr>
+                  <tr><td><span class="led" style="--c:#2dd4bf"></span>Teal</td><td>Finished</td></tr>
+                  <tr><td><span class="led" style="--c:#f59e0b"></span>Amber</td><td>Attention — warnings, partial results, some devices down</td></tr>
+                  <tr><td><span class="led" style="--c:#ef4444"></span>Red</td><td>Problem — errors, a failed run or device</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <figure class="shot">
+              <button class="shot__frame" type="button"><img src="assets/shots/nw-card-prepare.webp" width="1440" height="872" loading="lazy" decoding="async" alt="The Prepare section card opened from its chip: state OK, valid and ready to run, the four steps with their tips, and Configuration, Environment and Variant details."><span class="visually-hidden"> (enlarge)</span></button>
+              <figcaption>The Prepare card — steps, configuration, environment and variant</figcaption>
+            </figure>
+          </div>
+          <p>Cards show the title, state, how long it has been in that state and a tip. Section cards list their steps as links; Prepare adds configuration findings, environment checks and the variant; Execution adds machines (name, IP, latency, state), entities up, the run's phase, progress and ETA, the last error and active alerts; Results adds the selected run, which result groups exist, partial-results reasons and the export status. A step is marked done when its LED is green or teal.</p>
+        </div>
+      </section>
+
+      <!-- ===================================================== 12 Shortcuts -->
+      <section class="gsec" id="shortcuts" data-toc="Keyboard shortcuts">
+        <div class="gsec__head">
+          <span class="gsec__num" aria-hidden="true">12</span>
+          <h2>Keyboard shortcuts</h2>
+          <p>⌘ is Ctrl on Linux.</p>
+        </div>
+        <div class="table-wrap">
+          <table class="table">
+            <caption class="visually-hidden">NerlWorld shortcuts</caption>
+            <thead><tr><th scope="col">Keys</th><th scope="col">Action</th></tr></thead>
+            <tbody>
+              <tr><td><kbd>⌘1</kbd> · <kbd>⌘2</kbd> · <kbd>⌘3</kbd></td><td>First step of Prepare · Execution · Results</td></tr>
+              <tr><td><kbd>⌘[</kbd> · <kbd>⌘]</kbd></td><td>Previous · next step (crosses sections)</td></tr>
+              <tr><td><kbd>⌘↩</kbd></td><td>Run experiment (needs a workspace, complete configs and no run in progress)</td></tr>
+              <tr><td><kbd>F5</kbd></td><td>Probe now (Machines &amp; network)</td></tr>
+              <tr><td><kbd>Enter</kbd> / <kbd>Space</kbd> on a focused LED</td><td>Pin its card</td></tr>
+              <tr><td><kbd>Esc</kbd> or click</td><td>Skip the splash screen</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ===================================================== Next steps -->
+      <section class="gsec" id="next" data-toc="Next steps" data-toc-n="→">
+        <div class="gsec__head">
+          <span class="gsec__num" aria-hidden="true">→</span>
+          <h2>Next steps</h2>
+          <p>Change the experiment in NerlDesigner, or script the same flow in Python.</p>
+        </div>
+        <div class="pager">
+          <a href="nerldesigner.html"><small>Guide</small><b>← Design in NerlDesigner</b><span>Topology, models, phases and network emulation.</span></a>
+          <a href="examples.html"><small>Examples</small><b>Run another example →</b><span>Federated, ONNX, FP16 and multi-device configurations.</span></a>
+          <a href="https://github.com/leondavi/NErlNet/blob/master/docs/DistributedLearning.md" rel="noopener"><small>Reference</small><b>Distributed learning ↗</b><span>Collaborations, strategies, privacy and compression.</span></a>
+        </div>
+      </section>
+    </div>
+<!-- FOOTER:start -->
+    <footer class="site-footer">
+      <div class="wrap">
+        <div class="footer__grid">
+          <div class="footer__about">
+            <a class="brand" href="index.html" aria-label="Nerlnet home">
+              <img src="assets/nerlnet-mark.svg" alt="" width="30" height="30">
+              <span class="brand__text"><span class="brand__word">NERL<b>NET</b></span></span>
+            </a>
+            <p>An open-source framework for researching and deploying distributed machine learning on IoT and edge devices. Version <span data-version></span>.</p>
+          </div>
+          <div>
+            <h2>Learn</h2>
+            <ul>
+              <li><a href="index.html#start">Get started</a></li>
+              <li><a href="examples.html">Examples</a></li>
+              <li><a href="nerldesigner.html">NerlDesigner guide</a></li>
+              <li><a href="nerlworld.html">NerlWorld guide</a></li>
+            </ul>
+          </div>
+          <div>
+            <h2>Docs</h2>
+            <ul>
+              <li><a href="https://github.com/leondavi/NErlNet/blob/master/docs/Install.md" rel="noopener">Install guide</a></li>
+              <li><a href="https://github.com/leondavi/NErlNet/blob/master/docs/DistributedLearning.md" rel="noopener">Distributed learning</a></li>
+              <li><a href="https://github.com/leondavi/NErlNet/blob/master/docs/CHANGELOG.md" rel="noopener">Changelog</a></li>
+              <li><a href="index.html#cite">Cite Nerlnet</a></li>
+            </ul>
+          </div>
+          <div>
+            <h2>Community</h2>
+            <ul>
+              <li><a href="https://github.com/leondavi/NErlNet" rel="noopener">GitHub</a></li>
+              <li><a href="https://discord.gg/xwBTbzER" rel="noopener">Discord</a></li>
+              <li><a href="https://github.com/leondavi/NErlNet/blob/master/docs/CONTRIBUTING.md" rel="noopener">Contributing</a></li>
+              <li><a href="https://github.com/leondavi/NErlNet/blob/master/docs/CODE_OF_CONDUCT.md" rel="noopener">Code of conduct</a></li>
+            </ul>
+          </div>
+        </div>
+        <div class="footer__legal">
+          <span>Nerlnet is free software released under the <a href="https://github.com/leondavi/NErlNet/blob/master/LICENSE" rel="noopener">GNU General Public License v3.0</a>.</span>
+          <span>© David Leon.</span>
+        </div>
+      </div>
+    </footer>
+<!-- FOOTER:end -->
+  </main>
+  </div>
+</body>
+</html>

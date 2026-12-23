@@ -1,149 +1,15 @@
 /* ==========================================================================
-   main.js — page wiring: nav, tabs, copy buttons, reveal-on-scroll,
-   syntax highlighting, citation, architecture explorer, hero simulation.
+   main.js — the landing page: citation, policy matrix, architecture
+   explorer and the interactive cluster model. Shared behaviour (rail,
+   theme, vertical switchers, copy, reveal, highlighting) lives in site.js.
    ========================================================================== */
 
-import { highlightAll, highlightElement } from './highlight.js';
+import { reduceMotion } from './site.js';
 import { CFF, toBibTeX, toAPA, toCFF } from './citation.js';
 import { initArchitecture } from './architecture.js';
-import { NerlnetSim } from './hero-sim.js';
 
-const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
-
-/* ------------------------------------------------------------ toast */
-let toastTimer = 0;
-function toast(msg) {
-  const el = $('#toast');
-  if (!el) return;
-  el.textContent = msg;
-  el.classList.add('is-on');
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove('is-on'), 1800);
-}
-
-/* ------------------------------------------------------------ header / nav */
-function initNav() {
-  const header = $('.site-header');
-  const toggle = $('.nav__toggle');
-  const onScroll = () => header.classList.toggle('is-scrolled', window.scrollY > 8);
-  onScroll();
-  window.addEventListener('scroll', onScroll, { passive: true });
-
-  const close = () => {
-    header.classList.remove('menu-open');
-    toggle.setAttribute('aria-expanded', 'false');
-    toggle.setAttribute('aria-label', 'Open menu');
-  };
-  toggle.addEventListener('click', () => {
-    const open = !header.classList.contains('menu-open');
-    header.classList.toggle('menu-open', open);
-    toggle.setAttribute('aria-expanded', String(open));
-    toggle.setAttribute('aria-label', open ? 'Close menu' : 'Open menu');
-  });
-  $$('.nav__links a').forEach((a) => a.addEventListener('click', close));
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); });
-
-  // highlight the section in view
-  const links = new Map($$('.nav__links a').map((a) => [a.getAttribute('href').slice(1), a]));
-  const io = new IntersectionObserver((entries) => {
-    entries.forEach((en) => {
-      if (en.isIntersecting) {
-        links.forEach((a) => a.removeAttribute('aria-current'));
-        links.get(en.target.id)?.setAttribute('aria-current', 'true');
-      }
-    });
-  }, { rootMargin: '-45% 0px -50% 0px' });
-  links.forEach((_, id) => { const s = document.getElementById(id); if (s) io.observe(s); });
-}
-
-/* ------------------------------------------------------------ tabs (ARIA tabs pattern) */
-function initTabs(container) {
-  const tabs = $$('[role="tab"]', container).filter((t) => t.closest('[data-tabs], .flow') === container);
-  const label = $('[data-tab-label]', container);
-  const activate = (tab, focus = false) => {
-    tabs.forEach((t) => {
-      const on = t === tab;
-      t.setAttribute('aria-selected', String(on));
-      t.tabIndex = on ? 0 : -1;
-      const panel = document.getElementById(t.getAttribute('aria-controls'));
-      if (panel) panel.hidden = !on;
-      if (on && label && panel?.dataset.label) label.textContent = panel.dataset.label;
-    });
-    if (focus) tab.focus();
-  };
-  tabs.forEach((tab, i) => {
-    tab.addEventListener('click', () => activate(tab));
-    tab.addEventListener('keydown', (e) => {
-      const vertical = tab.closest('[aria-orientation="vertical"]');
-      const next = vertical ? 'ArrowDown' : 'ArrowRight';
-      const prev = vertical ? 'ArrowUp' : 'ArrowLeft';
-      let j = null;
-      if (e.key === next) j = (i + 1) % tabs.length;
-      else if (e.key === prev) j = (i - 1 + tabs.length) % tabs.length;
-      else if (e.key === 'Home') j = 0;
-      else if (e.key === 'End') j = tabs.length - 1;
-      if (j !== null) { e.preventDefault(); activate(tabs[j], true); }
-    });
-  });
-}
-
-/* ------------------------------------------------------------ copy buttons */
-async function copyText(text) {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    // Fallback for non-secure contexts (e.g. file://)
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    ta.setAttribute('readonly', '');
-    ta.style.position = 'fixed';
-    ta.style.opacity = '0';
-    document.body.appendChild(ta);
-    ta.select();
-    let ok = false;
-    try { ok = document.execCommand('copy'); } catch { ok = false; }
-    ta.remove();
-    return ok;
-  }
-}
-
-function initCopy() {
-  $$('.copy-btn').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const box = btn.closest('.code');
-      let pre;
-      if (btn.dataset.copyTarget === 'active-tab') {
-        pre = $$('[role="tabpanel"]', box).find((p) => !p.hidden)?.querySelector('pre');
-      } else {
-        pre = box.querySelector('pre');
-      }
-      if (!pre) return;
-      const text = pre.dataset.raw ?? pre.textContent;
-      const ok = await copyText(text);
-      const original = btn.dataset.original || btn.innerHTML;
-      btn.dataset.original = original;
-      btn.classList.toggle('is-done', ok);
-      btn.lastChild.textContent = ok ? 'Copied' : 'Press ⌘/Ctrl+C';
-      toast(ok ? 'Copied to clipboard' : 'Copy failed — select the text manually');
-      setTimeout(() => { btn.innerHTML = original; btn.classList.remove('is-done'); }, 1600);
-    });
-  });
-}
-
-/* ------------------------------------------------------------ reveal on scroll */
-function initReveal() {
-  if (reduceMotion.matches || !('IntersectionObserver' in window)) return;
-  document.documentElement.classList.add('js-reveal');
-  const io = new IntersectionObserver((entries) => {
-    entries.forEach((en) => {
-      if (en.isIntersecting) { en.target.classList.add('is-in'); io.unobserve(en.target); }
-    });
-  }, { rootMargin: '0px 0px -8% 0px', threshold: 0.05 });
-  $$('[data-reveal]').forEach((el) => io.observe(el));
-}
 
 /* ------------------------------------------------------------ citation */
 function initCitation() {
@@ -199,10 +65,10 @@ function initPolicyDemo() {
         const on = recv(b, w);
         const cx = 30 + b * cell + cell / 2;
         const cy = 6 + w * 11;
-        dots += `<circle cx="${cx}" cy="${cy}" r="${on ? 3.4 : 2}" fill="${on ? '#f4b24a' : 'rgba(255,255,255,.12)'}"><title>batch ${b + 1} → w${w + 1}: ${on ? 'received' : '—'}</title></circle>`;
+        dots += `<circle cx="${cx}" cy="${cy}" r="${on ? 3.4 : 2}" class="${on ? 'on' : 'off'}"><title>batch ${b + 1} → w${w + 1}: ${on ? 'received' : '—'}</title></circle>`;
       }
     }
-    const labels = Array.from({ length: WORKERS }, (_, w) => `<text x="0" y="${9 + w * 11}" fill="#6f6d77" font-size="8.5" font-family="ui-monospace,monospace">w${w + 1}</text>`).join('');
+    const labels = Array.from({ length: WORKERS }, (_, w) => `<text x="0" y="${9 + w * 11}" font-size="8.5" font-family="ui-monospace,monospace">w${w + 1}</text>`).join('');
     const row = document.createElement('div');
     row.className = 'policy-row';
     row.innerHTML = `<span>${name}</span><svg viewBox="0 0 ${width} 34" preserveAspectRatio="xMinYMid meet">${labels}${dots}</svg>`;
@@ -210,12 +76,13 @@ function initPolicyDemo() {
   });
   const caption = document.createElement('div');
   caption.className = 'policy-row';
-  caption.innerHTML = '<span></span><span style="font-size:11px;color:var(--faint)">nine consecutive batches (columns) × three workers (rows)</span>';
+  caption.innerHTML = '<span></span><span class="faint" style="font-size:11px">nine consecutive batches (columns) × three workers (rows)</span>';
   root.appendChild(caption);
 }
 
 /* ------------------------------------------------------------ hero simulation */
-function initHero() {
+async function initHero() {
+  const { NerlnetSim } = await import('./hero-sim.js');
   const canvas = $('#lab-canvas');
   const stage = $('#lab-stage');
   if (!canvas || !canvas.getContext) return;
@@ -332,20 +199,15 @@ function initHero() {
 
 /* ------------------------------------------------------------ boot */
 function boot() {
-  initNav();
+  document.documentElement.classList.add('snap');
   initCitation();
-  highlightAll();
-  $$('[data-tabs]').forEach(initTabs);
-  const flow = $('.flow');
-  if (flow) initTabs(flow);
-  initCopy();
-  initReveal();
   initPolicyDemo();
   initArchitecture($('#arch-svg'), $('#arch-panel'));
-  try { initHero(); } catch (err) { console.error('Hero simulation failed to start', err); }
+  // The cluster model is the heaviest script: load and start it once the page is idle.
+  const startHero = () => initHero().catch((err) => console.error('Hero simulation failed to start', err));
+  if ('requestIdleCallback' in window) requestIdleCallback(startHero, { timeout: 1500 });
+  else setTimeout(startHero, 300);
 }
 
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
 else boot();
-
-export { highlightElement };
