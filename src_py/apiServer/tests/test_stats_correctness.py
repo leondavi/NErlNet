@@ -232,6 +232,66 @@ def test_stats_get_link_stats(tmp_path, single_class_csv, results_dir):
     assert stats.get_link_stats()["failed"].tolist() == [5]
 
 
+# ---------------------------------------------------------------------------
+# router statistics (router.<stat>, ttl_expired) and routes (route.<dest>.<hop>)
+# ---------------------------------------------------------------------------
+def test_link_stats_include_routing_columns():
+    stats_module = import_or_skip("stats")
+    df = stats_module.parse_link_stats({"r1": {"link.r2.down": 1, "link.r2.down_events": 2, "link.r2.detoured": 7,
+                                               "link.c1.dropped_head": 3, "link.c1.dropped_stale": "4"}})
+    for column in ["down", "down_events", "dropped_head", "dropped_stale", "detoured"]:
+        assert column in stats_module.LINK_STATS_COLUMNS and column in df.columns
+    rows = df.set_index(["entity", "peer"])
+    assert rows.loc[("r1", "r2"), "down"] == 1 and rows.loc[("r1", "r2"), "detoured"] == 7
+    assert rows.loc[("r1", "c1"), "dropped_stale"] == 4 and rows.loc[("r1", "c1"), "down"] == 0
+
+
+def test_parse_router_stats():
+    stats_module = import_or_skip("stats")
+    entities_stats = {
+        "r2": {"router.policy": 1, "router.forwarded": "120", "router.no_route": 0, "ttl_expired": 2,
+               "router.custom": 5, "link.r1.msgs_sent": 9},
+        "r1": {"router.policy": 0, "router.forwarded": 30, "router.detours": "x"},
+        "c1": {"ttl_expired": 1, "messages_sent": 4},   # not a forwarding entity: no row
+        "s1": "not a dict",
+    }
+    df = stats_module.parse_router_stats(entities_stats)
+    assert list(df.columns) == stats_module.ROUTER_STATS_COLUMNS + ["custom"]
+    assert df["entity"].tolist() == ["r1", "r2"]
+    rows = df.set_index("entity")
+    assert rows.loc["r2", "policy"] == 1 and rows.loc["r2", "forwarded"] == 120 and rows.loc["r2", "ttl_expired"] == 2
+    assert rows.loc["r2", "custom"] == 5 and rows.loc["r1", "custom"] == 0
+    assert rows.loc["r1", "detours"] == 0  # non numeric value ignored, missing stats are 0
+    assert rows.loc["r1", "failover_coverage_pct"] == 0
+    empty = stats_module.parse_router_stats({"r1": {"messages_sent": 1}})
+    assert empty.empty and list(empty.columns) == stats_module.ROUTER_STATS_COLUMNS
+
+
+def test_parse_route_stats():
+    stats_module = import_or_skip("stats")
+    entities_stats = {
+        "r2": {"route.c2.r1": 40, "route.r4.r3": "12", "route.mainServer.r1": 3, "router.policy": 1},
+        "r1": {"route.c2.r4": 40, "route.bad": 1, "route.c1.r2": "many"},
+    }
+    df = stats_module.parse_route_stats(entities_stats)
+    assert list(df.columns) == stats_module.ROUTE_STATS_COLUMNS
+    assert df.values.tolist() == [["r1", "c2", "r4", 40], ["r2", "c2", "r1", 40], ["r2", "mainServer", "r1", 3],
+                                  ["r2", "r4", "r3", 12]]
+    assert stats_module.parse_route_stats({}).empty
+
+
+def test_stats_get_router_and_route_stats(tmp_path, single_class_csv, results_dir):
+    phases = [{"phaseName": "train", "phaseType": "training", "sourcePieces": [piece("s1", 0, 1, "w1")]}]
+    flow = build_flow(tmp_path, single_class_csv, phases, {"s1": "0"}, {"s1": 1})
+    phase = flow.get_exp_phase_list()[0]
+    stats = results_dir.Stats(phase)
+    assert stats.get_router_stats().empty and stats.get_route_stats().empty
+    phase.get_nerl_comm_db().raw_entities_stats = {"r2": {"router.forwarded": 5, "route.c2.r1": 5}}
+    assert stats.get_router_stats()["forwarded"].tolist() == [5]
+    assert stats.get_route_stats()[["dest", "hop", "messages"]].values.tolist() == [["c2", "r1", 5]]
+    assert stats.get_route_stats({"r3": {"route.c1.c1": 1}})["entity"].tolist() == ["r3"]
+
+
 def test_stats_aec_labels_of_csv_with_header_row(tmp_path):
     """The labels of a piece are its data rows: the header row is not counted as row 0."""
     nerl_csv_dataset_db = import_or_skip("nerl_csv_dataset_db")

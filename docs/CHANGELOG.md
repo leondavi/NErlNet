@@ -26,6 +26,19 @@ Oxytocin, Vasopressin, Endorphins, Neuropeptide, Dopamine). The release name is 
   still runs as its own process); a file that puts it on another device is kept as written and
   validation offers to move it next to the main server.
 
+- **Router policies** (first step, [Routing.md](Routing.md)): policy `"1"` (ECMP — destinations
+  balanced deterministically over equal-cost next hops, one fixed path per destination so
+  per-destination order holds), conn `routing.linkCosts` / `staticRoutes`,
+  `nerlnetSettings.routing` (`ttl`, `routeStats`, `failover`), router `failover` / `qos` keys and
+  `linksProperties.outages`. This step adds the routing engine and validation: tables, loop and
+  reachability checks, TTL check (`ttl` ≥ longest forwarding path in hops), loop-free alternates,
+  the same messages in Erlang and Python (`ApiServer.validate_jsons()`, run by
+  `initialization()`; CLI `src_py/apiServer/router_policies.py`), shared golden vectors and
+  `Stats.get_router_stats()` / `get_route_stats()`. Routers still forward by shortest path in
+  hops until the runtime wiring, QoS and failover land. Examples: `examples/routing_ring/`,
+  `conn_4Router4Client4S_routing.json`. `conn_2R4C1S_health_david.json` fixed (r1 listed itself
+  instead of r2; the cluster could not be deployed).
+
 ## 1.7.1 — 2026-12-23
 
 - Transport: link senders close idle connections before the peer does, resend a request that

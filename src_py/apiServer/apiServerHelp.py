@@ -42,7 +42,12 @@ ____________API COMMANDS_____________
                                                         conn - path to connection map file, graph of connections between entities
                                                         exp - path to experiment flow file, defines the flow of the experiment demonstrated as experiment phases of training and prediction
                                                         custom_csv_path - optional, path to custom csv file for the experiment, overrides the one in experiment flow file
-                                                        
+                                                        the dc / conn pair is checked first (validate_jsons): errors raise NerlnetConfigError
+
+-validate_jsons(dc, conn):                              checks linksProperties and router policies (DC router entries, conn "routing",
+                                                        nerlnetSettings.routing) with the messages the main server reports at deploy;
+                                                        returns {"errors", "warnings", "infos"} (dicts, json strings or paths; docs/Routing.md)
+                                                        CLI with the routing tables: python3 src_py/apiServer/router_policies.py <dc.json> <conn.json>
 -send_jsons_to_devices():                               send each NerlNet device the dc and conn jsons to init entities on it
 -sendDataToSources(phase(,split)):                      phase := "training" | "prediction". split := 1 default (split) | 2 (whole file). send the experiment data to sources (currently happens in beggining of train/predict)
 
@@ -70,6 +75,11 @@ The main server side can force a format with nerlnetSettings.results.format ("au
 -StatsInst.get_communication_stats_clients()         returns communication statistics for clients
 -StatsInst.get_communication_stats_routers()         returns communication statistics for routers
 -StatsInst.get_communication_stats_main_server()     returns communication statistics for main server
+-StatsInst.get_link_stats()                          per-link transport statistics (DataFrame: entity, peer, msgs_sent, bytes_sent, drops,
+                                                     retries, down, down_events, dropped_head, dropped_stale, detoured, ...)
+-StatsInst.get_router_stats()                        router statistics (DataFrame: entity, policy, forwarded, no_route, ttl_expired,
+                                                     detours, detour_dropped, failover_coverage_pct)
+-StatsInst.get_route_stats()                         messages per (entity, dest, hop) from route.<dest>.<hop> (routeStats or policy != 0)
 -StatsInst.get_loss_ts()                             returns the loss over time
 -StatsInst.get_min_loss()                            returns the minimum loss
 -StatsInst.get_missed_batches()                      returns the missed batches

@@ -26,8 +26,10 @@ def comm_entity_type(in_type) -> bool:
     comm_types_list = [ROUTER_TYPE, CLIENT_TYPE, SOURCE_TYPE, MAIN_SERVER_TYPE, API_SERVER_TYPE]
     return True if in_type in comm_types_list else False
 
+# DC router "policy" codes (see docs/Routing.md and src_erl/NerlnetApp/src/nerlRouting.erl)
 RouterPolicyDict = {
-    "routingTable": '0'
+    "routingTable": '0', # shortest path: one next hop per destination (the routing table of every release)
+    "ecmp": '1'          # equal-cost multipath: destinations balanced over the equal-cost next hops
 }
 
 SourcePolicyDict = {

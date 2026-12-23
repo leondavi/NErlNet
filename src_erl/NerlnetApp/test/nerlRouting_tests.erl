@@ -18,8 +18,8 @@
 
 -define(GOLDEN_DIR, "src_erl/NerlnetApp/test/data/routing").
 -define(CONN_GLOBS, ["inputJsonsFiles/ConnectionMap/*.json", "tests/inputJsonsFiles/conn_*.json"]).
-%% connection maps jsonParser rejects ("not all entities connected")
--define(EXPECTED_SKIPPED, ["conn_2R4C1S_health_david.json"]).
+%% connection maps jsonParser rejects ("not all entities connected"): none
+-define(EXPECTED_SKIPPED, []).
 
 %%% ==================================================================
 %%% Policy 0 regression: every connection map of the repository
@@ -241,7 +241,7 @@ graph_forms_test() ->
   ?assertEqual(G, nerlRouting:graph(G)).
 
 self_loop_is_ignored_test() ->
-  %% conn_2R4C1S_health_david.json lists r1 as its own neighbour
+  %% a router listing itself as a neighbour (conn_2R4C1S_health_david.json before 1.7.2)
   Edges = [{r1, r1}, {r1, c1}, {c1, r1}, {r1, r2}, {r2, r1}, {r2, c2}, {c2, r2}],
   {ok, T, [], []} = nerlRouting:compute(#{graph => Edges, routers => [r1, r2]}),
   ?assertEqual(r2, nerlRouting:next_hop(T, r1, c2)),

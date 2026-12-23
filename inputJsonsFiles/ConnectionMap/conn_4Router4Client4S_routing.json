@@ -1,0 +1,14 @@
+{
+    "connectionsMap":
+    {
+        "r1":["mainServer", "c1", "s1", "r2"],
+        "r2":["c2", "s2", "r3"],
+        "r3":["c3", "s3", "r4"],
+        "r4":["c4", "s4", "r1"]
+    },
+    "routing":
+    {
+        "linkCosts": {"default": 1, "r1<->r2": 2, "r1<->r4": 2},
+        "staticRoutes": {"r3": {"mainServer": "r4", "apiServer": "r4"}}
+    }
+}

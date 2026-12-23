@@ -15,6 +15,7 @@ This guide is both the user manual and the design reference.
 * [Privacy and compression](#privacy-and-compression)
 * [Data partitioning (non-IID experiments)](#data-partitioning-non-iid-experiments)
 * [Observability](#observability)
+* [FL traffic and routing](#fl-traffic-and-routing)
 * [Examples](#examples)
 * [Legacy configurations (migration)](#legacy-configurations-migration)
 * [Design](#design)
@@ -268,6 +269,46 @@ In the apiServer `Stats`:
 
 Worker statistics add `fl_bytes_sent`, `fl_bytes_received`,
 `fl_messages_sent`, `fl_messages_received` and `batches_buffered`.
+
+## FL traffic and routing
+
+Collaboration messages travel in the transport class `fl`: their own queue on
+every link (weight 4 of 8/4/2/1 next to control, data and bulk), retried on
+failure and **never dropped** by queue limits or emulated loss. Updates are
+unicast from a client worker's Nerlnet client to the server's client; the
+global model is one multicast frame that routers split per next hop. Routing
+follows the router policies of the cluster ([Routing.md](Routing.md)):
+
+* Every (router, destination) pair has one fixed next hop, so the updates of a
+  client and the global models reach their destination **in order**, with
+  every policy (shortest path, ECMP, static routes).
+* With ECMP (`"policy": "1"`), different destinations behind the same router
+  may leave through different neighbours: the global model to clients on the
+  far side of a ring is split over both halves. A multicast frame can then be
+  copied once per next hop instead of once per link of a single tree — compare
+  `link.<peer>.bytes_sent` (`Stats.get_link_stats()`) with
+  `get_fl_communication_cost()` when choosing a policy.
+* `routing.linkCosts` steers FL traffic away from slow links (costs are
+  directed, so the uplink and the downlink can differ), and a static route
+  pins the path of one destination, e.g. aggregator → global server.
+
+**Aggregator placement near edge routers** (hierarchical collaborations):
+
+1. Group the client workers by the edge router their Nerlnet clients are
+   attached to (the router that serves their site or rack).
+2. Put each aggregator worker on a Nerlnet client attached to **the same edge
+   router** as its children (or one hop away). Child updates then cross a
+   single router; only the aggregated, Σn-weighted update crosses the core.
+3. Put the global server on a client attached to the core router (next to the
+   main server when it is central).
+4. Check the paths before running:
+   `python3 src_py/apiServer/router_policies.py dc.json conn.json` prints, per
+   router, the next hop and the path cost of every destination — the
+   aggregator's client should be one hop from its children's router and the
+   server's client reachable from every aggregator on the intended path.
+5. After a run, `get_fl_communication_cost()` gives bytes per round and
+   `get_link_stats()` bytes per link: core links should carry about one update
+   per aggregator per round.
 
 ## Examples
 

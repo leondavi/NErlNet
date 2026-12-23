@@ -459,3 +459,30 @@ def test_receiver_port_probe_uses_the_receiver_address(api, monkeypatch):
         assert not api_module.is_port_free(port, "127.0.0.1")
     finally:
         other.close()
+
+
+def test_validate_jsons_reports_links_and_routing_messages():
+    conn = {"connectionsMap": {"r1": ["mainServer", "c1", "r2"], "r2": ["c2"]},
+            "linksProperties": {"r1->c2": {"latencyMs": 5}},
+            "routing": {"staticRoutes": {"r1": {"c2": "c1"}}}}
+    dc = {"routers": [{"name": "r1", "policy": "7"}, {"name": "r2"}]}
+    report = ApiServer.validate_jsons(dc, conn, log=False)
+    assert report["errors"] == ["linksProperties['r1->c2']: r1 and c2 are not adjacent in connectionsMap",
+                                "static route r1 \u2192 c2 via c1: the next hop must be a router or the destination"]
+    conn.pop("linksProperties")
+    conn.pop("routing")
+    report = ApiServer.validate_jsons(dc, conn, log=False)
+    assert report == {"errors": [], "warnings": ["router r1: unknown policy 7, using 0 (shortest path)"], "infos": []}
+
+
+def test_initialization_rejects_an_invalid_routing_config(api, monkeypatch, tmp_path):
+    import json
+    from nerl_errors import NerlnetConfigError
+    monkeypatch.setattr(api.json_dir_parser, "json_from_path", lambda path: json.loads(open(path).read()), raising=False)
+    dc_path, conn_path = tmp_path / "dc_bad.json", tmp_path / "conn_bad.json"
+    dc_path.write_text('{"routers": [{"name": "r1"}], "nerlnetSettings": {"routing": {"ttl": 300}}}')
+    conn_path.write_text('{"connectionsMap": {"r1": ["c1"]}}')
+    with pytest.raises(NerlnetConfigError) as raised:
+        api.initialization("exp", str(dc_path), str(conn_path), "exp.json")
+    assert raised.value.errors == ["nerlnetSettings.routing.ttl must be an integer between 2 and 255"]
+    assert isinstance(raised.value, ValueError)

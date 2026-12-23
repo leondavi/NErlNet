@@ -16,7 +16,8 @@ builtin exceptions that older callers catch, so existing code keeps working:
     │   └── NerlnetAbortedError                   the wait was aborted (cancel / NerlWorld)
     ├── NerlnetTransportError(ConnectionError)    an HTTP request could not be delivered  (.url .cause)
     │   └── NerlnetHttpError                      the peer answered with a non 2xx status (.status .body)
-    └── NerlnetPhaseError                         an experiment phase failed  (.phase_name .partial_stats)
+    ├── NerlnetPhaseError                         an experiment phase failed  (.phase_name .partial_stats)
+    └── NerlnetConfigError(ValueError)            the dc / conn jsons are invalid  (.errors .warnings .infos)
 
 Sync errors subclass AssertionError because EventSync used to assert on errors;
 NerlWorld (src_py/nerlWorldBridge) translates AssertionError into a session error.
@@ -84,3 +85,13 @@ class NerlnetPhaseError(NerlnetError):
         super().__init__(message)
         self.phase_name = phase_name
         self.partial_stats = partial_stats if partial_stats is not None else []
+
+
+class NerlnetConfigError(NerlnetError, ValueError):
+    """The dc / conn jsons are invalid (linksProperties, router policies): the messages the main server reports at deploy."""
+
+    def __init__(self, message: str = "", errors: list = None, warnings: list = None, infos: list = None):
+        super().__init__(message)
+        self.errors = list(errors or [])
+        self.warnings = list(warnings or [])
+        self.infos = list(infos or [])

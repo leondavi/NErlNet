@@ -32,7 +32,8 @@
 %%%
 %%% Validation simulates forwarding from every entity to every destination
 %%% following every ECMP branch: a cycle or a missing route is an error, the
-%%% longest forwarding path must be shorter than routing.ttl. Loop-free
+%%% longest forwarding path (hops) must not exceed routing.ttl (forwarders drop
+%%% a frame that arrives with ttl =< 1, so an H-hop path needs ttl >= H). Loop-free
 %%% alternates (RFC 5286, checked on the forwarding graph: every forwarding
 %%% path from the alternate to the destination avoids the router) are
 %%% computed for every router with their protection (node or link) and the
@@ -321,8 +322,8 @@ build(Base, Warnings0) ->
       Longest = longest_path(Vs, Branches),
       #{settings := #{ttl := Ttl}} = Base,
       case Longest of
-        {Hops, LPath} when Ttl =< Hops ->
-          {error, [msg("nerlnetSettings.routing.ttl ~b must be greater than the longest forwarding path "
+        {Hops, LPath} when Ttl < Hops ->
+          {error, [msg("nerlnetSettings.routing.ttl ~b must be at least the longest forwarding path "
                        "(~b hops: ~ts)", [Ttl, Hops, path_text(LPath)])]};
         _ -> finish_ok(T0#{longest_path => Longest}, Branches, Warnings0)
       end;

@@ -1,6 +1,6 @@
 {
   "name": "ttl_too_small",
-  "description": "Ring with nerlnetSettings.routing.ttl 4: the longest forwarding path has 4 hops.",
+  "description": "Ring with nerlnetSettings.routing.ttl 3: the longest forwarding path has 4 hops (an H-hop path needs ttl >= H).",
   "input": {
     "conn": {
       "connectionsMap": {
@@ -12,7 +12,7 @@
     },
     "dc": {
       "nerlnetSettings": {
-        "routing": {"ttl": 4}
+        "routing": {"ttl": 3}
       },
       "routers": [
         {"name": "r1", "policy": "0", "port": "8086"},
@@ -25,7 +25,7 @@
     "routers": ["r1", "r2", "r3", "r4"]
   },
   "expected": {
-    "errors": ["nerlnetSettings.routing.ttl 4 must be greater than the longest forwarding path (4 hops: apiServer → r1 → r2 → r3 → c1)"],
+    "errors": ["nerlnetSettings.routing.ttl 3 must be at least the longest forwarding path (4 hops: apiServer → r1 → r2 → r3 → c1)"],
     "result": "error"
   }
 }

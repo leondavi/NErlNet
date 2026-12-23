@@ -22,6 +22,18 @@ also connected to apiServer (as jsonParser builds the graph).  Values are >= 0
 bandwidthKbps and queuePkts.  lossClasses lists traffic classes
 (control | fl | data | bulk) subject to emulated loss.
 
+outages lists the windows during which the link is down, in milliseconds
+relative to the moment the transport of the sending entity is configured:
+
+        "r2->r1": {"outages": [[20000, 35000], [60000, 61000]]}
+
+Each window is [startMs, endMs] with 0 <= startMs < endMs (numbers or numeric
+strings); windows may be given in any order but must not overlap (parsed:
+sorted by start).  While a window is open every request on the link fails
+as connect_failed without being sent (emulates a link failure; the router
+failover detects it).  Devices running a Nerlnet release older than 1.7.2
+reject a conn file that uses outages (unknown property).
+
     validate(conn_json, dc_json=None) -> list[str]   all errors ([] = valid)
     parse(conn_json, dc_json=None)    -> {"default": props, (from, to): props}  (ValueError on the first error)
 """
@@ -43,9 +55,9 @@ LINK_TRAFFIC_CLASSES = ["control", "fl", "data", "bulk"]
 # numeric property -> maximum value (None = unbounded)
 LINK_NUMERIC_PROPS = {"latencyMs": None, "jitterMs": None, "bandwidthKbps": None,
                       "lossPct": LINK_MAX_LOSS_PCT, "queuePkts": None}
-LINK_PROPS = list(LINK_NUMERIC_PROPS) + ["lossClasses"]
+LINK_PROPS = list(LINK_NUMERIC_PROPS) + ["lossClasses", "outages"]
 LINK_BUILTIN_DEFAULTS = {"latencyMs": 0, "jitterMs": 0, "bandwidthKbps": 0,
-                         "lossPct": 0, "queuePkts": 0, "lossClasses": ["data"]}
+                         "lossPct": 0, "queuePkts": 0, "lossClasses": ["data"], "outages": []}
 
 
 class LinksPropertiesError(ValueError):
@@ -58,6 +70,27 @@ class LinksPropertiesError(ValueError):
 
 def builtin_defaults() -> dict:
     return {key: (list(value) if isinstance(value, list) else value) for key, value in LINK_BUILTIN_DEFAULTS.items()}
+
+
+def _parse_outages(key, value) -> list:
+    """[[startMs, endMs], ...] -> windows sorted by start ([start, end] numbers, 0 <= start < end, no overlap)"""
+    if not isinstance(value, list):
+        raise LinksPropertiesError(key, f"outages must be a list of [startMs, endMs] windows, got {value!r}")
+    windows = []
+    for window in value:
+        if not isinstance(window, list) or len(window) != 2:
+            raise LinksPropertiesError(key, f"outages: a window must be [startMs, endMs], got {window!r}")
+        start, end = _to_number(window[0]), _to_number(window[1])
+        if start is None or end is None:
+            raise LinksPropertiesError(key, f"outages: window bounds must be numbers, got {window!r}")
+        if start < 0 or end <= start:
+            raise LinksPropertiesError(key, f"outages: a window needs 0 <= startMs < endMs, got {window!r}")
+        windows.append([start, end])
+    windows.sort()
+    for (_, previous_end), (start, end) in zip(windows, windows[1:]):
+        if start < previous_end:
+            raise LinksPropertiesError(key, f"outages: windows overlap at {start} ms")
+    return windows
 
 
 def _load(json_or_path):
@@ -181,6 +214,9 @@ def _parse_props(key, props, base: dict) -> dict:
                     raise LinksPropertiesError(key, f"lossClasses: unknown class {traffic_class!r} (known: {', '.join(LINK_TRAFFIC_CLASSES)})")
                 classes.append(normalized)
             parsed[prop] = classes
+            continue
+        if prop == "outages":
+            parsed[prop] = _parse_outages(key, value)
             continue
         number = _to_number(value)
         if number is None:

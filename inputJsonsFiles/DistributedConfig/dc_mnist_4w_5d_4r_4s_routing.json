@@ -1,0 +1,159 @@
+{
+    "nerlnetSettings": {
+        "frequency": "50",
+        "batchSize": "20",
+        "routing": {
+            "ttl": "16",
+            "routeStats": "true"
+        }
+    },
+    "mainServer": {
+        "port": "8080",
+        "args": ""
+    },
+    "apiServer": {
+        "port": "8081",
+        "args": ""
+    },
+    "devices": [
+        {
+            "name": "vm1",
+            "ipv4": "10.0.0.6",
+            "entities": "mainServer,apiServer"
+        },
+        {
+            "name": "vm2",
+            "ipv4": "10.0.0.16",
+            "entities": "c1,r1,s1"
+        },
+        {
+            "name": "vm3",
+            "ipv4": "10.0.0.15",
+            "entities": "c2,s2,r2"
+        },
+        {
+            "name": "vm4",
+            "ipv4": "10.0.0.13",
+            "entities": "c3,r3,s3"
+        },
+        {
+            "name": "vm5",
+            "ipv4": "10.0.0.7",
+            "entities": "c4,r4,s4"
+        }
+    ],
+    "routers": [
+        {
+            "name": "r1",
+            "port": "8090",
+            "policy": "1"
+        },
+        {
+            "name": "r2",
+            "port": "8091",
+            "policy": "0"
+        },
+        {
+            "name": "r3",
+            "port": "8092",
+            "policy": "1"
+        },
+        {
+            "name": "r4",
+            "port": "8093",
+            "policy": "0"
+        }
+    ],
+    "sources": [
+        {
+            "name": "s1",
+            "port": "8086",
+            "frequency": "30",
+            "policy": "0",
+            "epochs": "1",
+            "type": "0"
+        },
+        {
+            "name": "s2",
+            "port": "8087",
+            "frequency": "30",
+            "policy": "0",
+            "epochs": "1",
+            "type": "0"
+        },
+        {
+            "name": "s3",
+            "port": "8088",
+            "frequency": "30",
+            "policy": "0",
+            "epochs": "1",
+            "type": "0"
+        },
+        {
+            "name": "s4",
+            "port": "8089",
+            "frequency": "30",
+            "policy": "0",
+            "epochs": "1",
+            "type": "0"
+        }
+    ],
+    "clients": [
+        {
+            "name": "c1",
+            "port": "8082",
+            "workers": "w1"
+        },
+        {
+            "name": "c2",
+            "port": "8083",
+            "workers": "w2"
+        },
+        {
+            "name": "c3",
+            "port": "8084",
+            "workers": "w3"
+        },
+        {
+            "name": "c4",
+            "port": "8085",
+            "workers": "w4"
+        }
+    ],
+    "workers": [
+        {
+            "name": "w1",
+            "model_sha": "9c5f1261068be7be96487a2cae282aa22e8c1cb482a5bf8d557bc8e1e2b6fef0"
+        },
+        {
+            "name": "w2",
+            "model_sha": "9c5f1261068be7be96487a2cae282aa22e8c1cb482a5bf8d557bc8e1e2b6fef0"
+        },
+        {
+            "name": "w3",
+            "model_sha": "9c5f1261068be7be96487a2cae282aa22e8c1cb482a5bf8d557bc8e1e2b6fef0"
+        },
+        {
+            "name": "w4",
+            "model_sha": "9c5f1261068be7be96487a2cae282aa22e8c1cb482a5bf8d557bc8e1e2b6fef0"
+        }
+    ],
+    "model_sha": {
+        "9c5f1261068be7be96487a2cae282aa22e8c1cb482a5bf8d557bc8e1e2b6fef0": {
+            "infraType": "torch",
+            "distributedSystemType": "0",
+            "distributedSystemArgs": "none",
+            "distributedSystemToken": "none",
+            "torch_model_spec": "reshape(shape=1x28x28); conv2d(in=1,out=6,k=5,padding=2); relu(); maxpool2d(k=2); conv2d(in=6,out=12,k=4); relu(); flatten(); linear(in=1452,out=32); relu(); linear(in=32,out=10); log_softmax(dim=1)",
+            "train_params": {
+                "lr": "0.01",
+                "epochs": "1",
+                "optimizer": "adam",
+                "loss": "nll",
+                "input_tensor_shape": "[20,784]",
+                "labels_shape": "[20,10]",
+                "labels_offset": "default"
+            }
+        }
+    }
+}

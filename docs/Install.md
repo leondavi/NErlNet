@@ -265,6 +265,16 @@ versions are installed side by side; the build switches to them and the old ones
 removes the Rust build cache (`src_rs/target`, several GB) and `--downloads` the cached
 archives; `nerlnet prune` alone shows what can be freed.
 
+### Mixed versions in one cluster
+
+Every device of a cluster should run the same release. When that is not
+possible: devices older than 1.7.2 ignore the router-policy keys added in
+1.7.2 — the conn `routing` section (`linkCosts`, `staticRoutes`,
+`nextHopWeights`), the router `failover` / `qos` keys and
+`nerlnetSettings.routing` — and run policy `"1"` (ECMP) as shortest path, but
+they **reject** a conn file whose `linksProperties` uses `outages` (unknown
+property). See [Routing.md](Routing.md#mixed-versions).
+
 ## Uninstalling
 
 ```bash

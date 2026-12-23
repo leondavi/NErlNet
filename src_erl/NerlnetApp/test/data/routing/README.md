@@ -27,7 +27,7 @@ object. Message texts are part of the contract.
 | `static_loop.json` | Static route creating a loop (error) |
 | `unreachable.json` | One-way link: no route errors |
 | `static_invalid.json` | Every static route validation error |
-| `ttl_too_small.json` | `routing.ttl` not above the longest forwarding path (error) |
+| `ttl_too_small.json` | `routing.ttl` below the longest forwarding path (error) |
 | `lfa_protection.json` | Failover on every router, wire legacy: node/link protecting alternates, coverage infos, no-effect warnings |
 | `ecmp_no_effect.json` | Policy 1 on a router without equal-cost choices (info) |
 | `unknown_policy.json` | Unknown policy code (warning, runs as 0) |
@@ -144,7 +144,9 @@ error; (4) TTL check -> result error; (5) alternates, warnings, infos.
      otherwise from its smallest vertex V: `route V → D creates a loop: …`.
 7. **Longest forwarding path**: maximum hops over every origin O != D and
    every branch; ties keep the first (O, D) in byte order and the first branch.
-   Error when `ttl <= hops`.
+   Error when `ttl < hops`: a forwarder drops a frame that arrives with
+   `ttl <= 1` and decrements it otherwise, so an H-hop path (H - 1 forwarders)
+   delivers with `ttl >= H`.
 8. **Paths** follow the assigned next hops. Transit warning for origin O and
    destination D when an intermediate vertex is not a router, naming the first
    one X, emitted when O is a router or the first intermediate is not a router
@@ -220,7 +222,7 @@ router R: qos.maxQueueDelayMs.C must be a non-negative integer
 no route from X to D
 route V → D creates a loop: V → … → V
 static route R → D via N creates a loop: R → N → … → R
-nerlnetSettings.routing.ttl T must be greater than the longest forwarding path (H hops: O → … → D)
+nerlnetSettings.routing.ttl T must be at least the longest forwarding path (H hops: O → … → D)
 ```
 
 Warnings:

@@ -31,6 +31,8 @@ from NerlComDB import *
 from events_sync import *
 from nerl_errors import *
 from apiServerHelp import API_SERVER_HELP_STR
+import links_properties
+import router_policies
 
 def new_results_tag() -> int:
     """A random non-zero u32 identifying one run of a phase (header x-nerl-results-tag, NRES header)."""
@@ -172,9 +174,35 @@ class ApiServer(metaclass=Singleton):
         globe.experiment_focused_on = self.get_experiment_flow(experiment_name) # Get experiment instance from expirments dict
         self.current_exp = globe.experiment_focused_on # TODO the objective is to get rid of this global definitions
 
+    @staticmethod
+    def validate_jsons(dc_json, conn_json, log : bool = True) -> dict:
+        """
+        Checks a dc / conn pair before deploy with the validators the main server runs:
+        linksProperties (links_properties.py) and router policies - DC router entries,
+        conn "routing", nerlnetSettings.routing (router_policies.py, see docs/Routing.md).
+        dc_json / conn_json: decoded dicts, json strings or paths.
+        Returns {"errors": [...], "warnings": [...], "infos": [...]} (logged when log is True).
+        """
+        link_errors = links_properties.validate(conn_json, dc_json)
+        routing_errors, warnings, infos = router_policies.validate(dc_json, conn_json)
+        report = {"errors": link_errors + routing_errors, "warnings": warnings, "infos": infos}
+        if log:
+            for message in report["errors"]:
+                LOG_ERROR(f"Cluster configuration: {message}")
+            for message in report["warnings"]:
+                LOG_WARNING(f"Cluster configuration: {message}")
+            for message in report["infos"]:
+                LOG_INFO(f"Cluster configuration: {message}")
+        return report
+
     def initialization(self, experiment_name : str, dc_json: str, conn_map_json, experiment_flow_json, csv_path = ""):
         dcData = self.json_dir_parser.json_from_path(dc_json)
         connData = self.json_dir_parser.json_from_path(conn_map_json)
+        # same messages as the main server reports at deploy, before anything is sent
+        report = self.validate_jsons(dcData, connData)
+        if report["errors"]:
+            raise NerlnetConfigError(f"invalid cluster configuration ({dc_json}, {conn_map_json}):\n  " +
+                                     "\n  ".join(report["errors"]), **report)
         batch_size = int(dcData["nerlnetSettings"]["batchSize"])
         self._dc_path = dc_json
         self._conn_path = conn_map_json

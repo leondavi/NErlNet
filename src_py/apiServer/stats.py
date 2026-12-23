@@ -24,9 +24,24 @@ DEFAULT_LOSS_SMOOTHING_WINDOW = 5 # batches averaged by get_loss_ts(smoothing=Tr
 
 # Per-link statistics reported by the sending entity (transport): link.<peer>.<stat>
 LINK_STATS_PREFIX = "link."
+# down / down_events: link health (1 while the link is considered down, transitions to down);
+# dropped_head / dropped_stale: router QoS drops (dropPolicy "head", maxQueueDelayMs);
+# detoured: items handed to a loop-free alternate by router failover (docs/Routing.md)
 LINK_STATS_NAMES = ["msgs_sent", "bytes_sent", "dropped_loss", "dropped_queue", "failed", "retries",
-                    "queue_max", "send_us_total", "emu_delay_us_total"]
+                    "queue_max", "send_us_total", "emu_delay_us_total",
+                    "down", "down_events", "dropped_head", "dropped_stale", "detoured"]
 LINK_STATS_COLUMNS = ["entity", "peer"] + LINK_STATS_NAMES
+
+# Router statistics (router policies, docs/Routing.md): router.<stat> in the forwarding entity;
+# ttl_expired is reported without the prefix (frames dropped because their TTL ran out)
+ROUTER_STATS_PREFIX = "router."
+ROUTER_STATS_NAMES = ["policy", "forwarded", "no_route", "ttl_expired", "detours", "detour_dropped",
+                      "failover_coverage_pct"]
+ROUTER_STATS_UNPREFIXED = ["ttl_expired"]
+ROUTER_STATS_COLUMNS = ["entity"] + ROUTER_STATS_NAMES
+# Per-destination route statistics: route.<dest>.<hop> = messages forwarded to dest through hop
+ROUTE_STATS_PREFIX = "route."
+ROUTE_STATS_COLUMNS = ["entity", "dest", "hop", "messages"]
 
 
 def recieved_batches_key(phase_name, source_name, worker_name):
@@ -102,6 +117,76 @@ def parse_link_stats(entities_stats: dict) -> pd.DataFrame:
     stat_columns = columns[2:]
     df[stat_columns] = df[stat_columns].fillna(0)
     return df.sort_values(["entity", "peer"]).reset_index(drop=True)
+
+
+def parse_router_stats(entities_stats: dict) -> pd.DataFrame:
+    """
+    Router statistics from the statistics dictionaries of the entities
+    ({entity_name: {stat_key: value}}): router.<stat> keys (stat in
+    ROUTER_STATS_NAMES, plus the unprefixed ttl_expired counter).  One row per
+    entity that reports at least one router.* key, columns ROUTER_STATS_COLUMNS
+    (unknown router.* stats are added as extra columns, missing ones are 0).
+    """
+    rows = OrderedDict()
+    extra_stats = []
+    for entity_name, stats_dict in (entities_stats or {}).items():
+        if not isinstance(stats_dict, dict):
+            continue
+        row = OrderedDict(entity=str(entity_name))
+        has_router_stats = False
+        for key, value in stats_dict.items():
+            if not isinstance(key, str):
+                continue
+            if key.startswith(ROUTER_STATS_PREFIX):
+                stat_name = key[len(ROUTER_STATS_PREFIX):]
+                has_router_stats = True
+            elif key in ROUTER_STATS_UNPREFIXED:
+                stat_name = key
+            else:
+                continue
+            if not stat_name:
+                LOG_WARNING(f"Ignoring malformed router statistic {key} of {entity_name}")
+                continue
+            try:
+                row[stat_name] = _link_stat_value(value)
+            except ValueError:
+                LOG_WARNING(f"Ignoring non numeric router statistic {key}={value!r} of {entity_name}")
+                continue
+            if stat_name not in ROUTER_STATS_NAMES and stat_name not in extra_stats:
+                extra_stats.append(stat_name)
+        if has_router_stats:
+            rows[str(entity_name)] = row
+    columns = ROUTER_STATS_COLUMNS + extra_stats
+    df = pd.DataFrame(list(rows.values()), columns=columns)
+    df[columns[1:]] = df[columns[1:]].fillna(0)
+    return df.sort_values(["entity"]).reset_index(drop=True)
+
+
+def parse_route_stats(entities_stats: dict) -> pd.DataFrame:
+    """
+    Per-destination route statistics: route.<dest>.<hop> keys (messages the
+    entity forwarded towards dest through the next hop hop; kept when
+    nerlnetSettings.routing.routeStats is true or the router policy is not 0).
+    One row per (entity, dest, hop), columns ROUTE_STATS_COLUMNS, sorted.
+    With ECMP every destination of a router has one row (one fixed next hop).
+    """
+    rows = []
+    for entity_name, stats_dict in (entities_stats or {}).items():
+        if not isinstance(stats_dict, dict):
+            continue
+        for key, value in stats_dict.items():
+            if not isinstance(key, str) or not key.startswith(ROUTE_STATS_PREFIX):
+                continue
+            dest, sep, hop = key[len(ROUTE_STATS_PREFIX):].rpartition('.')
+            if not sep or not dest or not hop:
+                LOG_WARNING(f"Ignoring malformed route statistic {key} of {entity_name}")
+                continue
+            try:
+                rows.append([str(entity_name), dest, hop, _link_stat_value(value)])
+            except ValueError:
+                LOG_WARNING(f"Ignoring non numeric route statistic {key}={value!r} of {entity_name}")
+    df = pd.DataFrame(rows, columns=ROUTE_STATS_COLUMNS)
+    return df.sort_values(["entity", "dest", "hop"]).reset_index(drop=True)
 
 
 class Stats():
@@ -615,14 +700,35 @@ class Stats():
         """
         Per-link transport statistics: one row per (entity, peer) with the columns
         entity, peer, msgs_sent, bytes_sent, dropped_loss, dropped_queue, failed, retries,
-        queue_max, send_us_total, emu_delay_us_total.
+        queue_max, send_us_total, emu_delay_us_total, down, down_events, dropped_head, dropped_stale, detoured.
         entities_stats is {entity_name: stats dict} as decoded from the main server statistics;
         when omitted the raw statistics kept by the communication DB are used (if it keeps them).
         """
-        if entities_stats is None:
-            raw_stats_getter = getattr(self.nerl_comm_db, 'get_raw_entities_stats', None)
-            entities_stats = raw_stats_getter() if raw_stats_getter is not None else getattr(self.nerl_comm_db, 'raw_entities_stats', {})
-        return parse_link_stats(entities_stats)
+        return parse_link_stats(self._raw_entities_stats(entities_stats))
+
+    def get_router_stats(self, entities_stats : dict = None) -> pd.DataFrame:
+        """
+        Router statistics (router policies, docs/Routing.md): one row per forwarding entity with the
+        columns entity, policy, forwarded, no_route, ttl_expired, detours, detour_dropped,
+        failover_coverage_pct (missing statistics are 0, e.g. from a release that does not report them).
+        entities_stats as in get_link_stats().
+        """
+        return parse_router_stats(self._raw_entities_stats(entities_stats))
+
+    def get_route_stats(self, entities_stats : dict = None) -> pd.DataFrame:
+        """
+        Per-destination route statistics route.<dest>.<hop>: one row per (entity, dest, hop) with the
+        number of messages forwarded towards dest through hop (empty unless routeStats is on or a router
+        runs a policy other than 0). entities_stats as in get_link_stats().
+        """
+        return parse_route_stats(self._raw_entities_stats(entities_stats))
+
+    def _raw_entities_stats(self, entities_stats : dict = None) -> dict:
+        """The given statistics, else the raw statistics kept by the communication DB (if it keeps them)."""
+        if entities_stats is not None:
+            return entities_stats
+        raw_stats_getter = getattr(self.nerl_comm_db, 'get_raw_entities_stats', None)
+        return raw_stats_getter() if raw_stats_getter is not None else getattr(self.nerl_comm_db, 'raw_entities_stats', {})
 
     def get_communication_stats_main_server(self):
         # return dictionary of {main_server : {communication_stats}}
