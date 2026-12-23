@@ -12,6 +12,12 @@ use nerl_theme::{icons, palette, widgets as tw};
 use serde_json::Value;
 use std::collections::HashSet;
 
+/// Width of the fixed columns at the right of a layer row (shape, parameter
+/// count, duplicate, remove) with their spacing.
+const LAYER_ROW_FIXED_W: f32 = 58.0 + 104.0 + 2.0 * 26.0 + 6.0 * 8.0;
+/// Narrowest the layer list gets (it scrolls horizontally below that).
+const LAYER_ROW_MIN_W: f32 = 380.0;
+
 /// Drag payload: a palette entry or an existing row.
 #[derive(Clone)]
 enum Dnd {
@@ -46,7 +52,7 @@ impl TorchEditor {
     pub fn ui(&mut self, ui: &mut Ui, w: &mut Worker) {
         // model source
         let mut use_pt = !w.torch.pt_path.is_empty() && w.torch_model_spec.is_empty();
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Model source").strong());
             if ui.radio(!use_pt, "Layer designer").clicked() {
                 use_pt = false;
@@ -87,7 +93,7 @@ impl TorchEditor {
         // input shape (train_params.input_tensor_shape, incl. batch)
         let mut input_text = shape_to_string(w.train_params.get("input_tensor_shape"));
         let mut autofill = false;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Input tensor shape").strong()).on_hover_text(
                 "Shape of one input batch, including the batch dimension, e.g. 50x1x28x28\nJSON key: train_params.input_tensor_shape",
             );
@@ -173,10 +179,18 @@ impl TorchEditor {
                     .weak(),
             );
         } else {
-            ui.columns(2, |cols| {
-                cols[0].set_max_width(250.0);
-                self.palette(&mut cols[0], &mut layers);
-                self.layer_list(&mut cols[1], &mut layers, &shapes);
+            // palette at a fixed width, the layer list gets the rest
+            let palette_w = (ui.available_width() * 0.36).clamp(220.0, 330.0);
+            ui.horizontal_top(|ui| {
+                ui.allocate_ui_with_layout(egui::vec2(palette_w, 460.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.set_width(palette_w);
+                    self.palette(ui, &mut layers);
+                });
+                ui.add_space(12.0);
+                ui.vertical(|ui| {
+                    ui.set_min_width((ui.available_width()).max(LAYER_ROW_MIN_W));
+                    self.layer_list(ui, &mut layers, &shapes);
+                });
             });
         }
         // write back only real edits: an untouched spec keeps its comments and layout
@@ -198,46 +212,48 @@ impl TorchEditor {
                 if items.is_empty() {
                     continue;
                 }
-                egui::CollapsingHeader::new(RichText::new(cat.label()).strong().color(diagram::torch_color(cat)))
-                    .id_salt(("cat", cat.label()))
-                    .default_open(!q.is_empty() || matches!(cat, Category::Linear | Category::Activation | Category::Convolution))
-                    .show(ui, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            let row_w = ui.available_width();
-                            for d in items {
-                                let id = ui.scope_id().with(("pal", d.name));
-                                let title = nerl_model::labels::layer(d.name);
-                                // a chip keeps its natural one-line width so the row wraps
-                                // before it; only a chip wider than the column is truncated
-                                let natural = ui.fonts_mut(|f| {
-                                    f.layout_no_wrap(title.to_string(), egui::TextStyle::Small.resolve(ui.style()), egui::Color32::WHITE)
-                                        .size()
-                                        .x
-                                }) + 2.0 * ui.spacing().button_padding.x;
-                                let mode = if natural > row_w { egui::TextWrapMode::Truncate } else { egui::TextWrapMode::Extend };
-                                // the drag source is a child scope, which the wrapping layout
-                                // cannot measure in advance: start a new row ourselves
-                                if natural.min(row_w) > ui.available_size_before_wrap().x {
-                                    ui.end_row();
-                                }
-                                let r = ui.dnd_drag_source(id, Dnd::New(d.name), |ui| {
-                                    ui.add_sized(
-                                        [natural.min(row_w), ui.spacing().interact_size.y],
-                                        egui::Button::new(RichText::new(title).small()).wrap_mode(mode).corner_radius(8),
-                                    );
-                                });
-                                let r = r.response.on_hover_text(format!(
-                                    "{}\n{}\nclick or drag into the list\nDSL name: {}",
-                                    nerl_model::labels::layer(d.name),
-                                    d.help,
-                                    d.name
-                                ));
-                                if r.clicked() {
-                                    layers.push(TorchLayer::new(d.name));
-                                }
+                egui::CollapsingHeader::new(
+                    RichText::new(cat.label()).strong().color(palette::ink(nerl_theme::ThemeMode::of_ui(ui), diagram::torch_color(cat))),
+                )
+                .id_salt(("cat", cat.label()))
+                .default_open(!q.is_empty() || matches!(cat, Category::Linear | Category::Activation | Category::Convolution))
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        let row_w = ui.available_width();
+                        for d in items {
+                            let id = ui.scope_id().with(("pal", d.name));
+                            let title = nerl_model::labels::layer(d.name);
+                            // a chip keeps its natural one-line width so the row wraps
+                            // before it; only a chip wider than the column is truncated
+                            let natural = ui.fonts_mut(|f| {
+                                f.layout_no_wrap(title.to_string(), egui::TextStyle::Small.resolve(ui.style()), egui::Color32::WHITE)
+                                    .size()
+                                    .x
+                            }) + 2.0 * ui.spacing().button_padding.x;
+                            let mode = if natural > row_w { egui::TextWrapMode::Truncate } else { egui::TextWrapMode::Extend };
+                            // the drag source is a child scope, which the wrapping layout
+                            // cannot measure in advance: start a new row ourselves
+                            if natural.min(row_w) > ui.available_size_before_wrap().x {
+                                ui.end_row();
                             }
-                        });
+                            let r = ui.dnd_drag_source(id, Dnd::New(d.name), |ui| {
+                                ui.add_sized(
+                                    [natural.min(row_w), ui.spacing().interact_size.y],
+                                    egui::Button::new(RichText::new(title).small()).wrap_mode(mode).corner_radius(8),
+                                );
+                            });
+                            let r = r.response.on_hover_text(format!(
+                                "{}\n{}\nclick or drag into the list\nDSL name: {}",
+                                nerl_model::labels::layer(d.name),
+                                d.help,
+                                d.name
+                            ));
+                            if r.clicked() {
+                                layers.push(TorchLayer::new(d.name));
+                            }
+                        }
                     });
+                });
             }
         });
     }
@@ -253,7 +269,8 @@ impl TorchEditor {
         #[allow(clippy::needless_range_loop)] // rows mutate `layers[i]` and read `shapes[i]`
         for i in 0..layers.len() {
             let def = layers[i].def();
-            let col = def.map(|d| diagram::torch_color(d.category)).unwrap_or(palette::ERROR);
+            let col =
+                palette::ink(nerl_theme::ThemeMode::of_ui(ui), def.map(|d| diagram::torch_color(d.category)).unwrap_or(palette::ERROR));
             let issues = shapes.get(i).map(|s| s.issues.clone()).unwrap_or_default();
             let frame = egui::Frame::new()
                 .fill(if self.selected == Some(i) { c.accent_soft } else { c.panel })
@@ -269,19 +286,18 @@ impl TorchEditor {
                         handle.response.on_hover_text("drag to reorder");
                         ui.label(RichText::new(format!("{:>2}", i + 1)).monospace().color(col));
                         let open = self.expanded.contains(&i);
-                        if ui
-                            .selectable_label(
-                                open,
-                                RichText::new(match nerl_model::labels::layer(&layers[i].name) {
-                                    "" => layers[i].name.as_str(),
-                                    t => t,
-                                })
-                                .strong()
-                                .color(col),
-                            )
-                            .on_hover_text(def.map(|d| d.help).unwrap_or("unknown layer"))
-                            .clicked()
-                        {
+                        let title = match nerl_model::labels::layer(&layers[i].name) {
+                            "" => layers[i].name.as_str(),
+                            t => t,
+                        };
+                        // the name never runs into the fixed columns on the right
+                        let name_w = (ui.available_width() - LAYER_ROW_FIXED_W).max(40.0);
+                        let name_resp = ui
+                            .allocate_ui(egui::vec2(name_w, 20.0), |ui| {
+                                ui.add(egui::Button::selectable(open, RichText::new(title).strong().color(col)).truncate())
+                            })
+                            .inner;
+                        if name_resp.on_hover_text(format!("{title} — {}", def.map(|d| d.help).unwrap_or("unknown layer"))).clicked() {
                             if open {
                                 self.expanded.remove(&i);
                             } else {
@@ -309,10 +325,13 @@ impl TorchEditor {
                             };
                             ui.add_sized([58.0, 18.0], egui::Label::new(RichText::new(params).small().weak()).truncate());
                             ui.add_sized([104.0, 18.0], egui::Label::new(RichText::new(shape).small().monospace()).truncate());
-                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                ui.add(egui::Label::new(RichText::new(args.join(", ")).small().monospace().weak()).truncate())
-                                    .on_hover_text(args.join(", "));
-                            });
+                            // the parameter summary only when there is room for more than an ellipsis
+                            if ui.available_width() >= 36.0 && !args.is_empty() {
+                                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                    ui.add(egui::Label::new(RichText::new(args.join(", ")).small().monospace().weak()).truncate())
+                                        .on_hover_text(args.join(", "));
+                                });
+                            }
                         });
                     });
                     if self.expanded.contains(&i) {

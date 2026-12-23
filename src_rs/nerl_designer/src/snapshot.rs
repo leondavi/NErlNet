@@ -27,6 +27,8 @@ pub struct Snapshots {
     frames: u32,
     done: Arc<AtomicBool>,
     requested: bool,
+    /// When the current step started (captures wait for fade-in animations).
+    started_at: std::time::Instant,
 }
 
 fn first_worker(st: &mut State) {
@@ -222,7 +224,15 @@ impl Snapshots {
             let prefixes: Vec<&str> = only.split(',').map(str::trim).filter(|p| !p.is_empty()).collect();
             steps.retain(|s| prefixes.iter().any(|p| s.name.starts_with(p)));
         }
-        Some(Snapshots { dir, steps, idx: 0, frames: 0, done: Arc::new(AtomicBool::new(false)), requested: false })
+        Some(Snapshots {
+            dir,
+            steps,
+            idx: 0,
+            frames: 0,
+            done: Arc::new(AtomicBool::new(false)),
+            requested: false,
+            started_at: std::time::Instant::now(),
+        })
     }
 
     /// The step to show now; `None` when finished.
@@ -240,6 +250,7 @@ impl Snapshots {
         }
         let started = self.frames == 0;
         if started {
+            self.started_at = std::time::Instant::now();
             // enforce NERLDESIGNER_SIZE even if the OS restored another frame
             if let Some((w, h)) = std::env::var("NERLDESIGNER_SIZE").ok().and_then(|s| {
                 let (w, h) = s.split_once('x')?;
@@ -264,7 +275,8 @@ impl Snapshots {
             }
         }
         self.frames += 1;
-        if self.frames > 30 && !self.requested {
+        // at least 30 frames and 0.8 s: dialogs and cards have finished fading in
+        if self.frames > 30 && self.started_at.elapsed() >= std::time::Duration::from_millis(800) && !self.requested {
             if let Some(step) = self.steps.get(self.idx) {
                 let path = self.dir.join(format!("{}.png", step.name));
                 let done = self.done.clone();

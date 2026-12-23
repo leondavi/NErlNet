@@ -79,18 +79,31 @@ pub fn positive_float(s: &str) -> bool {
     s.trim().parse::<f64>().map(|n| n > 0.0).unwrap_or(false)
 }
 
-/// Multi-select of names shown as toggle chips; edits a list in place.
+/// Multi-select of names shown as toggle chips; edits a list in place. Each
+/// chip stays on one line (elided to the row width, full name on hover).
 pub fn chip_multiselect(ui: &mut Ui, all: &[String], selected: &mut Vec<String>, color: Color32) -> bool {
     let mut changed = false;
+    let mode = nerl_theme::ThemeMode::of_ui(ui);
     ui.horizontal_wrapped(|ui| {
+        let row_w = ui.max_rect().width();
         for name in all {
             let on = selected.contains(name);
-            let text = RichText::new(name).color(if on { palette::WHITE } else { color });
-            let b = egui::Button::new(text)
-                .fill(if on { color.gamma_multiply(0.85) } else { Color32::TRANSPARENT })
+            let fill = if on { color.gamma_multiply(0.85) } else { Color32::TRANSPARENT };
+            let text_col =
+                if on { palette::on_accent(palette::mix(ui.visuals().panel_fill, color, 0.85)) } else { palette::ink(mode, color) };
+            let font = egui::TextStyle::Button.resolve(ui.style());
+            let need = ui.painter().layout_no_wrap(name.clone(), font, text_col).size().x + ui.spacing().button_padding.x * 2.0 + 2.0;
+            if need > ui.available_width() && ui.available_width() < row_w - 1.0 {
+                ui.end_row();
+            }
+            let w = need.min(ui.available_width().max(40.0));
+            let b = egui::Button::new(RichText::new(name).color(text_col))
+                .fill(fill)
                 .stroke(egui::Stroke::new(1.0, color.gamma_multiply(0.7)))
-                .corner_radius(egui::CornerRadius::same(10));
-            if ui.add(b).clicked() {
+                .corner_radius(egui::CornerRadius::same(10))
+                .truncate();
+            let r = ui.allocate_ui(egui::vec2(w, ui.spacing().interact_size.y), |ui| ui.add(b)).inner;
+            if r.on_hover_text(name).clicked() {
                 if on {
                     selected.retain(|x| x != name);
                 } else {
@@ -157,4 +170,50 @@ pub fn value_combo(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, fiel
 pub fn code_combo(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, field: &str, map: EnumMap, code: &mut String) -> Response {
     let codes: Vec<&str> = map.iter().map(|(_, c)| *c).collect();
     value_combo(ui, id, field, &codes, code)
+}
+
+/// A selectable chip that stays on one line: it moves to the next row of a
+/// wrapping layout when it does not fit, and is elided to the row width
+/// (never wrapped onto several lines).
+pub fn one_line_chip(ui: &mut Ui, selected: bool, text: &str) -> Response {
+    let row_w = ui.max_rect().width();
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let pad = ui.spacing().button_padding.x * 2.0 + 2.0;
+    let need = ui.painter().layout_no_wrap(text.to_owned(), font, Color32::WHITE).size().x + pad;
+    if need > ui.available_width() && ui.available_width() < row_w - 1.0 {
+        ui.end_row();
+    }
+    let w = need.min(ui.available_width().max(40.0));
+    ui.allocate_ui(egui::vec2(w, ui.spacing().interact_size.y), |ui| ui.add(egui::Button::selectable(selected, text).truncate())).inner
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    const LONG: &str = "worker_c0_00_convolutional_residual_network_v2_with_a_very_long_suffix";
+
+    /// Chips never wrap onto several lines nor leave their column.
+    #[test]
+    fn chips_stay_on_one_line_inside_their_column() {
+        nerl_theme::text::headless(true, |ui| {
+            ui.allocate_ui(egui::vec2(260.0, 600.0), |ui| {
+                ui.set_width(260.0);
+                let left = ui.max_rect().left();
+                let names: Vec<String> = vec![LONG.into(), "w1".into(), LONG.into(), "w2".into()];
+                let mut sel = vec![names[0].clone()];
+                ui.horizontal_wrapped(|ui| {
+                    for n in &names {
+                        let r = one_line_chip(ui, false, n);
+                        assert!(r.rect.height() <= ui.spacing().interact_size.y + 1.0, "{n}: {:?}", r.rect);
+                        assert!(r.rect.right() <= left + 261.0, "{n}: {:?}", r.rect);
+                    }
+                });
+                let before = ui.cursor().top();
+                chip_multiselect(ui, &names, &mut sel, palette::role::FED_CLIENT);
+                // four chips: at most four single-line rows
+                assert!(ui.cursor().top() - before <= 4.0 * (ui.spacing().interact_size.y + 8.0));
+            });
+        });
+    }
 }

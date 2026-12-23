@@ -311,9 +311,9 @@ fn samples_chart(ui: &mut Ui, rs: &[FlRound], dark: bool) {
             Bar::new(r.round as f64, r.samples.unwrap_or(0.0))
                 .width(0.7)
                 .name(format!(
-                    "round {} · {} participant(s)",
+                    "round {} · {}",
                     r.round,
-                    r.num_participants()
+                    nerl_theme::text::plural(r.num_participants(), "participant")
                 ))
         })
         .collect();

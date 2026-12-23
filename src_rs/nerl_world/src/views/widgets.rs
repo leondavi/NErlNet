@@ -107,7 +107,7 @@ pub fn error_card(ui: &mut Ui, title: &str, message: &str, hint: &str, details: 
                     ui.label(
                         RichText::new("Suggested fix:")
                             .strong()
-                            .color(palette::SUCCESS),
+                            .color(ink(ui, palette::SUCCESS)),
                     );
                     ui.label(RichText::new(hint).color(col.text));
                 });
@@ -247,6 +247,11 @@ pub fn progress(ui: &mut Ui, fraction: f32, label: &str) {
     if !label.is_empty() {
         ui.label(RichText::new(label).size(11.5).color(col.text_weak));
     }
+}
+
+/// A readable text colour for an accent on the current theme's panels.
+pub fn ink(ui: &Ui, color: Color32) -> Color32 {
+    nerl_theme::palette::ink(nerl_theme::ThemeMode::of_ui(ui), color)
 }
 
 #[cfg(test)]

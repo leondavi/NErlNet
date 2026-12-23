@@ -175,7 +175,7 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
                         pill(ui, &r.status, if r.status == "completed" { palette::SUCCESS } else { palette::WARNING });
                         ui.label(&r.wire);
                         let acc = fmt_opt(r.accuracy, 4);
-                        ui.label(if r.accuracy == Some(best_acc) { RichText::new(acc).strong().color(palette::SUCCESS) } else { RichText::new(acc) });
+                        ui.label(if r.accuracy == Some(best_acc) { RichText::new(acc).strong().color(super::widgets::ink(ui, palette::SUCCESS)) } else { RichText::new(acc) });
                         ui.label(fmt_opt(r.f1, 4));
                         ui.label(fmt_opt(r.final_loss, 5));
                         ui.label(format!("{:.1}s", r.duration_s));

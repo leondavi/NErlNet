@@ -37,15 +37,16 @@ pub fn form(ui: &mut Ui, id: &str, settings: &mut Settings) {
             .weak(),
     );
     ui.add_space(4.0);
-    for (gid, gtitle) in ns::GROUPS {
-        ui.label(RichText::new(*gtitle).strong());
-        form_grid(ui, (id, *gid), |ui| {
+    // one grid for every group: the value column lines up across the page
+    form_grid(ui, (id, "advanced"), |ui| {
+        for (gid, gtitle) in ns::GROUPS.iter() {
+            ui.label(RichText::new(*gtitle).strong());
+            ui.end_row();
             for spec in ns::SPECS.iter().filter(|s| s.group == *gid) {
                 row(ui, id, &mut settings.extras, spec);
             }
-        });
-        ui.add_space(6.0);
-    }
+        }
+    });
     for (path, why) in ns::errors(&settings.extras) {
         ui.label(RichText::new(format!("{} {path}: {why}", icons::WARNING)).small().color(palette::ERROR));
     }

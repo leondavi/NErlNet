@@ -319,7 +319,7 @@ fn prepare_details(
             ui.label(
                 RichText::new("No errors or warnings")
                     .size(12.0)
-                    .color(palette::SUCCESS),
+                    .color(super::widgets::ink(ui, palette::SUCCESS)),
             );
         } else {
             ui.label(
@@ -483,7 +483,12 @@ fn execution_details(ui: &mut Ui, app: &NerlWorldApp) -> Option<CardAction> {
         }
     }
     let alerts = app.monitor.active_alerts();
-    if alerts > 0 && link(ui, &format!("{alerts} active alert(s) →")) {
+    if alerts > 0
+        && link(
+            ui,
+            &format!("{} →", nerl_theme::text::plural(alerts, "active alert")),
+        )
+    {
         action = Some(CardAction::Go(Page::Monitor));
     }
     action
@@ -534,12 +539,12 @@ fn results_details(ui: &mut Ui, app: &NerlWorldApp) -> Option<CardAction> {
             if m.status != "completed" && !phases.is_empty() {
                 ui.label(
                     RichText::new(format!(
-                        "Partial: the run {} after {} phase(s)",
+                        "Partial: the run {} after {}",
                         m.status,
-                        phases.len()
+                        nerl_theme::text::plural(phases.len(), "phase")
                     ))
                     .size(11.5)
-                    .color(palette::AMBER),
+                    .color(super::widgets::ink(ui, palette::AMBER)),
                 );
             }
         }

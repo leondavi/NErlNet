@@ -246,6 +246,9 @@ fn opt_f64(
         changed |= ui
             .add(egui::DragValue::new(v).range(range).speed(speed))
             .changed();
+    } else {
+        // keep the grid's columns aligned: the default, greyed out
+        ui.add_enabled(false, egui::DragValue::new(&mut default.clone()));
     }
     changed
 }
@@ -265,6 +268,9 @@ fn opt_u32(
     }
     if let Some(v) = value {
         changed |= ui.add(egui::DragValue::new(v).range(range)).changed();
+    } else {
+        // keep the grid's columns aligned: the default, greyed out
+        ui.add_enabled(false, egui::DragValue::new(&mut default.clone()));
     }
     changed
 }
@@ -612,8 +618,16 @@ fn sweep_card(app: &mut NerlWorldApp, ui: &mut Ui) -> bool {
                 RichText::new(format!("… and {} more", variants.len() - 24)).color(col.text_faint),
             );
         }
-        if variants.len() > 1 && !ws.file.run.restart_between_variants {
-            note(ui, palette::WARNING, "Nerlnet accepts one experiment per start: enable “Restart managed devices between sweep runs” (Run options) or restart devices yourself.");
+        if variants.len() > 1 {
+            note(
+                ui,
+                palette::INFO,
+                if ws.file.run.restart_between_variants {
+                    "Managed devices restart between sweep runs (Run options) – optional: a running Nerlnet also takes the next variant directly."
+                } else {
+                    "Each sweep run redeploys the running cluster with its configs; turn on “Restart managed devices between sweep runs” (Run options) for a fresh start per run."
+                },
+            );
         }
         ui.add_space(6.0);
         ui.add_enabled_ui(variants.len() > 1, |ui| {

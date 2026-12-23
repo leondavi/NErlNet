@@ -54,7 +54,7 @@ impl HomeView {
                         ui.label(RichText::new("Welcome to NerlDesigner").size(26.0).strong().color(c.text));
                         ui.label(RichText::new("Design distributed machine-learning clusters for the edge: devices, the main server, routers, sources, clients, workers and experiments — then export the JSON files Nerlnet runs.").size(13.5).color(c.text_weak));
                         ui.add_space(10.0);
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             if tw::primary_button(ui, "\u{E3D4}  New project").clicked() {
                                 self.action = Some(Action::New);
                             }
@@ -105,7 +105,15 @@ impl HomeView {
                                 if present { palette::SUCCESS } else { palette::WARNING },
                             );
                             ui.label(RichText::new(kind.label()).strong());
-                            ui.weak(if file.is_empty() { "—".to_string() } else { file });
+                            // the file name gets what the Open button leaves (full name on hover)
+                            let room = (ui.available_width() - 64.0).max(40.0);
+                            nerl_theme::text::fitted_label(
+                                ui,
+                                if file.is_empty() { "—" } else { &file },
+                                egui::TextStyle::Body.resolve(ui.style()),
+                                ui.visuals().weak_text_color(),
+                                room,
+                            );
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui.small_button("Open ›").clicked() {
                                     st.view = view;
@@ -127,8 +135,8 @@ impl HomeView {
                     let (e, w) = st.issue_counts();
                     let issues: Vec<_> = st.issues().iter().filter(|i| i.severity == Severity::Error).take(4).cloned().collect();
                     ui.horizontal(|ui| {
-                        tw::badge(ui, &format!("{e} errors"), if e > 0 { palette::ERROR } else { palette::SUCCESS });
-                        tw::badge(ui, &format!("{w} warnings"), if w > 0 { palette::WARNING } else { palette::SUCCESS });
+                        tw::badge(ui, &nerl_theme::text::plural(e, "error"), if e > 0 { palette::ERROR } else { palette::SUCCESS });
+                        tw::badge(ui, &nerl_theme::text::plural(w, "warning"), if w > 0 { palette::WARNING } else { palette::SUCCESS });
                         if ui.link("Show all").clicked() {
                             st.view = View::Validation;
                         }
@@ -152,7 +160,10 @@ impl HomeView {
                         ui.add_space(6.0);
                         tw::caption(ui, "Recent");
                         for r in st.settings.recent.clone() {
-                            if ui.link(format!("\u{E1A0} {}", r.display())).clicked() {
+                            // long paths keep their end (…/parent/project), full path on hover
+                            let max_chars = ((ui.available_width() - 24.0) / 7.0).max(12.0) as usize;
+                            let shown = nerl_theme::text::elide_start_chars(&r.display().to_string(), max_chars);
+                            if ui.link(format!("\u{E1A0} {shown}")).on_hover_text(r.display().to_string()).clicked() {
                                 self.action = Some(Action::OpenRecent(r));
                             }
                         }

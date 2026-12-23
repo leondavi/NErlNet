@@ -94,6 +94,23 @@ fn seg_dist(p: Pos2, a: Pos2, b: Pos2) -> f32 {
 }
 
 /// The ellipse part of a node rect (clients carry worker pills below).
+/// Text of a collaboration's name pill.
+fn collab_label(cl: &nerl_model::Collaboration) -> String {
+    format!("{} {} · {}", icons::HANDSHAKE, cl.name, cl.paradigm)
+}
+
+/// Where the ray from `r`'s centre toward `toward` leaves `r`.
+fn rect_boundary(r: Rect, toward: Pos2) -> Pos2 {
+    let c = r.center();
+    let d = toward - c;
+    if d.length_sq() < 1e-6 {
+        return c;
+    }
+    let tx = if d.x.abs() > 1e-6 { (r.width() / 2.0) / d.x.abs() } else { f32::INFINITY };
+    let ty = if d.y.abs() > 1e-6 { (r.height() / 2.0) / d.y.abs() } else { f32::INFINITY };
+    c + d * tx.min(ty).min(1.0)
+}
+
 fn ellipse_of(r: Rect) -> Rect {
     Rect::from_min_size(r.min, vec2(r.width(), model::NODE_H))
 }
@@ -195,7 +212,7 @@ impl Canvas {
                 None => false,
             })
         };
-        let hull_labels: Vec<(usize, Rect)> = self.collab_labels(&dc, &scene);
+        let hull_labels: Vec<(usize, Rect)> = self.collab_labels(&painter, &dc, &scene);
         let hit_hull_label = |w: Pos2| hull_labels.iter().find(|(_, r)| r.contains(w)).map(|(i, _)| *i);
 
         if resp.drag_started() {
@@ -379,7 +396,11 @@ impl Canvas {
                 let col = paradigm_color(&cl.paradigm);
                 for (a, b) in cl.sync_edges() {
                     if let (Some(ra), Some(rb)) = (scene.chip(&a), scene.chip(&b)) {
-                        let (pa, pb) = (self.to_screen(origin, rb.center()), self.to_screen(origin, ra.center()));
+                        // from chip edge to chip edge: the line never crosses the chip labels
+                        let (pa, pb) = (
+                            self.to_screen(origin, rect_boundary(rb, ra.center())),
+                            self.to_screen(origin, rect_boundary(ra, rb.center())),
+                        );
                         paint::edge(
                             &painter,
                             paint::curve(pa, pb),
@@ -444,8 +465,29 @@ impl Canvas {
         if st.settings.show_legend {
             self.legend(ui, &painter, rect, &c, dark);
         }
-        if st.settings.show_minimap {
+        // the minimap only when part of the cluster is out of view (never
+        // over a fitted cluster), and only when there is room beside the legend
+        let view_world = Rect::from_min_max(self.to_world(origin, rect.min), self.to_world(origin, rect.max));
+        if st.settings.show_minimap && rect.width() >= 460.0 && !view_world.contains_rect(scene.bounds().expand(8.0)) {
             self.minimap(ui, &painter, rect, &scene, &dc, &c, dark);
+        }
+        // full names on hover (canvas text is elided to its shape)
+        if self.drag.is_none() {
+            if let Some(w) = &hovered_chip {
+                resp.clone().on_hover_text_at_pointer(format!("{} {w}", icons::BRAIN));
+            } else if let Some(n) = &hovered_node {
+                let port = dc.entity_port(n).unwrap_or_default();
+                let kind = dc.entity_kind(n).map(|k| k.label()).unwrap_or_default();
+                resp.clone().on_hover_text_at_pointer(format!("{n}\n:{port} · {kind}"));
+            } else if let Some(i) = world_ptr.and_then(hit_hull_label) {
+                if let Some(cl) = dc.collaborations.get(i) {
+                    resp.clone().on_hover_text_at_pointer(collab_label(cl));
+                }
+            } else if let Some(i) = world_ptr.and_then(hit_device_header) {
+                if let Some(d) = dc.devices.get(i) {
+                    resp.clone().on_hover_text_at_pointer(format!("{} · {}", d.name, d.ipv4));
+                }
+            }
         }
         if self.link_mode {
             let t = Rect::from_center_size(rect.center_top() + vec2(0.0, 22.0), vec2(470.0, 28.0));
@@ -530,29 +572,33 @@ impl Canvas {
         let hdr_y = sr.min.y + DEVICE_HEADER * z * 0.55;
         let placeholder = nerl_model::validate::is_placeholder_ip(&d.ipv4);
         let ok = nerl_model::validate::valid_ipv4(&d.ipv4) || placeholder;
-        let fs = (11.5 * z).max(6.0);
+        let fs = 11.5 * z;
         painter.circle_filled(pos2(sr.min.x + 18.0 * z, hdr_y), 6.0 * z, alpha(if ok { palette::SUCCESS } else { palette::ERROR }, 50));
         painter.circle_filled(pos2(sr.min.x + 18.0 * z, hdr_y), 3.0 * z, if ok { palette::SUCCESS } else { palette::ERROR });
-        let title = painter.text(
-            pos2(sr.min.x + 30.0 * z, hdr_y),
-            Align2::LEFT_CENTER,
-            format!("{}  {}", nerl_theme::Role::Device.icon(), spaced(&d.name.to_uppercase())),
-            FontId::new(fs, fonts::heading_family()),
-            c.text_weak,
-        );
-        painter.text(
-            pos2(title.max.x + 12.0 * z, hdr_y),
-            Align2::LEFT_CENTER,
-            &d.ipv4,
-            FontId::monospace((10.5 * z).max(5.0)),
-            if placeholder {
+        if fs >= paint::MIN_CANVAS_FONT {
+            // name and IP share the header width: the IP keeps its room, the name is elided
+            let ip_col = if placeholder {
                 palette::WARNING
             } else if ok {
                 palette::CYAN
             } else {
                 palette::ERROR
-            },
-        );
+            };
+            let ip_col = palette::ink(if dark { ThemeMode::Dark } else { ThemeMode::Light }, ip_col);
+            let ip = painter.layout_no_wrap(d.ipv4.clone(), FontId::monospace(10.5 * z), ip_col);
+            let x0 = sr.min.x + 30.0 * z;
+            let room = (sr.max.x - 16.0 * z - x0 - ip.size().x - 12.0 * z).max(0.0);
+            let (title, _) = nerl_theme::text::fit_text(
+                painter,
+                pos2(x0, hdr_y),
+                Align2::LEFT_CENTER,
+                &format!("{}  {}", nerl_theme::Role::Device.icon(), spaced(&d.name.to_uppercase())),
+                FontId::new(fs, fonts::heading_family()),
+                c.text_weak,
+                room,
+            );
+            painter.galley(pos2(title.max.x + 12.0 * z, hdr_y - ip.size().y / 2.0), ip, ip_col);
+        }
         painter.hline((sr.min.x + 14.0 * z)..=(sr.max.x - 14.0 * z), sr.min.y + DEVICE_HEADER * z, Stroke::new(1.0, c.hairline));
         // a file that put the main server's API endpoint here, away from the main server
         if dc.api_split() && dc.api_device() == Some(i) {
@@ -594,38 +640,54 @@ impl Canvas {
         let unplaced = dc.device_of(name).is_none();
         // worker pills hang below the client capsule
         if let Some(cl) = dc.clients.iter().find(|x| x.name == name) {
+            let mode = if dark { ThemeMode::Dark } else { ThemeMode::Light };
+            let chip_rect = |i: usize| {
+                self.rect_screen(
+                    origin,
+                    Rect::from_min_size(
+                        r.min + vec2(16.0, model::NODE_H + 6.0 + i as f32 * model::CHIP_H),
+                        vec2(model::NODE_W - 32.0, model::CHIP_H - 5.0),
+                    ),
+                )
+            };
+            // one stem behind all the (opaque) chips
+            if !cl.workers.is_empty() {
+                let last = chip_rect(cl.workers.len() - 1);
+                painter
+                    .line_segment([pos2(er.center().x, er.max.y - 2.0), pos2(er.center().x, last.min.y)], Stroke::new(1.0, alpha(col, 70)));
+            }
             for (i, w) in cl.workers.iter().enumerate() {
-                let cr = Rect::from_min_size(
-                    r.min + vec2(16.0, model::NODE_H + 6.0 + i as f32 * model::CHIP_H),
-                    vec2(model::NODE_W - 32.0, model::CHIP_H - 5.0),
-                );
-                let scr = self.rect_screen(origin, cr);
+                let scr = chip_rect(i);
                 let (role, rc) = worker_role(dc, w);
                 let sel = st.selection == Selection::Worker(w.clone());
                 let hov = hovered_chip == Some(w.as_str());
-                painter
-                    .line_segment([pos2(er.center().x, er.max.y - 2.0), pos2(er.center().x, scr.min.y)], Stroke::new(1.0, alpha(col, 70)));
                 let rr = CornerRadius::same((scr.height() / 2.0) as u8);
                 if sel || hov {
                     paint::glow_rect(painter, scr, scr.height() / 2.0, if sel { c.glow } else { rc }, if sel { 1.0 } else { 0.5 });
                 }
+                // opaque base so links and hulls behind never show through the text
+                painter.rect_filled(scr, rr, if dark { c.panel } else { palette::WHITE });
                 painter.rect_filled(scr, rr, alpha(rc, if dark { 30 } else { 34 }));
                 painter.rect_stroke(scr, rr, Stroke::new(1.0, if sel { c.glow } else { alpha(rc, 170) }), StrokeKind::Inside);
-                let fs = (11.0 * z).max(5.0);
-                painter.text(
+                let fs = 11.0 * z;
+                if fs < paint::MIN_CANVAS_FONT {
+                    continue;
+                }
+                let short_role: String = role.split(" · ").next().unwrap_or("").to_string();
+                let role_col = palette::ink(mode, rc);
+                let rg = painter.layout_no_wrap(short_role, FontId::proportional(9.0 * z), role_col);
+                let role_w = if 9.0 * z >= paint::MIN_CANVAS_FONT { rg.size().x } else { 0.0 };
+                if role_w > 0.0 {
+                    painter.galley(pos2(scr.max.x - 10.0 * z - role_w, scr.center().y - rg.size().y / 2.0), rg, role_col);
+                }
+                nerl_theme::text::fit_text(
+                    painter,
                     scr.left_center() + vec2(10.0 * z, 0.0),
                     Align2::LEFT_CENTER,
-                    format!("{} {w}", icons::BRAIN),
+                    &format!("{} {w}", icons::BRAIN),
                     FontId::proportional(fs),
                     c.text,
-                );
-                let short_role: String = role.split(" · ").next().unwrap_or("").to_string();
-                painter.text(
-                    scr.right_center() - vec2(10.0 * z, 0.0),
-                    Align2::RIGHT_CENTER,
-                    short_role,
-                    FontId::proportional((9.0 * z).max(5.0)),
-                    rc,
+                    scr.width() - 20.0 * z - role_w - if role_w > 0.0 { 8.0 * z } else { 0.0 },
                 );
             }
         }
@@ -650,6 +712,7 @@ impl Canvas {
                 progress: None,
                 dashed: unplaced,
                 zoom: z,
+                lod_scale: 1.0,
             },
         );
         // the API endpoint is part of the main server: a pill docked below it
@@ -678,7 +741,7 @@ impl Canvas {
     }
 
     /// Clickable name pills of collaboration hulls (world coordinates).
-    fn collab_labels(&self, dc: &nerl_model::DistributedConfig, scene: &Scene) -> Vec<(usize, Rect)> {
+    fn collab_labels(&self, painter: &egui::Painter, dc: &nerl_model::DistributedConfig, scene: &Scene) -> Vec<(usize, Rect)> {
         dc.collaborations
             .iter()
             .enumerate()
@@ -686,13 +749,16 @@ impl Canvas {
                 let rects: Vec<Rect> = cl.members().iter().filter_map(|m| scene.chip(m)).collect();
                 let bottom = rects.iter().map(|r| r.max.y).fold(f32::NEG_INFINITY, f32::max);
                 let left = rects.iter().map(|r| r.min.x).fold(f32::INFINITY, f32::min);
-                (!rects.is_empty()).then(|| (i, Rect::from_min_size(pos2(left - 4.0, bottom + 14.0 + i as f32 * 26.0), vec2(170.0, 22.0))))
+                // sized from the label at zoom 1 (world units), elided past the maximum
+                let w = painter.layout_no_wrap(collab_label(cl), FontId::proportional(11.0), Color32::WHITE).size().x + 22.0;
+                (!rects.is_empty())
+                    .then(|| (i, Rect::from_min_size(pos2(left - 4.0, bottom + 14.0 + i as f32 * 26.0), vec2(w.clamp(110.0, 300.0), 22.0))))
             })
             .collect()
     }
 
     fn draw_hulls(&self, painter: &egui::Painter, origin: Pos2, dc: &nerl_model::DistributedConfig, scene: &Scene, st: &State) {
-        let labels = self.collab_labels(dc, scene);
+        let labels = self.collab_labels(painter, dc, scene);
         for (i, cl) in dc.collaborations.iter().enumerate() {
             let col = paradigm_color(&cl.paradigm);
             let mut pts = Vec::new();
@@ -725,13 +791,19 @@ impl Canvas {
                     Stroke::new(1.0, col),
                     StrokeKind::Inside,
                 );
-                painter.text(
-                    sr.left_center() + vec2(10.0 * self.zoom, 0.0),
-                    Align2::LEFT_CENTER,
-                    format!("{} {} · {}", icons::HANDSHAKE, cl.name, cl.paradigm),
-                    FontId::proportional((11.0 * self.zoom).max(5.0)),
-                    palette::WHITE,
-                );
+                let fs = 11.0 * self.zoom;
+                if fs >= paint::MIN_CANVAS_FONT {
+                    let fill = alpha(col, if selected { 200 } else { 150 });
+                    nerl_theme::text::fit_text(
+                        painter,
+                        sr.left_center() + vec2(10.0 * self.zoom, 0.0),
+                        Align2::LEFT_CENTER,
+                        &collab_label(cl),
+                        FontId::proportional(fs),
+                        palette::on_accent(palette::mix(Color32::BLACK, col, fill.a() as f32 / 255.0)),
+                        sr.width() - 16.0 * self.zoom,
+                    );
+                }
             }
         }
     }

@@ -586,8 +586,13 @@ impl NerlWorldApp {
                     self.quit_when_done = false;
                     return;
                 }
-                self.app_log
-                    .info("sweep", format!("--sweep: {} run(s)", variants.len()));
+                self.app_log.info(
+                    "sweep",
+                    format!(
+                        "--sweep: {}",
+                        nerl_theme::text::plural(variants.len(), "run")
+                    ),
+                );
                 self.start_sweep_with(variants, true);
             }
         }

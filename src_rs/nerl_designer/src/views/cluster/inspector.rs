@@ -805,8 +805,9 @@ pub fn source_fields(ui: &mut Ui, s: &mut nerl_model::Source) {
 }
 
 pub fn short(sha: &str) -> String {
-    if sha.len() > 14 {
-        format!("{}…{}", &sha[..8], &sha[sha.len() - 4..])
+    let chars: Vec<char> = sha.chars().collect();
+    if chars.len() > 14 {
+        format!("{}…{}", chars[..8].iter().collect::<String>(), chars[chars.len() - 4..].iter().collect::<String>())
     } else {
         sha.to_string()
     }

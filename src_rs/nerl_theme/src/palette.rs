@@ -162,3 +162,77 @@ pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
 pub fn alpha(c: Color32, a: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
 }
+
+/// Relative luminance (WCAG) of an opaque colour.
+pub fn luminance(c: Color32) -> f32 {
+    let ch = |v: u8| {
+        let s = v as f32 / 255.0;
+        if s <= 0.03928 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * ch(c.r()) + 0.7152 * ch(c.g()) + 0.0722 * ch(c.b())
+}
+
+/// WCAG contrast ratio of two opaque colours (1 … 21).
+pub fn contrast(a: Color32, b: Color32) -> f32 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+/// `c` darkened (on a light background) or lightened (on a dark one) just
+/// enough to reach `ratio` contrast against `bg`.
+pub fn readable_on(bg: Color32, c: Color32, ratio: f32) -> Color32 {
+    let c = Color32::from_rgb(c.r(), c.g(), c.b());
+    let target = if luminance(bg) > 0.4 { BLACK } else { WHITE };
+    let mut t = 0.0;
+    let mut out = c;
+    while contrast(out, bg) < ratio && t < 1.0 {
+        t += 0.05;
+        out = mix(c, target, t);
+    }
+    out
+}
+
+/// A readable text colour for an accent (role colour, status colour) on the
+/// panels of `mode`: unchanged in dark mode, darkened in light mode so it
+/// reaches 4.5:1 against white.
+pub fn ink(mode: ThemeMode, c: Color32) -> Color32 {
+    match mode {
+        ThemeMode::Dark => c,
+        ThemeMode::Light => readable_on(WHITE, c, 4.5),
+    }
+}
+
+/// Text colour for a label drawn on a solid `fill` (white or near-black,
+/// whichever contrasts more).
+pub fn on_accent(fill: Color32) -> Color32 {
+    let dark_text = Color32::from_rgb(0x12, 0x13, 0x1A);
+    if contrast(WHITE, fill) >= contrast(dark_text, fill) {
+        WHITE
+    } else {
+        dark_text
+    }
+}
+
+#[cfg(test)]
+mod contrast_tests {
+    use super::*;
+
+    #[test]
+    fn ink_reaches_readable_contrast_on_white() {
+        for c in [CYAN, SUCCESS, AMBER, WARNING, VIOLET, role::FED_CLIENT, role::API_SERVER, INFO, ERROR] {
+            let i = ink(ThemeMode::Light, c);
+            assert!(contrast(i, WHITE) >= 4.5, "{c:?} -> {i:?}: {}", contrast(i, WHITE));
+            assert_eq!(ink(ThemeMode::Dark, c), c);
+        }
+    }
+
+    #[test]
+    fn on_accent_picks_the_readable_text() {
+        assert_eq!(on_accent(CRIMSON), WHITE);
+        assert_ne!(on_accent(Color32::from_rgb(0xF1, 0xE8, 0xFF)), WHITE);
+    }
+}

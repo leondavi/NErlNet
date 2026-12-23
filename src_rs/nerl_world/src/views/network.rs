@@ -165,12 +165,13 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
             let custom = g.links.links.len();
             ui.label(
                 RichText::new(format!(
-                    "Link emulation: default “{}” · {custom} custom link(s)",
+                    "Link emulation: default “{}” · {}",
                     if g.links.default.label().is_empty() {
                         "none".into()
                     } else {
                         g.links.default.label()
-                    }
+                    },
+                    nerl_theme::text::plural(custom, "custom link")
                 ))
                 .size(11.5)
                 .color(col.text_weak),
@@ -180,8 +181,8 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
                 ui,
                 palette::WARNING,
                 &format!(
-                    "linksProperties has {} problem(s): {}",
-                    g.links.errors.len(),
+                    "linksProperties has {}: {}",
+                    nerl_theme::text::plural(g.links.errors.len(), "problem"),
                     crate::network::links_errors(&g.links).join(" · ")
                 ),
             );
@@ -209,6 +210,12 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
     let dark = ui.visuals().dark_mode;
     let colors = nerl_theme::colors(nerl_theme::ThemeMode::of_ui(ui));
     let outer = ui.available_rect_before_wrap();
+    // on-screen scale of the scene (for the capsules' level of detail)
+    let lod_scale = if scene_rect.width() > 0.0 {
+        (outer.width() / scene_rect.width()).min(outer.height() / scene_rect.height().max(1.0))
+    } else {
+        1.0
+    };
     let scene = egui::Scene::new()
         .zoom_range(0.2..=2.5)
         .show(ui, &mut scene_rect, |ui| {
@@ -268,13 +275,17 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
                     4.0,
                     health_led(dh),
                 );
-                p.text(
-                    bb.left_top() + Vec2::new(24.0, 13.0),
-                    egui::Align2::LEFT_CENTER,
-                    format!("{dname} · {ip}"),
-                    egui::FontId::proportional(11.0),
-                    colors.text_weak,
-                );
+                if 11.0 * lod_scale >= nerl_theme::paint::MIN_CANVAS_FONT {
+                    nerl_theme::text::fit_text(
+                        &p,
+                        bb.left_top() + Vec2::new(24.0, 13.0),
+                        egui::Align2::LEFT_CENTER,
+                        &format!("{dname} · {ip}"),
+                        egui::FontId::proportional(11.0),
+                        colors.text_weak,
+                        bb.width() - 34.0,
+                    );
+                }
             }
             // Edges.
             for e in &g.edges {
@@ -416,6 +427,9 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
                     failed: h == Health::Down,
                     selected: route_nodes.contains(&i)
                         && app.ui.network.selected_source.as_deref() == Some(n.name.as_str()),
+                    // one status light per node: its health (inside the capsule,
+                    // clear of the subtitle)
+                    led: Some(super::led::led_color(health_led(h), ui.visuals().dark_mode)),
                     ..Default::default()
                 };
                 let color = if dimmed {
@@ -428,7 +442,7 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
                 } else {
                     format!("{role} · {}", n.device)
                 };
-                super::hud::capsule(
+                super::hud::capsule_scaled(
                     ui,
                     &p,
                     r.center(),
@@ -438,12 +452,7 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
                     &sub,
                     color,
                     st,
-                );
-                paint_led(
-                    ui,
-                    r.right_top() + Vec2::new(-14.0, 7.0),
-                    3.5,
-                    health_led(h),
+                    lod_scale,
                 );
                 if n.kind == NodeKind::MainServer {
                     let pill = api_of(r);
@@ -561,6 +570,10 @@ fn minimap(ui: &Ui, canvas: Rect, g: &NetGraph, state: &NetworkUi, colors: &nerl
             r.union(Rect::from_min_max(*p, *p))
         })
         .expand2(NODE);
+    // only when part of the graph is out of view (never over a fitted map)
+    if state.scene_rect.contains_rect(world.shrink(4.0)) {
+        return;
+    }
     let size = Vec2::new(180.0, 180.0 * world.height() / world.width().max(1.0))
         .min(Vec2::new(180.0, 120.0));
     let mm = Rect::from_min_size(canvas.right_bottom() - size - Vec2::splat(10.0), size);

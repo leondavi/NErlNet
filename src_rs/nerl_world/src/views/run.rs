@@ -128,6 +128,7 @@ fn controls(app: &mut NerlWorldApp, ui: &mut Ui) {
                             &mut ws.file.run.restart_between_variants,
                             "Restart managed devices between sweep runs",
                         )
+                        .on_hover_text("Optional: a running Nerlnet redeploys on new configs; a restart gives every run a fresh start")
                         .changed();
                 });
                 ui.horizontal(|ui| {
@@ -201,14 +202,17 @@ pub fn readiness(app: &mut NerlWorldApp, ui: &mut Ui, in_doctor: bool) {
             if errors == 0 {
                 "No validation errors".into()
             } else {
-                format!("{errors} validation error(s)")
+                nerl_theme::text::plural(errors, "validation error")
             },
             Some(Page::Setup),
         );
         item(
             devices > 0 && ready == devices,
             true,
-            format!("Nerlnet listening on {ready}/{devices} device(s)"),
+            format!(
+                "Nerlnet listening on {ready}/{}",
+                nerl_theme::text::plural(devices, "device")
+            ),
             Some(Page::Cluster),
         );
         item(
@@ -217,7 +221,7 @@ pub fn readiness(app: &mut NerlWorldApp, ui: &mut Ui, in_doctor: bool) {
             if doctor_fail == 0 {
                 "Environment checks pass".into()
             } else {
-                format!("{doctor_fail} environment problem(s)")
+                nerl_theme::text::plural(doctor_fail, "environment problem")
             },
             Some(Page::Doctor),
         );
@@ -617,6 +621,7 @@ fn cluster_map(ui: &mut Ui, run: &ActiveRun, edges: &[(String, String)], t: f32)
             failed: r.state == EntityState::Failed,
             selected: false,
             progress: None,
+            led: None,
         };
         let sub = if r.detail.is_empty() {
             r.state.label().to_string()

@@ -84,7 +84,7 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
     egui::CentralPanel::default()
         .frame(egui::Frame::new())
         .show(ui, |ui| {
-            egui::ScrollArea::vertical()
+            egui::ScrollArea::both()
                 .auto_shrink([false, false])
                 .show(ui, |ui| match app.ui.setup_tab {
                     Tab::Files => files_tab(app, ui),
@@ -100,12 +100,16 @@ fn save_all(app: &mut NerlWorldApp) {
     let errors = app.error_count();
     if errors > 0 {
         app.toasts.warn(format!(
-            "Saved with {errors} validation error(s) – see the panel on the right"
+            "Saved with {} – see the panel on the right",
+            nerl_theme::text::plural(errors, "validation error")
         ));
     }
     match app.configs.save_dirty() {
         Ok(files) => {
-            app.toasts.ok(format!("Saved {} file(s)", files.len()));
+            app.toasts.ok(format!(
+                "Saved {}",
+                nerl_theme::text::plural(files.len(), "file")
+            ));
             for f in files {
                 app.app_log.info("config", format!("saved {}", f.display()));
             }
@@ -139,6 +143,9 @@ fn files_tab(app: &mut NerlWorldApp, ui: &mut Ui) {
         .map(|w| w.dir.clone())
         .unwrap_or_default();
     let found = discover(&ws_dir);
+    // the file pickers shrink with the window (names elided, full name on
+    // hover) so Browse / status / preview stay reachable
+    let combo_w = (ui.available_width() - 360.0).clamp(140.0, 300.0);
     card(ui, Some("Experiment files"), |ui| {
         egui::Grid::new("files_grid")
             .num_columns(4)
@@ -157,9 +164,11 @@ fn files_tab(app: &mut NerlWorldApp, ui: &mut Ui) {
                         .map(|n| n.to_string_lossy().to_string())
                         .unwrap_or_else(|| "— choose —".into());
                     let mut chosen: Option<PathBuf> = None;
+                    let full = shown.clone();
                     egui::ComboBox::from_id_salt(("file", i))
                         .selected_text(shown)
-                        .width(260.0)
+                        .width(combo_w)
+                        .truncate()
                         .show_ui(ui, |ui| {
                             for f in &found[i] {
                                 let name =
@@ -180,7 +189,9 @@ fn files_tab(app: &mut NerlWorldApp, ui: &mut Ui) {
                                     .color(col.text_faint),
                                 );
                             }
-                        });
+                        })
+                        .response
+                        .on_hover_text(full);
                     if ui.button("Browse…").clicked() {
                         chosen = rfd::FileDialog::new()
                             .add_filter("JSON", &["json"])
@@ -426,7 +437,7 @@ fn batch_size_card(app: &mut NerlWorldApp, ui: &mut Ui) {
                     "The distributed config's batch size is {} – editing above sets both",
                     dc.value.settings.batch_size
                 ))
-                .color(palette::WARNING),
+                .color(super::widgets::ink(ui, palette::WARNING)),
             );
         } else {
             ui.label(
@@ -515,7 +526,7 @@ fn devices_tab(app: &mut NerlWorldApp, ui: &mut Ui) {
                         "{} The DC places the main server's API endpoint on another device than the main server.",
                         nerl_theme::icons::WARNING
                     ))
-                    .color(palette::WARNING),
+                    .color(super::widgets::ink(ui, palette::WARNING)),
                 );
                 if ui.small_button("Move it to the main server's device").clicked() {
                     changed |= dc.colocate_api_with_main_server();
@@ -787,7 +798,13 @@ fn workers_tab(app: &mut NerlWorldApp, ui: &mut Ui) {
             ui.horizontal(|ui| {
                 backend_cell(ui, w);
                 ui.label(RichText::new(w.summary()).color(col.text));
-                ui.label(RichText::new(format!("× {} worker(s)", idx.len())).color(col.text_weak));
+                ui.label(
+                    RichText::new(format!(
+                        "× {}",
+                        nerl_theme::text::plural(idx.len(), "worker")
+                    ))
+                    .color(col.text_weak),
+                );
                 let dtype = w.train_param_str("model_dtype");
                 if !dtype.is_empty() {
                     pill(
@@ -991,32 +1008,35 @@ fn pieces_grid(
                     .changed();
                 let selected = p.worker_list();
                 let hover = p.workers.clone();
-                ui.menu_button(format!("{} worker(s) ⌄", selected.len()), |ui| {
-                    let mut set = selected.clone();
-                    for w in workers {
-                        let mut on = set.contains(w);
-                        if ui.checkbox(&mut on, w).changed() {
-                            if on {
-                                set.push(w.clone());
-                            } else {
-                                set.retain(|x| x != w);
+                ui.menu_button(
+                    format!("{} ⌄", nerl_theme::text::plural(selected.len(), "worker")),
+                    |ui| {
+                        let mut set = selected.clone();
+                        for w in workers {
+                            let mut on = set.contains(w);
+                            if ui.checkbox(&mut on, w).changed() {
+                                if on {
+                                    set.push(w.clone());
+                                } else {
+                                    set.retain(|x| x != w);
+                                }
+                                // Keep the DC order for stable files.
+                                let ordered: Vec<String> = workers
+                                    .iter()
+                                    .filter(|x| set.contains(x))
+                                    .cloned()
+                                    .collect();
+                                p.workers = ordered.join(",");
+                                changed = true;
                             }
-                            // Keep the DC order for stable files.
-                            let ordered: Vec<String> = workers
-                                .iter()
-                                .filter(|x| set.contains(x))
-                                .cloned()
-                                .collect();
-                            p.workers = ordered.join(",");
+                        }
+                        ui.separator();
+                        if ui.button("All").clicked() {
+                            p.workers = workers.join(",");
                             changed = true;
                         }
-                    }
-                    ui.separator();
-                    if ui.button("All").clicked() {
-                        p.workers = workers.join(",");
-                        changed = true;
-                    }
-                })
+                    },
+                )
                 .response
                 .on_hover_text(hover);
                 let current = p.nerltensor_type.clone().unwrap_or_else(|| "float".into());
@@ -1094,10 +1114,18 @@ fn validation_panel(app: &mut NerlWorldApp, ui: &mut Ui) {
             pill(ui, "ready to run", palette::SUCCESS);
         } else {
             if errors > 0 {
-                pill(ui, &format!("{errors} error(s)"), palette::ERROR);
+                pill(
+                    ui,
+                    &nerl_theme::text::plural(errors, "error"),
+                    palette::ERROR,
+                );
             }
             if warnings > 0 {
-                pill(ui, &format!("{warnings} warning(s)"), palette::WARNING);
+                pill(
+                    ui,
+                    &nerl_theme::text::plural(warnings, "warning"),
+                    palette::WARNING,
+                );
             }
         }
     });
@@ -1116,7 +1144,7 @@ fn validation_panel(app: &mut NerlWorldApp, ui: &mut Ui) {
                         "{} No problems found.",
                         nerl_theme::icons::CHECK_CIRCLE
                     ))
-                    .color(palette::SUCCESS),
+                    .color(super::widgets::ink(ui, palette::SUCCESS)),
                 );
             }
             for f in &app.findings {

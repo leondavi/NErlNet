@@ -593,7 +593,7 @@ export class NerlnetSim {
     this.canvas.height = Math.round(this.H * dpr);
     this.S = Math.min(this.W, this.H * 1.25);
     this.R = clamp(this.S * 0.034, 11, 20);
-    this.font = clamp(this.S * 0.024, 9.5, 12);
+    this.font = clamp(this.S * 0.024, 10.5, 12); // readable on phones too
     this.pad = { l: this.R * 2.2, r: this.S * 0.17 + this.R * 1.2, t: this.R * 2.4, b: this.R * 2.6 };
     this.gridCache = null;
     this.draw();

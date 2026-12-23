@@ -102,7 +102,8 @@ impl WorkersView {
                 .or_else(|| (!st.project.workers.is_empty()).then_some(ModelTarget::File(0)));
         }
         egui::Panel::left("model-library")
-            .default_size(270.0)
+            .default_size((ui.available_width() * 0.26).clamp(200.0, 270.0))
+            .min_size(180.0)
             .resizable(true)
             .frame(egui::Frame::new().fill(c.panel).inner_margin(12).stroke(egui::Stroke::new(1.0, c.border)))
             .show(ui, |ui| egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.library(ui, st)));
@@ -156,7 +157,7 @@ impl WorkersView {
                     for i in &idx {
                         let n = &dc.workers[*i].name;
                         let sel = st.model_target == Some(ModelTarget::Dc(n.clone()));
-                        if ui.selectable_label(sel, format!("\u{E74E} {n}")).clicked() {
+                        if crate::widgets::one_line_chip(ui, sel, &format!("\u{E74E} {n}")).on_hover_text(n).clicked() {
                             st.model_target = Some(ModelTarget::Dc(n.clone()));
                         }
                     }
@@ -175,7 +176,11 @@ impl WorkersView {
         for (i, d) in st.project.workers.iter().enumerate() {
             ui.horizontal(|ui| {
                 let sel = st.model_target == Some(ModelTarget::File(i));
-                if ui.selectable_label(sel, format!("\u{E23A} {}", d.file)).clicked() {
+                let w = (ui.available_width() - 30.0).max(60.0);
+                let r = ui
+                    .allocate_ui(egui::vec2(w, 22.0), |ui| ui.add(egui::Button::selectable(sel, format!("\u{E23A} {}", d.file)).truncate()))
+                    .inner;
+                if r.on_hover_text(&d.file).clicked() {
                     st.model_target = Some(ModelTarget::File(i));
                 }
                 if ui.small_button("\u{E4F8}").on_hover_text("Remove from project").clicked() {
@@ -237,7 +242,7 @@ impl WorkersView {
                 );
             });
         }
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Backend").strong());
             for (code, label, help) in [
                 (defs::INFRA_TORCH, "libtorch", "Train and predict with libtorch (layer designer or TorchScript file)"),
@@ -280,7 +285,7 @@ impl WorkersView {
             }
         });
         // model key
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Model ID").small().weak()).on_hover_text("How the distributed config refers to this model. Auto = a content hash (as NerlPlanner does); a custom label (e.g. torch_mnist_v2) stays stable across edits.\nJSON key: model_sha");
             let mut custom = w.model_key.is_some();
             if ui.checkbox(&mut custom, "custom key").changed() {
@@ -299,7 +304,7 @@ impl WorkersView {
             }
         });
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             for (t, name) in [
                 (Tab::Architecture, "\u{E466} Architecture"),
                 (Tab::Training, "\u{E47C} Training"),
@@ -559,6 +564,8 @@ impl WorkersView {
                                 for (j, (i, p)) in row.iter().enumerate() {
                                     let ui = &mut colz[j];
                                     tw::card_full(ui, None, |ui| {
+                                        // equal-height cards (three description lines fit)
+                                        ui.set_min_height(98.0);
                                         ui.label(RichText::new(p.name).strong());
                                         ui.add(egui::Label::new(RichText::new(p.description).small().weak()).wrap());
                                         ui.add_space(4.0);

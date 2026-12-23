@@ -359,10 +359,11 @@ fn step_bar(app: &mut NerlWorldApp, ui: &mut Ui) {
             egui::Id::unique(("step", *p as u8)),
             Sense::click(),
         );
+        let dark = ui.visuals().dark_mode;
         let fill = if current {
             col.accent
         } else if state.led.is_done() {
-            col.accent.gamma_multiply(0.35)
+            done_fill(dark, col.accent)
         } else {
             col.raised
         };
@@ -390,8 +391,10 @@ fn step_bar(app: &mut NerlWorldApp, ui: &mut Ui) {
             egui::Align2::CENTER_CENTER,
             label,
             egui::FontId::proportional(12.0),
-            if current || state.led.is_done() {
+            if current {
                 palette::WHITE
+            } else if state.led.is_done() {
+                done_ink(dark, col.accent)
             } else {
                 col.text_weak
             },
@@ -480,12 +483,18 @@ fn footer(app: &mut NerlWorldApp, ui: &mut Ui) {
 fn nav(app: &mut NerlWorldApp, ui: &mut Ui) {
     let col = c(ui);
     let facts = app.nav_facts();
+    // short windows: tighter rows so every step and the run button stay visible
+    let compact = ui.available_height() < 620.0;
+    let row_h = if compact { 27.0 } else { 32.0 };
     egui::ScrollArea::vertical()
         .id_salt("nav_scroll")
         .show(ui, |ui| {
+            if compact {
+                ui.spacing_mut().item_spacing.y = 3.0;
+            }
             for (si, s) in Section::ALL.iter().enumerate() {
                 if si > 0 {
-                    ui.add_space(8.0);
+                    ui.add_space(if compact { 4.0 } else { 8.0 });
                 }
                 let state = section_led(*s, &facts);
                 ui.horizontal(|ui| {
@@ -512,7 +521,7 @@ fn nav(app: &mut NerlWorldApp, ui: &mut Ui) {
                     ) || app.workspace.is_some();
                     let selected = app.page == p;
                     let resp = ui
-                        .add_enabled_ui(enabled, |ui| step_item(ui, selected, p, st.led))
+                        .add_enabled_ui(enabled, |ui| step_item(ui, selected, p, st.led, row_h))
                         .inner;
                     if resp.clicked() {
                         app.page = p;
@@ -520,7 +529,7 @@ fn nav(app: &mut NerlWorldApp, ui: &mut Ui) {
                     attach_card(app, &resp, Target::Step(p));
                 }
             }
-            ui.add_space(12.0);
+            ui.add_space(if compact { 6.0 } else { 12.0 });
             if let Some(sw) = &app.sweep {
                 super::widgets::note(
                     ui,
@@ -551,10 +560,11 @@ fn nav(app: &mut NerlWorldApp, ui: &mut Ui) {
 }
 
 /// A numbered step entry of the sidebar.
-fn step_item(ui: &mut Ui, selected: bool, page: Page, led: Led) -> egui::Response {
+fn step_item(ui: &mut Ui, selected: bool, page: Page, led: Led, height: f32) -> egui::Response {
     let col = c(ui);
+    let dark = ui.visuals().dark_mode;
     let (rect, resp) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::click());
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click());
     let painter = ui.painter_at(rect);
     if selected {
         painter.rect_filled(rect, egui::CornerRadius::same(8), col.accent_soft);
@@ -574,7 +584,7 @@ fn step_item(ui: &mut Ui, selected: bool, page: Page, led: Led) -> egui::Respons
         if selected {
             col.accent
         } else if done {
-            col.accent.gamma_multiply(0.3)
+            done_fill(dark, col.accent)
         } else {
             col.raised
         },
@@ -590,8 +600,10 @@ fn step_item(ui: &mut Ui, selected: bool, page: Page, led: Led) -> egui::Respons
         egui::Align2::CENTER_CENTER,
         label,
         egui::FontId::proportional(10.5),
-        if selected || done {
+        if selected {
             palette::WHITE
+        } else if done {
+            done_ink(dark, col.accent)
         } else {
             col.text_weak
         },
@@ -607,54 +619,112 @@ fn step_item(ui: &mut Ui, selected: bool, page: Page, led: Led) -> egui::Respons
             col.text_faint
         },
     );
-    painter.text(
-        rect.left_center() + Vec2::new(56.0, 0.0),
+    // the title stops short of the status light
+    let (_, cut) = nerl_theme::text::fit_text(
+        &painter,
+        rect.left_center() + Vec2::new(54.0, 0.0),
         egui::Align2::LEFT_CENTER,
         page.title(),
         egui::FontId::proportional(13.0),
         if selected { col.text } else { col.text_weak },
+        rect.width() - 54.0 - STEP_LED_ROOM,
     );
     paint_led(ui, rect.right_center() - Vec2::new(12.0, 0.0), 3.5, led);
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if cut {
+        resp.on_hover_text(page.title())
+    } else {
+        resp
+    }
+}
+
+/// Room kept free for the status light at the right of a sidebar step.
+pub(crate) const STEP_LED_ROOM: f32 = 19.0;
+
+/// Fill of a completed step's circle: solid enough for the check to read in
+/// both themes.
+fn done_fill(dark: bool, accent: egui::Color32) -> egui::Color32 {
+    if dark {
+        accent.gamma_multiply(0.3)
+    } else {
+        palette::mix(palette::WHITE, accent, 0.16)
+    }
+}
+
+/// Colour of a completed step's check mark.
+fn done_ink(dark: bool, accent: egui::Color32) -> egui::Color32 {
+    if dark {
+        palette::WHITE
+    } else {
+        accent
+    }
 }
 
 fn status_bar(app: &mut NerlWorldApp, ui: &mut Ui) {
     let col = c(ui);
-    ui.horizontal(|ui| {
-        let small = |t: String| RichText::new(t).size(11.0).color(col.text_faint);
-        ui.label(small(format!(
-            "NerlWorld {}",
-            crate::buildinfo::NERLWORLD_VERSION
-        )));
-        ui.label(small("·".into()));
-        ui.label(small(format!("Nerlnet {}", app.build.nerlnet_version)));
-        if !app.build.git_commit.is_empty() {
-            ui.label(small(format!("@ {}", app.build.short_commit())));
+    let font = egui::FontId::proportional(11.0);
+    let mut left = format!(
+        "NerlWorld {}  ·  Nerlnet {}",
+        crate::buildinfo::NERLWORLD_VERSION,
+        app.build.nerlnet_version
+    );
+    if !app.build.git_commit.is_empty() {
+        left.push_str(&format!(" @ {}", app.build.short_commit()));
+    }
+    let repo = format!("repo {}", crate::paths::display(&app.repo));
+    let python = format!("python {}", crate::paths::display(&app.python));
+    let ips: Vec<&String> = app.local_ips.iter().filter(|i| *i != "127.0.0.1").collect();
+    let host = format!(
+        "this host: {}",
+        if ips.is_empty() {
+            "127.0.0.1".into()
+        } else {
+            ips.iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
         }
-        ui.label(small("·".into()));
-        ui.label(small(format!("repo {}", crate::paths::display(&app.repo))))
-            .on_hover_text(app.repo.display().to_string());
-        ui.label(small("·".into()));
-        ui.label(small(format!(
-            "python {}",
-            crate::paths::display(&app.python)
-        )))
-        .on_hover_text("Change in Doctor → Settings");
+    );
+    ui.horizontal(|ui| {
+        // right block first (notifications, this host); the left block gets
+        // what is left and elides – nothing is ever drawn over anything else
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             // Notifications live in the status bar: they never cover page content.
             app.toasts.show_inline(ui);
-            let ips: Vec<&String> = app.local_ips.iter().filter(|i| *i != "127.0.0.1").collect();
-            ui.label(small(format!(
-                "this host: {}",
-                if ips.is_empty() {
-                    "127.0.0.1".into()
-                } else {
-                    ips.iter()
-                        .map(|s| s.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ")
+            let room = (ui.available_width() * 0.4).max(80.0);
+            nerl_theme::text::fitted_label(ui, &host, font.clone(), col.text_faint, room);
+            ui.add_space(8.0);
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                let w = ui.available_width();
+                let lw = ui
+                    .painter()
+                    .layout_no_wrap(left.clone(), font.clone(), col.text_faint)
+                    .size()
+                    .x;
+                nerl_theme::text::fitted_label(ui, &left, font.clone(), col.text_faint, w);
+                let rest = (w - lw - 20.0).max(0.0);
+                if rest > 60.0 {
+                    ui.label(RichText::new("·").size(11.0).color(col.text_faint));
+                    nerl_theme::text::fitted_label_tail(
+                        ui,
+                        &repo,
+                        font.clone(),
+                        col.text_faint,
+                        rest * 0.5 - 8.0,
+                    )
+                    .on_hover_text(app.repo.display().to_string());
+                    ui.label(RichText::new("·").size(11.0).color(col.text_faint));
+                    let w = ui.available_width();
+                    nerl_theme::text::fitted_label_tail(
+                        ui,
+                        &python,
+                        font.clone(),
+                        col.text_faint,
+                        w,
+                    )
+                    .on_hover_text("Change in Doctor → Settings");
                 }
-            )));
+            });
         });
     });
 }

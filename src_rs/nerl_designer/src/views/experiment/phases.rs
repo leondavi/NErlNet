@@ -58,13 +58,19 @@ pub fn timeline(v: &mut ExperimentView, ui: &mut Ui, e: &mut Experiment, env: &E
                     FontId::proportional(11.0),
                     c.text_faint,
                 );
-                let name_clip = egui::Rect::from_min_max(egui::pos2(x + 14.0, rect.min.y), egui::pos2(rect.max.x - 10.0, rect.max.y));
-                let g = painter.layout_no_wrap(
-                    if p.name.is_empty() { "(unnamed)".into() } else { p.name.clone() },
+                let name = if p.name.is_empty() { "(unnamed)".to_string() } else { p.name.clone() };
+                let (_, cut) = nerl_theme::text::fit_text(
+                    painter,
+                    egui::pos2(x + 14.0, rect.min.y + 9.0),
+                    Align2::LEFT_TOP,
+                    &name,
                     FontId::new(14.0, nerl_theme::fonts::heading_family()),
                     c.text,
+                    rect.max.x - 10.0 - (x + 14.0),
                 );
-                painter.with_clip_rect(name_clip).galley(egui::pos2(x + 14.0, rect.min.y + 9.0), g, c.text);
+                if cut {
+                    resp.clone().on_hover_text(&name);
+                }
                 // type pill
                 let label = format!("{}  {}", common::phase_icon(&p.phase_type), common::value("phaseType", &p.phase_type));
                 let g = painter.layout_no_wrap(label, FontId::proportional(11.0), common::ink(ui, pc));
@@ -362,22 +368,30 @@ fn slices(v: &mut ExperimentView, ui: &mut Ui, e: &mut Experiment, env: &Env, pi
                 None if sp.source_name.is_empty() => "choose…".into(),
                 None => format!("{}  {} (not in cluster)", icons::WARNING, sp.source_name),
             };
-            egui::ComboBox::from_id_salt(("exp-src", pi, si)).selected_text(shown).width(130.0).show_ui(ui, |ui| {
-                for s in &env.sources {
-                    let label = format!(
-                        "{}  {}   ·  {}",
-                        common::source_type_icon(&s.type_code),
-                        s.name,
-                        common::value("source.type", &s.type_code)
-                    );
-                    if ui.selectable_label(sp.source_name == s.name, label).on_hover_text(s.info.policy.explain()).clicked() {
-                        sp.source_name = s.name.clone();
+            // a fixed-width picker: long source names are elided (full name on hover)
+            let src_name = sp.source_name.clone();
+            egui::ComboBox::from_id_salt(("exp-src", pi, si))
+                .selected_text(shown)
+                .width(200.0)
+                .truncate()
+                .show_ui(ui, |ui| {
+                    for s in &env.sources {
+                        let label = format!(
+                            "{}  {}   ·  {}",
+                            common::source_type_icon(&s.type_code),
+                            s.name,
+                            common::value("source.type", &s.type_code)
+                        );
+                        if ui.selectable_label(sp.source_name == s.name, label).on_hover_text(s.info.policy.explain()).clicked() {
+                            sp.source_name = s.name.clone();
+                        }
                     }
-                }
-                if env.sources.is_empty() {
-                    ui.label("The cluster has no sources yet");
-                }
-            });
+                    if env.sources.is_empty() {
+                        ui.label("The cluster has no sources yet");
+                    }
+                })
+                .response
+                .on_hover_text(src_name);
             let oor = notes.iter().find(|n| n.0 == Severity::Error).map(|n| n.1.clone());
             common::int_field(ui, &mut sp.starting_sample, 0, 96.0, None).on_hover_text(common::tip("startingSample"));
             ui.horizontal(|ui| {
@@ -501,7 +515,10 @@ pub fn confirm_delete(v: &mut ExperimentView, ctx: &egui::Context, e: &mut Exper
         ui.set_width(380.0);
         ui.label(RichText::new(format!("{}  Delete phase “{name}”?", icons::TRASH)).size(16.0).strong());
         ui.add_space(4.0);
-        ui.label(format!("Its {slices} data slice(s) and their worker targets are removed. You can undo with Ctrl/⌘+Z."));
+        ui.label(format!(
+            "Its {} and their worker targets are removed. You can undo with Ctrl/⌘+Z.",
+            nerl_theme::text::plural(slices, "data slice")
+        ));
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             if tw::primary_button(ui, "Delete phase").clicked() {

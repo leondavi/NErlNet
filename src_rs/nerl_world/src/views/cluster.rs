@@ -147,6 +147,9 @@ fn managed(app: &NerlWorldApp) -> Vec<(String, crate::workspace::DeviceLaunch)> 
         .collect()
 }
 
+/// Width kept for the Check / Launch / Stop / Restart buttons of a device card.
+const DEVICE_BUTTONS_W: f32 = 290.0;
+
 fn device_card(app: &mut NerlWorldApp, ui: &mut Ui, name: &str, selected: &mut Option<String>) {
     let col = c(ui);
     let repo = app.repo.clone();
@@ -191,6 +194,7 @@ fn device_card(app: &mut NerlWorldApp, ui: &mut Ui, name: &str, selected: &mut O
                     failed: matches!(status, DeviceStatus::Failed(_) | DeviceStatus::Offline),
                     selected: is_sel,
                     progress: None,
+                    led: None,
                 };
                 hud::capsule(
                     ui,
@@ -203,7 +207,12 @@ fn device_card(app: &mut NerlWorldApp, ui: &mut Ui, name: &str, selected: &mut O
                     hud::role_color("device"),
                     st,
                 );
-                ui.vertical(|ui| {
+                ui.interact(rect, ui.scope_id().with(("dev_capsule", name)), egui::Sense::hover())
+                    .on_hover_text(format!("{name}\n{ip}"));
+                // status and entities wrap in the room the buttons leave
+                let info_w = (ui.available_width() - DEVICE_BUTTONS_W).max(160.0);
+                ui.allocate_ui_with_layout(Vec2::new(info_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.set_max_width(info_w);
                     ui.horizontal(|ui| {
                         super::widgets::status_dot(
                             ui,
@@ -296,7 +305,7 @@ fn device_card(app: &mut NerlWorldApp, ui: &mut Ui, name: &str, selected: &mut O
                     }
                 });
             });
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Launch").color(col.text_weak));
                 for m in LaunchMode::ALL {
                     cfg_changed |= ui.selectable_value(&mut cfg.mode, m, m.label()).changed();

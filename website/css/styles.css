@@ -370,10 +370,12 @@ html[data-theme="light"] .grad { background-image: linear-gradient(100deg, #a905
 .tag--violet { border-color: rgba(167, 139, 250, .45); color: var(--violet); }
 html[data-theme="light"] .tag--violet { color: #6d28d9; }
 
-code.inline, .prose :not(pre) > code {
+code.inline, .prose :not(pre) > code, .why code {
   font-size: .86em; padding: .12em .42em; border-radius: 6px;
   background: var(--glass-2); border: 1px solid var(--line); color: var(--text);
-  overflow-wrap: anywhere; -webkit-box-decoration-break: clone; box-decoration-break: clone;
+  /* long paths wrap anywhere; padding is not cloned onto wrapped fragments,
+     so a broken token never pokes past its line */
+  overflow-wrap: anywhere;
 }
 kbd {
   display: inline-block; min-width: 1.7em; padding: .08em .45em; border-radius: 6px; text-align: center;

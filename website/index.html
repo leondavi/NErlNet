@@ -532,8 +532,8 @@ nerlnet run daemon start --device-ip 127.0.0.1
 nerlnet run daemon start
 nerlnet run daemon enable      # start at login / boot (launchd or a systemd user unit)
 
-# Nerlnet runs one experiment per start
-nerlnet run daemon restart
+# a running Nerlnet takes experiment after experiment (new JSONs redeploy it)
+nerlnet run daemon restart     # optional: a fresh start
 nerlnet run daemon stop</code></pre>
               </div>
               <p class="flow__note">NerlWorld can also start and stop Nerlnet for you — on this machine or over SSH on remote devices.</p>

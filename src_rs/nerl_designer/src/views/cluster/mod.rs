@@ -101,16 +101,18 @@ impl ClusterView {
         egui::Panel::top("cluster-toolbar").frame(egui::Frame::new().fill(c.panel).inner_margin(egui::Margin::symmetric(12, 7))).show(
             ui,
             |ui| {
-                ui.horizontal(|ui| self.toolbar(ui, st));
+                ui.horizontal_wrapped(|ui| self.toolbar(ui, st));
             },
         );
         egui::Panel::right("inspector")
             .default_size(340.0)
             .min_size(280.0)
+            // never wider than this, whatever the content (long names scroll / elide)
+            .max_size((ui.available_width() * 0.4).clamp(300.0, 440.0))
             .resizable(true)
             .frame(egui::Frame::new().fill(c.panel).inner_margin(14).stroke(egui::Stroke::new(1.0, c.border)))
             .show(ui, |ui| {
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.inspector.ui(ui, st));
+                egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| self.inspector.ui(ui, st));
             });
         egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| {
             self.canvas.ui(ui, st, mode);
@@ -245,8 +247,12 @@ impl ClusterView {
         if legacy && ui.button(RichText::new("Convert legacy FL → collaborations").color(palette::WARNING)).clicked() {
             if let Some(dc) = st.project.dc.as_mut() {
                 let n = collab::convert_legacy(dc);
-                st.toasts.success(format!("Created {n} collaboration(s) from legacy federated workers"));
+                st.toasts.success(format!("Created {} from legacy federated workers", nerl_theme::text::plural(n, "collaboration")));
             }
+        }
+        // the right-hand group moves to its own row when the window is narrow
+        if ui.available_width() < 220.0 {
+            ui.end_row();
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.menu_button("\u{EAF0} Export", |ui| {

@@ -6,7 +6,7 @@
 use egui::{Color32, CornerRadius, FontId, Frame, Margin, Response, RichText, Sense, Stroke, Ui, Vec2};
 use nerl_model::labels;
 use nerl_model::Severity;
-use nerl_theme::palette::{self, alpha, mix};
+use nerl_theme::palette::{self, alpha};
 use nerl_theme::{colors, icons, ThemeMode};
 
 /// Display title of a JSON key (shared labels; `piece.*` keys are the
@@ -112,11 +112,7 @@ pub fn source_color(index: usize, repeat: usize) -> Color32 {
 
 /// A readable text colour for an accent on the current background.
 pub fn ink(ui: &Ui, c: Color32) -> Color32 {
-    if ui.visuals().dark_mode {
-        c
-    } else {
-        mix(c, Color32::BLACK, 0.45)
-    }
+    nerl_theme::palette::ink(nerl_theme::ThemeMode::of_ui(ui), c)
 }
 
 pub fn training_color() -> Color32 {

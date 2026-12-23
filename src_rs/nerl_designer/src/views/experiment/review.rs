@@ -92,6 +92,16 @@ pub fn card(ui: &mut Ui, e: &Experiment, env: &Env) -> Option<(usize, Option<usi
     focus
 }
 
+/// A table cell with a name, elided past [`NAME_CELL_W`] (full name on hover).
+fn name_cell(ui: &mut Ui, text: &str, strong: bool) {
+    let c = colors(ThemeMode::of_ui(ui));
+    let font = if strong { egui::FontId::new(13.0, nerl_theme::fonts::heading_family()) } else { egui::FontId::proportional(12.5) };
+    nerl_theme::text::fitted_label(ui, text, font, if strong { c.text } else { c.text_faint }, NAME_CELL_W);
+}
+
+/// Widest a name column of the review tables gets.
+const NAME_CELL_W: f32 = 240.0;
+
 fn header(ui: &mut Ui, cols: &[&str]) {
     let c = colors(ThemeMode::of_ui(ui));
     for h in cols {
@@ -105,34 +115,36 @@ fn phase_table(ui: &mut Ui, e: &Experiment, env: &Env) {
     ui.label(RichText::new(format!("{}  Per phase", icons::FLOW_ARROW)).size(14.0).color(c.text));
     ui.add_space(4.0);
     let bs = plan::batch_size(e).unwrap_or(0);
-    egui::Grid::new("exp-review-phases").striped(true).spacing([18.0, 6.0]).show(ui, |ui| {
-        header(ui, &["Phase", "Type", "Slices", "Batches sent", "Samples", "Est. time", "On the wire"]);
-        for (pi, p) in e.phases.iter().enumerate() {
-            let stats: Vec<_> = env.stats.iter().filter(|s| s.phase == pi).collect();
-            let batches: u64 = stats.iter().map(|s| s.delivery.sends).sum();
-            let samples: u64 = stats.iter().map(|s| s.delivery.batches * s.delivery.epochs * bs).sum();
-            let bytes: Option<u64> = stats.iter().map(|s| s.bytes).sum();
-            ui.label(RichText::new(&p.name).strong());
-            common::pill(ui, &common::value("phaseType", &p.phase_type), common::phase_color(&p.phase_type));
-            ui.label(p.pieces.len().to_string());
-            ui.label(int(batches)).on_hover_text(
+    egui::ScrollArea::horizontal().id_salt("exp-review-phases-scroll").show(ui, |ui| {
+        egui::Grid::new("exp-review-phases").striped(true).spacing([18.0, 6.0]).show(ui, |ui| {
+            header(ui, &["Phase", "Type", "Slices", "Batches sent", "Samples", "Est. time", "On the wire"]);
+            for (pi, p) in e.phases.iter().enumerate() {
+                let stats: Vec<_> = env.stats.iter().filter(|s| s.phase == pi).collect();
+                let batches: u64 = stats.iter().map(|s| s.delivery.sends).sum();
+                let samples: u64 = stats.iter().map(|s| s.delivery.batches * s.delivery.epochs * bs).sum();
+                let bytes: Option<u64> = stats.iter().map(|s| s.bytes).sum();
+                name_cell(ui, &p.name, true);
+                common::pill(ui, &common::value("phaseType", &p.phase_type), common::phase_color(&p.phase_type));
+                ui.label(p.pieces.len().to_string());
+                ui.label(int(batches)).on_hover_text(
                 "Batch messages put on the wire (broadcast sources send one per target worker; training repeats the source's data epochs)",
             );
-            ui.label(int(samples)).on_hover_text("Samples streamed from the dataset (data epochs included)");
-            match plan::phase_duration(&env.stats, pi) {
-                Some(s) if !stats.is_empty() => ui.label(format!("≈ {}", common::duration(s))),
-                _ => ui.label(faint(ui, "—")),
+                ui.label(int(samples)).on_hover_text("Samples streamed from the dataset (data epochs included)");
+                match plan::phase_duration(&env.stats, pi) {
+                    Some(s) if !stats.is_empty() => ui.label(format!("≈ {}", common::duration(s))),
+                    _ => ui.label(faint(ui, "—")),
+                }
+                .on_hover_text("Sources stream in parallel at their sending rate (batches per second, from the cluster)");
+                match bytes {
+                    Some(b) if !stats.is_empty() => ui.label(common::bytes(b)),
+                    _ => ui.label(faint(ui, "—")),
+                }
+                .on_hover_text(
+                    "batch size × values per sample × bytes per value of the transmission precision (prediction sends features only)",
+                );
+                ui.end_row();
             }
-            .on_hover_text("Sources stream in parallel at their sending rate (batches per second, from the cluster)");
-            match bytes {
-                Some(b) if !stats.is_empty() => ui.label(common::bytes(b)),
-                _ => ui.label(faint(ui, "—")),
-            }
-            .on_hover_text(
-                "batch size × values per sample × bytes per value of the transmission precision (prediction sends features only)",
-            );
-            ui.end_row();
-        }
+        });
     });
 }
 
@@ -155,8 +167,8 @@ fn worker_table(ui: &mut Ui, e: &Experiment, env: &Env) {
             let refs: Vec<&str> = cols.iter().map(String::as_str).collect();
             header(ui, &refs);
             for l in loads.iter().take(max_rows) {
-                ui.label(RichText::new(&l.worker).strong());
-                ui.label(faint(ui, l.client.clone().unwrap_or_else(|| "—".into())));
+                name_cell(ui, &l.worker, true);
+                name_cell(ui, l.client.as_deref().unwrap_or("—"), false);
                 ui.label(faint(ui, env.backends.get(&l.worker).copied().unwrap_or("—")));
                 for (pi, b) in l.per_phase.iter().enumerate() {
                     let training = e.phases[pi].phase_type == "training";

@@ -314,18 +314,26 @@ impl AutoPlan {
 fn source_picker(ui: &mut Ui, id: &str, env: &Env, selected: &mut Vec<String>, mode: &mut Assign) {
     ui.vertical(|ui| {
         ui.horizontal_wrapped(|ui| {
+            let row_w = ui.max_rect().width();
             for (i, s) in env.sources.iter().enumerate() {
                 let on = selected.contains(&s.name);
                 let col = common::source_color(i, 0);
-                let b = egui::Button::new(RichText::new(format!("{} {}", common::source_type_icon(&s.type_code), s.name)).color(if on {
-                    egui::Color32::BLACK
-                } else {
-                    common::ink(ui, col)
-                }))
-                .fill(if on { col } else { egui::Color32::TRANSPARENT })
-                .stroke(Stroke::new(1.0, alpha(col, 160)))
-                .corner_radius(CornerRadius::same(10));
-                if ui.add(b).on_hover_text(s.info.policy.explain()).clicked() {
+                let label = format!("{} {}", common::source_type_icon(&s.type_code), s.name);
+                let text_col = if on { palette::on_accent(col) } else { common::ink(ui, col) };
+                // one line per chip: elided to the row, the full name on hover
+                let font = egui::TextStyle::Button.resolve(ui.style());
+                let need = ui.painter().layout_no_wrap(label.clone(), font, text_col).size().x + ui.spacing().button_padding.x * 2.0 + 2.0;
+                if need > ui.available_width() && ui.available_width() < row_w - 1.0 {
+                    ui.end_row();
+                }
+                let w = need.min(ui.available_width().max(40.0));
+                let b = egui::Button::new(RichText::new(label).color(text_col))
+                    .fill(if on { col } else { egui::Color32::TRANSPARENT })
+                    .stroke(Stroke::new(1.0, alpha(col, 160)))
+                    .corner_radius(CornerRadius::same(10))
+                    .truncate();
+                let r = ui.allocate_ui(egui::vec2(w, ui.spacing().interact_size.y), |ui| ui.add(b)).inner;
+                if r.on_hover_text(format!("{}\n{}", s.name, s.info.policy.explain())).clicked() {
                     if on {
                         selected.retain(|x| x != &s.name);
                     } else {

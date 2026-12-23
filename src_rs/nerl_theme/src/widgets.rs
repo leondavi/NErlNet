@@ -84,16 +84,38 @@ pub fn page_header(ui: &mut Ui, title: &str, subtitle: &str) {
     ui.add_space(10.0);
 }
 
-/// A small glowing pill label.
+/// A small glowing pill label. Its size comes from the measured text (it
+/// never stretches with the surrounding layout); text wider than
+/// [`BADGE_MAX_WIDTH`] is elided and shown in full on hover.
 pub fn badge(ui: &mut Ui, text: &str, color: Color32) -> Response {
-    Frame::new()
-        .fill(alpha(color, 30))
-        .stroke(Stroke::new(1.0, alpha(color, 120)))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(8, 2))
-        .show(ui, |ui| ui.label(RichText::new(text).size(11.0).color(color).strong()))
-        .response
+    let mode = ThemeMode::of_ui(ui);
+    let ink = palette::ink(mode, color);
+    let font = FontId::new(11.0, heading_family());
+    let f = crate::text::fit_galley(ui.painter(), text, font, ink, BADGE_MAX_WIDTH - 16.0);
+    let size = Vec2::new(f.width() + 16.0, BADGE_HEIGHT);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        p.rect(
+            rect,
+            CornerRadius::same(9),
+            alpha(color, if mode.is_dark() { 30 } else { 26 }),
+            Stroke::new(1.0, alpha(color, if mode.is_dark() { 120 } else { 160 })),
+            egui::StrokeKind::Inside,
+        );
+        p.galley(egui::pos2(rect.min.x + 8.0, rect.center().y - f.size().y / 2.0), f.galley.clone(), ink);
+    }
+    if f.truncated {
+        resp.on_hover_text(text)
+    } else {
+        resp
+    }
 }
+
+/// Height of a [`badge`].
+pub const BADGE_HEIGHT: f32 = 18.0;
+/// Widest a [`badge`] gets before its text is elided.
+pub const BADGE_MAX_WIDTH: f32 = 240.0;
 
 /// Filled crimson call-to-action button with a soft glow on hover.
 pub fn primary_button(ui: &mut Ui, text: &str) -> Response {
@@ -115,21 +137,31 @@ pub fn ghost_button(ui: &mut Ui, text: &str) -> Response {
 }
 
 /// HUD metric tile: corner brackets, big number, caption, optional sparkline.
+/// The value shrinks (then elides) and the caption elides to the tile width.
 pub fn hud_tile(ui: &mut Ui, value: &str, label: &str, color: Color32, spark: Option<&[f32]>) {
     let mode = ThemeMode::of_ui(ui);
     let c = colors(mode);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(150.0, if spark.is_some() { 86.0 } else { 70.0 }), Sense::hover());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(150.0, if spark.is_some() { 86.0 } else { 70.0 }), Sense::hover());
     let p = ui.painter();
     paint::glass(p, rect, 12.0, &c, mode.is_dark());
     paint::hud_brackets(p, rect.shrink(4.0), alpha(color, 170), 9.0);
-    p.text(rect.min + egui::vec2(14.0, 12.0), egui::Align2::LEFT_TOP, value, FontId::new(26.0, heading_family()), color);
-    p.text(
+    let inner = rect.width() - 28.0;
+    let ink = palette::ink(mode, color);
+    let v = crate::text::shrink_to_fit(p, value, |s| FontId::new(s, heading_family()), 26.0, 15.0, ink, inner);
+    p.galley(rect.min + egui::vec2(14.0, 12.0 + (26.0 * 1.2 - v.size().y) / 2.0), v.galley.clone(), ink);
+    let caption = spaced(&label.to_uppercase());
+    let (_, cut) = crate::text::fit_text(
+        p,
         rect.min + egui::vec2(14.0, 46.0),
         egui::Align2::LEFT_TOP,
-        spaced(&label.to_uppercase()),
+        &caption,
         FontId::proportional(9.5),
         c.text_faint,
+        inner,
     );
+    if v.truncated || cut {
+        resp.on_hover_text(format!("{label}: {value}"));
+    }
     if let Some(v) = spark {
         paint::sparkline(
             p,

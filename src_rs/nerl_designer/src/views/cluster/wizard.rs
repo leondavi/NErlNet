@@ -143,7 +143,8 @@ impl Wizard {
             for (i, p) in COLLAB_PRESETS.iter().enumerate() {
                 let use_it = tw::card(ui, None, |ui| {
                     ui.set_width(232.0);
-                    ui.set_min_height(92.0);
+                    // equal-height cards (three description lines fit)
+                    ui.set_min_height(108.0);
                     ui.label(RichText::new(p.name).strong());
                     ui.label(RichText::new(p.description).small().weak());
                     ui.button("Use recipe").clicked()

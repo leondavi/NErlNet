@@ -241,18 +241,20 @@ impl DesignerApp {
                 ui.separator();
                 egui::MenuBar::new().ui(ui, |ui| self.menus(ui));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_space(10.0);
                     let dark = self.st.settings.dark;
                     if ui.button(if dark { "\u{E472}" } else { "\u{E330}" }).on_hover_text("Toggle light / dark theme").clicked() {
                         self.st.settings.dark = !dark;
                     }
                     let (e, w) = self.st.issue_counts();
                     let (txt, col) = if e > 0 {
-                        (format!("\u{E4F8} {e} errors"), palette::ERROR)
+                        (format!("\u{E4F8} {}", nerl_theme::text::plural(e, "error")), palette::ERROR)
                     } else if w > 0 {
-                        (format!("\u{E4E0} {w} warnings"), palette::WARNING)
+                        (format!("\u{E4E0} {}", nerl_theme::text::plural(w, "warning")), palette::WARNING)
                     } else {
                         ("\u{E182} valid".to_string(), palette::SUCCESS)
                     };
+                    ui.add_space(4.0);
                     if tw::badge(ui, &txt, col).interact(egui::Sense::click()).on_hover_text("Open the validation panel").clicked() {
                         self.st.view = View::Validation;
                     }
@@ -394,19 +396,29 @@ impl DesignerApp {
                 }
                 let selected = self.st.view == v;
                 let (e, w) = self.st.issue_counts();
-                let resp = ui
-                    .add_sized(
-                        [ui.available_width(), 34.0],
-                        egui::Button::new(RichText::new(format!("  {}   {}", v.icon(), v.title())).size(14.0).color(if selected {
-                            c.text
-                        } else {
-                            c.text_weak
-                        }))
-                        .fill(if selected { c.accent_soft } else { egui::Color32::TRANSPARENT })
-                        .stroke(egui::Stroke::NONE)
-                        .corner_radius(egui::CornerRadius::same(8)),
-                    )
-                    .on_hover_text(v.hint());
+                let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 34.0), egui::Sense::click());
+                let resp = resp.on_hover_text(v.hint()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                if selected || resp.hovered() {
+                    ui.painter().rect_filled(rect, egui::CornerRadius::same(8), if selected { c.accent_soft } else { c.raised });
+                }
+                let fg = if selected { c.text } else { c.text_weak };
+                ui.painter().text(
+                    rect.left_center() + egui::vec2(24.0, 0.0),
+                    egui::Align2::CENTER_CENTER,
+                    v.icon(),
+                    egui::FontId::proportional(14.0),
+                    fg,
+                );
+                let badge_room = if v == View::Validation && (e + w) > 0 { 30.0 } else { 8.0 };
+                nerl_theme::text::fit_text(
+                    ui.painter(),
+                    rect.left_center() + egui::vec2(42.0, 0.0),
+                    egui::Align2::LEFT_CENTER,
+                    v.title(),
+                    egui::FontId::proportional(14.0),
+                    fg,
+                    rect.width() - 42.0 - badge_room,
+                );
                 if selected {
                     let r = resp.rect;
                     ui.painter().rect_filled(
@@ -446,25 +458,35 @@ impl DesignerApp {
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         egui::Panel::bottom("status").exact_size(26.0).show(ui, |ui| {
             ui.horizontal_centered(|ui| {
-                let p = &self.st.project;
-                let dc = p.dc.as_ref();
-                let s = |n: usize, w: &str| format!("{n} {w}");
-                ui.small(s(dc.map(|d| d.devices.len()).unwrap_or(0), "devices"));
-                ui.small("·");
-                ui.small(s(dc.map(|d| d.routers.len()).unwrap_or(0), "routers"));
-                ui.small("·");
-                ui.small(s(dc.map(|d| d.sources.len()).unwrap_or(0), "sources"));
-                ui.small("·");
-                ui.small(s(dc.map(|d| d.clients.len()).unwrap_or(0), "clients"));
-                ui.small("·");
-                ui.small(s(dc.map(|d| d.workers.len()).unwrap_or(0), "workers"));
+                let dc = self.st.project.dc.as_ref();
+                let n = |f: fn(&nerl_model::DistributedConfig) -> usize| dc.map(f).unwrap_or(0);
+                let left = [
+                    nerl_theme::text::plural(n(|d| d.devices.len()), "device"),
+                    nerl_theme::text::plural(n(|d| d.routers.len()), "router"),
+                    nerl_theme::text::plural(n(|d| d.sources.len()), "source"),
+                    nerl_theme::text::plural(n(|d| d.clients.len()), "client"),
+                    nerl_theme::text::plural(n(|d| d.workers.len()), "worker"),
+                ]
+                .join("  ·  ");
+                let font = egui::TextStyle::Small.resolve(ui.style());
+                let col = ui.visuals().text_color();
+                let left_w = ui.painter().layout_no_wrap(left.clone(), font.clone(), col).size().x;
+                let path = self.st.dir.as_ref().map(|d| d.display().to_string()).unwrap_or_else(|| "unsaved project".into());
+                let pending = self.history.pending();
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_space(6.0);
                     ui.small(format!("NerlDesigner {VERSION}"));
                     ui.small("·");
-                    ui.small(self.st.dir.as_ref().map(|d| d.display().to_string()).unwrap_or_else(|| "unsaved project".into()));
-                    if self.history.pending() {
+                    // the path gets what the counts leave (at least a little)
+                    let room = (ui.available_width() - left_w - if pending { 90.0 } else { 24.0 }).max(80.0);
+                    nerl_theme::text::fitted_label_tail(ui, &path, font.clone(), col, room);
+                    if pending {
                         ui.small("· editing…");
                     }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let w = ui.available_width();
+                        nerl_theme::text::fitted_label(ui, &left, font, col, w);
+                    });
                 });
             });
         });

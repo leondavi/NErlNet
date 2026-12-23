@@ -133,7 +133,9 @@ pub struct RunOptions {
     /// Check that every device answers on the init port before starting.
     #[serde(default = "yes")]
     pub preflight: bool,
-    /// Restart managed devices between sweep variants (Nerlnet accepts one experiment per start).
+    /// Restart managed devices between sweep variants. Not required (a running
+    /// Nerlnet redeploys on new configs); a fresh start per variant is an
+    /// optional safety step that isolates the runs from each other.
     #[serde(default = "yes")]
     pub restart_between_variants: bool,
 }

@@ -141,7 +141,7 @@
                 <button class="copy-btn" type="button"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="2"/><path d="M11 5V3.5A1.5 1.5 0 009.5 2h-6A1.5 1.5 0 002 3.5v6A1.5 1.5 0 003.5 11H5"/></svg><span>Copy</span></button></div>
 <pre class="hl" data-lang="bash" tabindex="0"><code>nerlnet run daemon start --device-ip 127.0.0.1
 nerlnet world examples/local_single_machine     # press "Run experiment"</code></pre></div>
-              <p class="flow__note" style="margin-top:12px">NerlWorld opens the folder as a workspace, validates it, runs every phase with live progress and writes results under the workspace's <code class="inline">results/</code>. Nerlnet runs one experiment per start: restart it (<code class="inline">nerlnet run daemon restart</code>, or let NerlWorld manage the device) before the next run. <a class="link" href="nerlworld.html">NerlWorld guide →</a></p>
+              <p class="flow__note" style="margin-top:12px">NerlWorld opens the folder as a workspace, validates it, runs every phase with live progress and writes results under the workspace's <code class="inline">results/</code>. A running Nerlnet takes the next experiment directly: sending new configs redeploys the cluster, no restart needed. <a class="link" href="nerlworld.html">NerlWorld guide →</a></p>
             </div>
             <div class="vswitch__panel" role="tabpanel" id="rp-py" aria-labelledby="rt-py" hidden>
               <div class="code"><div class="code__head"><span class="file">From a script or notebook</span><span class="src">examples/local_single_machine/README.md</span>

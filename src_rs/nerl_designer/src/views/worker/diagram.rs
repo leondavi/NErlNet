@@ -61,7 +61,7 @@ pub fn show(ui: &mut Ui, input: &str, blocks: &[Block], selected: Option<usize>)
         // input marker
         let inp = Rect::from_center_size(pos2(rect.min.x + 36.0, y), vec2(56.0, 26.0));
         p.rect(inp, 13, palette::alpha(palette::CYAN, 26), Stroke::new(1.0, palette::alpha(palette::CYAN, 140)), egui::StrokeKind::Inside);
-        p.text(inp.center(), Align2::CENTER_CENTER, "input", FontId::proportional(10.5), palette::CYAN);
+        p.text(inp.center(), Align2::CENTER_CENTER, "input", FontId::proportional(10.5), palette::ink(mode, palette::CYAN));
         p.text(pos2(inp.center().x, inp.max.y + 14.0), Align2::CENTER_CENTER, input, FontId::monospace(10.0), c.text_faint);
         let mut prev = inp;
         let phase = nerl_theme::anim::phase(ui.ctx(), 2.4);
@@ -88,7 +88,7 @@ pub fn show(ui: &mut Ui, input: &str, blocks: &[Block], selected: Option<usize>)
             }
             let resp = ui.interact(r, ui.scope_id().with(("blk", i)), Sense::click());
             let hover = nerl_theme::anim::hover(ui.ctx(), resp.id, resp.hovered());
-            paint::capsule(
+            let out = paint::capsule(
                 p,
                 r,
                 &c,
@@ -105,9 +105,19 @@ pub fn show(ui: &mut Ui, input: &str, blocks: &[Block], selected: Option<usize>)
                     progress: None,
                     dashed: false,
                     zoom: 0.85,
+                    lod_scale: 1.0,
                 },
             );
-            p.text(pos2(r.center().x, r.max.y + 13.0), Align2::CENTER_CENTER, &b.shape, FontId::monospace(10.5), c.text_weak);
+            let (_, cut) = nerl_theme::text::fit_text(
+                p,
+                pos2(r.center().x, r.max.y + 13.0),
+                Align2::CENTER_CENTER,
+                &b.shape,
+                FontId::monospace(10.5),
+                c.text_weak,
+                bw + gap - 10.0,
+            );
+            let resp = if out.truncated || cut { resp.on_hover_text(format!("{}  →  {}", b.title, b.shape)) } else { resp };
             if resp.clicked() {
                 clicked = Some(i);
             }

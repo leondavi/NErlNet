@@ -30,6 +30,7 @@ pub mod launch;
 pub mod paint;
 pub mod palette;
 pub mod roles;
+pub mod text;
 pub mod visuals;
 pub mod widgets;
 

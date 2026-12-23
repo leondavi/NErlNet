@@ -76,10 +76,14 @@ impl Toasts {
                             .color(t.color.gamma_multiply(fade))
                             .size(12.0),
                     );
-                    ui.label(
-                        RichText::new(&t.text)
-                            .color(c.text.gamma_multiply(fade))
-                            .size(11.5),
+                    // long messages are elided (full text on hover)
+                    let room = (ui.ctx().content_rect().width() * 0.35).clamp(160.0, 460.0);
+                    nerl_theme::text::fitted_label(
+                        ui,
+                        &t.text,
+                        egui::FontId::proportional(11.5),
+                        c.text.gamma_multiply(fade),
+                        room,
                     );
                     if more > 0 {
                         ui.label(
@@ -92,7 +96,7 @@ impl Toasts {
             })
             .response
             .interact(egui::Sense::click())
-            .on_hover_text("Click to dismiss");
+            .on_hover_text(format!("{}\n(click to dismiss)", t.text));
         if resp.clicked() {
             self.items.pop();
         }

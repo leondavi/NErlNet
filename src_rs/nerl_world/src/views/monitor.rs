@@ -81,18 +81,47 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
         .show(ui, |ui| {
             hud_row(app, ui);
             ui.add_space(8.0);
-            let avail = ui.available_height();
-            ui.columns(2, |cols| {
-                cols[0].set_min_height(avail * 0.5);
-                hud::glass(&cols[0]).show(&mut cols[0], |ui| {
+            // the map gets most of the width; the inspector a side column
+            // (stacked below on narrow windows)
+            let w = ui.available_width();
+            let side = (w * 0.3).clamp(260.0, 380.0);
+            if w >= 820.0 {
+                ui.horizontal_top(|ui| {
+                    let map_w = w - side - ui.spacing().item_spacing.x;
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(map_w, 0.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_width(map_w);
+                            hud::glass(ui).show(ui, |ui| {
+                                hud::hud_title(ui, "Live cluster", CYAN);
+                                map(app, ui);
+                            });
+                        },
+                    );
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(side, 0.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_width(side);
+                            hud::glass(ui).show(ui, |ui| {
+                                hud::hud_title(ui, "Inspector", CRIMSON);
+                                inspector(app, ui);
+                            });
+                        },
+                    );
+                });
+            } else {
+                hud::glass(ui).show(ui, |ui| {
                     hud::hud_title(ui, "Live cluster", CYAN);
                     map(app, ui);
                 });
-                hud::glass(&cols[1]).show(&mut cols[1], |ui| {
+                ui.add_space(8.0);
+                hud::glass(ui).show(ui, |ui| {
                     hud::hud_title(ui, "Inspector", CRIMSON);
                     inspector(app, ui);
                 });
-            });
+            }
             ui.add_space(8.0);
             super::widgets::segmented(
                 ui,
@@ -263,7 +292,7 @@ fn hud_row(app: &mut NerlWorldApp, ui: &mut Ui) {
             &last
                 .map(|l| format!("{l:.1}"))
                 .unwrap_or_else(|| "—".into()),
-            "ms",
+            if last.is_some() { "ms" } else { "" },
             CYAN,
             &lat,
         );
@@ -320,19 +349,62 @@ fn map(app: &mut NerlWorldApp, ui: &mut Ui) {
         .unwrap_or(1)
         .clamp(1, MAX_ROWS);
     let height = 110.0 + rows as f32 * 54.0;
-    let (rect, resp) = ui.allocate_exact_size(
-        Vec2::new(ui.available_width(), height),
-        egui::Sense::click(),
-    );
-    let p = ui.painter_at(rect);
-    hud::backdrop(ui, &p, rect, t);
     let total_subcols: usize = per_device
         .iter()
         .map(|n| n.div_ceil(MAX_ROWS).max(1))
         .sum::<usize>()
         .max(1);
+    // never narrower than MAP_MIN_COL per column: a dense cluster scrolls
+    // sideways instead of piling capsules on top of each other
+    let width = ui.available_width().max(total_subcols as f32 * MAP_MIN_COL);
+    egui::ScrollArea::horizontal()
+        .id_salt("monitor_map_scroll")
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            map_body(
+                app,
+                ui,
+                width,
+                height,
+                rows,
+                &devices,
+                &entities,
+                &per_device,
+                total_subcols,
+                &edges,
+                running_run,
+                t,
+            )
+        });
+}
+
+/// Narrowest column of the live map (one capsule wide).
+const MAP_MIN_COL: f32 = 132.0;
+/// Narrowest capsule of the live map.
+const MAP_MIN_NODE: f32 = 110.0;
+
+#[allow(clippy::too_many_arguments)]
+fn map_body(
+    app: &mut NerlWorldApp,
+    ui: &mut Ui,
+    width: f32,
+    height: f32,
+    rows: usize,
+    devices: &[crate::monitor::DeviceHealth],
+    entities: &[crate::monitor::EntityHealth],
+    per_device: &[usize],
+    total_subcols: usize,
+    edges: &[(String, String)],
+    running_run: bool,
+    t: f32,
+) {
+    const MAX_ROWS: usize = 6;
+    let _ = rows;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::click());
+    let p = ui.painter_at(rect);
+    hud::backdrop(ui, &p, rect, t);
     let sub_w = rect.width() / total_subcols as f32;
-    let node = Vec2::new((sub_w - 18.0).clamp(92.0, 190.0), 42.0);
+    let node = Vec2::new((sub_w - 14.0).clamp(MAP_MIN_NODE, 190.0), 42.0);
     let mut rects: Vec<(String, Rect)> = Vec::new();
     let mut x0 = rect.left();
     for (di, d) in devices.iter().enumerate() {
@@ -340,7 +412,7 @@ fn map(app: &mut NerlWorldApp, ui: &mut Ui) {
         let width = sub_w * subcols as f32;
         let dr = Rect::from_center_size(
             Pos2::new(x0 + width / 2.0, rect.top() + 36.0),
-            Vec2::new(node.x.max(150.0) + 10.0, 46.0),
+            Vec2::new((width - 10.0).clamp(110.0, 220.0), 46.0),
         );
         rects.push((d.name.clone(), dr));
         let ents: Vec<_> = entities.iter().filter(|e| e.device == d.name).collect();
@@ -358,7 +430,7 @@ fn map(app: &mut NerlWorldApp, ui: &mut Ui) {
     let rect_of = |n: &str| rects.iter().find(|(k, _)| k == n).map(|(_, r)| *r);
     let health = |n: &str| app.monitor.health_of(n);
     // Containment (device → entity) and connection-map links.
-    for e in &entities {
+    for e in entities {
         if let (Some(a), Some(b)) = (rect_of(&e.device), rect_of(&e.name)) {
             p.line_segment(
                 [a.center_bottom(), Pos2::new(b.center().x, b.top())],
@@ -366,7 +438,7 @@ fn map(app: &mut NerlWorldApp, ui: &mut Ui) {
             );
         }
     }
-    for (a, b) in &edges {
+    for (a, b) in edges {
         if let (Some(ra), Some(rb)) = (rect_of(a), rect_of(b)) {
             let link_traffic = app
                 .monitor
@@ -381,7 +453,7 @@ fn map(app: &mut NerlWorldApp, ui: &mut Ui) {
     let selected = app.monitor.selected.clone();
     let mut clicked: Option<String> = None;
     let pointer = resp.interact_pointer_pos();
-    for d in &devices {
+    for d in devices {
         let Some(r) = rect_of(&d.name) else { continue };
         let st = NodeState {
             active: d.health == Health::Starting,
@@ -401,16 +473,22 @@ fn map(app: &mut NerlWorldApp, ui: &mut Ui) {
             health_color(d.health),
             st,
         );
+        if ui.rect_contains_pointer(r) {
+            resp.clone()
+                .on_hover_text_at_pointer(format!("{}\n{sub}", d.name));
+        }
         if pointer.is_some_and(|q| r.contains(q)) {
             clicked = Some(d.name.clone());
         }
     }
-    for e in &entities {
+    for e in entities {
         let Some(r) = rect_of(&e.name) else { continue };
         let st = NodeState {
             active: running_run && e.health == Health::Running,
             failed: e.health == Health::Down,
             selected: selected.as_deref() == Some(&e.name),
+            // one status light: the entity's health
+            led: Some(health_color(e.health)),
             ..Default::default()
         };
         let sub = match (e.port, e.latency_ms) {
@@ -429,11 +507,11 @@ fn map(app: &mut NerlWorldApp, ui: &mut Ui) {
             hud::role_color(e.role),
             st,
         );
-        p.circle_filled(
-            Pos2::new(r.right() - 10.0, r.top() + 8.0),
-            3.5,
-            health_color(e.health),
-        );
+        let hover = ui.rect_contains_pointer(r);
+        if hover {
+            resp.clone()
+                .on_hover_text_at_pointer(format!("{} ({})\n{sub}", e.name, e.role));
+        }
         if pointer.is_some_and(|q| r.contains(q)) {
             clicked = Some(e.name.clone());
         }
@@ -711,7 +789,9 @@ fn alerts(app: &mut NerlWorldApp, ui: &mut Ui) {
     ui.columns(2, |cols| {
         card(&mut cols[0], Some("Alerts"), |ui| {
             if app.monitor.alerts.is_empty() {
-                ui.label(RichText::new("No alerts.").color(palette::SUCCESS));
+                ui.label(
+                    RichText::new("No alerts.").color(super::widgets::ink(ui, palette::SUCCESS)),
+                );
             }
             egui::ScrollArea::vertical()
                 .id_salt("alerts_list")
@@ -737,7 +817,9 @@ fn alerts(app: &mut NerlWorldApp, ui: &mut Ui) {
                             }));
                             if !a.active {
                                 ui.label(
-                                    RichText::new("resolved").size(11.0).color(palette::SUCCESS),
+                                    RichText::new("resolved")
+                                        .size(11.0)
+                                        .color(super::widgets::ink(ui, palette::SUCCESS)),
                                 );
                             }
                         });
@@ -878,7 +960,7 @@ fn controls(app: &mut NerlWorldApp, ui: &mut Ui) {
             ui.label(RichText::new("Local devices use ./NerlnetRun.sh daemon …; remote devices the same over SSH (Cluster page → SSH settings).").size(11.5).color(col.text_weak));
             let devices = app.monitor.devices.clone();
             egui::Grid::new("daemon_grid").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
-                for d in &devices {
+                for d in devices {
                     let is_local = app.local_ips.contains(&d.ip);
                     let cfg = app.workspace.as_ref().map(|w| w.device_ref(&d.name)).unwrap_or_default();
                     let reachable = is_local || cfg.mode == LaunchMode::Ssh;
@@ -1061,6 +1143,27 @@ pub fn confirm_dialog(app: &mut NerlWorldApp, ctx: &egui::Context) {
                 Pending::ResetCluster => reset_cluster(app),
                 Pending::ResetDevice(d) => reset_device(app, &d),
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    /// Neighbouring capsules of the live map never overlap: a column always
+    /// holds the narrowest capsule plus a gap, and a dense map scrolls.
+    #[test]
+    fn live_map_columns_fit_their_capsules() {
+        const { assert!(MAP_MIN_NODE + 12.0 <= MAP_MIN_COL) };
+        for cols in [1usize, 3, 10, 30] {
+            let width = 700f32.max(cols as f32 * MAP_MIN_COL);
+            let sub_w = width / cols as f32;
+            let node = (sub_w - 14.0).clamp(MAP_MIN_NODE, 190.0);
+            assert!(
+                node < sub_w,
+                "{cols} columns: node {node} >= column {sub_w}"
+            );
         }
     }
 }

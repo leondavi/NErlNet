@@ -11,9 +11,11 @@ use std::path::{Path, PathBuf};
 fn examples(repo: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut visit = |dir: PathBuf, depth: usize| {
-        fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+        fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>, root: bool) {
+            // the examples folder itself is not an example (its files are the
+            // sub-folders' ones)
             let found = discover(dir);
-            if found.iter().all(|v| !v.is_empty()) {
+            if !root && found.iter().all(|v| !v.is_empty()) {
                 out.push(dir.to_path_buf());
             }
             if depth == 0 {
@@ -27,11 +29,11 @@ fn examples(repo: &Path) -> Vec<PathBuf> {
                     .collect();
                 subs.sort();
                 for s in subs {
-                    walk(&s, depth - 1, out);
+                    walk(&s, depth - 1, out, false);
                 }
             }
         }
-        walk(&dir, depth, &mut out);
+        walk(&dir, depth, &mut out, true);
     };
     visit(repo.join("examples"), 2);
     out.dedup();
@@ -140,7 +142,7 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
         });
         ui.add_space(12.0);
 
-        card(ui, Some("Start from an example"), |ui| {
+        nerl_theme::widgets::card_full(ui, Some("Start from an example"), |ui| {
             ui.label(RichText::new("Copies the example folder (configs, nerlworld.json, data/, README) into a new workspace under ~/NerlWorld so the repository stays clean.").color(col.text_weak));
             ui.add_space(6.0);
             let list = examples(&app.repo);
@@ -170,7 +172,7 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
             });
         });
         ui.add_space(12.0);
-        card(ui, Some("Your library"), |ui| {
+        nerl_theme::widgets::card_full(ui, Some("Your library"), |ui| {
             ui.label(RichText::new("Folders with a complete dc / conn / exp set in your library folders (managed in NerlDesigner → Library, saved in ~/.nerlnet/settings.json). Folders inside the checkout are copied first so the repository stays clean.").color(col.text_weak));
             ui.add_space(6.0);
             let list = library_folders(&app.repo);

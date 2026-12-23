@@ -79,7 +79,7 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
     let mut compare: Option<std::path::PathBuf> = None;
     let dark = ui.visuals().dark_mode;
     card(ui, None, |ui| {
-        egui::ScrollArea::vertical()
+        egui::ScrollArea::both()
             .id_salt("runs_table")
             .auto_shrink([false, true])
             .show(ui, |ui| {
@@ -113,16 +113,34 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
                             } else {
                                 e.manifest.experiment_name.clone()
                             };
+                            // long names are elided (full name and folder on hover)
+                            let name_w =
+                                (ui.ctx().content_rect().width() * 0.24).clamp(160.0, 380.0);
                             if ui
-                                .selectable_label(selected, RichText::new(name).strong())
-                                .on_hover_text(e.dir.display().to_string())
+                                .allocate_ui(egui::vec2(name_w, 20.0), |ui| {
+                                    ui.add(
+                                        egui::Button::selectable(
+                                            selected,
+                                            RichText::new(&name).strong(),
+                                        )
+                                        .truncate(),
+                                    )
+                                })
+                                .inner
+                                .on_hover_text(format!("{name}\n{}", e.dir.display()))
                                 .clicked()
                             {
                                 open = Some(e.dir.clone());
                             }
-                            ui.label(
-                                RichText::new(&e.manifest.variant)
-                                    .color(nerl_theme::palette::VIOLET),
+                            nerl_theme::text::fitted_label(
+                                ui,
+                                &e.manifest.variant,
+                                egui::FontId::proportional(13.0),
+                                nerl_theme::palette::ink(
+                                    nerl_theme::ThemeMode::of_ui(ui),
+                                    nerl_theme::palette::VIOLET,
+                                ),
+                                (name_w * 0.7).max(120.0),
                             );
                             ui.horizontal(|ui| {
                                 pill(ui, &e.manifest.status, led_color(led, dark));
@@ -175,8 +193,8 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
         app.compare.dirty = true;
         app.compare.auto_selected = true;
         app.toasts.info(format!(
-            "{} run(s) selected for comparison",
-            app.compare.selected.len()
+            "{} selected for comparison",
+            nerl_theme::text::plural(app.compare.selected.len(), "run")
         ));
     }
 }

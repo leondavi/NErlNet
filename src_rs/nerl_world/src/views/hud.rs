@@ -59,13 +59,17 @@ pub fn hud_tile(ui: &mut Ui, label: &str, value: &str, unit: &str, accent: Color
     let p = ui.painter_at(rect.expand(8.0));
     paint::glass(&p, rect, 12.0, &c, m.is_dark());
     paint::hud_brackets(&p, rect.shrink(4.0), palette::alpha(accent, 170), 9.0);
-    p.text(
+    nerl_theme::text::fit_text(
+        &p,
         rect.left_top() + Vec2::new(14.0, 11.0),
         egui::Align2::LEFT_TOP,
-        nerl_theme::widgets::spaced(&label.to_uppercase()),
+        &nerl_theme::widgets::spaced(&label.to_uppercase()),
         egui::FontId::proportional(9.5),
         c.text_faint,
+        rect.width() - 28.0,
     );
+    // readable on light panels too
+    let ink = palette::ink(m, accent);
     // Fit the value (and unit) into the tile: shrink the font, move the unit
     // to a second line, and as a last resort elide; the tooltip has it all.
     let inner = rect.width() - 28.0;
@@ -81,30 +85,30 @@ pub fn hud_tile(ui: &mut Ui, label: &str, value: &str, unit: &str, accent: Color
         .x + 4.0
     };
     let mut size = 21.0;
-    let mut galley = p.layout_no_wrap(value.to_string(), egui::FontId::monospace(size), accent);
+    let mut galley = p.layout_no_wrap(value.to_string(), egui::FontId::monospace(size), ink);
     while galley.size().x + unit_w > inner && size > 13.0 {
         size -= 1.0;
-        galley = p.layout_no_wrap(value.to_string(), egui::FontId::monospace(size), accent);
+        galley = p.layout_no_wrap(value.to_string(), egui::FontId::monospace(size), ink);
     }
     let unit_below = galley.size().x + unit_w > inner;
     if galley.size().x > inner {
         let mut shown: String = value.to_string();
         while !shown.is_empty()
-            && p.layout_no_wrap(format!("{shown}…"), egui::FontId::monospace(size), accent)
+            && p.layout_no_wrap(format!("{shown}…"), egui::FontId::monospace(size), ink)
                 .size()
                 .x
                 > inner
         {
             shown.pop();
         }
-        galley = p.layout_no_wrap(format!("{shown}…"), egui::FontId::monospace(size), accent);
+        galley = p.layout_no_wrap(format!("{shown}…"), egui::FontId::monospace(size), ink);
     }
     let vw = galley.size().x;
     let vh = galley.size().y;
     p.galley(
         rect.left_top() + Vec2::new(14.0, 27.0 + (21.0 - size) * 0.5),
         galley,
-        accent,
+        ink,
     );
     let unit_pos = if unit_below {
         rect.left_top() + Vec2::new(14.0, 29.0 + vh)
@@ -178,6 +182,8 @@ pub struct NodeState {
     pub selected: bool,
     /// Optional progress arc (0..1).
     pub progress: Option<f32>,
+    /// Explicit status-light colour (health); wins over the derived one.
+    pub led: Option<Color32>,
 }
 
 /// Role colour for an entity role label.
@@ -203,9 +209,29 @@ pub fn capsule(
     color: Color32,
     st: NodeState,
 ) -> Rect {
+    capsule_scaled(ui, p, centre, size, icon, title, subtitle, color, st, 1.0)
+}
+
+/// [`capsule`] inside a transformed layer (an `egui::Scene` at `lod_scale`
+/// on-screen scale): text too small to read at that scale is hidden.
+#[allow(clippy::too_many_arguments)]
+pub fn capsule_scaled(
+    ui: &Ui,
+    p: &Painter,
+    centre: Pos2,
+    size: Vec2,
+    icon: &str,
+    title: &str,
+    subtitle: &str,
+    color: Color32,
+    st: NodeState,
+    lod_scale: f32,
+) -> Rect {
     let m = mode(ui);
     let rect = Rect::from_center_size(centre, size);
-    let status = if st.failed {
+    let status = if let Some(led) = st.led {
+        Some(led)
+    } else if st.failed {
         Some(palette::ERROR)
     } else if st.active {
         Some(palette::SUCCESS)
@@ -232,6 +258,7 @@ pub fn capsule(
             progress: st.progress,
             dashed: false,
             zoom: 1.0,
+            lod_scale,
         },
     );
     rect

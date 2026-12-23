@@ -44,6 +44,18 @@ impl Tab {
     }
 }
 
+/// The run's errors from the manifest and the results file, each once (the
+/// controller copies the bridge's errors into the manifest).
+fn unique_errors<'a>(manifest: &'a [String], record: &'a [String]) -> Vec<&'a String> {
+    let mut out: Vec<&String> = Vec::new();
+    for e in manifest.iter().chain(record) {
+        if !out.iter().any(|x| x.trim() == e.trim()) {
+            out.push(e);
+        }
+    }
+    out
+}
+
 fn status_color(s: &str) -> egui::Color32 {
     match s {
         "completed" => palette::SUCCESS,
@@ -281,7 +293,10 @@ fn run_view(
                 .clicked()
             {
                 match crate::results::export::write_derived(dir, record, manifest) {
-                    Ok(f) => app.toasts.ok(format!("{} file(s) written", f.len())),
+                    Ok(f) => app.toasts.ok(format!(
+                        "{} written",
+                        nerl_theme::text::plural(f.len(), "file")
+                    )),
                     Err(e) => app.toasts.error(e),
                 }
             }
@@ -459,7 +474,7 @@ fn overview(ui: &mut Ui, record: &RunRecord, manifest: &Manifest, rounds: &[FlRo
     });
     if !record.errors.is_empty() || !manifest.errors.is_empty() {
         ui.add_space(8.0);
-        for e in manifest.errors.iter().chain(record.errors.iter()) {
+        for e in unique_errors(&manifest.errors, &record.errors) {
             note(ui, palette::ERROR, e);
         }
     }
@@ -484,7 +499,7 @@ fn phase_picker<'a>(
             for (i, p) in phases.iter().enumerate() {
                 let text = if p.results_partial {
                     RichText::new(format!("{} {}", nerl_theme::icons::WARNING, p.name))
-                        .color(palette::WARNING)
+                        .color(super::widgets::ink(ui, palette::WARNING))
                 } else {
                     RichText::new(&p.name)
                 };
@@ -940,4 +955,20 @@ pub fn screenshot(ctx: &egui::Context, dir: PathBuf) {
             let _ = buf.save(path);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_errors_are_listed_once() {
+        let a = vec!["phase 2 timed out".to_string(), "x".to_string()];
+        let b = vec!["phase 2 timed out ".to_string(), "y".to_string()];
+        let u: Vec<&str> = unique_errors(&a, &b)
+            .into_iter()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(u, vec!["phase 2 timed out", "x", "y"]);
+    }
 }
