@@ -17,7 +17,7 @@ Federated and distributed training on real devices — designed, run and measure
 [![Discord](https://img.shields.io/badge/Discord-join-5865F2.svg?logo=discord&logoColor=white)](https://discord.gg/xwBTbzER)
 [![Hugging Face](https://img.shields.io/badge/Hugging%20Face-Nerlnet-FFD21E.svg?logo=huggingface&logoColor=000)](https://huggingface.co/Nerlnet)
 
-[Website](https://leondavi.github.io/NErlNet/) · [Quick start](#-quick-start) · [Features](#-features) · [Documentation](#-documentation) · [Examples](examples/) · [Install guide](docs/Install.md) · [Changelog](docs/CHANGELOG.md)
+[Website](https://leondavi.github.io/NErlNet/) · [Quick start](#quick-start) · [Features](#features) · [Documentation](#documentation) · [Examples](examples/) · [Install guide](docs/Install.md) · [Changelog](docs/CHANGELOG.md)
 
 <img src="docs/assets/nerlnet-demo.gif" alt="Nerlnet in motion: a sensor streams into a source, an FP16 NerlTensor batch travels to a libtorch / ONNX Runtime worker, which turns it into predictions" width="800">
 
@@ -51,13 +51,13 @@ through native NIFs, and experiments are driven from **Python**, **Jupyter** or 
 - **Installs per user.** No `sudo`, no system directories — `./NerlnetInstall.sh` and
   `nerlnet doctor`.
 
-## ✨ Features
+## Features
 
 <table>
 <tr>
 <td width="50%" valign="top">
 
-**🌐 Distributed & federated learning**<br>
+**Distributed & federated learning**<br>
 FedAvg, FedProx, FedAvgM, FedAdam / FedYogi / FedAdagrad, robust aggregation (median, trimmed
 mean, Krum, Multi-Krum); federated, hierarchical, gossip and fusion paradigms; local / central
 differential privacy; compressed updates; Dirichlet and shard non-IID partitioning.
@@ -65,7 +65,7 @@ differential privacy; compressed updates; Dirichlet and shard non-IID partitioni
 </td>
 <td width="50%" valign="top">
 
-**🧠 Two inference & training backends**<br>
+**Two inference & training backends**<br>
 libtorch workers (layer-spec DSL incl. conv, LSTM/GRU, attention, transformers, or TorchScript
 files) on CPU, CUDA and Apple MPS; ONNX Runtime workers on CPU, CoreML and CUDA, with
 on-device training on training builds.
@@ -75,14 +75,14 @@ on-device training on training builds.
 <tr>
 <td valign="top">
 
-**📡 Real sensors & data streams**<br>
+**Real sensors & data streams**<br>
 CSV sources with round-robin / broadcast / random policies, or live sensors — cameras, robots,
 any producer — over TCP, UDP, HTTP, an in-process C plugin API or the Python SDK.
 
 </td>
 <td valign="top">
 
-**🗜️ Quantized wire formats**<br>
+**Quantized wire formats**<br>
 NerlTensors in `float32`, `float16`, `bfloat16`, `uint8` and `int8`; sources can transmit FP16
 while sensors produce FP32, and workers adapt with `model_dtype`.
 
@@ -91,14 +91,14 @@ while sensors produce FP32, and workers adapt with `model_dtype`.
 <tr>
 <td valign="top">
 
-**🛰️ Network emulation & transport**<br>
+**Network emulation & transport**<br>
 Per-link latency, jitter, bandwidth, loss and queue limits in the connection map; framed,
 compressed, ordered transport with per-class retries and live link statistics.
 
 </td>
 <td valign="top">
 
-**🖥️ Desktop apps, Python & Jupyter**<br>
+**Desktop apps, Python & Jupyter**<br>
 **NerlDesigner** designs and validates clusters; **NerlWorld** brings them up locally or over
 SSH, monitors them live and compares results; the Python `ApiServer` and Jupyter notebooks give
 full programmatic control.
@@ -107,7 +107,7 @@ full programmatic control.
 </tr>
 </table>
 
-## 🏗️ Architecture
+## Architecture
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/nerlnet-architecture-dark.svg">
@@ -124,7 +124,7 @@ An experiment is three JSON files:
 | `conn_<name>.json` — connection map | which entity talks to which router, plus optional per-link network emulation |
 | `exp_<name>.json` — experiment flow | the dataset, the phases (training / prediction) and which rows each source streams to which workers |
 
-## 🚀 Quick start
+## Quick start
 
 Linux or macOS, no `sudo` needed ([requirements](docs/Install.md#requirements)):
 
@@ -153,7 +153,7 @@ Prefer notebooks? `nerlnet jupyter` and open
 > `./NerlnetInstall.sh` again. Options such as `--infra all` (add ONNX Runtime) and
 > `--torch cu124` are in the [install guide](docs/Install.md).
 
-## 🖼️ Desktop apps
+## Desktop apps
 
 <table>
 <tr>
@@ -182,7 +182,7 @@ nerldesigner [project_dir]     # or ./NerlDesigner.sh
 nerlworld [workspace_dir]      # or ./NerlWorld.sh
 ```
 
-## 🐍 Python API
+## Python API
 
 The `ApiServer` (in `src_py/apiServer`) drives a running cluster from a script or notebook:
 
@@ -204,14 +204,14 @@ prediction_stats.get_model_performence_stats(cm, show=True)          # accuracy,
 `api.help()` lists the API; `api.download_dataset(i)` fetches the Nerlnet datasets from
 Hugging Face into `~/.cache/nerlnet/data`.
 
-## 🧩 Platforms & backends
+## Platforms & backends
 
 | | Linux x86_64 | Linux aarch64 | macOS Apple Silicon | macOS Intel |
 |---|:---:|:---:|:---:|:---:|
-| Nerlnet runtime (Erlang/OTP 25+, 28 recommended) | ✅ | ✅ | ✅ | ✅ |
+| Nerlnet runtime (Erlang/OTP 25+, 28 recommended) | Yes | Yes | Yes | Yes |
 | libtorch workers | CPU · CUDA 11.8 / 12.1 / 12.4 | existing install (`--torch-root`) | CPU · MPS | CPU (libtorch 2.2.2) |
 | ONNX Runtime workers | CPU · CUDA 12 / 13 · training build | CPU · training build | CPU · CoreML | CPU (1.23.2) |
-| NerlDesigner / NerlWorld | ✅ | ✅ | ✅ | ✅ |
+| NerlDesigner / NerlWorld | Yes | Yes | Yes | Yes |
 
 Default versions: libtorch 2.5.1, ONNX Runtime 1.32.0 (both pinned by SHA-256).
 
@@ -236,7 +236,7 @@ Full reference: [docs/DistributedLearning.md](docs/DistributedLearning.md).
 
 </details>
 
-## 📚 Documentation
+## Documentation
 
 | Topic | Where |
 |---|---|
@@ -281,7 +281,7 @@ All devices of a cluster must run Nerlnet 1.7 (mixed 1.6 / 1.7 clusters are not 
 
 </details>
 
-## 🔬 Use cases
+## Use cases
 
 - **Research:** federated / collaborative learning under real network conditions, robustness to
   stragglers and Byzantine clients, communication-efficient training (quantization,
@@ -291,7 +291,7 @@ All devices of a cluster must run Nerlnet 1.7 (mixed 1.6 / 1.7 clusters are not 
 - **Industry & IoT:** prototyping on-device learning for sensor fleets, cameras and robots;
   sizing links and devices before deployment.
 
-## 📝 Citing Nerlnet
+## Citing Nerlnet
 
 Academic researchers can use Nerlnet for free, provided they cite this repository:
 
@@ -307,7 +307,7 @@ Academic researchers can use Nerlnet for free, provided they cite this repositor
 
 GitHub's "Cite this repository" button uses [CITATION.cff](CITATION.cff).
 
-## 🤝 Contributing & community
+## Contributing & community
 
 Contributions are welcome — read [CONTRIBUTING.md](docs/CONTRIBUTING.md) and the
 [Code of Conduct](docs/CODE_OF_CONDUCT.md). Run `nerlnet test` (or `./tests/NerlnetAllTests.sh`)
@@ -320,7 +320,7 @@ before opening a pull request.
 ![Contributors](https://img.shields.io/github/contributors/leondavi/NErlNet)
 ![Issues](https://img.shields.io/github/issues/leondavi/NErlNet)
 
-## 🙏 Acknowledgements
+## Acknowledgements
 
 Nerlnet is developed by **David Leon**, **Dr. Yehuda Ben-Shimol**, and the community of Nerlnet
 open-source contributors.
@@ -353,6 +353,6 @@ Built on [Erlang/OTP](https://www.erlang.org/), [Cowboy](https://github.com/nine
 [Simple Cpp Logger](https://github.com/nadrino/simple-cpp-logger), [egui](https://github.com/emilk/egui)
 and [Flask](https://flask.palletsprojects.com/).
 
-## 📄 License
+## License
 
 Nerlnet is released under the [GNU General Public License v3.0](LICENSE).
