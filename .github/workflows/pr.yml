@@ -165,9 +165,8 @@ jobs:
       - name: FullFlow (legacy workers)
         id: fullflow
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        # TODO: remove continue-on-error once the libtorch baseline
-        # (tests/inputJsonsFiles/baseline/) is regenerated and committed.
-        continue-on-error: true
+        # baseline: tests/inputJsonsFiles/baseline/ (libtorch, seed 42, one-sided
+        # tolerances in baseline_meta.json; re-record with --record-baseline)
         timeout-minutes: 20
         run: ./tests/NerlnetFullFlowTest.sh --build-dir "$NERLNET_BUILD_DIR"
 

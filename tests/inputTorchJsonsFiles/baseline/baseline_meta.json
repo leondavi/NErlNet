@@ -1,0 +1,47 @@
+{
+    "schema": 1,
+    "git_sha": "39dd1ee29c23c62014ed03ab62fb1a2120522e21",
+    "git_dirty": false,
+    "libtorch": {
+        "version": "2.5.1",
+        "variant": "mps"
+    },
+    "os": "Darwin",
+    "os_release": "27.2.0",
+    "arch": "arm64",
+    "otp": "28",
+    "python": "3.14.6",
+    "seed": "42",
+    "dc_file": "dc_torch_synt_1d_2c_1s_4r_4w.json",
+    "note": "recorded on one machine; other platforms (e.g. CI Linux CPU libtorch) may need re-recording - the tolerances are meant to absorb small differences",
+    "tolerances": {
+        "f1_abs": 0.01,
+        "f1_rel": 0.02,
+        "loss_rel": 0.5,
+        "loss_abs": 0.01
+    },
+    "runs": 5,
+    "run_ids": [
+        "20261223T182030Z-77948-eda5",
+        "20261223T182314Z-80088-9b9e",
+        "20261223T182553Z-81181-9101",
+        "20261223T182841Z-81904-a4a1",
+        "20261223T183122Z-83394-02ef"
+    ],
+    "aggregation": "median F1 (every column) per (Worker, Class); median and max min-loss per worker",
+    "min_loss_median": {
+        "w2": 0.00339676346629858,
+        "w1": 0.00339676346629858,
+        "w4": 0.00339676346629858,
+        "w3": 0.00339676346629858
+    },
+    "min_loss_max": {
+        "w2": 0.00339676346629858,
+        "w1": 0.00339676346629858,
+        "w4": 0.00339676346629858,
+        "w3": 0.00339676346629858
+    },
+    "loss_file": "min_loss_dict_synt_1d_2c_4r_4w.json",
+    "perf_file": "model_perf_synt_1d_2c_4r_4w.csv",
+    "recorded_at": "2026-12-23T18:31:23+00:00"
+}
