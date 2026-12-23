@@ -1,0 +1,187 @@
+{
+    "nerlnetSettings": {
+        "frequency": "60",
+        "batchSize": "50"
+    },
+    "mainServer": {
+        "port": "28200",
+        "args": ""
+    },
+    "apiServer": {
+        "port": "28201",
+        "args": ""
+    },
+    "devices": [
+        {
+            "name": "pc1",
+            "ipv4": "127.0.0.1",
+            "entities": "c1,c2,c3,r1,s1,s2,s3,s4,apiServer,mainServer"
+        }
+    ],
+    "routers": [
+        {
+            "name": "r1",
+            "port": "28202",
+            "policy": "0"
+        }
+    ],
+    "sources": [
+        {
+            "name": "s1",
+            "port": "28203",
+            "frequency": "60",
+            "policy": "0",
+            "epochs": "1",
+            "type": "0"
+        },
+        {
+            "name": "s2",
+            "port": "28204",
+            "frequency": "60",
+            "policy": "0",
+            "epochs": "1",
+            "type": "0"
+        },
+        {
+            "name": "s3",
+            "port": "28205",
+            "frequency": "60",
+            "policy": "0",
+            "epochs": "1",
+            "type": "0"
+        },
+        {
+            "name": "s4",
+            "port": "28206",
+            "frequency": "60",
+            "policy": "0",
+            "epochs": "1",
+            "type": "0"
+        }
+    ],
+    "clients": [
+        {
+            "name": "c1",
+            "port": "28207",
+            "workers": "w1,w2,aggA"
+        },
+        {
+            "name": "c2",
+            "port": "28208",
+            "workers": "w3,w4,aggB"
+        },
+        {
+            "name": "c3",
+            "port": "28209",
+            "workers": "wg"
+        }
+    ],
+    "workers": [
+        {
+            "name": "w1",
+            "model_sha": "torch_mlp_synt_v170"
+        },
+        {
+            "name": "w2",
+            "model_sha": "torch_mlp_synt_v170"
+        },
+        {
+            "name": "w3",
+            "model_sha": "torch_mlp_synt_v170"
+        },
+        {
+            "name": "w4",
+            "model_sha": "torch_mlp_synt_v170"
+        },
+        {
+            "name": "aggA",
+            "model_sha": "torch_mlp_synt_v170"
+        },
+        {
+            "name": "aggB",
+            "model_sha": "torch_mlp_synt_v170"
+        },
+        {
+            "name": "wg",
+            "model_sha": "torch_mlp_synt_v170"
+        }
+    ],
+    "model_sha": {
+        "torch_mlp_synt_v170": {
+            "infraType": "torch",
+            "_doc_infraType": " torch:2 | onnx:3 |",
+            "distributedSystemType": "0",
+            "_doc_distributedSystemType": "0 - the role of every worker comes from the \"collaborations\" section",
+            "distributedSystemArgs": "",
+            "distributedSystemToken": "none",
+            "torch_model_spec": "linear(in=5,out=32); relu(); linear(in=32,out=16); relu(); linear(in=16,out=3)",
+            "train_params": {
+                "lr": "0.005",
+                "epochs": "1",
+                "optimizer": "adam",
+                "loss": "cross_entropy",
+                "batch_size": "50",
+                "input_tensor_shape": [
+                    50,
+                    5
+                ],
+                "labels_shape": [
+                    50,
+                    3
+                ],
+                "labels_offset": "default",
+                "device": "cpu",
+                "num_threads": "1"
+            }
+        }
+    },
+    "collaborations": [
+        {
+            "name": "hierEdge",
+            "paradigm": "hierarchical",
+            "roles": {
+                "server": [
+                    "wg"
+                ],
+                "aggregators": {
+                    "aggA": [
+                        "w1",
+                        "w2"
+                    ],
+                    "aggB": [
+                        "w3",
+                        "w4"
+                    ]
+                }
+            },
+            "strategy": {
+                "name": "fedavgm",
+                "params": {
+                    "server_lr": 1.0,
+                    "momentum": 0.5
+                }
+            },
+            "round": {
+                "local_steps": 20,
+                "weighting": "num_samples",
+                "final_sync": true,
+                "on_wait": "buffer",
+                "buffer_batches": 64
+            },
+            "participation": {
+                "fraction": 1.0,
+                "min_clients": 1,
+                "deadline_ms": 60000,
+                "seed": 7
+            },
+            "compression": {
+                "uplink": "float16",
+                "downlink": "float16",
+                "delta": true
+            },
+            "evaluation": {
+                "eval_model": "global"
+            }
+        }
+    ]
+}

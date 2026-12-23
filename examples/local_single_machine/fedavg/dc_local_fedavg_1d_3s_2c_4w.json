@@ -1,0 +1,162 @@
+{
+    "nerlnetSettings": {
+        "frequency": "100",
+        "batchSize": "50"
+    },
+    "mainServer": {
+        "port": "8101",
+        "args": ""
+    },
+    "apiServer": {
+        "port": "8102",
+        "args": ""
+    },
+    "devices": [
+        {
+            "name": "local",
+            "ipv4": "127.0.0.1",
+            "entities": "mainServer,apiServer,r1,s1,s2,s3,c1,c2"
+        }
+    ],
+    "routers": [
+        {
+            "name": "r1",
+            "port": "8103",
+            "policy": "0"
+        }
+    ],
+    "sources": [
+        {
+            "name": "s1",
+            "port": "8104",
+            "frequency": "100",
+            "policy": "0",
+            "epochs": "1",
+            "type": "0"
+        },
+        {
+            "name": "s2",
+            "port": "8105",
+            "frequency": "100",
+            "policy": "0",
+            "epochs": "1",
+            "type": "0"
+        },
+        {
+            "name": "s3",
+            "port": "8106",
+            "frequency": "100",
+            "policy": "0",
+            "epochs": "1",
+            "type": "0"
+        }
+    ],
+    "clients": [
+        {
+            "name": "c1",
+            "port": "8107",
+            "workers": "w1,w2"
+        },
+        {
+            "name": "c2",
+            "port": "8108",
+            "workers": "w3,ws"
+        }
+    ],
+    "workers": [
+        {
+            "name": "w1",
+            "model_sha": "local_mlp_torch_fl"
+        },
+        {
+            "name": "w2",
+            "model_sha": "local_mlp_torch_fl"
+        },
+        {
+            "name": "w3",
+            "model_sha": "local_mlp_torch_fl"
+        },
+        {
+            "name": "ws",
+            "model_sha": "local_mlp_torch_fl"
+        }
+    ],
+    "model_sha": {
+        "local_mlp_torch_fl": {
+            "infraType": "torch",
+            "_doc_infraType": " torch:2 | onnx:3 |",
+            "distributedSystemType": "0",
+            "distributedSystemArgs": "",
+            "distributedSystemToken": "none",
+            "torch_model_spec": "linear(in=5,out=32); relu(); linear(in=32,out=16); relu(); linear(in=16,out=3); log_softmax(dim=1)",
+            "_doc_torch_model_spec": "5 features -> 32 -> 16 -> 3 classes (log-probabilities) - layer-spec DSL, see src_cpp/torchBridge/Readme.md",
+            "train_params": {
+                "lr": "0.01",
+                "epochs": "1",
+                "optimizer": "adam",
+                "loss": "nll",
+                "batch_size": "50",
+                "input_tensor_shape": [
+                    50,
+                    5
+                ],
+                "labels_shape": [
+                    50,
+                    3
+                ],
+                "labels_offset": "default",
+                "seed": "7",
+                "device": "cpu",
+                "num_threads": "1",
+                "_doc_train_params": "lr = learning rate, epochs = passes over every received batch, batch_size = samples per optimizer step (50 = one step per Nerlnet batch), seed = identical initial weights on every worker"
+            },
+            "_doc_distributedSystemType": "0 - the role of every worker (FedAvg server / client) comes from the \"collaborations\" section"
+        }
+    },
+    "collaborations": [
+        {
+            "name": "fedLocal",
+            "paradigm": "federated",
+            "roles": {
+                "server": [
+                    "ws"
+                ],
+                "clients": [
+                    "w1",
+                    "w2",
+                    "w3"
+                ]
+            },
+            "strategy": {
+                "name": "fedavg",
+                "params": {}
+            },
+            "round": {
+                "local_steps": 10,
+                "weighting": "num_samples",
+                "final_sync": true,
+                "on_wait": "buffer",
+                "buffer_batches": 64
+            },
+            "participation": {
+                "fraction": 1.0,
+                "min_clients": 3,
+                "deadline_ms": 30000,
+                "seed": 7
+            },
+            "privacy": {
+                "mode": "none",
+                "clip_norm": 1.0,
+                "noise_multiplier": 0.0
+            },
+            "compression": {
+                "uplink": "none",
+                "downlink": "none",
+                "delta": false
+            },
+            "evaluation": {
+                "eval_model": "global"
+            }
+        }
+    ]
+}

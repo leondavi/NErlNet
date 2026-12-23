@@ -1,0 +1,20 @@
+{
+  "dc": "dc_local_fedavg_1d_3s_2c_4w.json",
+  "conn": "conn_local_fedavg_1d_3s_2c_4w.json",
+  "exp": "exp_local_fedavg_1d_3s_2c_4w.json",
+  "csv_override": "../data/local_blobs_5f_3c.csv",
+  "devices": {
+    "local": {
+      "mode": "local",
+      "run_args": "--run-mode release"
+    }
+  },
+  "run": {
+    "experiment_name": "local_blobs_fedavg_dirichlet",
+    "send_jsons_timeout_s": 60,
+    "phase_timeout_s": 600,
+    "step_mode": false,
+    "preflight": true,
+    "restart_between_variants": true
+  }
+}

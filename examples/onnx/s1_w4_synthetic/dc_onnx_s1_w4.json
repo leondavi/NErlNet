@@ -1,0 +1,127 @@
+{
+  "nerlnetSettings": {
+    "frequency": "60",
+    "batchSize": "50"
+  },
+  "mainServer": {
+    "port": "8081",
+    "args": ""
+  },
+  "apiServer": {
+    "port": "8082",
+    "args": ""
+  },
+  "devices": [
+    {
+      "name": "pc1",
+      "ipv4": "x.x.x.x",
+      "entities": "c1,c2,r1,s1,apiServer,mainServer"
+    }
+  ],
+  "routers": [
+    {
+      "name": "r1",
+      "port": "28086",
+      "policy": "0"
+    }
+  ],
+  "sources": [
+    {
+      "name": "s1",
+      "port": "28085",
+      "frequency": "60",
+      "policy": "0",
+      "epochs": "1",
+      "type": "0"
+    }
+  ],
+  "clients": [
+    {
+      "name": "c1",
+      "port": "28083",
+      "workers": "w1,w2"
+    },
+    {
+      "name": "c2",
+      "port": "28084",
+      "workers": "w3,w4"
+    }
+  ],
+  "workers": [
+    {
+      "name": "w1",
+      "model_sha": "onnx_mlp_fp32"
+    },
+    {
+      "name": "w2",
+      "model_sha": "onnx_mlp_fp32"
+    },
+    {
+      "name": "w3",
+      "model_sha": "onnx_mlp_match_fp16"
+    },
+    {
+      "name": "w4",
+      "model_sha": "onnx_mlp_match_fp16"
+    }
+  ],
+  "model_sha": {
+    "onnx_mlp_fp32": {
+      "infraType": "onnx",
+      "_doc_infraType": " torch:2 | onnx:3 |",
+      "distributedSystemType": "0",
+      "distributedSystemArgs": "",
+      "distributedSystemToken": "none",
+      "onnx_path": "examples/onnx/s1_w4_synthetic/models/synthetic_mlp.onnx",
+      "onnx_checksum": "b2a3990245dfb40b7758d8c74056727a3290e507918d034cc9ec9a936f9a41db",
+      "onnx_description": "5 -> 16 -> 3 MLP exported from the layer-spec DSL (src_py/onnxTools/export_torch_to_onnx.py)",
+      "train_params": {
+        "execution_provider": "auto",
+        "intra_op_threads": "2",
+        "inter_op_threads": "1",
+        "graph_optimization": "all",
+        "input_name": "input",
+        "output_name": "output",
+        "input_tensor_shape": [
+          50,
+          5
+        ],
+        "labels_shape": [
+          50,
+          3
+        ],
+        "labels_offset": "default",
+        "model_dtype": "float32"
+      }
+    },
+    "onnx_mlp_match_fp16": {
+      "infraType": "onnx",
+      "_doc_infraType": " torch:2 | onnx:3 |",
+      "distributedSystemType": "0",
+      "distributedSystemArgs": "",
+      "distributedSystemToken": "none",
+      "onnx_path": "examples/onnx/s1_w4_synthetic/models/synthetic_mlp.onnx",
+      "onnx_fp16_path": "examples/onnx/s1_w4_synthetic/models/synthetic_mlp_fp16.onnx",
+      "onnx_checksum": "b2a3990245dfb40b7758d8c74056727a3290e507918d034cc9ec9a936f9a41db",
+      "onnx_description": "same model; float16 batches run the float16 variant (model_dtype match_input)",
+      "train_params": {
+        "execution_provider": "auto",
+        "intra_op_threads": "2",
+        "inter_op_threads": "1",
+        "graph_optimization": "all",
+        "input_name": "input",
+        "output_name": "output",
+        "input_tensor_shape": [
+          50,
+          5
+        ],
+        "labels_shape": [
+          50,
+          3
+        ],
+        "labels_offset": "default",
+        "model_dtype": "match_input"
+      }
+    }
+  }
+}

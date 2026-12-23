@@ -1,0 +1,145 @@
+{
+    "nerlnetSettings": {
+        "frequency": "60",
+        "batchSize": "50"
+    },
+    "mainServer": {
+        "port": "28300",
+        "args": ""
+    },
+    "apiServer": {
+        "port": "28301",
+        "args": ""
+    },
+    "devices": [
+        {
+            "name": "pc1",
+            "ipv4": "127.0.0.1",
+            "entities": "c1,c2,r1,s1,s2,s3,s4,apiServer,mainServer"
+        }
+    ],
+    "routers": [
+        {
+            "name": "r1",
+            "port": "28302",
+            "policy": "0"
+        }
+    ],
+    "sources": [
+        {
+            "name": "s1",
+            "port": "28303",
+            "frequency": "60",
+            "policy": "0",
+            "epochs": "1",
+            "type": "0"
+        },
+        {
+            "name": "s2",
+            "port": "28304",
+            "frequency": "60",
+            "policy": "0",
+            "epochs": "1",
+            "type": "0"
+        },
+        {
+            "name": "s3",
+            "port": "28305",
+            "frequency": "60",
+            "policy": "0",
+            "epochs": "1",
+            "type": "0"
+        },
+        {
+            "name": "s4",
+            "port": "28306",
+            "frequency": "60",
+            "policy": "0",
+            "epochs": "1",
+            "type": "0"
+        }
+    ],
+    "clients": [
+        {
+            "name": "c1",
+            "port": "28307",
+            "workers": "p1,p2"
+        },
+        {
+            "name": "c2",
+            "port": "28308",
+            "workers": "p3,p4"
+        }
+    ],
+    "workers": [
+        {
+            "name": "p1",
+            "model_sha": "torch_mlp_synt_v170"
+        },
+        {
+            "name": "p2",
+            "model_sha": "torch_mlp_synt_v170"
+        },
+        {
+            "name": "p3",
+            "model_sha": "torch_mlp_synt_v170"
+        },
+        {
+            "name": "p4",
+            "model_sha": "torch_mlp_synt_v170"
+        }
+    ],
+    "model_sha": {
+        "torch_mlp_synt_v170": {
+            "infraType": "torch",
+            "_doc_infraType": " torch:2 | onnx:3 |",
+            "distributedSystemType": "0",
+            "_doc_distributedSystemType": "0 - the role of every worker comes from the \"collaborations\" section",
+            "distributedSystemArgs": "",
+            "distributedSystemToken": "none",
+            "torch_model_spec": "linear(in=5,out=32); relu(); linear(in=32,out=16); relu(); linear(in=16,out=3)",
+            "train_params": {
+                "lr": "0.005",
+                "epochs": "1",
+                "optimizer": "adam",
+                "loss": "cross_entropy",
+                "batch_size": "50",
+                "input_tensor_shape": [
+                    50,
+                    5
+                ],
+                "labels_shape": [
+                    50,
+                    3
+                ],
+                "labels_offset": "default",
+                "device": "cpu",
+                "num_threads": "1"
+            }
+        }
+    },
+    "collaborations": [
+        {
+            "name": "gossipRing",
+            "paradigm": "gossip",
+            "roles": {
+                "peers": [
+                    "p1",
+                    "p2",
+                    "p3",
+                    "p4"
+                ]
+            },
+            "topology": {
+                "graph": "ring",
+                "degree": 2,
+                "mix_every_steps": 20
+            },
+            "compression": {
+                "uplink": "bfloat16",
+                "downlink": "none",
+                "delta": false
+            }
+        }
+    ]
+}

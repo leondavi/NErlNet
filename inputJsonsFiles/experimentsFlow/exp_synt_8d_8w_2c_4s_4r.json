@@ -9,8 +9,8 @@
    "Phases": 
    [
       {
-         "phaseName": "training_phase",
-         "phaseType": "training1",
+         "phaseName": "training_phase_1",
+         "phaseType": "training",
          "sourcePieces":
          [
             {
@@ -40,8 +40,8 @@
          ]  
       },
       {
-      "phaseName": "training_phase",
-      "phaseType": "training2",
+      "phaseName": "training_phase_2",
+      "phaseType": "training",
       "sourcePieces":
       [
          {

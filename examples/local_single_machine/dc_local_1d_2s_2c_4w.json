@@ -1,0 +1,107 @@
+{
+    "nerlnetSettings": {
+        "frequency": "100",
+        "batchSize": "50"
+    },
+    "mainServer": {
+        "port": "8081",
+        "args": ""
+    },
+    "apiServer": {
+        "port": "8082",
+        "args": ""
+    },
+    "devices": [
+        {
+            "name": "local",
+            "ipv4": "127.0.0.1",
+            "entities": "mainServer,apiServer,r1,s1,s2,c1,c2"
+        }
+    ],
+    "routers": [
+        {
+            "name": "r1",
+            "port": "8086",
+            "policy": "0"
+        }
+    ],
+    "sources": [
+        {
+            "name": "s1",
+            "port": "8087",
+            "frequency": "100",
+            "policy": "1",
+            "epochs": "1",
+            "type": "0"
+        },
+        {
+            "name": "s2",
+            "port": "8088",
+            "frequency": "100",
+            "policy": "0",
+            "epochs": "1",
+            "type": "0"
+        }
+    ],
+    "clients": [
+        {
+            "name": "c1",
+            "port": "8083",
+            "workers": "w1,w2"
+        },
+        {
+            "name": "c2",
+            "port": "8084",
+            "workers": "w3,w4"
+        }
+    ],
+    "workers": [
+        {
+            "name": "w1",
+            "model_sha": "local_mlp_torch"
+        },
+        {
+            "name": "w2",
+            "model_sha": "local_mlp_torch"
+        },
+        {
+            "name": "w3",
+            "model_sha": "local_mlp_torch"
+        },
+        {
+            "name": "w4",
+            "model_sha": "local_mlp_torch"
+        }
+    ],
+    "model_sha": {
+        "local_mlp_torch": {
+            "infraType": "torch",
+            "_doc_infraType": " torch:2 | onnx:3 |",
+            "distributedSystemType": "0",
+            "distributedSystemArgs": "",
+            "distributedSystemToken": "none",
+            "torch_model_spec": "linear(in=5,out=32); relu(); linear(in=32,out=16); relu(); linear(in=16,out=3); log_softmax(dim=1)",
+            "_doc_torch_model_spec": "5 features -> 32 -> 16 -> 3 classes (log-probabilities) - layer-spec DSL, see src_cpp/torchBridge/Readme.md",
+            "train_params": {
+                "lr": "0.01",
+                "epochs": "1",
+                "optimizer": "adam",
+                "loss": "nll",
+                "batch_size": "50",
+                "input_tensor_shape": [
+                    50,
+                    5
+                ],
+                "labels_shape": [
+                    50,
+                    3
+                ],
+                "labels_offset": "default",
+                "seed": "7",
+                "device": "cpu",
+                "num_threads": "1",
+                "_doc_train_params": "lr = learning rate, epochs = passes over every received batch, batch_size = samples per optimizer step (50 = one step per Nerlnet batch), seed = identical initial weights on every worker"
+            }
+        }
+    }
+}

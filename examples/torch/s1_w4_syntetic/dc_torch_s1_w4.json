@@ -44,7 +44,7 @@
   "model_sha": {
     "torch_s1w4_v160": {
       "infraType": "torch",
-      "_doc_infraType": " opennn:0 | wolfengine:1 | torch:2 |",
+      "_doc_infraType": " torch:2 | onnx:3 |",
       "distributedSystemType": "0",
       "distributedSystemArgs": "",
       "distributedSystemToken": "none",

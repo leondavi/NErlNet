@@ -1,1 +1,11 @@
-/usr/local/lib/nerlnet-lib/NErlNet/inputJsonsFiles
+# Extra JSON directories (dc_*.json, conn_*.json, exp_*.json) - legacy, still supported.
+#
+# The JSON directories are now kept in ~/.nerlnet/settings.json ("json_dirs"), shared by the
+# ApiServer, NerlDesigner and NerlWorld. Without it the defaults are <repo>/inputJsonsFiles and
+# ~/.nerlnet/json (created on first use). Every directory listed below that is not already in
+# that list is appended to it (lowest priority). One directory per line; '#' starts a comment;
+# relative paths are taken from the repository root.
+#
+# Example:
+# /usr/local/lib/nerlnet-lib/NErlNet/inputJsonsFiles
+# examples/local_single_machine

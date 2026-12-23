@@ -1,0 +1,63 @@
+{
+  "dc": "dc_local_1d_2s_2c_4w.json",
+  "conn": "conn_local_1d_2s_2c_4w.json",
+  "exp": "exp_local_1d_2s_2c_4w.json",
+  "csv_override": "data/local_blobs_5f_3c.csv",
+  "results_dir": null,
+  "devices": {
+    "local": {
+      "mode": "local",
+      "ssh_user": "",
+      "ssh_host": "",
+      "ssh_port": 22,
+      "ssh_key": "",
+      "remote_path": "/usr/local/lib/nerlnet-lib/NErlNet",
+      "run_args": "--run-mode release"
+    }
+  },
+  "run": {
+    "experiment_name": "local_blobs_mlp",
+    "send_jsons_timeout_s": 60,
+    "phase_timeout_s": 600,
+    "step_mode": false,
+    "preflight": true,
+    "restart_between_variants": true
+  },
+  "precision": {
+    "wire": null,
+    "per_piece": {},
+    "model_dtype": null
+  },
+  "fl": {
+    "collaboration": null,
+    "strategy": null,
+    "strategy_params": {},
+    "local_steps": null,
+    "fraction": null,
+    "min_clients": null,
+    "deadline_ms": null,
+    "privacy_mode": null,
+    "clip_norm": null,
+    "noise_multiplier": null,
+    "compression_uplink": null,
+    "compression_downlink": null,
+    "partition_method": null,
+    "partition_alpha": null,
+    "seed": null
+  },
+  "sweep": {
+    "wires": [],
+    "model_dtype_follows_wire": false,
+    "strategies": [],
+    "alphas": "",
+    "seeds": 0
+  },
+  "alerts": {
+    "down_after_s": 10,
+    "drop_rate_pct": 5.0,
+    "stragglers": 1,
+    "main_server_errors": true,
+    "nif_timeouts": true,
+    "desktop_notifications": false
+  }
+}
