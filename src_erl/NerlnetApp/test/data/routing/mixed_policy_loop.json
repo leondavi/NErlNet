@@ -1,0 +1,30 @@
+{
+  "name": "mixed_policy_loop",
+  "description": "r1 (policy 1) - r2 - r3 - r4 - r5 with client c1 attached to r1 and r5: r1 sends r5 traffic to r2 (router-only metric) while r2 (policy 0, hops through any entity) sends it back through r1 and c1: loop error.",
+  "input": {
+    "conn": {
+      "connectionsMap": {
+        "r1": ["r2", "c1"],
+        "r2": ["r3"],
+        "r3": ["r4"],
+        "r4": ["r5"],
+        "r5": ["c1"]
+      }
+    },
+    "dc": {
+      "routers": [
+        {"name": "r1", "policy": "1", "port": "8086"},
+        {"name": "r2", "policy": "0", "port": "8086"},
+        {"name": "r3", "policy": "0", "port": "8086"},
+        {"name": "r4", "policy": "0", "port": "8086"},
+        {"name": "r5", "policy": "0", "port": "8086"}
+      ]
+    },
+    "edges": [["r1", "r2"], ["r2", "r1"], ["r1", "c1"], ["c1", "r1"], ["r2", "r3"], ["r3", "r2"], ["r3", "r4"], ["r4", "r3"], ["r4", "r5"], ["r5", "r4"], ["r5", "c1"], ["c1", "r5"]],
+    "routers": ["r1", "r2", "r3", "r4", "r5"]
+  },
+  "expected": {
+    "errors": ["route r1 → r5 creates a loop: r1 → r2 → r1"],
+    "result": "error"
+  }
+}

@@ -147,7 +147,8 @@ compute(Input) ->
 %% @doc Graph in the form used here: vertices (byte order) and out-neighbours
 %% in edge insertion order (the order digraph:get_short_path/3 explores).
 %% Accepts a digraph, an edge list [{From, To}] in insertion order (duplicate
-%% edges ignored) or an already converted graph.
+%% edges ignored) or an already converted graph. In-neighbours are kept in
+%% byte order (their order has no effect).
 -spec graph(graph() | digraph:graph() | [{name(), name()}]) -> graph().
 graph(#{vertices := _, out := _, in := _} = G) -> G;
 graph(Edges) when is_list(Edges) ->
@@ -163,10 +164,13 @@ graph(Edges) when is_list(Edges) ->
                 end, {Empty, Empty, #{}}, Edges),
   #{vertices => by_name(Vertices),
     out => maps:map(fun(_, L) -> lists:reverse(L) end, Out),
-    in => maps:map(fun(_, L) -> lists:reverse(L) end, In)};
+    in => maps:map(fun(_, L) -> by_name(L) end, In)};
 graph(Digraph) ->
+  %% out_edges/2 is the order get_short_path/3 explores (out_neighbours/2
+  %% returns the same vertices reversed)
   Vertices = digraph:vertices(Digraph),
-  Edges = [{V, N} || V <- Vertices, N <- digraph:out_neighbours(Digraph, V)],
+  Edges = [{V, N} || V <- Vertices, E <- digraph:out_edges(Digraph, V),
+                     {_, _, N, _} <- [digraph:edge(Digraph, E)]],
   G = graph(Edges),
   Isolated = [V || V <- Vertices, not maps:is_key(V, maps:get(out, G))],
   G#{vertices := by_name(maps:get(vertices, G) ++ Isolated),
@@ -306,7 +310,7 @@ build(Base, Warnings0) ->
   DistU = maps:from_list([{D, dijkstra_to(G, D, CostFun, RS, false)} || D <- Vs]),
   Sorted = maps:from_list([{V, by_name(lists:usort(maps:get(V, out_map(G))) -- [V])} || V <- Vs]),
   Cand = fun(S, D) -> candidate_set(S, D, Sorted, CostFun, RS, DistR, DistU) end,
-  Candidates = maps:from_list([{S, maps:from_list([{D, C} || D <- Vs, D =/= S, (C = Cand(S, D)) =/= []])}
+  Candidates = maps:from_list([{S, maps:from_list([{D, C} || D <- Vs, D =/= S, C <- [Cand(S, D)], C =/= []])}
                                || S <- Vs]),
   NextHops = maps:from_list([{S, origin_table(S, Base, Candidates, CP)} || S <- Vs]),
   T0 = Base#{next_hops => NextHops, candidates => Candidates, dist_r => DistR, dist_u => DistU,
@@ -543,17 +547,17 @@ rotate(Cycle, Start) ->
 %% Longest forwarding path in hops over every origin, destination and branch;
 %% ties: first origin, then destination, in byte order, then first branch.
 longest_path(Vs, Branches) ->
+  Memos = maps:from_list(
+            [{D, element(2, lists:foldl(fun(V, {_, M}) -> longest_from(V, D, Br, M) end, {0, #{}}, Vs))}
+             || D <- Vs, Br <- [maps:get(D, Branches)]]),
   lists:foldl(
-    fun(D, Best) ->
-        Br = maps:get(D, Branches),
-        {_, Memo} = lists:foldl(fun(V, {_, M}) -> longest_from(V, D, Br, M) end, {0, #{}}, Vs),
-        lists:foldl(fun(O, {BH, _} = B) ->
-                        case O =/= D andalso maps:get(O, Memo) of
-                          {H, _} when H > BH -> {H, longest_walk(O, D, Memo)};
-                          _ -> B
-                        end
-                    end, Best, Vs)
-    end, {0, []}, by_name(Vs)).
+    fun({O, D}, {BH, _} = Best) ->
+        Memo = maps:get(D, Memos),
+        case maps:get(O, Memo) of
+          {H, _} when H > BH -> {H, longest_walk(O, D, Memo)};
+          _ -> Best
+        end
+    end, {0, []}, [{O, D} || O <- Vs, D <- Vs, O =/= D]).
 
 longest_from(D, D, _Br, Memo) -> {0, Memo#{D => {0, none}}};
 longest_from(V, D, Br, Memo) ->
@@ -656,7 +660,7 @@ parse_dc_routers(Entries, #{index := Index, routers := Routers}) ->
              _ -> bad
            end || E <- Entries],
   E0 = [msg("routers: every entry needs a \"name\"", []) || lists:member(bad, Named)],
-  Sorted = lists:sort([X || {_, _} = X <- Named]),
+  Sorted = lists:keysort(1, [X || {_, _} = X <- Named]), % stable: the first entry of a name wins
   {Opts, Pols, W, E, _} =
     lists:foldl(
       fun({N, Entry}, {O, P, Ws, Es, Seen}) ->
