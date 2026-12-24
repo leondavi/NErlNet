@@ -338,7 +338,7 @@ are separated by `,`.
 | `fl_include_buffers` | `true` | weights exchange includes floating point buffers (BatchNorm running statistics) |
 | `init_checkpoint` | | start from saved weights: a file written by `save_models()` (relative to `<runtime>/checkpoints`, e.g. `exp1/worker_1.pt`); read by the Erlang worker, see [docs/DataPath.md](../../docs/DataPath.md#model-checkpoints) |
 | `fl_reset_optimizer` | `false` | reset the optimizer state when federated weights are set (lbfgs always resets) |
-| `fedprox_mu` | `0` | FedProx proximal coefficient: every optimizer update adds the gradient of `mu/2 ‖w − w_global‖²`, `w_global` = the weights of the last `set_weights_nif` (the round's global model). Set by the client for `fedprox` collaborations (`strategy.params.mu`); `0` or no global model yet = plain training |
+| `fedprox_mu` | `0` | FedProx proximal coefficient: every optimizer update adds the gradient of `mu/2 ‖w − w_global‖²`, `w_global` = the weights of the last `set_weights_nif` (the round's global model) or `set_fedprox_anchor_nif`. Set by the client for `fedprox` collaborations (`strategy.params.mu`); `0` or no global model yet = plain training |
 
 ### Optimizers
 
@@ -371,7 +371,11 @@ model dtype or device changes, on `load_model_nif`, and on `set_weights_nif` for
 the model dtype / device). The proximal gradient `mu (w − w_global)` is added once per optimizer
 update, before gradient clipping (after `grad_accum_steps` micro-batches); `lbfgs` minimizes the
 loss plus the proximal term. Reported losses are the task loss without the term. `load_model_nif`
-drops the snapshot.
+drops the snapshot. `set_fedprox_anchor_nif` replaces the snapshot without changing the model: a
+federated client that keeps local work on top of the received global model (`on_wait: continue`,
+`participation.unselected: rebase`, weights = global + local progress) sets those weights and then
+anchors the proximal term at the global model. A checkpoint that does not fit the model (a missing
+tensor or another shape) is refused before any weight is copied: the model stays unchanged.
 
 ### Learning rate schedules
 
@@ -457,6 +461,7 @@ Every torch worker exposes the weights API used by Nerlnet's federated workers
 |-----|---------|
 | `get_weights_nif(ModelId)` | `{Binary, float}` - flat float32 NerlTensor: parameters in `named_parameters` order, then floating point buffers (`fl_include_buffers`) |
 | `set_weights_nif(ModelId, Binary, Type)` | `ok` \| `{error, Reason}` - any float type (`float`, `double`, `float16`, `bfloat16`); size and finiteness are checked, the model is unchanged on error |
+| `set_fedprox_anchor_nif(ModelId, Binary, Type)` | `ok` \| `{error, Reason}` - FedProx `w_global` from weights in the `get_weights_nif` layout (checked like `set_weights_nif`); the model is unchanged, ignored without `fedprox_mu` |
 | `get_param_count_nif(ModelId)` | number of trainable parameters |
 | `get_distributed_system_train_labels_count_nif(ModelId)` | `{Binary, float}` per class label counts of the last batch (weighted averaging) |
 

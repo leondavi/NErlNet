@@ -19,7 +19,8 @@
 %%%
 %%% Robustness: a batch handed to the backend arms a state timeout of
 %%% workerBatchTimeoutMs (nerlnetSettings, 0 disables). Without a result in
-%%% time the worker counts nif_timeouts, handles pending end of streams and
+%%% time the worker counts nif_timeouts, returns the batch's flow control
+%%% credit (batch_done), handles pending end of streams, replays its buffer and
 %%% moves on in degraded mode: incoming batches are dropped (counted as
 %%% batches_dropped_degraded) while the backend is still busy. The late result
 %%% (stale BatchID) is counted as late_nif_results, discarded, and clears
@@ -34,6 +35,9 @@
 -include("../nerlTensor.hrl").
 
 -behaviour(gen_statem).
+
+%% checkpoint requests received while degraded (process dictionary)
+-define(PENDING_CHECKPOINTS_KEY, {?MODULE, pending_checkpoints}).
 
 %% API
 -export([start_link/1]).
@@ -305,6 +309,9 @@ wait(state_timeout, ?WORKER_BATCH_TIMEOUT_EVENT(SourceName, BatchID), State = #w
   ?LOG_ERROR("Worker ~p: no result for batch ~p of source ~p after ~p ms - degraded mode, incoming batches are dropped until the late result arrives",
              [MyName, BatchID, SourceName, batch_timeout_ms()]),
   count(?WORKER_STATS_NIF_TIMEOUTS, 1),
+  % the batch is done for flow control: its credit goes back now (the late
+  % result is discarded and returns none)
+  batch_done(SourceName),
   Phase = case LastPhase of
             predict -> predict;
             _ -> train
@@ -312,8 +319,11 @@ wait(state_timeout, ?WORKER_BATCH_TIMEOUT_EVENT(SourceName, BatchID), State = #w
   % end of streams that arrived during the batch would otherwise never be handled
   EndStreamRes = handle_end_stream_waiting_list(DistributedBehaviorFunc, Phase),
   State1 = State#workerGeneric_state{degraded = true, timedOutBatch = {SourceName, BatchID}},
+  % batches and end of streams buffered behind the batch are replayed (dropped
+  % in degraded mode, end of streams handled): nothing else would replay them
   case NextState of
     train -> after_train(merge_next(train, EndStreamRes), State1);
+    predict -> after_predict(predict, State1);
     _ -> {next_state, NextState, State1}
   end;
 
@@ -436,7 +446,8 @@ predict(cast, {sample, SourceName, BatchID, {<<>>, _Type}}, State) ->
   batch_done(SourceName),
   WorkersStatsEts = get(worker_stats_ets),
   stats:increment_bad_messages(WorkersStatsEts),
-  {next_state, predict, State#workerGeneric_state{nextState = predict , currentBatchID = BatchID}};
+  % may be a buffered batch: replay the next buffered event (e.g. an end of stream)
+  after_predict(predict, State#workerGeneric_state{nextState = predict , currentBatchID = BatchID});
 
 % send predict sample to worker
 predict(cast, {sample , SourceName , BatchID , {PredictBatchTensor, Type}}, State = #workerGeneric_state{modelID = ModelId, distributedBehaviorFunc = DistributedBehaviorFunc, distributedWorkerData = DistributedWorkerData}) ->
@@ -453,7 +464,8 @@ predict(cast, {start_stream , SourceName}, State = #workerGeneric_state{myName =
 
 predict(cast, {end_stream , SourceName}, State = #workerGeneric_state{myName = _MyName , distributedBehaviorFunc = DistributedBehaviorFunc}) ->
   stream_handler(end_stream, predict, SourceName, DistributedBehaviorFunc),
-  {next_state, predict, State};
+  % may be a buffered end of stream: replay what was buffered behind it
+  after_predict(predict, State);
 
 predict(cast, {fl, Msg}, State) ->
   handle_fl(Msg, predict, State);
@@ -549,7 +561,8 @@ late_result(Result, StateName, State = #workerGeneric_state{myName = MyName, tim
       ?LOG_WARNING("Worker ~p: unexpected result of batch ~p of source ~p discarded (state ~p, timed out batch ~p)",
                    [MyName, BatchID, SourceName, StateName, TimedOut])
   end,
-  {keep_state, State#workerGeneric_state{degraded = false, timedOutBatch = undefined}}.
+  % the backend is free again: checkpoint requests deferred while degraded are handled now
+  {keep_state, State#workerGeneric_state{degraded = false, timedOutBatch = undefined}, take_pending_checkpoints()}.
 
 result_batch({loss, _Loss, _Time, BatchID, SourceName}) -> {BatchID, SourceName};
 result_batch({predictRes, _Pred, _Type, _Time, BatchID, SourceName}) -> {BatchID, SourceName};
@@ -703,6 +716,14 @@ handle_end_stream_waiting_list(DistributedBehaviorFunc, ModelPhase) ->
 %% saveModels / loadModels for this worker (Dir: resolved and checked by the
 %% client, nerlCheckpoint): <Dir>/<worker>.pt | .onnx; the result goes back to
 %% the client as {checkpoint_done, ReqId, Worker, Op, {ok, File} | {error, Reason}}
+%% Degraded (the backend is still busy with a batch that timed out): a save /
+%% load would wait for the backend's lock and the worker would stop answering
+%% (phase changes included) for as long as that batch runs. The request is
+%% kept and handled when the late result arrives (late_result/3); a backend
+%% that never answers leaves it to the main server's checkpoint deadline.
+checkpoint(Op, Dir, ReqId, #workerGeneric_state{myName = MyName, degraded = true, timedOutBatch = TimedOut}) ->
+  ?LOG_WARNING("Worker ~p: model ~p deferred until the backend returns batch ~p", [MyName, Op, TimedOut]),
+  put(?PENDING_CHECKPOINTS_KEY, pending_checkpoints() ++ [{checkpoint, Op, Dir, ReqId}]);
 checkpoint(Op, Dir, ReqId, #workerGeneric_state{myName = MyName, modelID = ModelId, nifModule = Module}) ->
   File = nerlCheckpoint:worker_file(Dir, MyName, Module),
   Result = try checkpoint_op(Op, Module, ModelId, File)
@@ -714,12 +735,40 @@ checkpoint(Op, Dir, ReqId, #workerGeneric_state{myName = MyName, modelID = Model
   end,
   gen_statem:cast(get(client_pid), {checkpoint_done, ReqId, MyName, Op, Result}).
 
+pending_checkpoints() ->
+  case get(?PENDING_CHECKPOINTS_KEY) of
+    undefined -> [];
+    Pending -> Pending
+  end.
+
+%% checkpoint requests deferred while degraded, as events of the current state
+%% (handled at once in idle / train / predict, postponed in fl_sync)
+take_pending_checkpoints() ->
+  Pending = pending_checkpoints(),
+  erase(?PENDING_CHECKPOINTS_KEY),
+  [{next_event, cast, Request} || Request <- Pending].
+
 done_word(save) -> saved_to;
 done_word(load) -> loaded_from.
 
+%% saved under a temporary name next to the file and renamed when complete: a
+%% save that fails or stops half way (disk full, node stopped) never replaces
+%% or truncates the checkpoint saved before
 checkpoint_op(save, Module, ModelId, File) ->
   case filelib:ensure_dir(File) of
-    ok -> nif_result(Module:save_model_nif(ModelId, File), File);
+    ok ->
+      Partial = partial_file(File),
+      Result = try nif_result(Module:save_model_nif(ModelId, Partial), File)
+               catch Class:Reason0 -> {error, {Class, Reason0}}
+               end,
+      case Result of
+        {ok, _} ->
+          case file:rename(Partial, File) of
+            ok -> {ok, File};
+            {error, RenameReason} -> _ = file:delete(Partial), {error, {rename, RenameReason}}
+          end;
+        Error -> _ = file:delete(Partial), Error
+      end;
     {error, Reason} -> {error, {mkdir, Reason}}
   end;
 checkpoint_op(load, Module, ModelId, File) ->
@@ -732,6 +781,11 @@ checkpoint_op(load, Module, ModelId, File) ->
       end
   end;
 checkpoint_op(Op, _Module, _ModelId, _File) -> {error, {unknown_checkpoint_op, Op}}.
+
+%% <dir>/<worker>.partial-<N>.pt | .onnx (same directory: the rename is atomic;
+%% same extension: backends may choose the format by it)
+partial_file(File) ->
+  filename:rootname(File) ++ ".partial-" ++ integer_to_list(erlang:unique_integer([positive])) ++ filename:extension(File).
 
 nif_result(ok, File) -> {ok, File};
 nif_result({error, Reason}, _File) -> {error, Reason};

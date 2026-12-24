@@ -1081,8 +1081,34 @@ void test_checkpoint_and_update()
     EXPECT(!torch::equal(a.get_weights(), b.get_weights()));
     b.load_model(path);
     EXPECT(torch::equal(a.get_weights(), b.get_weights()));
+    // a checkpoint whose first layer fits but whose last layer does not: refused, and
+    // the model keeps all its weights (nothing is copied before every tensor is checked)
+    auto wide = mlp_params();
+    wide["model_spec"] = "linear(in=4,out=16); relu(); linear(in=16,out=3)";
+    wide["labels_shape"] = "[32, 3]";
+    NerlWorkerTorch c(0, "", wide);
+    const TorchTensor c_before = c.get_weights().clone();
+    EXPECT_THROWS_WITH(c.load_model(path), "has shape");
+    EXPECT(torch::equal(c_before, c.get_weights()));
     std::remove(path.c_str());
     EXPECT_THROWS_WITH(b.load_model("/nonexistent/ckpt.pt"), "");
+
+    // FedProx anchor: set_weights anchors at the weights it sets; set_fedprox_anchor moves
+    // the anchor (here to b's weights) without touching the model
+    auto prox_params = mlp_params();
+    prox_params["fedprox_mu"] = "0.5";
+    NerlWorkerTorch p(0, "", prox_params);
+    const TorchTensor w_local = a.get_weights();
+    const TorchTensor w_global = b.get_weights() + 0.25;
+    p.set_weights(w_local);
+    EXPECT(p.proximal_term() == 0.0);
+    p.set_fedprox_anchor(w_global);
+    EXPECT(torch::equal(p.get_weights(), w_local));
+    const double expected_term = 0.5 * 0.5 * (w_local - w_global).to(torch::kDouble).pow(2).sum().item<double>();
+    EXPECT(std::abs(p.proximal_term() - expected_term) < 1e-6 * std::max(1.0, expected_term));
+    EXPECT_THROWS_WITH(p.set_fedprox_anchor(torch::zeros({3})), "set_fedprox_anchor: expected");
+    a.set_fedprox_anchor(w_global); // no fedprox_mu: ignored
+    EXPECT(a.proximal_term() == 0.0);
 
     // runtime updates: lr / optimizer / loss, validated before applying
     a.update_train_params({{"lr", "0.001"}, {"optimizer", "sgd"}, {"optimizer_args", "momentum=0.5,nesterov=1"}, {"epochs", "3"}});

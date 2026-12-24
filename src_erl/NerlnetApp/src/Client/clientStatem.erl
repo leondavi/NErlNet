@@ -210,6 +210,7 @@ idle(cast, In = {training}, State = #client_statem_state{myName = _MyName, etsRe
   stats:increment_bytes_received(ClientStatsEts , nerl_tools:calculate_size(In)),
   ets:update_element(EtsRef, all_workers_done, {?DATA_IDX, false}),
   ets:update_element(EtsRef, active_workers_streams, {?DATA_IDX, []}), % streams of a new phase
+  reset_credit_counts(), % sources start the phase with fresh credits
   MessageToCast = {training},
   cast_message_to_workers(EtsRef, MessageToCast),
   stats:performance_stats_reset(PerformanceStatsEts),
@@ -227,6 +228,7 @@ idle(cast, In = {predict}, State = #client_statem_state{etsRef = EtsRef}) ->
   stats:increment_bytes_received(ClientStatsEts , nerl_tools:calculate_size(In)),
   ets:update_element(EtsRef, all_workers_done, {?DATA_IDX, false}), % a new phase: workers are not done
   ets:update_element(EtsRef, active_workers_streams, {?DATA_IDX, []}), % streams of a new phase
+  reset_credit_counts(), % sources start the phase with fresh credits
   MessageToCast = {predict},
   cast_message_to_workers(EtsRef, MessageToCast),
   stats:performance_stats_reset(PerformanceStatsEts),
@@ -828,6 +830,14 @@ batch_consumed(EtsRef, SourceName) ->
         false -> put(Key, Consumed)
       end
   end.
+
+%% A source starts every casting with initialCredits per client (the credits of
+%% the phase before are void), so batches counted towards a credit message in
+%% the phase before must not count in the next one: they would return credits
+%% the source never spent and let it run ahead of the workers' buffers.
+reset_credit_counts() ->
+  [erase(Key) || {Key = {consumed, _}, _} <- get()],
+  ok.
 
 %% Model checkpoints (nerlCheckpoint): body {Op, ReqId, Workers, Dir} from the
 %% main server; the directory is resolved and checked on this device, every

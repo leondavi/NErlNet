@@ -11,6 +11,7 @@
  *   predict_nif(ModelId, Binary, Type)  -> {nerlnif, PredBinary, PredType, TimeUs} | {error, Msg}
  *   get_weights_nif(ModelId)            -> {Binary, float} | {error, Msg}
  *   set_weights_nif(ModelId, Binary, Type) -> ok | {error, Msg}
+ *   set_fedprox_anchor_nif(ModelId, Binary, Type) -> ok | {error, Msg}  (FedProx w_global, model unchanged)
  *   get_param_count_nif(ModelId)        -> integer() | {error, Msg}
  *   save_model_nif(ModelId, Path)       -> ok | {error, Msg}
  *   load_model_nif(ModelId, Path)       -> ok | {error, Msg}
@@ -221,6 +222,18 @@ static ERL_NIF_TERM set_weights_nif(ErlNifEnv *env, int, const ERL_NIF_TERM argv
         const NerlTensorType type = get_tensor_type(env, argv[ARG_TYPE]);
         auto worker = detail::worker_of(env, argv[ARG_MODEL_ID]);
         worker->set_weights(decode_nerltensor(bin.data, bin.size, type).tensor);
+        return make_ok(env);
+    });
+}
+
+static ERL_NIF_TERM set_fedprox_anchor_nif(ErlNifEnv *env, int, const ERL_NIF_TERM argv[])
+{
+    enum { ARG_MODEL_ID, ARG_TENSOR, ARG_TYPE };
+    return guard(env, "set_fedprox_anchor_nif", [&]() -> ERL_NIF_TERM {
+        const ErlNifBinary bin = get_binary(env, argv[ARG_TENSOR]); // malformed terms -> badarg first
+        const NerlTensorType type = get_tensor_type(env, argv[ARG_TYPE]);
+        auto worker = detail::worker_of(env, argv[ARG_MODEL_ID]);
+        worker->set_fedprox_anchor(decode_nerltensor(bin.data, bin.size, type).tensor);
         return make_ok(env);
     });
 }
