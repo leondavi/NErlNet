@@ -2003,6 +2003,77 @@ def examples_2():
 
 
 # ====================================================================== main
+@figure
+def remote_controller_1():
+    f = Figure("remote-controller-1", "NerlWorld with the main server on another host",
+               "NerlWorld runs on your computer and talks over SSH to nerlnet bridge on the main server's host. On the host a "
+               "run host, started detached from the SSH login, owns the run and keeps every event in events.ndjson; the "
+               "ApiServer drives the main server, which talks to the devices on the cluster network. Inputs are uploaded once, "
+               "cached by sha256, and results are fetched back into the local run folder. When the connection drops, the run "
+               "goes on on the host, NerlWorld reconnects with backoff (2 s up to 60 s, for 30 minutes) and replays the events "
+               "it missed.", 960, 560)
+    f.frame("NerlWorld · Remote controller", "NerlWorld here, the main server on another host",
+            legend=[("ctlS", "SSH channel"), ("dat", "Inputs, once"), ("res", "Results")])
+    # this computer
+    f.rect(28, 88, 250, 290, "panel", rx=18, layer="bg")
+    f.text(46, 116, "THIS COMPUTER", "cap", layer="bg")
+    f.device("laptop", 153, 140, 150, layer="main")
+    f.icon("chart", 141, 158, 24, "icR")
+    f.text(153, 262, "NerlWorld", "h2", "middle")
+    f.text(153, 284, "prepare · stage · run view", "small", "middle")
+    f.pill(153, 302, "Detach · Reattach · Stop on host", anchor="middle")
+    f.pill(153, 336, "run folder: results/<run>", "chipT", "tagT", anchor="middle", mono=True)
+    # host
+    hx = 372
+    f.rect(hx, 88, 560, 290, "panel", rx=18, layer="bg")
+    f.text(hx + 18, 116, "MAIN SERVER HOST", "cap", layer="bg")
+    cards = [("api", "nerlnet bridge", "protocol 2 · stdin / stdout", "N"),
+             ("log", "run host", "detached · events.ndjson", "V"),
+             ("server", "ApiServer", "the API endpoint", "R")]
+    for i, (ic, t, d, tone) in enumerate(cards):
+        y = 134 + i * 76
+        f.card(hx + 18, y, 232, 62)
+        f.icon_chip(ic, hx + 30, y + 11, 40, tone)
+        f.text(hx + 82, y + 27, t, "h3")
+        f.text(hx + 82, y + 46, d, "small")
+        if i:
+            f.arrow([(hx + 134, y - 13), (hx + 134, y - 1)], "neu", layer="links")
+    # main server and devices
+    mx, my = hx + 330, 222
+    f.bubble(mx, my, 30, "main", "mainServer", label="below")
+    f.bubble(mx + 38, my - 30, 11, "api")
+    f.arrow([(hx + 252, 317), (hx + 282, 317), (hx + 282, my), (mx - 34, my)], "ctl", layer="links")
+    f.bubble(hx + 468, 168, 20, "router", "router_1", label="right")
+    f.bubble(hx + 452, 262, 18, "client", "client_1", label="right")
+    f.bubble(hx + 452, 330, 14, "worker", "worker_1", label="right")
+    f.tube(mx, my, hx + 468, 168, 30, 20)
+    f.tube(hx + 468, 168, hx + 452, 262, 20, 18)
+    f.tube(hx + 452, 262, hx + 452, 330, 18, 14)
+    f.text(hx + 400, 370, "devices on the cluster network", "faint", "middle")
+    # ssh channel
+    f.arrow([(282, 196), (hx - 6, 196)], "ctlS", both=True, layer="links")
+    f.plate_text(325, 188, "ssh -T", "monoR", size=13.5, mono=True)
+    f.icon("lock", 316, 204, 18, "icM")
+    f.arrow([(282, 160), (hx - 6, 160)], "dat", layer="links")
+    f.arrow([(hx - 6, 236), (282, 236)], "res", layer="links")
+    # dropped connection inset
+    f.rect(28, 398, 904, 140, "panelD", rx=18, layer="bg")
+    f.text(46, 426, "WHEN THE CONNECTION DROPS", "capR", layer="bg")
+    f.path("M56 476H112", "err")
+    f.path("M148 476H204", "err")
+    f.icon("plug", 118, 464, 24, "icR")
+    steps = [("1", "The run goes on", "the run host never cancels it"),
+             ("2", "NerlWorld reconnects", "after 2, 4, 8 … 60 s, for 30 minutes"),
+             ("3", "Missed events are replayed", "then the live stream continues")]
+    for i, (n, t, d) in enumerate(steps):
+        x = 236 + i * 232
+        f.badge(x + 11, 468, n)
+        f.text(x + 30, 473, t, "h3")
+        f.text(x + 30, 494, d, "small")
+    f.text(46, 524, "Or detach on purpose, close NerlWorld, and reattach later from Runs › Remote runs.", "faint")
+    return f
+
+
 def to_png(svg_path, png_path, width=1920):
     """Render an SVG to an optimised PNG of the given width."""
     subprocess.run(["rsvg-convert", "-w", str(width), svg_path, "-o", png_path], check=True)
