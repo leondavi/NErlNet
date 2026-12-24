@@ -65,7 +65,7 @@ pub struct LaunchOptions {
     pub controller: Option<String>,
     /// `--dialog about`: open the About window at start-up (docs / screenshots).
     pub about: bool,
-    /// `--dialog NAME`: the window opened at start-up (about, shortcuts, palette, stop-on-host).
+    /// `--dialog NAME`: the window opened at start-up (about, shortcuts, palette, stop-on-host, remote-busy).
     pub dialog: Option<String>,
 }
 
@@ -465,6 +465,14 @@ impl NerlWorldApp {
         }
         if launch.dialog.as_deref() == Some("stop-on-host") {
             app.ui.confirm_stop_on_host = Some(String::new());
+        }
+        if launch.dialog.as_deref() == Some("remote-busy") {
+            let host = app
+                .remote_target()
+                .map(|(_, t)| t.label())
+                .unwrap_or_else(|| "192.168.1.20".into());
+            app.ui.remote_busy = Some(views::remote_busy::RemoteBusy::sample(&host));
+            app.ui.remote_busy_dialog = true;
         }
         app
     }

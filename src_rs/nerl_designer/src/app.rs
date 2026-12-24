@@ -17,8 +17,17 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 #[derive(Clone)]
 enum Pending {
     New,
+    /// A project made by the New cluster wizard (and the message to show).
+    Create(Box<Project>, String),
     OpenDir(PathBuf),
     Quit,
+}
+
+/// What follows a saved copy of a bundled example.
+#[derive(Clone)]
+enum AfterCopy {
+    Perform(Pending),
+    RunInWorld,
 }
 
 pub struct DesignerApp {
@@ -43,6 +52,11 @@ pub struct DesignerApp {
     library: views::library::LibraryView,
     /// `--focus <file>`: page to show after opening.
     focus: Option<PathBuf>,
+    new_cluster: Option<views::new_cluster::NewClusterWizard>,
+    /// "Save a copy" of a bundled example, and what to do once it is saved.
+    copy_dialog: Option<(views::example_copy::CopyDialog, Option<AfterCopy>)>,
+    /// The first edit of the open example already asked for a copy.
+    edit_prompted: bool,
 }
 
 impl DesignerApp {
@@ -71,6 +85,9 @@ impl DesignerApp {
             commands: Default::default(),
             library: Default::default(),
             focus: None,
+            new_cluster: None,
+            copy_dialog: None,
+            edit_prompted: false,
         };
         app.st.saved = app.st.project.clone();
         // `--focus <file>` selects the page of that file after opening
@@ -101,7 +118,11 @@ impl DesignerApp {
                 let n = p.render(true).len();
                 self.st.load_project(p, Some(dir.to_path_buf()));
                 self.history.reset(&self.st.project);
-                self.st.toasts.success(format!("Opened {} ({})", dir.display(), nerl_theme::text::plural(n, "file")));
+                self.edit_prompted = false;
+                match &self.st.read_only {
+                    Some(name) => self.st.toasts.info(format!("Opened the example “{name}” (read-only): changes are saved as a copy")),
+                    None => self.st.toasts.success(format!("Opened {} ({})", dir.display(), nerl_theme::text::plural(n, "file"))),
+                }
                 for w in warnings.iter().take(4) {
                     self.st.toasts.warn(w.clone());
                 }
@@ -125,9 +146,53 @@ impl DesignerApp {
     }
 
     fn save(&mut self) {
+        if self.st.read_only.is_some() {
+            self.open_copy(views::example_copy::Reason::Save, None);
+            return;
+        }
         match self.st.dir.clone() {
             Some(d) => self.save_to(&d),
             None => self.save_as(),
+        }
+    }
+
+    /// Ask for a copy of the open bundled example (`after` runs once it is saved).
+    fn open_copy(&mut self, reason: views::example_copy::Reason, after: Option<AfterCopy>) {
+        let (Some(name), Some(dir)) = (self.st.read_only.clone(), self.st.dir.clone()) else { return };
+        if let Some((d, a)) = &mut self.copy_dialog {
+            // already open: a Save on top of the first-edit prompt only changes the wording
+            d.reason = reason;
+            if after.is_some() {
+                *a = after;
+            }
+            return;
+        }
+        let workspace = nerl_model::user_dirs::ensure_default_dir().unwrap_or_else(|_| nerl_model::user_dirs::default_json_dir());
+        self.copy_dialog = Some((views::example_copy::CopyDialog::new(reason, &name, &dir, &workspace), after));
+    }
+
+    /// Save the example as a copy in `target` and go on there.
+    fn save_copy(&mut self, example_dir: &Path, target: &Path) -> bool {
+        if self.snapshots.is_some() {
+            return false; // snapshot runs never write project files
+        }
+        let mut copy = self.st.project.clone();
+        crate::examples::rebase_for_copy(&mut copy, example_dir);
+        let before = std::mem::replace(&mut self.st.project, copy);
+        match self.st.save_to(target) {
+            Ok(n) => {
+                self.st.toasts.success(format!(
+                    "Saved a copy ({}) in {}: the example is unchanged",
+                    nerl_theme::text::plural(n, "file"),
+                    target.display()
+                ));
+                true
+            }
+            Err(e) => {
+                self.st.project = before;
+                self.st.toasts.error(format!("Could not save the copy: {e}"));
+                false
+            }
         }
     }
 
@@ -164,6 +229,14 @@ impl DesignerApp {
                 self.st.saved = Project::default();
                 self.st.view = View::Cluster;
                 self.st.toasts.info("New single-machine project created");
+            }
+            Pending::Create(p, message) => {
+                self.st.load_project(*p, None);
+                self.history.reset(&self.st.project);
+                self.st.saved = Project::default();
+                self.st.view = View::Cluster;
+                self.cluster.request_fit();
+                self.st.toasts.success(message);
             }
             Pending::OpenDir(d) => self.open_dir(&d),
             Pending::Quit => {
@@ -205,6 +278,9 @@ impl DesignerApp {
         }
         if fire(cmd(Key::I)) {
             self.pick_import();
+        }
+        if fire(cmd_shift(Key::N)) {
+            self.st.open_new_cluster = Some(0);
         }
         if fire(cmd(Key::N)) {
             self.request(Pending::New);
@@ -269,7 +345,13 @@ impl DesignerApp {
                     {
                         self.run_in_world();
                     }
-                    if tw::primary_button(ui, "\u{E248} Save").on_hover_text("Save all files (⌘S)").clicked() {
+                    let read_only = self.st.read_only.is_some();
+                    let (save, tip) = if read_only {
+                        ("\u{E248} Save a copy…", "This example stays unchanged: save your version into your workspace (⌘S)")
+                    } else {
+                        ("\u{E248} Save", "Save all files (⌘S)")
+                    };
+                    if tw::primary_button(ui, save).on_hover_text(tip).clicked() {
                         self.save();
                     }
                     ui.add_enabled_ui(self.history.can_redo(), |ui| {
@@ -287,6 +369,11 @@ impl DesignerApp {
                     let dirty = self.st.dirty();
                     ui.label(RichText::new(if dirty { format!("● {name}") } else { name }).strong())
                         .on_hover_text(self.st.dir.as_ref().map(|d| d.display().to_string()).unwrap_or_else(|| "not saved yet".into()));
+                    if let Some(example) = &self.st.read_only {
+                        tw::badge(ui, "Example (read-only)", palette::INFO).on_hover_text(format!(
+                            "“{example}” ships with Nerlnet and stays unchanged. Explore and edit freely: Save makes a copy in your workspace."
+                        ));
+                    }
                 });
             });
         });
@@ -296,6 +383,9 @@ impl DesignerApp {
         ui.menu_button("File", |ui| {
             if ui.button("New project            ⌘N").clicked() {
                 self.request(Pending::New);
+            }
+            if ui.button("New cluster…          ⇧⌘N").on_hover_text("A short step-by-step wizard for a first cluster").clicked() {
+                self.st.open_new_cluster = Some(0);
             }
             if ui.button("Open project folder…   ⌘O").clicked() {
                 if let Some(d) = rfd::FileDialog::new().pick_folder() {
@@ -322,7 +412,8 @@ impl DesignerApp {
                 });
             });
             ui.separator();
-            if ui.button("Save                   ⌘S").clicked() {
+            let save = if self.st.read_only.is_some() { "Save a copy…           ⌘S" } else { "Save                   ⌘S" };
+            if ui.button(save).clicked() {
                 self.save();
             }
             if ui.button("Save to folder…        ⇧⌘S").clicked() {
@@ -485,7 +576,10 @@ impl DesignerApp {
                 let font = egui::TextStyle::Small.resolve(ui.style());
                 let col = ui.visuals().text_color();
                 let left_w = ui.painter().layout_no_wrap(left.clone(), font.clone(), col).size().x;
-                let path = self.st.dir.as_ref().map(|d| d.display().to_string()).unwrap_or_else(|| "unsaved project".into());
+                let mut path = self.st.dir.as_ref().map(|d| d.display().to_string()).unwrap_or_else(|| "unsaved project".into());
+                if self.st.read_only.is_some() {
+                    path.push_str(" (read-only example)");
+                }
                 let pending = self.history.pending();
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add_space(6.0);
@@ -524,9 +618,13 @@ impl DesignerApp {
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     if tw::primary_button(ui, "Save").clicked() {
-                        self.save();
-                        if !self.st.dirty() {
-                            self.perform(p.clone());
+                        if self.st.read_only.is_some() {
+                            self.open_copy(views::example_copy::Reason::Save, Some(AfterCopy::Perform(p.clone())));
+                        } else {
+                            self.save();
+                            if !self.st.dirty() {
+                                self.perform(p.clone());
+                            }
                         }
                         close = true;
                     }
@@ -572,6 +670,7 @@ impl DesignerApp {
                 egui::Grid::new("sc").num_columns(2).spacing([24.0, 6.0]).show(ui, |ui| {
                     for (k, d) in [
                         ("⌘N", "New project"),
+                        ("⇧⌘N", "New cluster (step by step)"),
                         ("⌘O", "Open project folder"),
                         ("⌘I", "Import JSON files"),
                         ("⌘S / ⇧⌘S", "Save / save to folder"),
@@ -600,6 +699,50 @@ impl DesignerApp {
         }
     }
 
+    /// The New cluster wizard, the "Save a copy" dialog of a bundled example
+    /// and the copy prompt on the example's first edit.
+    fn dialogs(&mut self, ctx: &egui::Context) {
+        if let Some(step) = self.st.open_new_cluster.take() {
+            self.new_cluster = Some(views::new_cluster::NewClusterWizard::new(step));
+        }
+        if let Some(w) = &mut self.new_cluster {
+            match w.show(ctx) {
+                Some(views::new_cluster::Outcome::Create(p, message)) => {
+                    self.new_cluster = None;
+                    self.request(Pending::Create(p, message));
+                }
+                Some(views::new_cluster::Outcome::Cancel) => self.new_cluster = None,
+                None => {}
+            }
+        }
+        // after the edit gesture: not while a field is being typed in or a value dragged
+        let settled = !ctx.text_edit_focused() && !ctx.input(|i| i.pointer.any_down());
+        if self.st.read_only.is_some() && self.st.dirty() && !self.edit_prompted && self.copy_dialog.is_none() && settled {
+            self.edit_prompted = true;
+            self.open_copy(views::example_copy::Reason::FirstEdit, None);
+        }
+        let root = self.st.nerlnet_root();
+        let Some((d, after)) = &mut self.copy_dialog else { return };
+        match d.show(ctx, root.as_deref()) {
+            Some(views::example_copy::Outcome::Save(target)) => {
+                let example_dir = d.example_dir().to_path_buf();
+                let after = after.take();
+                if self.save_copy(&example_dir, &target) {
+                    self.copy_dialog = None;
+                    match after {
+                        Some(AfterCopy::Perform(p)) => self.perform(p),
+                        Some(AfterCopy::RunInWorld) => self.run_in_world(),
+                        None => {}
+                    }
+                } else if let Some((_, a)) = &mut self.copy_dialog {
+                    *a = after; // the dialog stays open to try another name or folder
+                }
+            }
+            Some(views::example_copy::Outcome::Cancel) => self.copy_dialog = None,
+            None => {}
+        }
+    }
+
     fn open_library(&mut self) {
         let repo = crate::settings::detect_nerlnet_root();
         self.library.show_window(repo.as_deref());
@@ -607,6 +750,10 @@ impl DesignerApp {
 
     /// Save (or ask where to save) and open the project in NerlWorld.
     fn run_in_world(&mut self) {
+        if self.st.read_only.is_some() && self.st.dirty() {
+            self.open_copy(views::example_copy::Reason::Save, Some(AfterCopy::RunInWorld));
+            return;
+        }
         if self.st.dir.is_none() {
             self.save_as();
         } else if self.st.dirty() {
@@ -627,6 +774,7 @@ impl DesignerApp {
         match cmd {
             C::Go(v) => self.st.view = v,
             C::NewProject => self.request(Pending::New),
+            C::NewCluster => self.st.open_new_cluster = Some(0),
             C::OpenFolder => {
                 if let Some(d) = rfd::FileDialog::new().pick_folder() {
                     self.request(Pending::OpenDir(d));
@@ -681,6 +829,10 @@ impl DesignerApp {
         self.commands.open = false;
         self.library.open = false;
         self.st.toasts = Default::default(); // screenshots without stale toasts
+        self.new_cluster = None;
+        self.copy_dialog = None;
+        self.st.read_only = self.st.dir.as_deref().and_then(|d| crate::examples::bundled_example(d, self.st.nerlnet_root().as_deref()));
+        self.edit_prompted = true; // steps change the project: no copy prompt unless a step asks
         self.st.view = step.view;
         self.st.settings.dark = crate::snapshot::theme_override().unwrap_or(step.dark);
         (step.prepare)(&mut self.st);
@@ -789,6 +941,7 @@ impl eframe::App for DesignerApp {
         if let Some(a) = self.home.take_action() {
             match a {
                 views::home::Action::New => self.request(Pending::New),
+                views::home::Action::NewCluster => self.st.open_new_cluster = Some(0),
                 views::home::Action::Open => {
                     if let Some(d) = rfd::FileDialog::new().pick_folder() {
                         self.request(Pending::OpenDir(d));
@@ -801,6 +954,7 @@ impl eframe::App for DesignerApp {
         }
         self.drag_and_drop(&ctx);
         self.modals(&ctx);
+        self.dialogs(&ctx);
         match self.library.ui(&ctx) {
             Some(views::library::Pick::Import(p)) => self.import_file(&p),
             Some(views::library::Pick::OpenFolder(d)) => self.request(Pending::OpenDir(d)),

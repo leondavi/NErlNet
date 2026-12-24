@@ -119,6 +119,11 @@ pub struct State {
     pub discovery: crate::views::cluster::discover_panel::Discovery,
     /// A page asks the shell to run a command (Run in NerlWorld, Save, …).
     pub request_command: Option<crate::palette_cmd::Command>,
+    /// The project is a bundled example (its title): read-only, edits are
+    /// saved as a copy in the user's workspace (see [`crate::examples`]).
+    pub read_only: Option<String>,
+    /// Ask the shell to open the New cluster wizard (at this step, from 0).
+    pub open_new_cluster: Option<usize>,
 }
 
 impl State {
@@ -148,6 +153,8 @@ impl State {
             request_command: None,
             reveal_settings_group: None,
             discovery: Default::default(),
+            read_only: None,
+            open_new_cluster: None,
         }
     }
 
@@ -196,6 +203,7 @@ impl State {
         self.layout = dir.as_deref().map(LayoutStore::load).unwrap_or_default();
         self.saved = project.clone();
         self.project = project;
+        self.read_only = dir.as_deref().and_then(|d| crate::examples::bundled_example(d, self.nerlnet_root().as_deref()));
         self.dir = dir;
         self.selection = Selection::None;
         self.model_target = None;
@@ -205,11 +213,29 @@ impl State {
         }
     }
 
-    /// Save every document into `dir` (and the canvas layout).
+    /// The Nerlnet checkout: the folder set in Run, or the detected one.
+    pub fn nerlnet_root(&self) -> Option<PathBuf> {
+        let set = self.settings.nerlnet_root.trim();
+        if set.is_empty() {
+            crate::settings::detect_nerlnet_root()
+        } else {
+            Some(PathBuf::from(set))
+        }
+    }
+
+    /// Save every document into `dir` (and the canvas layout). A bundled
+    /// example folder is never written: save a copy elsewhere instead.
     pub fn save_to(&mut self, dir: &Path) -> Result<usize, String> {
+        if let Some(name) = crate::examples::bundled_example(dir, self.nerlnet_root().as_deref()) {
+            return Err(format!(
+                "{} is part of the bundled examples ({name}) and stays unchanged: save a copy into your workspace",
+                dir.display()
+            ));
+        }
         let written = self.project.save_to_dir(dir, self.settings.documentation).map_err(|e| e.to_string())?;
         let _ = self.layout.save(dir);
         self.dir = Some(dir.to_path_buf());
+        self.read_only = None;
         self.saved = self.project.clone();
         self.settings.add_recent(dir.to_path_buf());
         Ok(written.len())

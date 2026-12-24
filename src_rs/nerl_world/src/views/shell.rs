@@ -81,6 +81,7 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
         super::about::window(app, &ctx);
     }
     super::palette::show(app, &ctx);
+    super::remote_busy::show(app, &ctx);
     if let Some(id) = app.ui.confirm_stop_on_host.clone() {
         let host = app
             .remote_target()

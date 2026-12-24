@@ -5,6 +5,7 @@
 //! validate them together and export the JSON files consumed by Nerlnet.
 
 mod app;
+mod examples;
 mod history;
 mod layout_store;
 mod palette_cmd;

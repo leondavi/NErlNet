@@ -9,6 +9,7 @@ use nerl_theme::{icons, widgets as tw};
 pub enum Command {
     Go(View),
     NewProject,
+    NewCluster,
     OpenFolder,
     Import,
     Save,
@@ -34,6 +35,7 @@ const ITEMS: &[(&str, &str, Command)] = &[
     (icons::HANDSHAKE, "Federated / collaborative cluster wizard", Command::FlWizard),
     (icons::GLOBE_HEMISPHERE_WEST, "Run in NerlWorld", Command::RunInWorld),
     (icons::BOOKS, "Library (files across your folders)", Command::Library),
+    (icons::MAGIC_WAND, "New cluster (step by step)…", Command::NewCluster),
     (icons::PLUS, "New project", Command::NewProject),
     (icons::FOLDER_OPEN, "Open project folder…", Command::OpenFolder),
     (icons::DOWNLOAD_SIMPLE, "Import JSON files…", Command::Import),

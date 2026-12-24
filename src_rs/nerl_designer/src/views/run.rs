@@ -169,11 +169,20 @@ impl RunView {
                     {
                         if let Some(root) = Self::root(st) {
                             let dir = root.join("inputJsonsFiles").join(st.project_name().replace(' ', "_"));
-                            match st.project.save_to_dir(&dir, st.settings.documentation) {
+                            let bundled = crate::examples::bundled_example(&dir, Some(&root));
+                            match bundled.map_or_else(
+                                || st.project.save_to_dir(&dir, st.settings.documentation).map_err(|e| e.to_string()),
+                                |name| {
+                                    Err(format!(
+                                        "{} holds the bundled example “{name}”, which stays unchanged: save a copy first",
+                                        dir.display()
+                                    ))
+                                },
+                            ) {
                                 Ok(w) => {
                                     st.toasts.success(format!("Wrote {} to {}", nerl_theme::text::plural(w.len(), "file"), dir.display()))
                                 }
-                                Err(e) => st.toasts.error(e.to_string()),
+                                Err(e) => st.toasts.error(e),
                             }
                         }
                     }

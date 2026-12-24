@@ -8,10 +8,10 @@ authors.workspace = true
 
 [dependencies]
 nerl_model = { path = "../nerl_model" }
-egui.workspace = true
+# `experimental`: the widget theme API (the checkbox style provider)
+egui = { workspace = true, features = ["experimental"] }
 egui_extras.workspace = true
 image.workspace = true
 egui-phosphor.workspace = true
-
-[dev-dependencies]
+# font metrics without an egui context (sphere sizes from entity names)
 ttf-parser = "0.25"

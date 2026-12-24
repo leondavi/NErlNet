@@ -64,6 +64,9 @@ fn rows_of(dc: &DistributedConfig, entities: &[String], walk: &[String]) -> Vec<
 /// Lowest point of the sync arcs between workers of the clients in `chunk`
 /// (world units), when there are any.
 fn sync_bottom(dc: &DistributedConfig, layout: &LayoutStore, chunk: &[String]) -> Option<f32> {
+    let radii = super::model::Radii::of(dc);
+    let comb = radii.comb();
+    let wr = radii.worker;
     let center_of = |w: &str| -> Option<Pos2> {
         let ci = dc.owner_client(w)?;
         let c = &dc.clients[ci];
@@ -72,13 +75,13 @@ fn sync_bottom(dc: &DistributedConfig, layout: &LayoutStore, chunk: &[String]) -
         }
         let p = layout.get(&LayoutStore::entity_key(&c.name))? + super::model::sphere_offset(dc, &c.name);
         let i = c.workers.iter().position(|x| x == w)?;
-        Some(super::model::worker_center(p, c.workers.len(), i))
+        Some(comb.worker(p, c.workers.len(), i))
     };
     let mut bottom: Option<f32> = None;
     for cl in &dc.collaborations {
         for (a, b) in cl.sync_edges() {
             if let (Some(pa), Some(pb)) = (center_of(&a), center_of(&b)) {
-                let cp = nerl_theme::paint::sync_arc_points(pa, super::model::WORKER_R, pb, super::model::WORKER_R, 1.0);
+                let cp = nerl_theme::paint::sync_arc_points(pa, wr, pb, wr, 1.0);
                 let y = cp.iter().map(|p| p.y).fold(f32::MIN, f32::max);
                 bottom = Some(bottom.map_or(y, |v: f32| v.max(y)));
             }

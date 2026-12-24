@@ -134,6 +134,64 @@ pub fn fitted_label_tail(ui: &mut Ui, text: &str, font: FontId, color: Color32, 
     }
 }
 
+/// Width (points) of `text` on one line at `size` points in Inter
+/// (`semibold`: the heading family), from the bundled font's advances.
+///
+/// Pure (no egui context), so geometry that depends on text (sphere radii
+/// sized to the names inside them, side labels) is the same on the canvas,
+/// in layouts, hit-testing and the SVG export. It ignores kerning, so it is
+/// at least the width egui lays out (within about 2 %); characters missing
+/// from Inter (egui falls back to another face) count 0.62 em.
+pub fn text_width(text: &str, size: f32, semibold: bool) -> f32 {
+    type Memo = std::cell::RefCell<std::collections::HashMap<(String, bool), f32>>;
+    thread_local! {
+        /// Width in em per (text, semibold), bounded.
+        static MEMO: Memo = Default::default();
+    }
+    static FACES: std::sync::OnceLock<[Option<ttf_parser::Face<'static>>; 2]> = std::sync::OnceLock::new();
+    let em = MEMO.with(|m| {
+        if let Some(w) = m.borrow().get(&(text.to_owned(), semibold)) {
+            return *w;
+        }
+        let faces = FACES.get_or_init(|| {
+            [ttf_parser::Face::parse(crate::fonts::INTER_REGULAR, 0).ok(), ttf_parser::Face::parse(crate::fonts::INTER_SEMIBOLD, 0).ok()]
+        });
+        let w = match &faces[usize::from(semibold)] {
+            Some(face) => {
+                let upem = f32::from(face.units_per_em().max(1));
+                text.chars()
+                    .map(|ch| face.glyph_index(ch).and_then(|g| face.glyph_hor_advance(g)).map_or(0.62, |a| f32::from(a) / upem))
+                    .sum()
+            }
+            None => 0.62 * text.chars().count() as f32,
+        };
+        let mut m = m.borrow_mut();
+        if m.len() > 4096 {
+            m.clear();
+        }
+        m.insert((text.to_owned(), semibold), w);
+        w
+    });
+    em * size
+}
+
+/// `text` shortened in the middle with `…` (keeping its last 3 characters,
+/// so indices stay readable) to at most `max_w` wide by [`text_width`]: for
+/// text drawn without an egui painter (SVG export).
+pub fn elide_middle(text: &str, size: f32, semibold: bool, max_w: f32) -> String {
+    if text_width(text, size, semibold) <= max_w {
+        return text.to_owned();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let tail: String = chars[chars.len().saturating_sub(3)..].iter().collect();
+    let head_max = chars.len().saturating_sub(3);
+    (0..head_max)
+        .rev()
+        .map(|k| chars[..k].iter().collect::<String>() + "\u{2026}" + &tail)
+        .find(|s| text_width(s, size, semibold) <= max_w)
+        .unwrap_or_else(|| "\u{2026}".to_owned())
+}
+
 /// `n` with thousands separators (`12,000`).
 pub fn thousands(n: u64) -> String {
     let s = n.to_string();

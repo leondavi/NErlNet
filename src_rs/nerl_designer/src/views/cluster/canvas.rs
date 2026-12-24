@@ -76,9 +76,9 @@ fn collab_label(cl: &nerl_model::Collaboration) -> String {
 }
 
 /// Whether the world point `w` hits an entity: its sphere (with a little
-/// slack) or its label block.
-pub(crate) fn hits_entity(center: Pos2, r: f32, w: Pos2, zoom: f32) -> bool {
-    paint::in_circle(center, paint::hit_radius(r * zoom) / zoom, w) || model::label_rect(center, r).contains(w)
+/// slack) or the text outside it (`label`: kind line and side label).
+pub(crate) fn hits_entity(center: Pos2, r: f32, label: Rect, w: Pos2, zoom: f32) -> bool {
+    paint::in_circle(center, paint::hit_radius(r * zoom) / zoom, w) || label.expand(2.0).contains(w)
 }
 
 impl Canvas {
@@ -121,7 +121,10 @@ impl Canvas {
             Some(Drag::Entity { name, .. }) => Some(name.clone()),
             _ => None,
         };
-        let scene = model::build(&dc, &st.layout, dragged_entity.as_deref());
+        let mut scene = model::build(&dc, &st.layout, dragged_entity.as_deref());
+        // side labels of long names: clear of the tubes too
+        let view = Rect::from_min_max(self.to_world(origin, rect.min), self.to_world(origin, rect.max));
+        scene.place_labels(&dc, st.project.conn.as_ref(), self.zoom, Some(view));
         if self.fit_request {
             self.fit(rect, scene.bounds());
             self.fit_request = false;
@@ -149,15 +152,24 @@ impl Canvas {
             scene
                 .chips
                 .iter()
+                .zip(&scene.chip_pills)
                 .rev()
-                .find(|(_, _, r)| {
+                .find(|((_, _, r), pill)| {
                     let (c, wr) = model::worker_sphere(*r);
-                    paint::in_circle(c, paint::hit_radius(wr * zoom_now) / zoom_now, w) || r.contains(w)
+                    paint::in_circle(c, paint::hit_radius(wr * zoom_now) / zoom_now, w)
+                        || r.contains(w)
+                        || pill.is_some_and(|p| p.rect.contains(w))
                 })
-                .map(|(c, wk, _)| (c.clone(), wk.clone()))
+                .map(|((c, wk, _), _)| (c.clone(), wk.clone()))
         };
         let hit_node = |w: Pos2| {
-            scene.nodes.iter().zip(&scene.spheres).rev().find(|(_, (c, r))| hits_entity(*c, *r, w, zoom_now)).map(|((n, _), _)| n.clone())
+            (0..scene.nodes.len())
+                .rev()
+                .find(|i| {
+                    let (c, r) = scene.spheres[*i];
+                    hits_entity(c, r, scene.label_rect(*i), w, zoom_now)
+                })
+                .map(|i| scene.nodes[i].0.clone())
         };
         let hit_device_header =
             |w: Pos2| scene.devices.iter().position(|r| Rect::from_min_size(r.min, vec2(r.width(), DEVICE_HEADER)).contains(w));
@@ -418,8 +430,9 @@ impl Canvas {
         // 6. hosting stems (the comb under every client)
         for cl in &dc.clients {
             if let Some((cc, cr)) = scene.sphere(&cl.name) {
-                let pts: Vec<Pos2> = (0..cl.workers.len()).map(|i| model::worker_center(cc, cl.workers.len(), i)).collect();
-                for line in paint::comb_lines(cc, cr, &pts, model::WORKER_R, model::COMB_ROW - model::COMB_BUS) {
+                let comb = scene.radii.comb();
+                let pts: Vec<Pos2> = (0..cl.workers.len()).map(|i| comb.worker(cc, cl.workers.len(), i)).collect();
+                for line in paint::comb_lines(cc, cr, &pts, scene.radii.worker, comb.bus_gap()) {
                     let line: Vec<Pos2> = line.into_iter().map(|p| self.to_screen(origin, p)).collect();
                     paint::stem(&painter, &line, &tube_style, zoom);
                 }
@@ -504,8 +517,17 @@ impl Canvas {
             preview(from, p);
         }
         if let (Some(Drag::Worker { name }), Some(p)) = (&self.drag, pointer) {
-            let r = model::WORKER_R * zoom.max(0.8);
-            let mut n = SphereNode::new(palette::role::WORKER, icons::BRAIN, name, "", zoom.max(0.8), LabelPlace::Right);
+            let z = zoom.max(0.8);
+            let r = scene.radii.worker * z;
+            let inside = paint::name_fits(name, scene.radii.worker_font(), scene.radii.worker);
+            let label = if inside {
+                LabelPlace::Inside { caption_right: true }
+            } else {
+                let size = paint::side_label_size(name, "", paint::size::WORKER.font * z);
+                LabelPlace::Side { pill: Rect::from_min_size(p + vec2(r + paint::LABEL_GAP * z, -size.y / 2.0), size), caption_right: true }
+            };
+            let mut n = SphereNode::new(palette::role::WORKER, icons::BRAIN, name, "", z, label);
+            n.name_font = if inside { scene.radii.worker_font() } else { paint::size::WORKER.font } * z;
             n.dragging = true;
             n.selected = true;
             paint::sphere_node(&painter, p, r, &c, dark, &n);
@@ -798,19 +820,22 @@ impl Canvas {
         // workers on the comb under their client
         if let Some(cl) = dc.clients.iter().find(|x| x.name == name) {
             for w in &cl.workers {
-                let Some(chip) = scene.chip(w) else { continue };
-                let (wcw, wr) = model::worker_sphere(chip);
+                let Some(k) = scene.chips.iter().position(|(_, x, _)| x == w) else { continue };
+                let (wcw, wr) = model::worker_sphere(scene.chips[k].2);
                 let fl = model::worker_fl(dc, w);
                 let server = fl == Some(true);
-                let tag = if server { "FL server".to_string() } else { model::worker_backend(dc, w).to_string() };
-                let mut n = SphereNode::new(
-                    palette::role::WORKER,
-                    if server { icons::TREE_STRUCTURE } else { icons::BRAIN },
-                    w,
-                    &tag,
-                    z,
-                    LabelPlace::Right,
-                );
+                let tag = model::worker_tag(dc, w);
+                let wsc = self.to_screen(origin, wcw);
+                let label = match scene.chip_pills[k] {
+                    Some(p) => {
+                        let (pill, _) = p.on_screen(wsc, wr * z, w, &tag, paint::size::WORKER.font, z, 1.0, None);
+                        LabelPlace::Side { pill, caption_right: true }
+                    }
+                    None => LabelPlace::Inside { caption_right: true },
+                };
+                let mut n =
+                    SphereNode::new(palette::role::WORKER, if server { icons::TREE_STRUCTURE } else { icons::BRAIN }, w, &tag, z, label);
+                n.name_font = if scene.chip_pills[k].is_some() { paint::size::WORKER.font } else { scene.radii.worker_font() } * z;
                 if server {
                     n.subtitle_color = Some(s.fl_tag);
                 }
@@ -818,26 +843,27 @@ impl Canvas {
                 n.selected = st.selection == Selection::Worker(w.clone());
                 n.hover = if hovered_chip == Some(w.as_str()) { 1.0 } else { 0.0 };
                 n.shadow = false;
-                paint::sphere_node(painter, self.to_screen(origin, wcw), wr * z, c, dark, &n);
+                paint::sphere_node(painter, wsc, wr * z, c, dark, &n);
             }
         }
-        let port = dc.entity_port(name).unwrap_or_default();
-        let policy = if kind == EntityKind::Router {
-            match dc.routers.iter().find(|r| r.name == name).map(|r| r.policy.trim().to_string()).as_deref() {
-                Some("1") => " · ECMP",
-                _ => "",
+        let subtitle = model::caption_of(dc, name);
+        let pill = scene.nodes.iter().position(|(x, _)| x == name).and_then(|i| scene.pills[i]);
+        let label = match pill {
+            // beside the sphere (it follows a dragged sphere), readable when zoomed out
+            Some(p) => {
+                let below = paint::caption_rect(sc, sr, &subtitle, false, z, 1.0);
+                let below = below.is_positive().then_some(below.max.y);
+                let (pill, _) = p.on_screen(sc, sr, name, "", model::size_class(Some(kind)).font, z, 1.0, below);
+                LabelPlace::Side { pill, caption_right: false }
             }
-        } else {
-            ""
+            None => LabelPlace::Inside { caption_right: false },
         };
-        let subtitle =
-            if unplaced { format!(":{port} · {} · unplaced", kind.label()) } else { format!(":{port} · {}{policy}", kind.label()) };
-        let mut n = SphereNode::new(col, kind_icon(kind), name, &subtitle, z, LabelPlace::Below { radius_u: rad });
+        let mut n = SphereNode::new(col, kind_icon(kind), name, &subtitle, z, label);
+        n.name_font = if pill.is_some() { model::size_class(Some(kind)).font } else { scene.radii.font_of_kind(Some(kind)) } * z;
         n.hover = hover;
         n.dragging = dragging;
         n.selected = selected;
         n.offline = unplaced;
-        n.important = matches!(kind, EntityKind::MainServer | EntityKind::Router);
         n.shadow = false;
         n.badge = if unplaced || unreachable {
             Some(paint::Badge::Error)
@@ -989,13 +1015,14 @@ impl Canvas {
         let mut y = r.min.y + 36.0;
         for (label, col, rad) in items {
             let p = pos2(r.min.x + 24.0, y);
-            paint::sphere_body(painter, p, rad, col, &s, false, false);
+            // the dense core of the diagram's spheres
+            paint::sphere_body_core(painter, p, rad, col, &s, false, false, paint::ENTITY_CORE * rad);
             painter.text(pos2(r.min.x + 42.0, y), Align2::LEFT_CENTER, label, FontId::proportional(11.0), s.text_weak);
             y += row;
         }
         for (label, server) in [("FL client (one ring)", false), ("FL server (two rings)", true)] {
             let p = pos2(r.min.x + 24.0, y);
-            paint::sphere_body(painter, p, 5.5, palette::role::WORKER, &s, false, false);
+            paint::sphere_body_core(painter, p, 5.5, palette::role::WORKER, &s, false, false, paint::ENTITY_CORE * 5.5);
             paint::fl_rings(painter, p, 5.5, server, 0.6);
             painter.text(pos2(r.min.x + 42.0, y), Align2::LEFT_CENTER, label, FontId::proportional(11.0), s.text_weak);
             y += row;

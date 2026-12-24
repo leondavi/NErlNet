@@ -9,6 +9,7 @@ use std::path::PathBuf;
 /// File actions the shell performs on behalf of this page.
 pub enum Action {
     New,
+    NewCluster,
     Open,
     Import,
     OpenRecent(PathBuf),
@@ -22,23 +23,7 @@ pub struct HomeView {
 
 /// Example project folders shipped with Nerlnet.
 fn examples(root: &str) -> Vec<(String, PathBuf)> {
-    let root = PathBuf::from(root);
-    [
-        // the first one is the beginner example of the docs and the Quick Start
-        ("Start here · single machine, 4 workers", "examples/local_single_machine"),
-        ("Federated averaging (FedAvg) · single machine", "examples/local_single_machine/fedavg"),
-        ("Image tiles with prediction fusion", "examples/tiles_fusion_synthetic"),
-        ("Routing on a ring: ECMP vs shortest path", "examples/routing_ring"),
-        ("libtorch · 1 source, 4 workers", "examples/torch/s1_w4_syntetic"),
-        ("Synthetic 3-gaussians (debug, 1 device)", "inputJsonsFiles/debug"),
-        ("MNIST vision (3 devices)", "inputJsonsFiles/vision"),
-        ("Tiles MNIST (distributed)", "examples/tiles3_mnist_example"),
-        ("Synthetic 8 devices", "examples/syntetic_norm/8DevicesTest"),
-    ]
-    .iter()
-    .map(|(n, p)| (n.to_string(), root.join(p)))
-    .filter(|(_, p)| p.is_dir())
-    .collect()
+    crate::examples::listed(&PathBuf::from(root))
 }
 
 impl HomeView {
@@ -57,7 +42,11 @@ impl HomeView {
         let valid = cluster && errors == 0;
         let saved = st.dir.is_some() && !st.dirty();
         let steps = [
-            (cluster, "Place devices, entities and workers", "open an example, use the FL wizard, or add them on the Cluster page"),
+            (
+                cluster,
+                "Place devices, entities and workers",
+                "answer four questions in the New cluster wizard, open an example, or add them on the Cluster page",
+            ),
             (experiment, "Describe the experiment", "the dataset, a training and a prediction phase, which source feeds which workers"),
             (valid, "Fix what validation finds", "most messages come with a one-click fix"),
             (saved, "Save and run it in NerlWorld", "NerlWorld starts Nerlnet, runs every phase and keeps the results"),
@@ -100,8 +89,19 @@ impl HomeView {
                     let button = |ui: &mut Ui, text: &str| if current { tw::primary_button(ui, text) } else { ui.button(text) };
                     match i {
                         0 if !ok => {
+                            if button(ui, "New cluster…")
+                                .on_hover_text("Four short steps: devices, workers and model, data flow, review")
+                                .clicked()
+                            {
+                                self.action = Some(Action::NewCluster);
+                            }
                             let example = PathBuf::from(&root).join("examples/local_single_machine");
-                            if example.is_dir() && button(ui, "Open the example").on_hover_text(example.display().to_string()).clicked() {
+                            if example.is_dir()
+                                && ui
+                                    .button("Open the example")
+                                    .on_hover_text(format!("{} (read-only: changes are saved as a copy)", example.display()))
+                                    .clicked()
+                            {
                                 self.action = Some(Action::OpenExample(example));
                             }
                             if ui.button("FL wizard").on_hover_text("Generate a federated or collaborative cluster from a recipe").clicked()
@@ -145,7 +145,13 @@ impl HomeView {
                         ui.label(RichText::new("Design distributed machine-learning clusters for the edge: devices, the main server, routers, sources, clients, workers and experiments — then export the JSON files Nerlnet runs.").size(13.5).color(c.text_weak));
                         ui.add_space(10.0);
                         ui.horizontal_wrapped(|ui| {
-                            if tw::primary_button(ui, "\u{E3D4}  New project").clicked() {
+                            if tw::primary_button(ui, &format!("{}  New cluster…", nerl_theme::icons::MAGIC_WAND))
+                                .on_hover_text("A short step-by-step wizard for a first cluster (⇧⌘N)")
+                                .clicked()
+                            {
+                                self.action = Some(Action::NewCluster);
+                            }
+                            if ui.button("\u{E3D4}  New project").on_hover_text("A ready-to-run single-machine project (⌘N)").clicked() {
                                 self.action = Some(Action::New);
                             }
                             if ui.button("\u{E256}  Open folder…").clicked() {
@@ -250,7 +256,11 @@ impl HomeView {
                         ui.weak(super::run::examples_hint());
                     }
                     for (name, path) in ex {
-                        if ui.link(format!("\u{E24A} {name}")).on_hover_text(path.display().to_string()).clicked() {
+                        if ui
+                            .link(format!("\u{E24A} {name}"))
+                            .on_hover_text(format!("{} (read-only: changes are saved as a copy)", path.display()))
+                            .clicked()
+                        {
                             self.action = Some(Action::OpenExample(path));
                         }
                     }

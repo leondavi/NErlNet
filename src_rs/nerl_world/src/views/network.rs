@@ -14,41 +14,73 @@ use crate::monitor::Health;
 use crate::nav::Led;
 use crate::network::{route_hops, NetGraph, NodeKind, RouteHop, RouterLive, MAIN_SERVER};
 use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
-use nerl_theme::paint::{self, Dash, Edge, LabelPlace, SphereNode, TubeKind};
+use nerl_theme::paint::{
+    self, size, Comb, Dash, Edge, LabelPlace, RoleFit, SphereNode, SphereSize, TubeKind,
+};
 use nerl_theme::palette;
 use std::collections::{HashMap, HashSet};
 
-/// Widest label under a sphere (world units).
-const LABEL_W: f32 = 140.0;
-/// Height of the label block under a sphere (world units).
-const LABEL_H: f32 = 38.0;
-
-/// Sphere radius of a node kind (world units): the main server is the largest.
-fn sphere_r(k: NodeKind) -> f32 {
-    use nerl_theme::paint::radius;
+/// Size class (name font, radius range) of a node kind's sphere.
+fn size_of(k: NodeKind) -> SphereSize {
     match k {
-        NodeKind::MainServer => radius::MAIN,
-        NodeKind::Router => radius::ROUTER,
-        NodeKind::Client | NodeKind::Other => radius::CLIENT,
-        NodeKind::Source => radius::SOURCE,
-        NodeKind::Worker => radius::WORKER,
+        NodeKind::MainServer => size::MAIN,
+        NodeKind::Router => size::ROUTER,
+        NodeKind::Client | NodeKind::Other => size::CLIENT,
+        NodeKind::Source => size::SOURCE,
+        NodeKind::Worker => size::WORKER,
     }
 }
 
-/// Hit / layout rect of a node: its sphere and its label (below, or right
-/// of a worker).
-fn node_rect(center: Pos2, r: f32, kind: NodeKind) -> Rect {
-    let sq = Rect::from_center_size(center, Vec2::splat(2.0 * nerl_theme::paint::hit_radius(r)));
-    if kind == NodeKind::Worker {
-        return sq.union(Rect::from_min_size(
-            Pos2::new(center.x + r + 2.0, center.y - 10.0),
-            Vec2::new(110.0, 20.0),
-        ));
+/// Sphere radius and name font of every node kind (world units): the
+/// spheres of a kind share one radius, large enough for the names of its
+/// nodes that fit, and one name font.
+fn kind_fits(g: &NetGraph) -> HashMap<NodeKind, RoleFit> {
+    [
+        NodeKind::MainServer,
+        NodeKind::Router,
+        NodeKind::Source,
+        NodeKind::Client,
+        NodeKind::Worker,
+        NodeKind::Other,
+    ]
+    .into_iter()
+    .map(|k| {
+        let names = g
+            .nodes
+            .iter()
+            .filter(|n| n.kind == k)
+            .map(|n| n.name.as_str());
+        (k, paint::group_fit(names, size_of(k)))
+    })
+    .collect()
+}
+
+/// The worker comb under a client (radius-aware).
+fn comb_of(radii: &HashMap<NodeKind, f32>) -> Comb {
+    Comb::new(radii[&NodeKind::Client], radii[&NodeKind::Worker])
+}
+
+/// Room a node's side label takes right of its centre (0 when the name
+/// fits inside its role's spheres).
+fn side_reach(name: &str, kind: NodeKind, fit: RoleFit) -> f32 {
+    let (font, r) = (size_of(kind).font, fit.r);
+    if fit.inside(name) {
+        0.0
+    } else {
+        // most of the label: it may reach into the empty margin of a neighbour
+        r + paint::LABEL_GAP + 0.6 * paint::side_label_size(name, "", font).x
     }
-    sq.union(Rect::from_min_size(
-        Pos2::new(center.x - LABEL_W / 2.0, center.y + r + 4.0),
-        Vec2::new(LABEL_W, LABEL_H),
-    ))
+}
+
+/// Hit / layout rect of a node: its sphere and the text outside it (kind
+/// line, side label).
+fn node_rect(center: Pos2, r: f32, label: Rect) -> Rect {
+    let sq = Rect::from_center_size(center, Vec2::splat(2.0 * nerl_theme::paint::hit_radius(r)));
+    if label.is_positive() {
+        sq.union(label)
+    } else {
+        sq
+    }
 }
 
 /// UI state of the network map.
@@ -225,6 +257,9 @@ fn hosted(g: &NetGraph) -> HashMap<usize, Vec<usize>> {
 fn reset_layout(state: &mut NetworkUi, g: &NetGraph) {
     let unit = g.layered_layout();
     let workers = hosted(g);
+    let fits = kind_fits(g);
+    let radii: HashMap<NodeKind, f32> = fits.iter().map(|(k, f)| (*k, f.r)).collect();
+    let comb = comb_of(&radii);
     let by_x = |mut v: Vec<usize>| {
         v.sort_by(|a, b| unit[*a][0].total_cmp(&unit[*b][0]));
         v
@@ -256,13 +291,27 @@ fn reset_layout(state: &mut NetworkUi, g: &NetGraph) {
             .collect(),
     ));
     rows.retain(|r| !r.is_empty());
-    let width_of = |i: usize| -> f32 {
-        let n = workers.get(&i).map_or(0, Vec::len);
-        if n == 0 {
-            196.0
-        } else {
-            (n.min(paint::comb::PER_ROW) as f32 * paint::comb::PITCH + 72.0).max(196.0)
+    // room left and right of a node's centre: its sphere and kind line, the
+    // side label (on the right) of a name too long for its sphere, the comb
+    // of its workers
+    let extent_of = |i: usize| -> (f32, f32) {
+        let n = &g.nodes[i];
+        let right = (side_reach(&n.name, n.kind, fits[&n.kind]) + 12.0).max(98.0);
+        let k = workers.get(&i).map_or(0, Vec::len);
+        if k == 0 {
+            return (98.0, right);
         }
+        let half = (k.min(Comb::PER_ROW) as f32 - 1.0) / 2.0 * comb.pitch;
+        let shift = comb.shift(k);
+        (
+            (half + shift + comb.worker_r + 30.0).max(98.0),
+            (half - shift + comb.worker_r + paint::LABEL_GAP + paint::WORKER_TAG_W + 30.0)
+                .max(right),
+        )
+    };
+    let width_of = |i: usize| -> f32 {
+        let (l, r) = extent_of(i);
+        l + r
     };
     let row_w = |r: &Vec<usize>| r.iter().map(|i| width_of(*i)).sum::<f32>();
     let total = rows.iter().map(row_w).fold(0.0f32, f32::max);
@@ -302,7 +351,7 @@ fn reset_layout(state: &mut NetworkUi, g: &NetGraph) {
             .all(|i| !matches!(g.nodes[*i].kind, NodeKind::Router | NodeKind::MainServer));
         // routers of a snaking pair share columns
         let w = if row.iter().all(|i| g.nodes[*i].kind == NodeKind::Router) {
-            row.len() as f32 * 196.0
+            row.iter().map(|i| width_of(*i)).sum::<f32>()
         } else {
             row_w(row)
         };
@@ -314,6 +363,7 @@ fn reset_layout(state: &mut NetworkUi, g: &NetGraph) {
                 .iter()
                 .map(|i| {
                     let wi = width_of(*i);
+                    let (li, _) = extent_of(*i);
                     let xs: Vec<f32> = g
                         .edges
                         .iter()
@@ -323,13 +373,15 @@ fn reset_layout(state: &mut NetworkUi, g: &NetGraph) {
                                 .map(|p| p.x)
                         })
                         .collect();
+                    // the sphere under its router(s): the box centre is off
+                    // the sphere when the node reaches further right
                     let c = if xs.is_empty() {
-                        fallback + wi / 2.0
+                        fallback + li
                     } else {
                         xs.iter().sum::<f32>() / xs.len() as f32
                     };
-                    fallback = c + wi / 2.0;
-                    (c, wi)
+                    fallback = c - li + wi;
+                    (c - li + wi / 2.0, wi)
                 })
                 .collect();
             settle_row(&targets, 60.0, 0.0)
@@ -338,31 +390,36 @@ fn reset_layout(state: &mut NetworkUi, g: &NetGraph) {
             row.iter()
                 .map(|i| {
                     let l = x;
-                    x += if g.nodes[*i].kind == NodeKind::Router {
-                        196.0
-                    } else {
-                        width_of(*i)
-                    };
+                    x += width_of(*i);
                     l
                 })
                 .collect()
         };
         for (i, x) in row.iter().zip(lefts) {
-            let wi = if g.nodes[*i].kind == NodeKind::Router {
-                196.0
-            } else {
-                width_of(*i)
-            };
-            let c = Pos2::new(x + wi / 2.0, y);
+            let c = Pos2::new(x + extent_of(*i).0, y);
             pos.insert(g.nodes[*i].name.clone(), c);
             if let Some(ws) = workers.get(i) {
                 for (k, w) in ws.iter().enumerate() {
-                    pos.insert(g.nodes[*w].name.clone(), paint::comb_worker(c, ws.len(), k));
+                    pos.insert(g.nodes[*w].name.clone(), comb.worker(c, ws.len(), k));
                 }
             }
         }
-        let has_comb = row.iter().any(|i| workers.contains_key(i));
-        y += if has_comb { 250.0 } else { 140.0 };
+        // the row's spheres, kind lines and worker combs, then a gap
+        let rows_of = |i: &usize| {
+            workers
+                .get(i)
+                .map_or(0, |w| w.len().div_ceil(Comb::PER_ROW))
+        };
+        let comb_rows = row.iter().map(rows_of).max().unwrap_or(0);
+        let tallest = row
+            .iter()
+            .map(|i| radii[&g.nodes[*i].kind])
+            .fold(0.0, f32::max);
+        y += if comb_rows > 0 {
+            comb.row + (comb_rows - 1) as f32 * comb.row_pitch + comb.worker_r + 80.0
+        } else {
+            (2.0 * tallest + 96.0).max(140.0)
+        };
     }
     // a router alone on its row moves over the sources and clients it links to
     for row in rows
@@ -651,10 +708,13 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
                 .is_some_and(|l| l.links_down.iter().any(|p| p == a))
     };
     let positions = app.ui.network.positions.clone();
+    let fits = kind_fits(&g);
+    let radii: HashMap<NodeKind, f32> = fits.iter().map(|(k, f)| (*k, f.r)).collect();
+    let comb = comb_of(&radii);
     let sphere_of = |i: usize| {
         positions
             .get(&g.nodes[i].name)
-            .map(|p| (*p, sphere_r(g.nodes[i].kind)))
+            .map(|p| (*p, radii[&g.nodes[i].kind]))
     };
     let main_sphere = g
         .nodes
@@ -700,6 +760,135 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
     let now = (!reduce).then(|| nerl_theme::anim::time(ui.ctx()));
     let sstyle = paint::SphereStyle::for_theme(dark);
     let is_router = |i: usize| g.nodes[i].kind == NodeKind::Router;
+    // the kind/status line of a node (below its sphere; right of a worker)
+    let caption_of = |i: usize| -> String {
+        let n = &g.nodes[i];
+        let h = health(&n.name);
+        let active = running && h == Health::Running;
+        let rl = live
+            .get(&n.name)
+            .filter(|l| l.present() || !l.links_down.is_empty());
+        match rl {
+            Some(l) if !l.summary().is_empty() => l.summary(),
+            // the fuser of a fusion collaboration: its predictions are the fused ones
+            _ if n.kind == NodeKind::Worker && fusers.contains(&n.name) => {
+                if active {
+                    "fused · combining".to_string()
+                } else {
+                    "fused".to_string()
+                }
+            }
+            _ if n.kind == NodeKind::Worker => {
+                if active {
+                    "training".to_string()
+                } else {
+                    String::new()
+                }
+            }
+            _ if h == Health::Down && running => "down".to_string(),
+            _ if h == Health::Down => "offline".to_string(),
+            _ if n.device.is_empty() => n.kind.label().to_string(),
+            _ => format!("{} · {}", n.kind.label(), n.device),
+        }
+    };
+    let captions: Vec<String> = (0..g.nodes.len()).map(caption_of).collect();
+    // text outside the spheres: kind lines, and the side labels of names
+    // too long for their spheres, placed clear of spheres, tubes, combs,
+    // kind lines and each other
+    let caption_rects: Vec<Rect> = (0..g.nodes.len())
+        .map(|i| match sphere_of(i) {
+            Some((c, r)) => paint::caption_rect(
+                c,
+                r,
+                &captions[i],
+                g.nodes[i].kind == NodeKind::Worker,
+                1.0,
+                lod_scale,
+            ),
+            None => Rect::NOTHING,
+        })
+        .collect();
+    let pills: Vec<Option<paint::SidePlace>> = {
+        let mut obs = paint::LabelObstacles {
+            circles: obstacles.clone(),
+            ..Default::default()
+        };
+        obs.rects
+            .extend(caption_rects.iter().copied().filter(|r| r.is_positive()));
+        for e in g.edges.iter().filter(|e| !e.hosted) {
+            if let (Some(sa), Some(sb)) = (end_of(e.a, e.api), end_of(e.b, e.api)) {
+                obs.paths.push(paint::sample_curve(
+                    &paint::curve_with_bend(sa.0, sa.1, sb.0, sb.1, bend_of(sa, sb)),
+                    12,
+                ));
+            }
+        }
+        for (ci, ws) in &hosts {
+            if let Some((cc, cr)) = sphere_of(*ci) {
+                let pts: Vec<Pos2> = ws
+                    .iter()
+                    .filter_map(|w| sphere_of(*w).map(|s| s.0))
+                    .collect();
+                obs.paths.extend(paint::comb_lines(
+                    cc,
+                    cr,
+                    &pts,
+                    comb.worker_r,
+                    comb.bus_gap(),
+                ));
+            }
+        }
+        if let Some((sc, sr)) = api_sphere {
+            obs.rects.push(Rect::from_min_size(
+                Pos2::new(sc.x + sr + paint::LABEL_GAP, sc.y - 8.0),
+                Vec2::new(paint::API_LABEL_W, 16.0),
+            ));
+        }
+        let mut order: Vec<usize> = (0..g.nodes.len()).collect();
+        // the main server first, then routers, sources and clients, workers last
+        order.sort_by_key(|i| match g.nodes[*i].kind {
+            NodeKind::MainServer => 0,
+            NodeKind::Router => 1,
+            NodeKind::Worker => 3,
+            _ => 2,
+        });
+        let mut out = vec![None; g.nodes.len()];
+        for i in order {
+            let n = &g.nodes[i];
+            let Some((c, r)) = sphere_of(i) else { continue };
+            let font = size_of(n.kind).font;
+            if fits[&n.kind].inside(&n.name) {
+                continue;
+            }
+            let worker = n.kind == NodeKind::Worker;
+            let sz = paint::side_label_size(
+                &n.name,
+                if worker { &captions[i] } else { "" },
+                font.max(paint::MIN_SIDE_FONT / lod_scale.max(0.05)),
+            );
+            let below =
+                (!worker && caption_rects[i].is_positive()).then_some(caption_rects[i].max.y);
+            // within the visible part of the map
+            let view = Some(scene_rect).filter(|v| v.is_positive());
+            let p = paint::place_side_label_slot(c, r, sz, paint::LABEL_GAP, below, &obs, view);
+            obs.rects.push(p.rect);
+            out[i] = Some(p);
+        }
+        out
+    };
+    // what a node takes on the map (hit-testing, device frames)
+    let label_of = |i: usize| -> Rect {
+        let cap = if g.nodes[i].kind == NodeKind::Worker && pills[i].is_some() {
+            Rect::NOTHING
+        } else {
+            caption_rects[i]
+        };
+        match pills[i] {
+            Some(p) if cap.is_positive() => cap.union(p.rect),
+            Some(p) => p.rect,
+            None => cap,
+        }
+    };
     let scene = egui::Scene::new()
         .zoom_range(0.2..=2.5)
         .show(ui, &mut scene_rect, |ui| {
@@ -722,7 +911,7 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
                     .filter(|(_, n)| &n.device == dname)
                     .filter_map(|(i, n)| {
                         let (c, r) = sphere_of(i)?;
-                        let nr = node_rect(c, r, n.kind);
+                        let nr = node_rect(c, r, label_of(i));
                         Some(if n.kind == NodeKind::MainServer {
                             let (sc, sr) = paint::api_satellite_geom(c, r, 1.0);
                             nr.union(Rect::from_min_max(sc - Vec2::splat(sr), Pos2::new(sc.x + sr + 6.0 + paint::API_LABEL_W, sc.y + sr)))
@@ -871,9 +1060,9 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
                 let Some((cc, cr)) = sphere_of(*ci) else { continue };
                 let pts: Vec<Pos2> = ws.iter().filter_map(|w| sphere_of(*w).map(|s| s.0)).collect();
                 let on_comb = pts.len() == ws.len()
-                    && pts.iter().enumerate().all(|(k, p)| (*p - paint::comb_worker(cc, ws.len(), k)).length() < 0.5);
+                    && pts.iter().enumerate().all(|(k, p)| (*p - comb.worker(cc, ws.len(), k)).length() < 0.5);
                 if on_comb {
-                    for line in paint::comb_lines(cc, cr, &pts, paint::radius::WORKER, paint::comb::ROW - paint::comb::BUS) {
+                    for line in paint::comb_lines(cc, cr, &pts, comb.worker_r, comb.bus_gap()) {
                         paint::stem(&p, &line, &tube_style, 1.0);
                     }
                 } else {
@@ -944,7 +1133,7 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
             for (i, n) in g.nodes.iter().enumerate() {
                 let Some((center, r)) = sphere_of(i) else { continue };
                 let resp = ui.interact(
-                    node_rect(center, r, n.kind),
+                    node_rect(center, r, label_of(i)),
                     egui::Id::unique(("nerlworld_net_node", &n.name)),
                     Sense::click_and_drag(),
                 );
@@ -959,6 +1148,7 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
                 let role = n.kind.role();
                 let rl = live.get(&n.name).filter(|l| l.present() || !l.links_down.is_empty());
                 let trouble = rl.is_some_and(|l| l.no_route.unwrap_or(0.0) > 0.0 || !l.links_down.is_empty());
+                let worker = n.kind == NodeKind::Worker;
                 let st = NodeState {
                     active: running && h == Health::Running,
                     failed: h == Health::Down,
@@ -968,23 +1158,20 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
                 let base = nerl_theme::role_sphere_color(role);
                 // nodes off the selected routes recede
                 let base = if dimmed { palette::mix(base, sstyle.surface, 0.55) } else { base };
-                let sub = match rl {
-                    Some(l) if !l.summary().is_empty() => l.summary(),
-                    // the fuser of a fusion collaboration: its predictions are the fused ones
-                    _ if n.kind == NodeKind::Worker && fusers.contains(&n.name) => {
-                        if st.active { "fused · combining".to_string() } else { "fused".to_string() }
+                let place = match pills[i] {
+                    // readable when zoomed out: never under the smallest side-label font
+                    Some(p) => {
+                        let below = (!worker && caption_rects[i].is_positive()).then_some(caption_rects[i].max.y);
+                        let tag = if worker { captions[i].as_str() } else { "" };
+                        let (pill, _) = p.on_screen(center, r, &n.name, tag, size_of(n.kind).font, 1.0, lod_scale, below);
+                        LabelPlace::Side { pill, caption_right: worker }
                     }
-                    _ if n.kind == NodeKind::Worker => if st.active { "training".to_string() } else { String::new() },
-                    _ if h == Health::Down && running => "down".to_string(),
-                    _ if h == Health::Down => "offline".to_string(),
-                    _ if n.device.is_empty() => n.kind.label().to_string(),
-                    _ => format!("{} · {}", n.kind.label(), n.device),
+                    None => LabelPlace::Inside { caption_right: worker },
                 };
-                let place = if n.kind == NodeKind::Worker { LabelPlace::Right } else { LabelPlace::Below { radius_u: r } };
-                let mut node = SphereNode::new(base, role_icon(role), &n.name, &sub, 1.0, place);
+                let mut node = SphereNode::new(base, role_icon(role), &n.name, &captions[i], 1.0, place);
+                node.name_font = if pills[i].is_some() { size_of(n.kind).font } else { fits[&n.kind].font };
                 node.lod_scale = lod_scale;
                 node.selected = st.selected;
-                node.important = matches!(n.kind, NodeKind::MainServer | NodeKind::Router);
                 node.shadow = false;
                 let offline = h == Health::Down && !running;
                 node.offline = offline;

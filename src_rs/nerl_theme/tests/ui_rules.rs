@@ -440,3 +440,40 @@ fn help_buttons_stay_small_in_both_themes() {
         assert!(w > 4.0 && w <= 26.0, "help button is {w} wide");
     }
 }
+
+// ----- Checkboxes and radio buttons: visible in both themes --------------------
+
+/// A checkbox's edge reaches 3:1 (WCAG non-text contrast) against the page,
+/// the panels and the cards of both themes; the check mark is in the accent
+/// ink, readable on the box; radio rings and button edges are visible on white.
+#[test]
+fn checkboxes_and_radio_rings_are_visible_in_both_themes() {
+    use egui::widget_style::WidgetState;
+    use nerl_theme::visuals::NerlCheckbox;
+    let over = |fg: Color32, bg: Color32| palette::mix(bg, Color32::from_rgb(fg.r(), fg.g(), fg.b()), fg.a() as f32 / 255.0);
+    for mode in [ThemeMode::Dark, ThemeMode::Light] {
+        let c = colors(mode);
+        let dark = mode.is_dark();
+        for bg in [c.panel, card(mode), if dark { Color32::from_rgb(0x0B, 0x0B, 0x11) } else { Color32::from_rgb(0xFA, 0xFA, 0xFC) }] {
+            for state in [WidgetState::Inactive, WidgetState::Hovered] {
+                let (fill, edge, check) = NerlCheckbox::colors(dark, state);
+                let boxc = over(fill, bg);
+                assert!(
+                    contrast(over(edge.color, bg), bg) >= 3.0,
+                    "{mode:?} {state:?}: box edge {:.2}",
+                    contrast(over(edge.color, bg), bg)
+                );
+                assert!(contrast(over(check.color, boxc), boxc) >= 3.0, "{mode:?} {state:?}: check mark");
+                assert!(check.width >= 2.0 && edge.width >= 1.5);
+            }
+        }
+        // the check mark is the accent (crimson ink), not the text colour
+        assert_eq!(NerlCheckbox::colors(dark, WidgetState::Inactive).2.color, c.accent_ink);
+    }
+    // radio rings (and button edges) on white use the inactive edge
+    let ctx = egui::Context::default();
+    nerl_theme::apply(&ctx, ThemeMode::Light);
+    let edge = ctx.style_of(egui::Theme::Light).visuals.widgets.inactive.bg_stroke.color;
+    let white = Color32::WHITE;
+    assert!(contrast(over(edge, white), white) >= 1.6, "light inactive edge {:.2}", contrast(over(edge, white), white));
+}

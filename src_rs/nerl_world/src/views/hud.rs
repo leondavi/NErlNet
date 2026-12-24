@@ -324,6 +324,21 @@ pub fn capsule_scaled(
     rect
 }
 
+/// Narrowest run page that shows the run's cluster map and its timeline
+/// side by side: each half then leaves the map's capsules at least 96 points
+/// wide. Narrower pages stack them.
+pub const MAP_SIDE_BY_SIDE_W: f32 = 1100.0;
+
+/// Capsule size on the run's four-column cluster map of `width` points.
+pub fn map_node(width: f32) -> Vec2 {
+    Vec2::new(((width - 40.0) / 4.0 - 16.0).clamp(60.0, 168.0), 44.0)
+}
+
+/// Centre x of column `ci` (0..4) of the run's cluster map in `rect`.
+pub fn map_column_x(rect: Rect, node: Vec2, ci: usize) -> f32 {
+    rect.left() + 20.0 + node.x / 2.0 + ci as f32 * (rect.width() - 40.0 - node.x) / 3.0
+}
+
 /// A tube between two compact nodes (sphere to sphere); traffic dots run
 /// while `active`.
 pub fn flow_edge(ui: &Ui, p: &Painter, from: Rect, to: Rect, _color: Color32, active: bool) {
@@ -402,6 +417,46 @@ pub fn hud_title(ui: &mut Ui, text: &str, accent: Color32) {
 mod tests {
     use super::*;
     use nerl_theme::{icons, palette::role};
+
+    /// The run map's capsules never overlap their neighbours and stay inside
+    /// the map at every width the run page gives it (side by side from
+    /// MAP_SIDE_BY_SIDE_W, stacked below).
+    #[test]
+    fn run_map_capsules_never_overlap() {
+        // the map's share of a run page of `page` points (glass frame margins)
+        let map_w = |page: f32| {
+            if page >= MAP_SIDE_BY_SIDE_W {
+                (page - 8.0) / 2.0 - 24.0
+            } else {
+                page - 24.0
+            }
+        };
+        for page in (700..=2600).step_by(20) {
+            let w = map_w(page as f32);
+            let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, 400.0));
+            let node = map_node(w);
+            assert!(
+                node.x >= 96.0,
+                "page {page}: capsules {} wide leave no room for names",
+                node.x
+            );
+            for ci in 0..4 {
+                let x = map_column_x(rect, node, ci);
+                assert!(
+                    x - node.x / 2.0 >= rect.left() && x + node.x / 2.0 <= rect.right(),
+                    "page {page}: column {ci} leaves the map"
+                );
+                if ci > 0 {
+                    let gap = x - map_column_x(rect, node, ci - 1) - node.x;
+                    assert!(
+                        gap >= 4.0,
+                        "page {page}: columns {} and {ci} overlap ({gap})",
+                        ci - 1
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn role_mapping() {

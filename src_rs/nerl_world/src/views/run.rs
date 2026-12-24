@@ -404,6 +404,7 @@ fn dashboard(app: &mut NerlWorldApp, ui: &mut Ui) {
     let mut continue_anyway = false;
     let mut abort = false;
     let mut start_continue = false;
+    let mut busy_action = None;
     let waiting_launch = app.launching_for_run.is_some();
     {
         let Some(run) = &app.runs.run else { return };
@@ -534,9 +535,27 @@ fn dashboard(app: &mut NerlWorldApp, ui: &mut Ui) {
             if !e.timeout.is_empty() {
                 title.push_str(&format!(" · timeout {}s", e.timeout));
             }
-            ui.push_id(i, |ui| {
-                error_card(ui, &title, &e.message, &e.hint, Some(&e.traceback))
-            });
+            match app
+                .ui
+                .remote_busy
+                .as_ref()
+                .filter(|b| b.dir == run.prepared.dir && super::remote_busy::parse(e).is_some())
+            {
+                Some(b) => {
+                    let acting = app.remote_action_running();
+                    if let Some(a) = ui
+                        .push_id(i, |ui| super::remote_busy::card(ui, b, acting))
+                        .inner
+                    {
+                        busy_action = Some((b.clone(), a));
+                    }
+                }
+                None => {
+                    ui.push_id(i, |ui| {
+                        error_card(ui, &title, &e.message, &e.hint, Some(&e.traceback))
+                    });
+                }
+            }
             ui.add_space(4.0);
         }
 
@@ -565,16 +584,30 @@ fn dashboard(app: &mut NerlWorldApp, ui: &mut Ui) {
         hud::step_strip(ui, &strip);
         ui.add_space(8.0);
 
-        ui.columns(2, |cols| {
-            hud::glass(&cols[0]).show(&mut cols[0], |ui| {
+        let map = |ui: &mut Ui| {
+            hud::glass(ui).show(ui, |ui| {
                 hud::hud_title(ui, "Cluster map", CYAN);
                 cluster_map(ui, run, &edges, t, &fusers);
             });
-            hud::glass(&cols[1]).show(&mut cols[1], |ui| {
+        };
+        let steps = |ui: &mut Ui| {
+            hud::glass(ui).show(ui, |ui| {
                 hud::hud_title(ui, "Timeline", CRIMSON);
                 timeline(ui, run);
             });
-        });
+        };
+        // side by side only when half the width still gives the map's four
+        // columns room for their capsules; stacked otherwise
+        if ui.available_width() >= hud::MAP_SIDE_BY_SIDE_W {
+            ui.columns(2, |cols| {
+                map(&mut cols[0]);
+                steps(&mut cols[1]);
+            });
+        } else {
+            map(ui);
+            ui.add_space(8.0);
+            steps(ui);
+        }
         ui.add_space(8.0);
         if let Some(train) = run
             .record
@@ -609,6 +642,9 @@ fn dashboard(app: &mut NerlWorldApp, ui: &mut Ui) {
     if abort {
         app.launching_for_run = None;
         app.runs.cancel();
+    }
+    if let Some((b, a)) = busy_action {
+        super::remote_busy::apply(app, &b, a);
     }
     let Some(run) = &app.runs.run else { return };
     card(ui, Some("Console"), |ui| {
@@ -766,20 +802,19 @@ fn cluster_map(
         cols_of(Role::Worker),
     ];
     let tallest = columns.iter().map(Vec::len).max().unwrap_or(1).max(1);
-    let height = (110.0 + tallest as f32 * 58.0).clamp(240.0, 620.0);
+    // a row per entity of the tallest column (capsules 44 high never overlap;
+    // the page scrolls)
+    let height = (110.0 + tallest as f32 * 58.0).max(240.0);
     let (rect, _) = ui.allocate_exact_size(
         Vec2::new(ui.available_width(), height),
         egui::Sense::hover(),
     );
     let p = ui.painter_at(rect);
     hud::backdrop(ui, &p, rect, t);
-    let node = Vec2::new(
-        ((rect.width() - 40.0) / 4.0 - 16.0).clamp(96.0, 168.0),
-        44.0,
-    );
-    let x_of = |ci: usize| {
-        rect.left() + 20.0 + node.x / 2.0 + ci as f32 * (rect.width() - 40.0 - node.x) / 3.0
-    };
+    // capsules never wider than the column pitch: neighbours (and their
+    // names) never overlap
+    let node = hud::map_node(rect.width());
+    let x_of = |ci: usize| hud::map_column_x(rect, node, ci);
     let mut pos: std::collections::HashMap<&str, Pos2> = std::collections::HashMap::new();
     let top = rect.top() + 86.0;
     for (ci, col_rows) in columns.iter().enumerate() {
