@@ -38,7 +38,7 @@
 %% stay on the primary link, in order, and the number of messages detoured.
 -spec detour(atom(), [#link_item{}]) -> {[#link_item{}], non_neg_integer()}.
 detour(Origin, Items) ->
-  case nerlTransport:routing() of
+  case nerlTransport:detour_tables(Origin) of
     undefined -> {Items, 0};
     Tables ->
       Cfg = nerlTransport:config(),
@@ -60,9 +60,9 @@ detour_item(Origin, Item = #link_item{dests = Dests, frame = F, class = Class}, 
   case detourable(Item) of
     false -> {[Item], 0};
     true ->
-      Static = maps:get(Origin, maps:get(static, Tables), #{}),
+      #{static := Static, alternates := Alternates} = Tables,
       Groups = lists:foldl(fun(D, Acc) ->
-                               Alt = alternate_of(Origin, D, Static, Tables),
+                               Alt = alternate_of(D, Static, Alternates),
                                maps:update_with(Alt, fun(L) -> [D | L] end, [D], Acc)
                            end, #{}, Dests),
       Detoured = lists:sort([{Alt, lists:reverse(Ds)} || {Alt, Ds} <- maps:to_list(Groups), Alt =/= primary]),
@@ -98,14 +98,14 @@ detour_item(Origin, Item = #link_item{dests = Dests, frame = F, class = Class}, 
   end.
 
 %% alternate next hop of destination D at router Origin, or primary
-alternate_of(Origin, D, Static, Tables) ->
+alternate_of(D, Static, Alternates) ->
   case dest_atom(D) of
     undefined -> primary;
     DA ->
       case maps:is_key(DA, Static) of
         true -> primary; % static routes are never failed over
         false ->
-          case nerlRouting:alternate(Tables, Origin, DA) of
+          case maps:get(DA, Alternates, none) of
             {N, _Protection} -> N;
             none -> primary
           end

@@ -33,9 +33,9 @@
 -export([ensure_started/0, configure/1, reset/0, config/0]).
 -export([register_entity/2, unregister_entity/1, set_origin/1, origin/0, bind_local_entities/0]).
 -export([route/2, link_for/2, enqueue/3, forward_frames/3, await_forward_room/3]).
--export([routing/0, forwarding_path/2, note_forwarded/3, note_no_route/2, entity_route_stats/1, route_stat_key/2, entity_ref/2]).
+-export([routing/0, detour_tables/1, forwarding_path/2, note_forwarded/3, note_no_route/2, entity_route_stats/1, route_stat_key/2, entity_ref/2]).
 -export([frame_item/5, legacy_item/5, final_legacy_item/4, frame_to_legacy/3, legacy_api_body/1]).
--export([decode_router_body/1, wire_size/1]).
+-export([decode_router_body/1, wire_size/1, links_properties/0]).
 -export([local_deliver/3, link_pids/1, links_info/0]).
 -export([count/1, count/2, count_entity/3, counters/0, entity_stats/1]).
 
@@ -453,13 +453,17 @@ ensure_started() ->
 configure(Opts) when is_map(Opts) ->
   ensure_started(),
   reset(),
+  %% linksProperties under their own key: config/0 is read (copied) on every send
+  ets:insert(?TRANSPORT_ETS, {links_properties, maps:get(links_properties, Opts, #{})}),
   ets:insert(?TRANSPORT_ETS, {config, build_config(Opts)}),
   %% the tables and what links / registrations need of them live under their
   %% own keys: config/0 (read by every send) stays small
   Routing = maps:get(routing, Opts, undefined),
   case Routing of
     undefined -> ok;
-    Tables -> ets:insert(?TRANSPORT_ETS, {routing_tables, Tables})
+    Tables ->
+      ets:insert(?TRANSPORT_ETS, {routing_tables, Tables}),
+      ets:insert(?TRANSPORT_ETS, detour_rows(Tables))
   end,
   ets:insert(?TRANSPORT_ETS, {routing_extras, routing_extras(Routing)}),
   case maps:find(graph, Opts) of
@@ -476,10 +480,11 @@ reset() ->
     _ ->
       nerlLinkRegistry:stop_links(),
       lists:foreach(fun(Pattern) -> ets:match_delete(?TRANSPORT_ETS, Pattern) end,
-                    [{config, '_'}, {routing_tables, '_'}, {routing_extras, '_'}, {{route, '_', '_'}, '_'}, {{fast_ok, '_', '_'}, '_'}, {{entity, '_'}, '_'},
+                    [{config, '_'}, {links_properties, '_'}, {routing_tables, '_'}, {routing_extras, '_'}, {{detour_tables, '_'}, '_'}, {{route, '_', '_'}, '_'}, {{fast_ok, '_', '_'}, '_'}, {{entity, '_'}, '_'},
                      {{peer, '_', '_'}, '_'}, {{counter, '_'}, '_'}]),
       nerlLocalRegistry:clear(),
       catch ets:delete_all_objects(?REASSEMBLY_ETS),
+      atomics:put(transport_atomics(), ?ATOMIC_FAST_PATH, 0), % like the counter rows above
       ok
   end.
 
@@ -507,11 +512,30 @@ build_config(Opts) ->
     limits => {maps:get(control, QL), maps:get(fl, QL), maps:get(data, QL), maps:get(bulk, QL)},
     pipelining => maps:get(pipelining, T),
     seed => maps:get(seed, T),
-    links_properties => maps:get(links_properties, Opts, #{}),
+    fast_path_lp => fast_path_lp(maps:get(links_properties, Opts, #{})),
     graph => maps:get(graph, Opts, undefined),
     max_message => maps:get(max_message, Opts, ?FRAME_MAX_INFLATED_BYTES),
     ttl => nerlSettings:get([routing, ttl]),
     configured_at => erlang:monotonic_time(millisecond)}. % origin of linksProperties outages
+
+%% linksProperties as the local fast path sees them: none emulated (any
+%% destination), a non-default "default" (every link emulated: never) or
+%% some links (decided per forwarding path, fast_path_ok/3)
+fast_path_lp(LP) ->
+  Builtin = nerlLinksProperties:builtin_defaults(),
+  case {map_size(maps:remove(default, LP)), maps:get(default, LP, Builtin) =:= Builtin} of
+    {0, true} -> all;
+    {_, false} -> none;
+    {_, true} -> paths
+  end.
+
+%% @doc linksProperties of the deployment (nerlLinksProperties:parse/2), #{} when none.
+-spec links_properties() -> map().
+links_properties() ->
+  case catch ets:lookup(?TRANSPORT_ETS, links_properties) of
+    [{_, LP}] -> LP;
+    _ -> #{}
+  end.
 
 %% What link creation and entity registration take from the routing
 %% configuration: failover settings, router options (qos, failover) and the
@@ -687,6 +711,27 @@ routing() ->
     _ -> undefined
   end.
 
+%% What failover needs of one router, under its own key: a shim link detours
+%% every frame it receives, and copying the whole tables out of ETS for each
+%% one costs 0.06-0.7 ms (50-200 entities).
+detour_rows(#{alternates := Alt} = Tables) ->
+  Static = maps:get(static, Tables, #{}),
+  [{{detour_tables, R}, #{alternates => A, static => maps:get(R, Static, #{})}} || {R, A} <- maps:to_list(Alt)];
+detour_rows(_) -> [].
+
+%% @doc Loop-free alternates (#{Dest => {Alternate, Protection}}) and static
+%% routes (#{Dest => NextHop}) of router Origin, or undefined without routing tables.
+-spec detour_tables(atom()) -> #{alternates := map(), static := map()} | undefined.
+detour_tables(Origin) ->
+  case catch ets:lookup(?TRANSPORT_ETS, {detour_tables, Origin}) of
+    [{_, T}] -> T;
+    _ ->
+      case catch ets:member(?TRANSPORT_ETS, routing_tables) of
+        true -> #{alternates => #{}, static => #{}};
+        _ -> undefined
+      end
+  end.
+
 %% @doc Path a message from From to Dest takes: every hop forwards with its
 %% own next hop (the routing tables, or digraph:get_short_path/3 of each hop
 %% without them). no_route when a hop has none or the path loops.
@@ -694,8 +739,10 @@ routing() ->
 forwarding_path(From, Dest0) ->
   case catch dest_atom(Dest0) of
     Dest when is_atom(Dest), From =/= Dest ->
-      case routing() of
-        #{next_hops := NH} = Tables when is_map_key(From, NH) -> nerlRouting:path(Tables, From, Dest);
+      %% with routing tables every hop forwards by its route cache (route/2
+      %% installs an origin's table once): no copy of the whole tables per call
+      case catch ets:member(?TRANSPORT_ETS, routing_tables) of
+        true -> follow_routes(From, Dest, [From], max_hops(From));
         _ ->
           case graph_of(From) of
             undefined -> no_route;
@@ -703,6 +750,24 @@ forwarding_path(From, Dest0) ->
           end
       end;
     _ -> no_route
+  end.
+
+follow_routes(Dest, Dest, Acc, _Left) -> lists:reverse(Acc);
+follow_routes(_At, _Dest, _Acc, 0) -> no_route;
+follow_routes(At, Dest, Acc, Left) ->
+  case route(At, Dest) of
+    {Next, _Host, _Port} ->
+      case lists:member(Next, Acc) of
+        true -> no_route;
+        false -> follow_routes(Next, Dest, [Next | Acc], Left - 1)
+      end;
+    no_route -> no_route
+  end.
+
+max_hops(From) ->
+  case graph_of(From) of
+    undefined -> 255; % the largest routing.ttl: no forwarding path is longer
+    Graph -> digraph:no_vertices(Graph)
   end.
 
 follow_short_paths(_Graph, Dest, Dest, Acc, _Left) -> lists:reverse(Acc);
@@ -786,7 +851,10 @@ link_for(Key, Cfg) ->
       {Origin, Host, Port} = Key,
       Extras = extras(),
       Peer = peer_name(Host, Port),
-      LinkProps = link_props(Origin, Peer, maps:get(links_properties, Cfg, #{})),
+      LinkProps = case maps:get(fast_path_lp, Cfg, all) of
+                    all -> undefined;
+                    _ -> link_props(Origin, Peer, links_properties())
+                  end,
       Wire = case Peer of
                <<?API_SERVER_STR>> -> legacy; % the apiServer has no frame route
                _ -> maps:get(wire, Cfg)
@@ -878,18 +946,16 @@ local_payload(Dest, Action, PayloadFun) ->
 %% configure/1 or register_entity/2 of From.
 fast_path_ok(_From, ?API_SERVER_ATOM, _Cfg) -> false;
 fast_path_ok(_From, <<?API_SERVER_STR>>, _Cfg) -> false;
-fast_path_ok(From, Dest, #{links_properties := LP}) ->
-  Builtin = nerlLinksProperties:builtin_defaults(),
-  Links = maps:remove(default, LP),
-  Default = maps:get(default, LP, Builtin),
-  case {map_size(Links), Default =:= Builtin} of
-    {0, true} -> true;
-    {_, false} -> false;
-    {_, true} when From =:= undefined -> false;
-    {_, true} ->
+fast_path_ok(From, Dest, Cfg) ->
+  case maps:get(fast_path_lp, Cfg, all) of
+    all -> true;
+    none -> false;
+    paths when From =:= undefined -> false;
+    paths ->
       case ets:lookup(?TRANSPORT_ETS, {fast_ok, From, Dest}) of
         [{_, Ok}] -> Ok;
         [] ->
+          Links = maps:remove(default, links_properties()),
           Ok = case forwarding_path(From, Dest) of
                  Path when is_list(Path) ->
                    Edges = lists:zip(lists:droplast(Path), tl(Path)),
@@ -917,7 +983,7 @@ local_deliver(Dest, Action, PayloadFun) ->
               end;
             error -> ok
           end,
-          count(?STAT_FAST_PATH),
+          atomics:add(transport_atomics(), ?ATOMIC_FAST_PATH, 1), % per message: not a row of the shared table
           true;
         error -> false
       end;
@@ -945,15 +1011,31 @@ count_entity(Entity, Stat, N) ->
 
 -spec counters() -> #{atom() => integer()}.
 counters() ->
-  try maps:from_list([{Name, N} || {{counter, Name}, N} <- ets:tab2list(?TRANSPORT_ETS)])
-  catch error:badarg -> #{}
+  try
+    Rows = maps:from_list([{Name, N} || {{counter, Name}, N} <- ets:tab2list(?TRANSPORT_ETS)]),
+    case atomics:get(transport_atomics(), ?ATOMIC_FAST_PATH) of
+      0 -> Rows;
+      Fast -> Rows#{?STAT_FAST_PATH => Fast}
+    end
+  catch error:badarg -> #{};
+        exit:_ -> #{} % transport not running (atomics not created yet)
   end.
 
 %%% ==================================================================
 %%% Helpers
 %%% ==================================================================
+%% Message ids of this BEAM: one atomic (persistent_term, created once), not a
+%% counter row of the transport table - every frame message takes an id, and
+%% concurrent update_counter calls on one row of a read_concurrency table
+%% serialize the senders (measured: 42 ns alone, 1.2-4.4 us with 4-16 senders).
 next_msg_id() ->
-  ets:update_counter(?TRANSPORT_ETS, msg_id, {2, 1, 16#FFFFFFFF, 0}, {msg_id, 0}).
+  atomics:add_get(transport_atomics(), ?ATOMIC_MSG_ID, 1) band 16#FFFFFFFF.
+
+transport_atomics() ->
+  case persistent_term:get(?TRANSPORT_ATOMICS_KEY, undefined) of
+    undefined -> nerlLinkRegistry:atomics_ref();
+    Ref -> Ref
+  end.
 
 origin_key(undefined) -> ?TRANSPORT_ANON_ORIGIN;
 origin_key(Origin) -> Origin.

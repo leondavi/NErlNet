@@ -345,7 +345,11 @@ count_sender_drop(#link_ref{stats_ets = Ets, dropped_key = Key}) -> bump(Ets, Ke
 %% A larger initial heap: the link rebuilds its state on every message, and
 %% with the default heap it spends a noticeable part of its reductions in
 %% minor collections (measured on forwarding routers).
-start_link(Opts) -> gen_server:start_link(?MODULE, Opts, [{spawn_opt, [{min_heap_size, ?LINK_MIN_HEAP_WORDS}]}]).
+%% An idle link hibernates (?LINK_HIBERNATE_AFTER_MS without a message): its
+%% heap, grown under load and never collected while idle, and the binaries it
+%% still references are released.
+start_link(Opts) -> gen_server:start_link(?MODULE, Opts, [{spawn_opt, [{min_heap_size, ?LINK_MIN_HEAP_WORDS}]},
+                                                          {hibernate_after, ?LINK_HIBERNATE_AFTER_MS}]).
 
 %% @doc Snapshot of the link state (tests, diagnostics).
 info(Pid) -> gen_server:call(Pid, info).
@@ -388,11 +392,11 @@ init(Opts = #{key := Key, host := Host, port := Port, peer := Peer, counters := 
            max_frames = case Emu of undefined -> ?LINK_MAX_FRAMES_PER_POST; _ -> 1 end}}.
 
 handle_cast({enq, Item}, St) ->
-  {noreply, maybe_send(accept_item(Item, St))};
+  {noreply, send_queued(accept_item(Item, St))};
 handle_cast({enq_many, Items}, St) ->
-  {noreply, maybe_send(lists:foldl(fun accept_item/2, St, Items))};
+  {noreply, send_queued(lists:foldl(fun accept_item/2, St, Items))};
 handle_cast({enq_head, Item}, St) ->
-  {noreply, maybe_send(accept_head(Item, St))};
+  {noreply, send_queued(accept_head(Item, St))};
 handle_cast({chunk_dropped, Item}, St) ->
   {noreply, mark_dropped(Item, St)};
 handle_cast(_Msg, St) ->
@@ -402,7 +406,7 @@ handle_call({admit, Item = #link_item{class = C, bytes = B}, Deadline}, From, St
   case has_room(Limits, C, B, counters:get(Ref, C + 1), counters:get(Ref, C + 5)) of
     true ->
       force_reserve_ref(Ref, C, B),
-      {reply, ok, maybe_send(accept_item(Item, St))};
+      {reply, ok, send_queued(accept_item(Item, St))};
     false ->
       {noreply, arm_expiry(park(C, {From, {item, Item}, Deadline}, St))}
   end;
@@ -678,6 +682,15 @@ force_reserve_ref(Ref, C, B) ->
 %%% ------------------------------------------------------------------
 %%% Sending
 %%% ------------------------------------------------------------------
+
+%% After queuing: a held request (built, not pipelinable with the requests in
+%% flight) goes first and stays held until a request completes - whether it
+%% may join them depends only on it and on the requests in flight, which an
+%% enqueue does not change. Skipping the check keeps the cost of a message on
+%% a backed-up link independent of the destinations of the held request.
+send_queued(St = #st{held = undefined}) -> maybe_send(St);
+send_queued(St) -> St.
+
 maybe_send(St = #st{ext = #ext{shim = draining}, inflight = Inflight}) ->
   case map_size(Inflight) of
     0 -> maybe_send(hand_back(St));
@@ -1382,7 +1395,10 @@ conn_loop(C = #{sent := Sent, window := Window, sock := Sock}) ->
                   end,
            receive
              {request, Ref, Epoch, Path, CType, Body} -> conn_send(C, Ref, Epoch, Path, CType, Body)
-           after Idle -> conn_close(C)
+           after Idle ->
+             C1 = conn_close(C),
+             garbage_collect(), % idle until the next request: release the heap grown under load
+             C1
            end
        end,
   conn_loop(conn_flush(C2)).
@@ -1812,8 +1828,8 @@ quiet_check(St = #st{ext = #ext{hl = HL = #hl{fo = #{revert_quiet_ms := QuietMs}
 
 alternates_quiet(St) ->
   Origin = origin(St),
-  Alts = case nerlTransport:routing() of
-           #{alternates := A} -> lists:usort([N || {_D, {N, _}} <- maps:to_list(maps:get(Origin, A, #{}))]);
+  Alts = case nerlTransport:detour_tables(Origin) of
+           #{alternates := A} -> lists:usort([N || {_D, {N, _}} <- maps:to_list(A)]);
            _ -> []
          end,
   lists:all(fun(N) ->

@@ -91,7 +91,7 @@ key_to_str(Key) when is_atom(Key) -> atom_to_list(Key);
 key_to_str(Key) -> lists:flatten(io_lib:format("~p" , [Key])).
 
 generate_stats_ets() -> %% sources, clients , routers , mainserver...
-    StatsEts = ets:new(stats_ets , [set, public]),
+    StatsEts = ets:new(stats_ets , [set, public, {write_concurrency, auto}]), % updated by link senders and HTTP handlers concurrently
     ets:insert(StatsEts, {messages_received , 0}),
     ets:insert(StatsEts, {messages_sent , 0}),
     ets:insert(StatsEts, {messages_dropped , 0}),

@@ -148,7 +148,8 @@
 -define(LINK_RECV_BUFFER_BYTES, 65536).            % driver buffer for responses (gen_tcp buffer option)
 -define(LINK_IDLE_EXPIRE_CHECK_MS, 50).    % expiry tick of parked senders
 -define(LINK_SHUTDOWN_MS, 2000).
--define(LINK_MIN_HEAP_WORDS, 32768).       % initial heap of a link sender (256 KB)
+-define(LINK_MIN_HEAP_WORDS, 32768).       % min heap of a link sender: 32768 words round up to the 46422-word heap size step (372 KB)
+-define(LINK_HIBERNATE_AFTER_MS, 1000).    % an idle link sender hibernates (heap and binaries released)
 %% link emulation (K10)
 -define(LINK_EMU_MIN_BURST_BYTES, 65536).   % token bucket burst = max(message, 64 KB)
 -define(LINK_EMU_SEED_SALT, 16#4E524C).    % third word of the exsss seed
@@ -166,6 +167,12 @@
 
 %% origin of a message sent by a process that did not call set_origin/1
 -define(TRANSPORT_ANON_ORIGIN, local).
+%% persistent_term key of the transport atomics (created once per BEAM by
+%% nerlLinkRegistry): per-message counters kept off the shared transport table
+-define(TRANSPORT_ATOMICS_KEY, {nerlTransport, atomics}).
+-define(ATOMIC_MSG_ID, 1).         % frame message ids
+-define(ATOMIC_FAST_PATH, 2).      % fast_path_deliveries (reset by nerlTransport:reset/0)
+-define(TRANSPORT_ATOMICS, 2).
 -define(TRANSPORT_ORIGIN_PD_KEY, nerl_transport_origin).
 
 %% ---------------------------------------------------------------------------

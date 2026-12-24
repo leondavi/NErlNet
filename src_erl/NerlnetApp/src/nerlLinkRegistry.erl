@@ -28,7 +28,7 @@
 -include("nerl_tools.hrl").
 -include("nerlTransport.hrl").
 
--export([start_link/0, ensure_link/2, lookup_link/1, links/0, stop_links/0, deliverer/1]).
+-export([start_link/0, ensure_link/2, lookup_link/1, links/0, stop_links/0, deliverer/1, atomics_ref/0]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2]).
 
 -define(SERVER, ?MODULE).
@@ -72,8 +72,18 @@ deliverer(Entity) ->
 -spec stop_links() -> ok.
 stop_links() -> gen_server:call(?SERVER, stop_links, infinity).
 
+%% @doc Transport atomics (frame message ids, fast path deliveries, see
+%% nerlTransport.hrl), created once per BEAM.
+-spec atomics_ref() -> atomics:atomics_ref().
+atomics_ref() ->
+  case persistent_term:get(?TRANSPORT_ATOMICS_KEY, undefined) of
+    undefined -> gen_server:call(?SERVER, atomics_ref, infinity);
+    Ref -> Ref
+  end.
+
 init([]) ->
   process_flag(trap_exit, true),
+  _ = new_atomics_ref(),
   ets:new(?TRANSPORT_ETS, [named_table, public, set, {read_concurrency, true}, {write_concurrency, true}]),
   ets:new(?LOCAL_REGISTRY_ETS, [named_table, public, set, {read_concurrency, true}]),
   %% reset_at: time of the last stop_links (nerlTransport:reset/0)
@@ -123,6 +133,8 @@ handle_call(stop_links, _From, State = #{monitors := Mons}) ->
                 ets:match_object(?TRANSPORT_ETS, {{deliverer, '_'}, '_'})),
   [erlang:demonitor(M, [flush]) || M <- maps:keys(Mons)],
   {reply, ok, State#{monitors => #{}, reset_at => erlang:monotonic_time(millisecond)}};
+handle_call(atomics_ref, _From, State) ->
+  {reply, new_atomics_ref(), State};
 handle_call(_Req, _From, State) ->
   {reply, {error, unknown_call}, State}.
 
@@ -148,3 +160,12 @@ handle_info({'DOWN', MonRef, process, Pid, Reason}, State = #{monitors := Mons})
 handle_info(_Info, State) -> {noreply, State}.
 
 terminate(_Reason, _State) -> ok.
+
+new_atomics_ref() ->
+  case persistent_term:get(?TRANSPORT_ATOMICS_KEY, undefined) of
+    undefined ->
+      Ref = atomics:new(?TRANSPORT_ATOMICS, [{signed, false}]),
+      persistent_term:put(?TRANSPORT_ATOMICS_KEY, Ref),
+      Ref;
+    Ref -> Ref
+  end.
