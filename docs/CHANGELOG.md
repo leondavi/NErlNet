@@ -2,6 +2,10 @@
 
 All notable changes to Nerlnet. Versions follow `VERSION` in the repository root.
 
+## 1.7.3 — Serotonin (unreleased)
+
+Development continues on the 1.7.x line.
+
 ## 1.7.2 — Serotonin — 2026-12-24
 
 The 1.7 line is named **Serotonin**, following the release-name convention (Epinephrine,

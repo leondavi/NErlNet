@@ -330,7 +330,7 @@ Academic researchers can use Nerlnet for free, provided they cite this repositor
 @software{Leon_NErlNet,
   author  = {Leon, David and Ben-Shimol, Yehuda},
   title   = {{NErlNet}},
-  version = {1.7.2},
+  version = {1.7.3},
   year    = {2026},
   url     = {https://github.com/leondavi/NErlNet}
 }
