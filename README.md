@@ -1,6 +1,6 @@
 <div align="center">
 
-<img alt="Nerlnet" src="src_rs/assets/nerlnet_logo_card.png" width="190">
+<img alt="Nerlnet" src="src_rs/assets/nerlnet_logo.png" width="170">
 
 ### Distributed machine learning on the edge
 
