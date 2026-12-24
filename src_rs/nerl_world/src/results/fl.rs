@@ -296,7 +296,7 @@ impl XAxis {
     pub fn label(self) -> &'static str {
         match self {
             XAxis::Round => "Round",
-            XAxis::WallTime => "Wall time [s]",
+            XAxis::WallTime => "Wall time (s)",
             XAxis::CumulativeBytes => "Cumulative bytes",
         }
     }

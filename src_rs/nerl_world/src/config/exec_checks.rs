@@ -229,7 +229,8 @@ pub fn check(set: &ConfigSet, env: &ExecEnv) -> Vec<Finding> {
                 "CSV",
                 format!(
                     "{} rows × {} columns (with header)",
-                    info.rows, info.columns
+                    nerl_theme::text::thousands(info.rows),
+                    info.columns
                 ),
                 "",
             );
@@ -237,7 +238,11 @@ pub fn check(set: &ConfigSet, env: &ExecEnv) -> Vec<Finding> {
             add(
                 Info,
                 "CSV",
-                format!("{} rows × {} columns", info.rows, info.columns),
+                format!(
+                    "{} rows × {} columns",
+                    nerl_theme::text::thousands(info.rows),
+                    info.columns
+                ),
                 "",
             );
         }

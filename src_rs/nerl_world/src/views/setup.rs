@@ -386,7 +386,7 @@ fn files_tab(app: &mut NerlWorldApp, ui: &mut Ui) {
                 ui.label(
                     RichText::new(format!(
                         "Dataset: {} rows × {} columns · values {:.3} … {:.3}{} · {}",
-                        info.rows,
+                        nerl_theme::text::thousands(info.rows),
                         info.columns,
                         info.min,
                         info.max,
@@ -429,7 +429,7 @@ fn batch_size_card(app: &mut NerlWorldApp, ui: &mut Ui) {
                 changed = true;
             }
             ui.end_row();
-            ui.label("Default frequency").on_hover_text("nerlnetSettings.frequency [batches/s]; sources may override it");
+            ui.label("Default frequency").on_hover_text("Batches per second sent by each source (JSON key nerlnetSettings.frequency); sources may override it");
             changed |= ui.add(egui::TextEdit::singleline(&mut dc.value.settings.frequency).desired_width(80.0)).changed();
             ui.end_row();
         });

@@ -134,6 +134,40 @@ pub fn fitted_label_tail(ui: &mut Ui, text: &str, font: FontId, color: Color32, 
     }
 }
 
+/// `n` with thousands separators (`12,000`).
+pub fn thousands(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, ch) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// A number written plainly (`0.001`, `250`, `12.5`) rather than in
+/// scientific notation, for values between 1e-4 and 1e6; outside that
+/// range, scientific notation with three significant digits.
+pub fn plain_number(v: f64) -> String {
+    if v == 0.0 || !v.is_finite() {
+        return format!("{v}");
+    }
+    let a = v.abs();
+    if !(1e-4..1e6).contains(&a) {
+        return format!("{v:.2e}");
+    }
+    // three significant digits, trailing zeros removed
+    let decimals = (2 - a.log10().floor() as i32).max(0) as usize;
+    let s = format!("{v:.decimals$}");
+    if s.contains('.') {
+        s.trim_end_matches('0').trim_end_matches('.').to_string()
+    } else {
+        s
+    }
+}
+
 /// `text` cut to its last `max` characters behind a leading `…` (paths,
 /// where only a character budget is known).
 pub fn elide_start_chars(text: &str, max: usize) -> String {
@@ -231,5 +265,28 @@ mod tests {
         assert_eq!(plural(2, "entity"), "2 entities");
         assert_eq!(plural(3, "key"), "3 keys");
         assert_eq!(plural(2, "pass"), "2 passes");
+    }
+}
+
+#[cfg(test)]
+mod number_tests {
+    use super::*;
+
+    #[test]
+    fn thousands_separators() {
+        assert_eq!(thousands(0), "0");
+        assert_eq!(thousands(999), "999");
+        assert_eq!(thousands(12000), "12,000");
+        assert_eq!(thousands(1234567), "1,234,567");
+    }
+
+    #[test]
+    fn plain_numbers() {
+        assert_eq!(plain_number(0.001), "0.001");
+        assert_eq!(plain_number(1.0e-3), "0.001");
+        assert_eq!(plain_number(0.00123456), "0.00123");
+        assert_eq!(plain_number(250.0), "250");
+        assert_eq!(plain_number(12.5), "12.5");
+        assert_eq!(plain_number(2.0e-6), "2.00e-6");
     }
 }

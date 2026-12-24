@@ -798,7 +798,7 @@ fn communication(app: &mut NerlWorldApp, ui: &mut Ui, record: &RunRecord) {
     ui.columns(2, |cols| {
         card(
             &mut cols[0],
-            Some("Actual source frequency [batches/s]"),
+            Some("Actual source frequency (batches/s)"),
             |ui| {
                 let cats: Vec<String> = p.frequencies.keys().cloned().collect();
                 let vals: Vec<f64> = p.frequencies.values().map(|v| v.unwrap_or(0.0)).collect();

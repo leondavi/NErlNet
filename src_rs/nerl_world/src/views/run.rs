@@ -139,14 +139,14 @@ fn controls(app: &mut NerlWorldApp, ui: &mut Ui) {
                         .changed();
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Config delivery timeout [s]");
+                    ui.label("Config delivery timeout (s)");
                     changed |= ui
                         .add(
                             egui::DragValue::new(&mut ws.file.run.send_jsons_timeout_s)
                                 .range(5..=3600),
                         )
                         .changed();
-                    ui.label("Phase timeout [s] (0 = none)");
+                    ui.label("Phase timeout (s, 0 = none)");
                     changed |= ui
                         .add(
                             egui::DragValue::new(&mut ws.file.run.phase_timeout_s).range(0..=86400),

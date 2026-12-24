@@ -420,7 +420,7 @@ fn federated_card(app: &mut NerlWorldApp, ui: &mut Ui) -> bool {
                 ui.end_row();
                 changed |= opt_u32(
                     ui,
-                    "round deadline [ms]",
+                    "Round deadline (ms)",
                     &mut fl.deadline_ms,
                     30_000,
                     100..=3_600_000,

@@ -699,7 +699,7 @@ fn inspector(app: &mut NerlWorldApp, ui: &mut Ui) {
             ui,
             &format!("mon_{name}_{chosen}"),
             &format!("{name} · {}", chosen.replace('_', " ")),
-            "time since monitoring started [s]",
+            "Time since monitoring started (s)",
             &chosen.replace('_', " "),
             &series,
             &markers,
