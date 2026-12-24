@@ -194,6 +194,24 @@ pub fn plural(n: usize, word: &str) -> String {
 
 /// Run `f` inside a real egui frame with the Nerlnet fonts installed and the
 /// given theme applied (for tests and offline layout checks).
+/// Run `frames` frames of a headless context of `size` points and return
+/// what `f` returned in the last one (layout tests: grids and columns settle
+/// over a few frames, so overflow shows up after the first).
+pub fn headless_frames<R>(dark: bool, size: Vec2, frames: usize, mut f: impl FnMut(&mut Ui) -> R) -> R {
+    let ctx = egui::Context::default();
+    crate::fonts::install(&ctx);
+    crate::visuals::apply(&ctx, if dark { crate::ThemeMode::Dark } else { crate::ThemeMode::Light });
+    let input = || egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), ..Default::default() };
+    let mut first = ctx.run_ui(input(), |_| {});
+    first.textures_delta.clear();
+    let mut out = None;
+    for _ in 0..frames.max(1) {
+        let mut o = ctx.run_ui(input(), |ui| out = Some(f(ui)));
+        o.textures_delta.clear();
+    }
+    out.expect("the frames ran")
+}
+
 pub fn headless<R>(dark: bool, f: impl FnOnce(&mut Ui) -> R) -> R {
     let ctx = egui::Context::default();
     crate::fonts::install(&ctx);

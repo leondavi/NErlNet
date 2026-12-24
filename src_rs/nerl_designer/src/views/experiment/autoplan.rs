@@ -263,7 +263,7 @@ impl AutoPlan {
                     let who = if ws.is_empty() {
                         "no workers".to_string()
                     } else if ws.len() == env.workers.len() && ws.len() > 2 {
-                        format!("all {} workers", ws.len())
+                        format!("all {}", nerl_theme::text::plural(ws.len(), "worker"))
                     } else {
                         ws.join(", ")
                     };

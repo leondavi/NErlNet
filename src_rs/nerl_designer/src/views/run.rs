@@ -137,7 +137,7 @@ impl RunView {
                         if let Some(root) = Self::root(st) {
                             let dir = root.join("inputJsonsFiles").join(st.project_name().replace(' ', "_"));
                             match st.project.save_to_dir(&dir, st.settings.documentation) {
-                                Ok(w) => st.toasts.success(format!("Wrote {} files to {}", w.len(), dir.display())),
+                                Ok(w) => st.toasts.success(format!("Wrote {} to {}", nerl_theme::text::plural(w.len(), "file"), dir.display())),
                                 Err(e) => st.toasts.error(e.to_string()),
                             }
                         }

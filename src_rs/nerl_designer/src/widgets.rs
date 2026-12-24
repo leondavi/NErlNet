@@ -69,17 +69,18 @@ pub fn form_grid(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, add: i
     } else {
         g = g.min_col_width(120.0);
     }
-    // field labels wrap only inside a narrow grid (elsewhere they keep their natural width)
+    // field labels wrap at the column width only inside a narrow grid (elsewhere they
+    // keep their natural width)
     let key = egui::Id::unique("nerl-narrow-form");
-    let before = ui.ctx().data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
-    ui.ctx().data_mut(|d| d.insert_temp(key, narrow));
+    let before = ui.ctx().data(|d| d.get_temp::<f32>(key)).unwrap_or(0.0);
+    ui.ctx().data_mut(|d| d.insert_temp(key, if narrow { narrow_col_width(w) } else { 0.0 }));
     g.show(ui, add);
     ui.ctx().data_mut(|d| d.insert_temp(key, before));
 }
 
-/// Whether the form grid being laid out is a narrow one (see [`form_grid`]).
-fn in_narrow_form(ui: &Ui) -> bool {
-    ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::unique("nerl-narrow-form"))).unwrap_or(false)
+/// Column width of the narrow form grid being laid out (see [`form_grid`]).
+fn narrow_form_col(ui: &Ui) -> Option<f32> {
+    ui.ctx().data(|d| d.get_temp::<f32>(egui::Id::unique("nerl-narrow-form"))).filter(|w| *w > 0.0)
 }
 
 /// Below this width [`form_grid`] caps its columns.
@@ -93,7 +94,14 @@ pub fn narrow_col_width(available: f32) -> f32 {
 /// A form row label with optional tooltip.
 pub fn row_label(ui: &mut Ui, text: &str, tooltip: &str) {
     let label = egui::Label::new(RichText::new(text).color(ui.visuals().widgets.noninteractive.fg_stroke.color));
-    let r = ui.add(if in_narrow_form(ui) { label.wrap() } else { label.extend() });
+    let r = match narrow_form_col(ui) {
+        Some(w) => ui.scope(|ui| {
+            ui.set_max_width(w);
+            ui.add(label.wrap())
+        })
+        .inner,
+        None => ui.add(label.extend()),
+    };
     if !tooltip.is_empty() {
         r.on_hover_text(tooltip);
     }
@@ -160,10 +168,24 @@ pub fn field_label(ui: &mut Ui, key: &str) {
     let title = nerl_model::labels::title(key);
     // a wrapping label (not a wrapping layout, which would take the whole cell width):
     // it wraps only when a narrow form grid caps the column
+    let col = narrow_form_col(ui);
     let r = ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         let label = egui::Label::new(RichText::new(title).color(ui.visuals().widgets.noninteractive.fg_stroke.color));
-        ui.add(if in_narrow_form(ui) { label.wrap() } else { label.extend() });
+        match col {
+            Some(w) => {
+                // title and unit share the column; the title wraps
+                let unit_w = if l.unit.is_empty() { 0.0 } else { 40.0 };
+                ui.set_max_width(w);
+                ui.scope(|ui| {
+                    ui.set_max_width((w - unit_w).max(40.0));
+                    ui.add(label.wrap())
+                });
+            }
+            None => {
+                ui.add(label.extend());
+            }
+        }
         if !l.unit.is_empty() {
             ui.label(RichText::new(l.unit).small().weak());
         }
@@ -254,4 +276,59 @@ mod layout_tests {
             });
         });
     }
+
+    /// A-01: a narrow form grid (the inspector) never gets wider than its
+    /// panel, even with long labels, units and a third cell; frames settle.
+    #[test]
+    fn narrow_form_grids_fit_their_panel() {
+        for panel in [280.0f32, 312.0, 340.0] {
+            let w = nerl_theme::text::headless_frames(true, egui::vec2(1100.0, 700.0), 5, |ui| {
+                let mut out = 0.0;
+                ui.allocate_ui(egui::vec2(panel, 600.0), |ui| {
+                    ui.set_max_width(panel);
+                    crate::views::cluster::fit_forms_to_width(ui);
+                    let left = ui.max_rect().left();
+                    form_grid(ui, "narrow", |ui| {
+                        for key in ["rounds", "local_steps", "weighting", "on_wait", "buffer_batches"] {
+                            field_label(ui, key);
+                            let mut v = "By number of samples, a long selected value".to_string();
+                            ui.add(egui::TextEdit::singleline(&mut v));
+                            ui.end_row();
+                        }
+                        row_label(ui, "Local training steps per round", "");
+                        let mut v = String::new();
+                        value_combo(ui, "c", "weighting", &["num_samples", "uniform"], &mut v);
+                        ui.end_row();
+                    });
+                    out = ui.min_rect().right() - left;
+                });
+                out
+            });
+            assert!(w <= panel + 0.5, "panel {panel}: form is {w} wide");
+        }
+    }
+
+    /// A-01: the collaboration policy sections fit the inspector.
+    #[test]
+    fn collaboration_sections_fit_the_inspector() {
+        let w = nerl_theme::text::headless_frames(true, egui::vec2(1100.0, 900.0), 5, |ui| {
+            let mut out = 0.0;
+            ui.allocate_ui(egui::vec2(312.0, 900.0), |ui| {
+                ui.set_max_width(312.0);
+                crate::views::cluster::fit_forms_to_width(ui);
+                let left = ui.max_rect().left();
+                let mut sections = indexmap::IndexMap::new();
+                for name in nerl_model::collab::sections_for("federated") {
+                    sections.insert(name.to_string(), indexmap::IndexMap::new());
+                }
+                for name in nerl_model::collab::sections_for("federated") {
+                    crate::views::cluster::collab_panel::section_editor(ui, "t", name, &mut sections);
+                }
+                out = ui.min_rect().right() - left;
+            });
+            out
+        });
+        assert!(w <= 312.5, "collaboration sections are {w} wide in a 312-point inspector");
+    }
 }
+

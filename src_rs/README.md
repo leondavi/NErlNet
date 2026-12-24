@@ -35,6 +35,12 @@ left open by an earlier step. Options:
 | `NERLDESIGNER_SNAPSHOT_THEME=dark\|light` | that theme on every step (default: each step's own) |
 | `NERLDESIGNER_SNAPSHOT_DIALOG=about\|shortcuts\|palette\|library\|empty` | open that dialog on every step; `empty` starts each step from an empty project |
 
+`tools/ui_snapshots.sh OUT_DIR [PROJECT_DIR]` captures every page and dialog of both
+apps, dark and light, at 1100x700, 1440x900 and 1920x1200 (scratch HOME, nothing written
+to the project). `cargo test -p nerl_theme --test ui_rules` checks the UI rules these
+screenshots were reviewed against (contrast, one red, focus rings, plain labels, plurals,
+cards inside their columns).
+
 ```bash
 NERLDESIGNER_SNAPSHOT=/tmp/shots NERLDESIGNER_SIZE=1100x700 NERLDESIGNER_SNAPSHOT_THEME=light \
   NERLDESIGNER_SNAPSHOT_DIALOG=palette NERLDESIGNER_SNAPSHOT_ONLY=01 nerldesigner ../examples/local_single_machine

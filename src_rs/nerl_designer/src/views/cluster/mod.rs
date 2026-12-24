@@ -348,10 +348,14 @@ pub fn fit_forms_to_width(ui: &mut Ui) {
     ui.spacing_mut().combo_width = w;
 }
 
+/// Padding and arrow a text field or combo box adds to its set width.
+const CONTROL_CHROME: f32 = 14.0;
+
 /// Width of a form control in the inspector's (narrow) form grid.
 pub fn form_control_width(panel_w: f32) -> f32 {
     if panel_w < crate::widgets::NARROW_FORM {
-        crate::widgets::narrow_col_width(panel_w).min(220.0)
+        // text fields and combo boxes add their frame padding (and the arrow) to this width
+        (crate::widgets::narrow_col_width(panel_w) - CONTROL_CHROME).min(220.0)
     } else {
         (panel_w - 120.0 - 14.0 - 4.0).clamp(90.0, 220.0)
     }
@@ -392,6 +396,37 @@ fn save_text(st: &mut State, name: &str, ext: &str, text: String) {
         match std::fs::write(&p, text) {
             Ok(_) => st.toasts.success(format!("Exported {}", p.display())),
             Err(e) => st.toasts.error(e.to_string()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A-05: Export, View and the zoom level fit the room the toolbar keeps
+    /// for them, so they never overlap the other buttons.
+    #[test]
+    fn toolbar_right_group_fits_its_room() {
+        let mut view = ClusterView::default();
+        let mut st = State::new(crate::settings::Settings::default());
+        let w = nerl_theme::text::headless_frames(true, egui::vec2(1440.0, 900.0), 3, |ui| {
+            let h = ui.spacing().interact_size.y;
+            let mut w = 0.0;
+            ui.allocate_ui_with_layout(egui::vec2(600.0, h), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let right = ui.max_rect().right();
+                view.toolbar_right(ui, &mut st);
+                w = right - ui.min_rect().left();
+            });
+            w
+        });
+        assert!(w <= TOOLBAR_RIGHT_W, "the right group needs {w}, TOOLBAR_RIGHT_W is {TOOLBAR_RIGHT_W}");
+    }
+
+    #[test]
+    fn inspector_controls_leave_room_for_labels() {
+        for panel in [280.0f32, 312.0, 440.0] {
+            assert!(form_control_width(panel) + 14.0 + 60.0 <= panel, "{panel}");
         }
     }
 }

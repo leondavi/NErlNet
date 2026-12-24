@@ -734,3 +734,16 @@ fn status_bar(app: &mut NerlWorldApp, ui: &mut Ui) {
         });
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A-05: a sidebar step title stops before the glow of its status light
+    /// (light 12 points from the edge, glow up to 2.6 x its 3.5-point radius).
+    #[test]
+    fn step_titles_keep_clear_of_the_status_light() {
+        let glow_reach = 12.0 + 3.5 * 2.6;
+        assert!(STEP_LED_ROOM >= glow_reach + 6.0, "STEP_LED_ROOM {STEP_LED_ROOM} < {}", glow_reach + 6.0);
+    }
+}

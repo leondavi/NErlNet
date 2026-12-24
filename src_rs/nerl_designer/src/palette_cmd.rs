@@ -144,3 +144,18 @@ impl CommandPalette {
         chosen
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A-02: search field (about 40), list, hint (about 30) and the modal's
+    /// margins fit every window the app allows (980x640 minimum) and more.
+    #[test]
+    fn the_palette_fits_short_windows() {
+        for h in [480.0f32, 640.0, 700.0, 900.0, 1200.0] {
+            let total = 40.0 + 6.0 + list_max_height(h) + 4.0 + 30.0 + 2.0 * 16.0;
+            assert!(total <= h - 20.0, "{h}: the palette needs {total}");
+        }
+    }
+}

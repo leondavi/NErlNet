@@ -101,7 +101,7 @@ impl DesignerApp {
                 let n = p.render(true).len();
                 self.st.load_project(p, Some(dir.to_path_buf()));
                 self.history.reset(&self.st.project);
-                self.st.toasts.success(format!("Opened {} ({n} files)", dir.display()));
+                self.st.toasts.success(format!("Opened {} ({})", dir.display(), nerl_theme::text::plural(n, "file")));
                 for w in warnings.iter().take(4) {
                     self.st.toasts.warn(w.clone());
                 }
@@ -143,7 +143,7 @@ impl DesignerApp {
             return; // snapshot runs never write project files
         }
         match self.st.save_to(d) {
-            Ok(n) => self.st.toasts.success(format!("Saved {n} files to {}", d.display())),
+            Ok(n) => self.st.toasts.success(format!("Saved {} to {}", nerl_theme::text::plural(n, "file"), d.display())),
             Err(e) => self.st.toasts.error(format!("Save failed: {e}")),
         }
     }

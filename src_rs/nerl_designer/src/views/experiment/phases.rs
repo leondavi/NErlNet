@@ -460,7 +460,7 @@ fn slices(v: &mut ExperimentView, ui: &mut Ui, e: &mut Experiment, env: &Env, pi
             let txt = match n {
                 0 => format!("{} none", icons::WARNING),
                 1 => format!("{} 1 worker", icons::BRAIN),
-                _ => format!("{} {n} workers", icons::BRAIN),
+                _ => format!("{} {}", icons::BRAIN, nerl_theme::text::plural(n, "worker")),
             };
             let col = if n == 0 { palette::ERROR } else { palette::role::WORKER };
             let b = egui::Button::new(RichText::new(txt).size(12.0).color(common::ink(ui, col)))
