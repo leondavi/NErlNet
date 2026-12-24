@@ -86,9 +86,11 @@ covers failover detours, and the apps get names inside their spheres plus a roun
   labels, shortened in the middle so the trailing index stays readable. Tubes plug into the glass
   rim; hit-testing, device frames, layouts and the SVG export use the new sizes. Checkboxes are
   clearly visible in the light theme (3:1 box edge, accent check mark), and radio buttons,
-  buttons and fields get a visible edge on white. The NerlWorld run page's cluster map no longer
-  overlaps or covers capsule names in narrow windows or with many entities (map and timeline
-  stack below 1100 points; the map grows with its tallest column).
+  buttons and fields get a visible edge on white. The NerlWorld run page's cluster map shows names and
+  counters whole at normal window sizes ("mainServer", "293 msgs in · 302 out" instead of
+  "main…ver", "293 m…out"): the map takes the full width with the timeline below, capsules grow
+  with their column and never overlap, a long counter breaks onto a second line, and the map grows
+  with its tallest column.
 
 - **Website and docs**: a "Federated learning that keeps up with real devices" capability card,
   buffered aggregation in the federated server's state machine walk-through, the New cluster
@@ -96,6 +98,9 @@ covers failover detours, and the apps get names inside their spheres plus a roun
   screenshots with names inside the spheres. docs/DistributedLearning.md gains the buffered
   aggregation and gossip final consensus sections, and its roadmap now lists only split learning,
   federated distillation, secure aggregation and privacy accounting.
+- **CI**: the macOS jobs run on `macos-15` with Python 3.12 (GitHub retired `macos-14`), the
+  installer passes Ubuntu's shellcheck 0.9, the installer test no longer needs a `build/` folder,
+  and the Rust code passes clippy 1.101.
 
 ## 1.7.3 — Serotonin — 2026-12-24
 
