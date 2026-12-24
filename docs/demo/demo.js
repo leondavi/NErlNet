@@ -1377,7 +1377,7 @@ function drawClose(g, lt, t) {
   txt(g, 'Distributed machine learning on the edge', cx, 640 + (1 - tk) * 14, { size: 46, w: 400, color: C.mut, align: 'center', alpha: tk });
   // pills
   const pk = ramp(lt, 1.5, 2.3);
-  const items = [['Open source · GPL-3.0', C.crL], ['Federated & distributed ML', C.viL], ['Linux · macOS', C.cy], ['v1.7.0', C.am]];
+  const items = [['Open source · GPL-3.0', C.crL], ['Federated & distributed ML', C.viL], ['Linux · macOS', C.cy], ['v1.7.4', C.am]];
   const ws = items.map(([l]) => measure(g, l, 28, 600) + 44); const tot = ws.reduce((a, b) => a + b, 0) + 16 * (items.length - 1);
   let x = cx - tot / 2; items.forEach(([l, col], i) => { const k = eoc(ramp(pk, i * 0.15, i * 0.15 + 0.5)); pill(g, x, 750 + (1 - k) * 12, l, col, { size: 28, a: k, pad: 22 }); x += ws[i] + 16; });
   const uk = eoc(ramp(lt, 2.2, 2.9));
