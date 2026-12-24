@@ -220,6 +220,8 @@ fn section_selector(app: &mut NerlWorldApp, ui: &mut Ui) {
             });
         let (led, label) = inner.inner;
         let chip = inner.response.interact(Sense::click());
+        nerl_theme::widgets::focus_ring(ui, &chip, 10.0);
+        nerl_theme::widgets::focus_ring(ui, &label, 4.0);
         if label.clicked() || chip.clicked() {
             app.page = s.pages()[0];
         }
@@ -276,6 +278,7 @@ fn machine_strip(app: &mut NerlWorldApp, ui: &mut Ui) {
         .response
         .interact(Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
+    nerl_theme::widgets::focus_ring(ui, &resp, 10.0);
     if resp.clicked() {
         app.page = Page::Machines;
     }
@@ -315,6 +318,7 @@ fn run_status(app: &mut NerlWorldApp, ui: &mut Ui) {
         })
         .response
         .interact(Sense::click());
+    nerl_theme::widgets::focus_ring(ui, &resp, 10.0);
     if resp.on_hover_text("Open the Run step").clicked() {
         app.page = Page::Run;
     }
@@ -359,6 +363,7 @@ fn step_bar(app: &mut NerlWorldApp, ui: &mut Ui) {
             egui::Id::unique(("step", *p as u8)),
             Sense::click(),
         );
+        nerl_theme::widgets::focus_ring(ui, &resp, 12.0);
         let dark = ui.visuals().dark_mode;
         let fill = if current {
             col.accent
@@ -565,6 +570,7 @@ fn step_item(ui: &mut Ui, selected: bool, page: Page, led: Led, height: f32) -> 
     let dark = ui.visuals().dark_mode;
     let (rect, resp) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click());
+    nerl_theme::widgets::focus_ring(ui, &resp, 8.0);
     let painter = ui.painter_at(rect);
     if selected {
         painter.rect_filled(rect, egui::CornerRadius::same(8), col.accent_soft);

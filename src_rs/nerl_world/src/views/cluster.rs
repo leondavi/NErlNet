@@ -632,7 +632,9 @@ fn device_card(app: &mut NerlWorldApp, ui: &mut Ui, name: &str, selected: &mut O
             }
         })
         .response;
-    if resp.interact(egui::Sense::click()).clicked() {
+    let resp = resp.interact(egui::Sense::click());
+    nerl_theme::widgets::focus_ring(ui, &resp, 14.0);
+    if resp.clicked() {
         *selected = Some(name.to_string());
     }
     if cfg_changed {

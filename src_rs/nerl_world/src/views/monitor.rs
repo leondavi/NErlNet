@@ -401,6 +401,7 @@ fn map_body(
     const MAX_ROWS: usize = 6;
     let _ = rows;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::click());
+    nerl_theme::widgets::focus_ring(ui, &resp, 12.0);
     let p = ui.painter_at(rect);
     hud::backdrop(ui, &p, rect, t);
     let sub_w = rect.width() / total_subcols as f32;

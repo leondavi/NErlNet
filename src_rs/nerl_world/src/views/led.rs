@@ -162,13 +162,15 @@ fn fmt_since(d: Duration) -> String {
 }
 
 fn link(ui: &mut Ui, text: &str) -> bool {
-    ui.add(
-        egui::Label::new(RichText::new(text).size(12.0))
-            .sense(Sense::click())
-            .truncate(),
-    )
-    .on_hover_cursor(egui::CursorIcon::PointingHand)
-    .clicked()
+    let r = ui
+        .add(
+            egui::Label::new(RichText::new(text).size(12.0))
+                .sense(Sense::click())
+                .truncate(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    nerl_theme::widgets::focus_ring(ui, &r, 4.0);
+    r.clicked()
 }
 
 fn row_led(ui: &mut Ui, led: Led) {

@@ -140,8 +140,30 @@ pub fn primary_button(ui: &mut Ui, text: &str) -> Response {
     if r.hovered() {
         paint::glow_rect(ui.painter(), r.rect, 10.0, palette::CRIMSON_GLOW, 0.9);
     }
+    // its own stroke hides egui's focus look
+    focus_ring(ui, &r, 10.0);
     r
 }
+
+/// A 2-point ring around a focused custom-painted widget, so keyboard focus
+/// (Tab / Shift-Tab, then Enter or Space) is always visible. Call it for
+/// every hand-painted `Sense::click()` widget.
+pub fn focus_ring(ui: &Ui, resp: &Response, radius: f32) {
+    if resp.has_focus() {
+        let c = colors(ThemeMode::of_ui(ui));
+        ui.painter().rect_stroke(
+            resp.rect.expand(FOCUS_RING_GAP),
+            CornerRadius::same((radius + FOCUS_RING_GAP).round().clamp(0.0, 255.0) as u8),
+            Stroke::new(FOCUS_RING_WIDTH, c.accent_ink),
+            egui::StrokeKind::Outside,
+        );
+    }
+}
+
+/// Width of the [`focus_ring`].
+pub const FOCUS_RING_WIDTH: f32 = 2.0;
+/// Gap between a widget and its [`focus_ring`].
+pub const FOCUS_RING_GAP: f32 = 2.0;
 
 /// Quiet, borderless button.
 pub fn ghost_button(ui: &mut Ui, text: &str) -> Response {

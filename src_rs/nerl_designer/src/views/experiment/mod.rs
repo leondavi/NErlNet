@@ -397,6 +397,7 @@ impl ExperimentView {
         for (i, s) in Section::ALL.iter().enumerate() {
             let r = egui::Rect::from_min_size(rect.min + egui::vec2(seg * i as f32, 0.0), Vec2::new(seg - 8.0, 40.0));
             let resp = ui.interact(r, ui.scope_id().with(("exp-step", i)), Sense::click()).on_hover_text(format!("Go to {}", s.title()));
+            nerl_theme::widgets::focus_ring(ui, &resp, 10.0);
             let on = i == active;
             let (text, ok) = &status[i];
             let accent = if on {

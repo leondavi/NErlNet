@@ -228,6 +228,7 @@ fn check_list(ui: &mut Ui, e: &Experiment, env: &Env) -> Option<(usize, Option<u
                     col
                 }));
                 let r = ui.add(egui::Label::new(RichText::new(&chk.text).size(12.5).color(text_col)).wrap().sense(Sense::click()));
+                nerl_theme::widgets::focus_ring(ui, &r, 4.0);
                 if let Some(t) = chk.target {
                     if r.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Show it").clicked() {
                         focus = Some(t);

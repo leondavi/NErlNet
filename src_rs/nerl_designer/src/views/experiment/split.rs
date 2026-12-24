@@ -203,6 +203,7 @@ fn method_card(ui: &mut Ui, w: f32, m: &str, help: &str, on: bool) -> bool {
         })
         .response;
     let r = ui.interact(r.rect, ui.scope_id().with(("split-method", m)), Sense::click()).on_hover_text(help);
+    nerl_theme::widgets::focus_ring(ui, &r, 10.0);
     r.clicked()
 }
 
@@ -211,6 +212,7 @@ fn toggle(ui: &mut Ui, on: &mut bool) -> egui::Response {
     let c = colors(ThemeMode::of_ui(ui));
     let size = egui::vec2(34.0, 18.0);
     let (rect, mut resp) = ui.allocate_exact_size(size, Sense::click());
+    nerl_theme::widgets::focus_ring(ui, &resp, 9.0);
     if resp.clicked() {
         *on = !*on;
         resp.mark_changed();

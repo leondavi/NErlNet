@@ -87,6 +87,7 @@ pub fn show(ui: &mut Ui, input: &str, blocks: &[Block], selected: Option<usize>)
                 p.text(pos2((a.x + z.x) / 2.0, y - 10.0), Align2::CENTER_CENTER, n, FontId::proportional(9.0), palette::INFO);
             }
             let resp = ui.interact(r, ui.scope_id().with(("blk", i)), Sense::click());
+            nerl_theme::widgets::focus_ring(ui, &resp, r.height() / 2.0);
             let hover = nerl_theme::anim::hover(ui.ctx(), resp.id, resp.hovered());
             let out = paint::capsule(
                 p,

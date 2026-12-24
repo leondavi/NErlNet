@@ -356,6 +356,9 @@ fn canvas(v: &mut ExperimentView, ui: &mut Ui, e: &mut Experiment, env: &Env, pi
                 .collect(),
         );
     }
+    for r in header_resp.iter().chain(chevron_resp.iter()).chain(row_resp.iter().flatten()) {
+        nerl_theme::widgets::focus_ring(ui, r, 8.0);
+    }
     let pointer = ui.ctx().pointer_hover_pos();
     let hovered_piece = node_resp.iter().position(|r| r.hovered());
     let mut hovered_worker: Option<String> = None;

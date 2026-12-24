@@ -241,6 +241,7 @@ pub fn chip(ui: &mut Ui, text: &str, color: Color32) -> bool {
     let (rect, _) = ui.allocate_exact_size(g.size() + Vec2::new(30.0, 6.0), Sense::hover());
     let x = egui::Rect::from_center_size(egui::pos2(rect.max.x - 11.0, rect.center().y), Vec2::splat(16.0));
     let xr = ui.interact(x, ui.scope_id().with(("chip-x", text, rect.min.x as i32)), Sense::click()).on_hover_text("Remove");
+    nerl_theme::widgets::focus_ring(ui, &xr, 8.0);
     let p = ui.painter();
     p.rect(rect, CornerRadius::same(10), alpha(color, 26), Stroke::new(1.0, alpha(color, 110)), egui::StrokeKind::Inside);
     p.galley(rect.min + Vec2::new(9.0, 3.0), g, ink);

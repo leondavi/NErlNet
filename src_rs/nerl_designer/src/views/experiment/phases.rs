@@ -37,6 +37,7 @@ pub fn timeline(v: &mut ExperimentView, ui: &mut Ui, e: &mut Experiment, env: &E
             for pi in 0..e.phases.len() {
                 let p = &e.phases[pi];
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(CARD_W, CARD_H), Sense::click());
+                nerl_theme::widgets::focus_ring(ui, &resp, 12.0);
                 let selected = pi == v.selected_phase;
                 let pc = common::phase_color(&p.phase_type);
                 let painter = ui.painter();
@@ -353,6 +354,7 @@ fn slices(v: &mut ExperimentView, ui: &mut Ui, e: &mut Experiment, env: &Env, pi
             let selected = v.selected_pieces.contains(&si);
             // colour + index
             let (r, resp) = ui.allocate_exact_size(Vec2::new(26.0, 26.0), Sense::click());
+            nerl_theme::widgets::focus_ring(ui, &resp, 13.0);
             ui.painter().circle_filled(r.center(), if selected { 8.0 } else { 6.5 }, col);
             if selected {
                 ui.painter().circle_stroke(r.center(), 11.0, Stroke::new(1.4, alpha(col, 160)));

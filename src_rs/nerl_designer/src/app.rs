@@ -401,6 +401,7 @@ impl DesignerApp {
                 let (e, w) = self.st.issue_counts();
                 let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 34.0), egui::Sense::click());
                 let resp = resp.on_hover_text(v.hint()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                tw::focus_ring(ui, &resp, 8.0);
                 if selected || resp.hovered() {
                     ui.painter().rect_filled(rect, egui::CornerRadius::same(8), if selected { c.accent_soft } else { c.raised });
                 }

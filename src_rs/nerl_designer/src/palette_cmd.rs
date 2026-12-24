@@ -121,6 +121,7 @@ impl CommandPalette {
                             })
                             .response
                             .interact(egui::Sense::click());
+                        tw::focus_ring(ui, &resp, 10.0);
                         if sel && moved {
                             resp.scroll_to_me(None);
                         }
