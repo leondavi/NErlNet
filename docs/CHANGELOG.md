@@ -64,6 +64,36 @@ Development continues on the 1.7.x line.
   checked (`dc.json: sources[0] (s1): "frequency" must be a positive integer`); it crashed the
   source when it started.
 
+- **Data path fixes**: a timed-out prediction batch replays the worker buffer (the phase could
+  hang); the credit of a timed-out batch is returned once (each timeout used to cost a source a
+  credit for good); a buffered end of stream or empty batch no longer stops the replay; checkpoint
+  requests while a worker is degraded are deferred instead of blocking it; checkpoint saves are
+  atomic and a checkpoint that does not fit leaves the model untouched; per-phase credit counts
+  reset; a failed tile cut keeps its credit; after an `on_wait: continue` or `unselected: rebase`
+  rebase, FedProx is anchored at the received global model (new `set_fedprox_anchor` NIF).
+- **Frame wire fixes**: a chunked message still arriving after 30 s is delivered (the reassembly
+  timeout restarts with every chunk); a router waits for room at most 5 s per forwarded request;
+  failover on an emulated link detours instead of dropping; idle frame deliverers release memory;
+  `localFastPath` keeps order behind chunked messages; `ttl_expired` and router receive counts are
+  per message.
+- **Federated fixes**: hierarchical aggregation rebuilds a child delta on a parent model adopted
+  mid-round; aggregator round records no longer replace the root round in the FL database and
+  charts; fusers and gossip peers ignore predictions or models with other dims instead of crashing;
+  strategy and participation parameters are validated before deploy in Erlang and Python with the
+  same rules and messages (bad values used to crash at runtime); tiles numbers are read the same
+  way in Erlang and Python.
+- **Apps**: NerlWorld starts Nerlnet on managed devices when you press Run (Start Nerlnet & run), a
+  "Your first experiment" checklist, a command palette (Ctrl/Cmd+K) and a shortcuts window
+  (Ctrl/Cmd+/), a confirmation for Stop on host, readable Disconnected and Detached states,
+  Results opening the newest finished run and "Compare the latest N runs"; NerlDesigner gains a
+  first-cluster checklist and Run in NerlWorld up front; both apps gain small help buttons that
+  open the matching wiki page. NerlDesigner now writes the strategy parameter names the runtime
+  reads (`momentum`, `beta`, `m` instead of `server_momentum`, `trim_ratio`, `multi_k`, which were
+  silently ignored), renames old names on load and validates them like the runtime.
+- **Website**: a friendlier first-steps path, an interactive architecture explorer (including the
+  main server over SSH and a dropped-connection walk-through) and a new interactive State machines
+  page.
+
 ## 1.7.2 — Serotonin — 2026-12-24
 
 The 1.7 line is named **Serotonin**, following the release-name convention (Epinephrine,
