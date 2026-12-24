@@ -1,0 +1,32 @@
+{
+  "about": "Strategy and participation parameters of a collaboration: the same accepted values and error messages in nerlFedConfig (Erlang, nerlFedConfig_tests) and src_py/apiServer/collaboration_params.py (test_collaboration_params.py). error: the message after 'collaboration <name>: ' (null: accepted); normalized: the values after parsing; warning: a warning text",
+  "cases": [
+    {"strategy": "krum", "params": {"f": 1.0}, "error": null, "normalized": {"f": 1}},
+    {"strategy": "krum", "params": {"f": 1.5}, "error": "strategy.params.f must be an integer, got 1.5"},
+    {"strategy": "krum", "params": {"f": -1}, "error": "strategy.params.f must be >= 0, got -1"},
+    {"strategy": "krum", "params": {"f": null}, "error": "strategy.params.f must be an integer, got null"},
+    {"strategy": "multi_krum", "params": {"m": 0}, "error": "strategy.params.m must be >= 1, got 0"},
+    {"strategy": "multi_krum", "params": {"f": "2", "m": "3.0"}, "error": null, "normalized": {"f": 2, "m": 3}},
+    {"strategy": "trimmed_mean", "params": {"beta": "abc"}, "error": "strategy.params.beta must be a number, got \"abc\""},
+    {"strategy": "trimmed_mean", "params": {"beta": 0.5}, "error": "strategy.params.beta must be in [0, 0.5), got 0.5"},
+    {"strategy": "trimmed_mean", "params": {"beta": "0.25"}, "error": null, "normalized": {"beta": 0.25}},
+    {"strategy": "fedavgm", "params": {"momentum": 1}, "error": "strategy.params.momentum must be in [0, 1), got 1"},
+    {"strategy": "fedadam", "params": {"server_lr": 0}, "error": "strategy.params.server_lr must be > 0, got 0"},
+    {"strategy": "fedadam", "params": {"tau": true}, "error": "strategy.params.tau must be a number, got true"},
+    {"strategy": "fedadam", "params": {"server_lr": "1e-3", "beta1": 0.8}, "error": null, "normalized": {"server_lr": 0.001, "beta1": 0.8}},
+    {"strategy": "fedyogi", "params": {"beta2": "0.999"}, "error": null, "normalized": {"beta2": 0.999}},
+    {"strategy": "fedadagrad", "params": {"beta1": -0.5}, "error": "strategy.params.beta1 must be in [0, 1), got -0.5"},
+    {"strategy": "fedprox", "params": {"mu": -0.1}, "error": "strategy.params.mu must be >= 0, got -0.1"},
+    {"strategy": "fedprox", "params": {"mu": "0.01"}, "error": null, "normalized": {"mu": 0.01}},
+    {"strategy": "median", "params": {"beta": 0.2}, "error": null, "normalized": {"beta": 0.2}, "warning": "strategy.params beta is not used by median"},
+    {"participation": {"min_clients": 2.0}, "error": null, "normalized": {"min_clients": 2}},
+    {"participation": {"min_clients": 1.5}, "error": "participation.min_clients must be an integer, got 1.5"},
+    {"participation": {"min_clients": 0}, "error": "participation.min_clients must be >= 1, got 0"},
+    {"participation": {"deadline_ms": "abc"}, "error": "participation.deadline_ms must be an integer, got \"abc\""},
+    {"participation": {"deadline_ms": "2500"}, "error": null, "normalized": {"deadline_ms": 2500}},
+    {"participation": {"seed": -1}, "error": "participation.seed must be >= 0, got -1"},
+    {"participation": {"fraction": 0}, "error": "participation.fraction must be in (0, 1], got 0"},
+    {"participation": {"fraction": true}, "error": "participation.fraction must be a number, got true"},
+    {"participation": {"fraction": "0.5"}, "error": null, "normalized": {"fraction": 0.5}}
+  ]
+}

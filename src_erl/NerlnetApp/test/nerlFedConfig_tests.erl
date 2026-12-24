@@ -232,3 +232,39 @@ roles_fusion_test() ->
   ?assertEqual(majority, maps:get(name, maps:get(strategy, C))),
   ?assertMatch({fuser, #{members := [m1, m2]}, _}, nerlFedConfig:role_of(f, [C])),
   ?assertMatch({member, #{fuser := f}, _}, nerlFedConfig:role_of(m1, [C])).
+
+%%% ------------------------------------------------------------------
+%%% Strategy and participation parameters (golden vectors shared with
+%%% src_py/apiServer/collaboration_params.py)
+%%% ------------------------------------------------------------------
+
+params_golden_test() ->
+  logger:set_primary_config(level, none),
+  Root = filename:dirname(filename:dirname(filename:dirname(filename:dirname(filename:absname(?FILE))))),
+  {ok, Bin} = file:read_file(filename:join(Root, "src_erl/NerlnetApp/test/data/collab/params_golden.json")),
+  #{<<"cases">> := Cases} = jsx:decode(Bin, [return_maps]),
+  ?assert(length(Cases) >= 20),
+  [params_case(Case) || Case <- Cases],
+  logger:set_primary_config(level, notice).
+
+params_case(Case) ->
+  Base = #{<<"name">> => <<"fedP">>,
+           <<"roles">> => #{<<"server">> => <<"ws">>, <<"clients">> => [<<"w1">>, <<"w2">>]}},
+  Entry = case Case of
+            #{<<"strategy">> := S, <<"params">> := P} -> Base#{<<"strategy">> => #{<<"name">> => S, <<"params">> => P}};
+            #{<<"participation">> := P} -> Base#{<<"participation">> => P}
+          end,
+  Parse = fun() -> nerlFedConfig:parse_collaborations([Entry], #{}) end,
+  case maps:get(<<"error">>, Case) of
+    null ->
+      [C] = Parse(),
+      Section = case maps:is_key(<<"strategy">>, Case) of
+                  true -> maps:get(params, maps:get(strategy, C));
+                  false -> maps:get(participation, C)
+                end,
+      [?assertEqual({Case, V}, {Case, maps:get(binary_to_atom(K), Section)})
+       || {K, V} <- maps:to_list(maps:get(<<"normalized">>, Case))],
+      [?assert(lists:member(binary_to_list(W), maps:get(warnings, C))) || W <- [maps:get(<<"warning">>, Case, <<>>)], W =/= <<>>];
+    Message ->
+      ?assertEqual({Case, "collaboration fedP: " ++ binary_to_list(Message)}, {Case, err(Parse)})
+  end.

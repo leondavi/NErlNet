@@ -169,7 +169,7 @@ validate(Collab = #{name := Name, paradigm := Paradigm, roles := Roles}, WorkerI
   end,
   validate_roles(Paradigm, Roles, Collab),
   validate_compression(Paradigm, Collab),
-  New = warn_fedprox(Collab, WorkerInfo) ++ warn_central_dp(Collab) ++ warn_participation(Collab),
+  New = warn_fedprox(Collab, WorkerInfo) ++ warn_central_dp(Collab) ++ warn_participation(Collab) ++ warn_strategy_params(Collab),
   [?LOG_WARNING("collaboration ~s: ~s", [Name, W]) || W <- New],
   Collab#{warnings => maps:get(warnings, Collab, []) ++ New}.
 
@@ -346,8 +346,67 @@ parse_strategy(fusion, S, Name) ->
            end,
   #{name => enum(Method, ?FL_FUSION_METHODS, Name, "strategy.name (fusion)"), params => Params};
 parse_strategy(_Paradigm, S, Name) ->
-  #{name => enum(maps:get(<<"name">>, S, atom_to_binary(?FL_DEFAULT_STRATEGY)), ?FL_STRATEGIES, Name, "strategy.name"),
-    params => params(S, Name)}.
+  Strategy = enum(maps:get(<<"name">>, S, atom_to_binary(?FL_DEFAULT_STRATEGY)), ?FL_STRATEGIES, Name, "strategy.name"),
+  #{name => Strategy, params => strategy_params(Strategy, params(S, Name), Name)}.
+
+%% Parameters of the aggregation strategies (src_py/apiServer/collaboration_params.py
+%% applies the same rules with the same messages). Integers may be given as an
+%% integral float ("f": 1.0 -> 1); a parameter a strategy does not use is kept
+%% (warning, warn_strategy_params/1).
+%%   fedprox                        mu >= 0 (clients' proximal coefficient)
+%%   fedavgm                        server_lr > 0, momentum in [0, 1)
+%%   fedadam, fedyogi, fedadagrad   server_lr > 0, beta1, beta2 in [0, 1), tau > 0
+%%   trimmed_mean                   beta in [0, 0.5)
+%%   krum                           f integer >= 0
+%%   multi_krum                     f integer >= 0, m integer >= 1
+strategy_param_specs(fedprox) -> #{mu => {number, {ge, 0}}};
+strategy_param_specs(fedavgm) -> #{server_lr => {number, {gt, 0}}, momentum => {number, {range, 0, 1}}};
+strategy_param_specs(S) when S =:= fedadam; S =:= fedyogi; S =:= fedadagrad ->
+  #{server_lr => {number, {gt, 0}}, beta1 => {number, {range, 0, 1}}, beta2 => {number, {range, 0, 1}}, tau => {number, {gt, 0}}};
+strategy_param_specs(trimmed_mean) -> #{beta => {number, {range, 0, 0.5}}};
+strategy_param_specs(krum) -> #{f => {integer, {ge, 0}}};
+strategy_param_specs(multi_krum) -> #{f => {integer, {ge, 0}}, m => {integer, {ge, 1}}};
+strategy_param_specs(_Strategy) -> #{}.
+
+strategy_params(Strategy, Params, Name) ->
+  Specs = strategy_param_specs(Strategy),
+  maps:map(fun(Key, Value) ->
+             case maps:find(Key, Specs) of
+               {ok, {Kind, Bound}} -> checked_value(Value, Kind, Bound, Name, "strategy.params." ++ atom_to_list(Key));
+               error -> Value
+             end
+           end, Params).
+
+%% Value as a number of Kind (integer | number) within Bound, or a configuration error
+checked_value(Value, Kind, Bound, Name, Field) ->
+  N = case {Kind, to_number(Value)} of
+        {integer, {ok, X}} when is_integer(X) -> X;
+        {integer, {ok, X}} when is_float(X), X == trunc(X) -> trunc(X);
+        {integer, _} -> config_error("collaboration ~s: ~s must be an integer, got ~s", [Name, Field, show(Value)]);
+        {number, {ok, X}} -> X;
+        {number, error} -> config_error("collaboration ~s: ~s must be a number, got ~s", [Name, Field, show(Value)])
+      end,
+  case Bound of
+    {ge, Min} when N >= Min -> N;
+    {ge, Min} -> config_error("collaboration ~s: ~s must be >= ~s, got ~s", [Name, Field, show(Min), show(N)]);
+    {gt, Min} when N > Min -> N;
+    {gt, Min} -> config_error("collaboration ~s: ~s must be > ~s, got ~s", [Name, Field, show(Min), show(N)]);
+    {range, Lo, Hi} when N >= Lo, N < Hi -> N;
+    {range, Lo, Hi} -> config_error("collaboration ~s: ~s must be in [~s, ~s), got ~s", [Name, Field, show(Lo), show(Hi), show(N)])
+  end.
+
+%% a json value in a configuration message, written like the Python validator
+%% does: numbers as they are, strings in double quotes, true / false / null
+show(V) when is_integer(V) -> integer_to_list(V);
+show(V) when is_float(V) -> float_to_list(V, [short]);
+show(V) when is_binary(V) -> "\"" ++ binary_to_list(V) ++ "\"";
+show(V) when is_atom(V) -> atom_to_list(V);
+show(V) when is_list(V) ->
+  case io_lib:printable_unicode_list(V) of
+    true -> "\"" ++ V ++ "\"";
+    false -> lists:flatten(io_lib:format("~0p", [V]))
+  end;
+show(V) -> lists:flatten(io_lib:format("~0p", [V])).
 
 %% strategy parameters: binary keys become atoms, numeric strings become numbers
 params(S, Name) ->
@@ -373,7 +432,7 @@ parse_round(R, Name) ->
 
 parse_participation(P, Name) ->
   Fraction = num(maps:get(<<"fraction">>, P, ?FL_DEFAULT_FRACTION), Name, "participation.fraction"),
-  (Fraction > 0 andalso Fraction =< 1) orelse config_error("collaboration ~s: participation.fraction must be in (0, 1], got ~p", [Name, Fraction]),
+  (Fraction > 0 andalso Fraction =< 1) orelse config_error("collaboration ~s: participation.fraction must be in (0, 1], got ~s", [Name, show(Fraction)]),
   #{fraction => float(Fraction),
     min_clients => int(maps:get(<<"min_clients">>, P, ?FL_DEFAULT_MIN_CLIENTS), 1, Name, "participation.min_clients"),
     deadline_ms => int(maps:get(<<"deadline_ms">>, P, ?FL_DEFAULT_DEADLINE_MS), 0, Name, "participation.deadline_ms"),
@@ -558,6 +617,14 @@ warn_fedprox(#{strategy := #{name := fedprox}, roles := Roles} = C, WorkerInfo) 
   end;
 warn_fedprox(_C, _WorkerInfo) -> [].
 
+%% strategy parameters the strategy does not use (kept, e.g. a typo or a left over)
+warn_strategy_params(#{paradigm := fusion}) -> [];
+warn_strategy_params(#{strategy := #{name := Strategy, params := Params}}) ->
+  Known = strategy_param_specs(Strategy),
+  [lists:flatten(io_lib:format("strategy.params ~s is not used by ~s", [K, Strategy]))
+   || K <- lists:sort(maps:keys(Params)), not maps:is_key(K, Known)];
+warn_strategy_params(_C) -> [].
+
 warn_central_dp(#{privacy := #{mode := central}, round := #{weighting := Wt}}) when Wt =/= uniform ->
   ["central differential privacy averages clipped updates uniformly (fixed denominator); round.weighting is ignored"];
 warn_central_dp(_C) -> [].
@@ -602,7 +669,7 @@ int(V, Min, Name, Field) ->
   N = case to_number(V) of
         {ok, X} when is_integer(X) -> X;
         {ok, X} when is_float(X), X == trunc(X) -> trunc(X);
-        _ -> config_error("collaboration ~s: ~s must be an integer, got ~p", [Name, Field, V])
+        _ -> config_error("collaboration ~s: ~s must be an integer, got ~s", [Name, Field, show(V)])
       end,
   N >= Min orelse config_error("collaboration ~s: ~s must be >= ~p, got ~p", [Name, Field, Min, N]),
   N.
@@ -610,7 +677,7 @@ int(V, Min, Name, Field) ->
 num(V, Name, Field) ->
   case to_number(V) of
     {ok, X} -> X;
-    error -> config_error("collaboration ~s: ~s must be a number, got ~p", [Name, Field, V])
+    error -> config_error("collaboration ~s: ~s must be a number, got ~s", [Name, Field, show(V)])
   end.
 
 bool(true, _N, _F) -> true;

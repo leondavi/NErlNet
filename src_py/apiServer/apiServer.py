@@ -34,6 +34,7 @@ from apiServerHelp import API_SERVER_HELP_STR
 import links_properties
 import router_policies
 import tiles as tiles_config
+import collaboration_params
 import nerl_discovery
 
 # DC field carrying the session id / name to every device: the main server forwards the DC file
@@ -197,14 +198,17 @@ class ApiServer(metaclass=Singleton):
         Checks a dc / conn pair before deploy with the validators the main server runs:
         linksProperties (links_properties.py), router policies - DC router entries,
         conn "routing", nerlnetSettings.routing (router_policies.py, see docs/Routing.md) -
-        and the image tiles of fusion collaborations (tiles.py, see docs/ImageTiles.md).
+        the image tiles of fusion collaborations (tiles.py, see docs/ImageTiles.md) and the
+        strategy / participation parameters of collaborations (collaboration_params.py).
         dc_json / conn_json: decoded dicts, json strings or paths.
         Returns {"errors": [...], "warnings": [...], "infos": [...]} (logged when log is True).
         """
         link_errors = links_properties.validate(conn_json, dc_json)
         routing_errors, warnings, infos = router_policies.validate(dc_json, conn_json)
         tiles_errors, tiles_warnings = tiles_config.validate(dc_json)
-        report = {"errors": link_errors + routing_errors + tiles_errors, "warnings": warnings + tiles_warnings, "infos": infos}
+        param_errors, param_warnings = collaboration_params.validate(dc_json)
+        report = {"errors": link_errors + routing_errors + tiles_errors + param_errors,
+                  "warnings": warnings + tiles_warnings + param_warnings, "infos": infos}
         if log:
             for message in report["errors"]:
                 LOG_ERROR(f"Cluster configuration: {message}")
