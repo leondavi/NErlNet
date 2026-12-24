@@ -148,8 +148,10 @@ fn row<R>(ui: &mut Ui, problems: Option<&(Severity, Vec<String>)>, add: impl FnO
 
 /// A coloured chip; returns `true` when clicked.
 fn chip(ui: &mut Ui, text: &str, color: Color32) -> bool {
+    // the label reaches 4.5:1 in both themes (raw role colours are too light on white)
+    let ink = palette::ink(nerl_theme::ThemeMode::of_ui(ui), color);
     ui.add(
-        egui::Button::new(RichText::new(text).small().color(color))
+        egui::Button::new(RichText::new(text).small().color(ink))
             .fill(palette::alpha(color, 26))
             .stroke(egui::Stroke::new(1.0, palette::alpha(color, 120)))
             .corner_radius(10),
@@ -179,7 +181,8 @@ impl ConfigView {
             ui,
             |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Configuration").font(egui::FontId::new(20.0, nerl_theme::fonts::heading_family())));
+                    // the same header as the other pages (crimson bar, title, subtitle)
+                    ui.vertical(|ui| tw::page_header(ui, "Configuration", "Every field of the distributed config"));
                     ui.add_space(12.0);
                     ui.add(
                         egui::TextEdit::singleline(&mut self.filter)
@@ -194,9 +197,10 @@ impl ConfigView {
                 });
                 // section index on its own line, wrapping on narrow windows
                 ui.horizontal_wrapped(|ui| {
+                    let mode = nerl_theme::ThemeMode::of_ui(ui);
                     for s in Section::ALL {
-                        // role colours are too light as text on the light theme
-                        let col = if ui.visuals().dark_mode { s.color() } else { c.text };
+                        // each section's colour, made readable for the theme
+                        let col = palette::ink(mode, s.color());
                         if ui.add(egui::Button::new(RichText::new(format!("{} {}", s.icon(), s.title())).color(col)).frame(false)).clicked()
                         {
                             self.jump = Some(s);

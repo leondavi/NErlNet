@@ -70,7 +70,7 @@ pub fn api_endpoint_editor(ui: &mut Ui, id: &str, dc: &mut DistributedConfig) {
         checked_field(ui, &mut dc.api_endpoint_mut().port, 120.0, valid_port, "port");
         ui.end_row();
         crate::widgets::field_label(ui, "api.args");
-        ui.add(egui::TextEdit::singleline(&mut dc.api_endpoint_mut().args).desired_width(220.0).hint_text("optional"));
+        ui.add(egui::TextEdit::singleline(&mut dc.api_endpoint_mut().args).desired_width(ui.spacing().text_edit_width).hint_text("optional"));
         ui.end_row();
     });
 }
@@ -111,7 +111,7 @@ pub fn server_editor(ui: &mut Ui, id: &str, cfg: &mut ServerCfg) {
         checked_field(ui, &mut cfg.port, 120.0, valid_port, "port");
         ui.end_row();
         row_label(ui, "Args", "Extra arguments");
-        ui.add(egui::TextEdit::singleline(&mut cfg.args).desired_width(220.0));
+        ui.add(egui::TextEdit::singleline(&mut cfg.args).desired_width(ui.spacing().text_edit_width).hint_text("optional"));
         ui.end_row();
     });
 }
@@ -216,11 +216,12 @@ impl Inspector {
             self.name_row(ui, st, &d.name, NameTarget::Device(i));
             row_label(ui, "IPv4", "Address other devices reach this host at");
             let host = self.this_host();
-            ui.horizontal(|ui| {
+            // the "This host" button wraps under the field in a narrow inspector
+            ui.horizontal_wrapped(|ui| {
                 if let Some(dc) = dc_mut(st) {
                     let ip = &mut dc.devices[i].ipv4;
                     let ok = valid_ipv4(ip);
-                    text_field(ui, ip, 140.0, ok, "e.g. 192.168.1.10");
+                    text_field(ui, ip, ui.spacing().text_edit_width.min(140.0), ok, "e.g. 192.168.1.10");
                     let label = if host.is_loopback() { format!("This host ({host}, no network)") } else { format!("This host ({host})") };
                     if ui
                         .add_enabled(*ip != host.to_string(), egui::Button::new(format!("{} {label}", icons::DESKTOP)).small())
@@ -352,7 +353,7 @@ impl Inspector {
                 }
             }
             if let Some(s) = &self.scanner {
-                ui.add(egui::ProgressBar::new(s.progress()).show_percentage().desired_width(220.0));
+                ui.add(egui::ProgressBar::new(s.progress()).show_percentage().desired_width(ui.available_width().min(220.0)));
                 if !s.finished() {
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
                 }
@@ -829,11 +830,28 @@ pub fn source_fields(ui: &mut Ui, s: &mut nerl_model::Source) {
     ui.end_row();
 }
 
+/// A model id for display: a long hexadecimal hash becomes `7de4288c…d265`;
+/// a custom key (`local_mlp_torch`) is shown as written (labels elide it by
+/// width when they must).
 pub fn short(sha: &str) -> String {
     let chars: Vec<char> = sha.chars().collect();
-    if chars.len() > 14 {
+    if chars.len() > 14 && chars.iter().all(|c| c.is_ascii_hexdigit()) {
         format!("{}…{}", chars[..8].iter().collect::<String>(), chars[chars.len() - 4..].iter().collect::<String>())
     } else {
         sha.to_string()
+    }
+}
+
+#[cfg(test)]
+mod short_tests {
+    use super::short;
+
+    /// A-10: only hashes are shortened; readable model keys stay readable.
+    #[test]
+    fn only_hashes_are_shortened() {
+        assert_eq!(short("7de4288c18d24f0a47bc0637cafa489e69b0fa0b6f3c03f27167ec28dc3ed265"), "7de4288c…d265");
+        assert_eq!(short("local_mlp_torch"), "local_mlp_torch");
+        assert_eq!(short("a_very_long_custom_model_key_name"), "a_very_long_custom_model_key_name");
+        assert_eq!(short("abc123"), "abc123");
     }
 }

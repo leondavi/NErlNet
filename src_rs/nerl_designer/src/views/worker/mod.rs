@@ -151,7 +151,11 @@ impl WorkersView {
                 };
                 ui.horizontal(|ui| {
                     tw::badge(ui, infra, col);
-                    ui.label(RichText::new(super::cluster::inspector::short(&sha)).monospace().small()).on_hover_text(&sha);
+                    // elided by width (a readable key is never cut in the middle)
+                    let w = ui.available_width();
+                    let col = ui.visuals().text_color();
+                    nerl_theme::text::fitted_label(ui, &super::cluster::inspector::short(&sha), egui::FontId::monospace(11.0), col, w)
+                        .on_hover_text(&sha);
                 });
                 ui.horizontal_wrapped(|ui| {
                     for i in &idx {
