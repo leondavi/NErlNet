@@ -49,6 +49,10 @@ pub struct ClusterSpec {
     pub num_of_labels: String,
     /// Experiment `partitioning` section.
     pub partitioning: IndexMap<String, Value>,
+    /// One source (`source_1`) streams the same rows to every member (image
+    /// tiles: the members must see the same images), instead of one source
+    /// per client with its own rows.
+    pub shared_source: bool,
 }
 
 impl Default for ClusterSpec {
@@ -74,6 +78,7 @@ impl Default for ClusterSpec {
             num_of_features: "5".into(),
             num_of_labels: "3".into(),
             partitioning: IndexMap::from([("method".to_string(), Value::from("iid")), ("seed".to_string(), Value::from(7))]),
+            shared_source: false,
         }
     }
 }
@@ -167,6 +172,10 @@ pub fn generate(spec: &ClusterSpec) -> Project {
         let d = client_device(i);
         dc.devices[d].entities.push(cname.clone());
         link(&mut cm, d, &cname);
+        client_workers.push(workers);
+        if spec.shared_source && i > 0 {
+            continue;
+        }
         let sname = format!("source_{}", i + 1);
         dc.sources.push(Source {
             name: sname.clone(),
@@ -179,7 +188,6 @@ pub fn generate(spec: &ClusterSpec) -> Project {
         });
         dc.devices[d].entities.push(sname.clone());
         link(&mut cm, d, &sname);
-        client_workers.push(workers);
     }
     let trainers: Vec<String> = client_workers.iter().flatten().cloned().collect();
 
@@ -222,7 +230,7 @@ pub fn generate(spec: &ClusterSpec) -> Project {
         }
         _ => {}
     }
-    if !spec.strategy.is_empty() && matches!(spec.paradigm.as_str(), "federated" | "hierarchical") {
+    if !spec.strategy.is_empty() && matches!(spec.paradigm.as_str(), "federated" | "hierarchical" | "fusion") {
         c.strategy =
             Some(crate::collab::Strategy { name: spec.strategy.clone(), params: spec.strategy_params.clone(), ..Default::default() });
     }
@@ -236,6 +244,16 @@ pub fn generate(spec: &ClusterSpec) -> Project {
     let nb: u64 = spec.batches_per_source.parse().unwrap_or(100);
     let span = batch * nb;
     let pieces = |offset: u64| -> Vec<SourcePiece> {
+        if spec.shared_source {
+            return vec![SourcePiece {
+                source_name: "source_1".into(),
+                starting_sample: offset.to_string(),
+                num_of_batches: spec.batches_per_source.clone(),
+                workers: trainers.join(","),
+                nerltensor_type: Some("float".into()),
+                ..Default::default()
+            }];
+        }
         client_workers
             .iter()
             .enumerate()
@@ -262,7 +280,7 @@ pub fn generate(spec: &ClusterSpec) -> Project {
             Phase {
                 name: "prediction_phase".into(),
                 phase_type: "prediction".into(),
-                pieces: pieces(span * n_cli as u64),
+                pieces: pieces(if spec.shared_source { span } else { span * n_cli as u64 }),
                 ..Default::default()
             },
         ],
@@ -277,6 +295,45 @@ pub fn generate(spec: &ClusterSpec) -> Project {
         conn: Some(cm),
         exp: Some(exp),
         workers: Vec::new(),
+    }
+}
+
+/// The image tiles recipe (`docs/ImageTiles.md`, `examples/tiles_fusion_synthetic`):
+/// 1x16x16 images in a 2x2 grid, one shared source, members with an 8x8 CNN.
+fn tiles_spec() -> ClusterSpec {
+    let mut model = Worker::new_torch_default();
+    model.torch_model_spec =
+        "conv2d(in=1,out=8,k=3,padding=1); relu(); maxpool2d(k=2); flatten(); linear(in=128,out=32); relu(); linear(in=32,out=4); log_softmax(dim=1)"
+            .into();
+    for (k, v) in [
+        ("loss", Value::from("nll")),
+        ("optimizer", Value::from("adam")),
+        ("lr", Value::from("0.01")),
+        ("input_tensor_shape", serde_json::json!([50, 1, 8, 8])),
+        ("labels_shape", serde_json::json!([50, 4])),
+    ] {
+        model.train_params.insert(k.into(), v);
+    }
+    ClusterSpec {
+        name: "image_tiles".into(),
+        paradigm: "fusion".into(),
+        strategy: "sum_prob".into(),
+        sections: IndexMap::from([(
+            crate::tiles::KEY.to_string(),
+            IndexMap::from([
+                ("image".to_string(), Value::from("1x16x16")),
+                ("grid".to_string(), Value::from("2x2")),
+                ("overlap".to_string(), Value::from(0)),
+            ]),
+        )]),
+        clients: 4,
+        model,
+        batches_per_source: "100".into(),
+        num_of_features: "256".into(),
+        num_of_labels: "4".into(),
+        partitioning: IndexMap::new(),
+        shared_source: true,
+        ..Default::default()
     }
 }
 
@@ -375,6 +432,11 @@ pub const COLLAB_PRESETS: &[CollabPreset] = &[
         },
     },
     CollabPreset {
+        name: "Image tiles · fusion",
+        description: "One source cuts every 1x16x16 image into 2x2 tiles; four members learn a tile each, a fuser fuses their predictions.",
+        build: tiles_spec,
+    },
+    CollabPreset {
         name: "Fusion · ensemble",
         description: "Members train on their own slices; a fuser combines them (generalises tiles).",
         build: || ClusterSpec {
@@ -391,6 +453,30 @@ pub const COLLAB_PRESETS: &[CollabPreset] = &[
 mod tests {
     use super::*;
     use crate::validate::Severity;
+
+    /// A-09: generated clusters use self-explanatory names.
+    #[test]
+    fn generated_names_are_readable() {
+        let readable = |n: &str| {
+            let numbered = |prefix: &str| {
+                n.strip_prefix(prefix).is_some_and(|rest| !rest.is_empty() && rest.split('_').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())))
+            };
+            ["device_", "router_", "source_", "client_", "worker_", "aggregator_client_", "aggregator_"].iter().any(|p| numbered(p))
+                || ["server_client", "fed_server", "global_server", "fuser", "mainServer", "apiServer"].contains(&n)
+        };
+        for p in COLLAB_PRESETS {
+            let dc = generate(&(p.build)()).dc.expect("dc");
+            let mut names: Vec<String> = dc.devices.iter().map(|d| d.name.clone()).collect();
+            names.extend(dc.all_names());
+            for n in names {
+                assert!(readable(&n), "{}: entity name {n:?} is not self-explanatory", p.name);
+            }
+        }
+        let d = crate::dc::DistributedConfig::new_default();
+        let mut names: Vec<String> = d.devices.iter().map(|d| d.name.clone()).collect();
+        names.extend(d.all_names());
+        assert!(names.iter().all(|n| readable(n)), "{names:?}");
+    }
 
     #[test]
     fn presets_generate_valid_projects() {

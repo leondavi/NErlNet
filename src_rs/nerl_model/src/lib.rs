@@ -38,6 +38,7 @@ pub mod project;
 pub mod pyjson;
 pub mod routing;
 pub mod sensor;
+pub mod tiles;
 pub mod torch_spec;
 pub mod user_dirs;
 pub mod validate;

@@ -1310,6 +1310,33 @@ pub fn validate_collaborations(dc: &DistributedConfig, exp: Option<&Experiment>)
             add(Error, Loc::Worker(w.clone()), format!("worker {w} is in several collaborations ({})", cs.join(", ")));
         }
     }
+    // image tiles of fusion collaborations: the rules and messages of src_py/apiServer/tiles.py
+    let (tile_errors, tile_warnings) = crate::tiles::validate(dc);
+    for (c, m) in tile_errors {
+        add(Error, Loc::Collaboration(c), m);
+    }
+    for (c, m) in tile_warnings {
+        add(Warning, Loc::Collaboration(c), m);
+    }
+    // the fuser combines the members' predictions: a source piece aimed at it sends data nobody uses
+    if let Some(e) = exp {
+        for c in dc.collaborations.iter().filter(|c| c.paradigm == "fusion") {
+            for f in c.roles.fuser.iter().flatten() {
+                for p in &e.phases {
+                    for sp in p.pieces.iter().filter(|sp| sp.worker_list().iter().any(|w| w == f)) {
+                        add(
+                            Warning,
+                            Loc::Collaboration(c.name.clone()),
+                            format!(
+                                "source {} sends phase {} data to {f}, the fuser of {}: the fuser combines the members' predictions and needs no source",
+                                sp.source_name, p.name, c.name
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+    }
     out
 }
 
@@ -1329,7 +1356,7 @@ mod tests {
         assert_eq!(split.len(), 1, "{issues:?}");
         let i = split[0];
         assert_eq!((i.severity, &i.loc), (Severity::Warning, &Loc::Entity(defs::MAIN_SERVER.into())));
-        assert!(i.message.contains("on device pc2 but the main server is on pc1"), "{}", i.message);
+        assert!(i.message.contains("on device pc2 but the main server is on device_1"), "{}", i.message);
         assert!(i.message.contains("one unit"), "{}", i.message);
         assert!(issues.iter().all(|i| i.severity != Severity::Error), "{issues:?}");
         let fix = quick_fix(&dc, i).unwrap();
@@ -1434,16 +1461,16 @@ mod tests {
         let dc = DistributedConfig::new_default();
         let mut cm = ConnectionMap::star(&dc);
         assert!(validate_conn(&cm, &dc).is_empty());
-        crate::links::set_number(&mut cm, "r1<->c1", "lossPct", "150");
-        crate::links::set_number(&mut cm, "c1->s1", "latencyMs", "5");
+        crate::links::set_number(&mut cm, "router_1<->client_1", "lossPct", "150");
+        crate::links::set_number(&mut cm, "client_1->source_1", "latencyMs", "5");
         let errs: Vec<Issue> = validate_conn(&cm, &dc).into_iter().filter(|i| i.severity == Severity::Error).collect();
         assert_eq!(errs.len(), 2, "{errs:?}");
-        assert!(errs.iter().any(|i| i.loc == Loc::Link("r1".into(), "c1".into()) && i.message.contains("lossPct must be <= 100")));
-        assert!(errs.iter().any(|i| i.message.contains("c1 and s1 are not adjacent")));
+        assert!(errs.iter().any(|i| i.loc == Loc::Link("router_1".into(), "client_1".into()) && i.message.contains("lossPct must be <= 100")));
+        assert!(errs.iter().any(|i| i.message.contains("client_1 and source_1 are not adjacent")));
         // removing the link removes its properties
-        cm.disconnect("c1", "r1");
-        assert!(crate::links::keys_for(&cm, "r1", "c1").is_empty());
-        cm.remove_entity("s1");
+        cm.disconnect("client_1", "router_1");
+        assert!(crate::links::keys_for(&cm, "router_1", "client_1").is_empty());
+        cm.remove_entity("source_1");
         assert!(crate::links::section(&cm).is_none());
     }
 
@@ -1454,9 +1481,9 @@ mod tests {
         dc.routers.push(crate::dc::Router { name: "r3".into(), port: "8091".into(), policy: "0".into(), ..Default::default() });
         dc.routers[0].extras.insert("failover".into(), serde_json::json!("true"));
         let mut cm = ConnectionMap::star(&dc);
-        cm.connect("r1", "r2", |n| n.starts_with('r')).unwrap();
+        cm.connect("router_1", "r2", |n| n.starts_with('r')).unwrap();
         cm.connect("r2", "r3", |n| n.starts_with('r')).unwrap();
-        cm.disconnect("r1", "r3"); // a chain r1 - r2 - r3: c1 reaches r3 in 3 hops
+        cm.disconnect("router_1", "r3"); // a chain r1 - r2 - r3: c1 reaches r3 in 3 hops
                                    // the DC reports the policy once
         let dc_issues = validate_dc(&dc);
         let unknown =
@@ -1465,9 +1492,9 @@ mod tests {
         let issues = validate_conn(&cm, &dc);
         assert!(!issues.iter().any(|i| i.message.contains("unknown policy")), "{issues:?}");
         let wire = issues.iter().find(|i| i.message.contains("failover has no effect")).expect("failover warning");
-        assert_eq!((wire.doc.clone(), wire.loc.clone()), (Doc::Dc, Loc::Entity("r1".into())));
+        assert_eq!((wire.doc.clone(), wire.loc.clone()), (Doc::Dc, Loc::Entity("router_1".into())));
         assert_eq!(quick_fix(&dc, wire), Some(QuickFix::UseFrameWire));
-        assert!(issues.iter().any(|i| i.severity == Severity::Info && i.message.starts_with("router r1: failover covers")));
+        assert!(issues.iter().any(|i| i.severity == Severity::Info && i.message.starts_with("router router_1: failover covers")));
         // a hop limit below the longest path
         let ttl = crate::nerl_settings::spec_of(&["routing", "ttl"]).unwrap();
         crate::nerl_settings::set(&mut dc.settings.extras, ttl, "2");
@@ -1479,17 +1506,17 @@ mod tests {
         assert!(fix.apply(&mut dc, None));
         assert!(!validate_conn(&cm, &dc).iter().any(|i| i.severity == Severity::Error));
         // an invalid static route is removed by its fix
-        crate::routing::set_static_route(&mut cm, "r1", "s1", "c1");
+        crate::routing::set_static_route(&mut cm, "router_1", "source_1", "client_1");
         let issues = validate_conn(&cm, &dc);
-        let e = issues.iter().find(|i| i.message.starts_with("static route r1")).expect("static route error");
-        assert_eq!(e.loc, Loc::Entity("r1".into()));
+        let e = issues.iter().find(|i| i.message.starts_with("static route router_1")).expect("static route error");
+        assert_eq!(e.loc, Loc::Entity("router_1".into()));
         let fix = quick_fix(&dc, e).expect("static fix");
-        assert_eq!(fix, QuickFix::RemoveStaticRoute("r1".into(), "s1".into()));
+        assert_eq!(fix, QuickFix::RemoveStaticRoute("router_1".into(), "source_1".into()));
         assert!(fix.apply(&mut dc, Some(&mut cm)));
         assert!(crate::routing::routing_section(&cm).is_none());
         // outages warn about older devices
-        crate::links::set_outages(&mut cm, "r1->c1", Some(&[(1000.0, 2000.0)]));
-        assert!(validate_conn(&cm, &dc).iter().any(|i| i.message.starts_with("link r1->c1 uses outages")));
+        crate::links::set_outages(&mut cm, "router_1->client_1", Some(&[(1000.0, 2000.0)]));
+        assert!(validate_conn(&cm, &dc).iter().any(|i| i.message.starts_with("link router_1->client_1 uses outages")));
     }
 
     #[test]
