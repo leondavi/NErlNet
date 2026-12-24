@@ -170,9 +170,9 @@ def build(theme_name):
     # ------------------------------------------------------------ canvas & header
     add(rect(0.5, 0.5, W - 1, H - 1, "bg", rx=24))
     # Nerlnet mark (vector re-drawing of src_rs/assets/nerlnet_logo.png) in its original
-    # colours: crimson N, black triangles, white gaps, on a white disk so the black
-    # triangles keep their outline on dark backgrounds.
-    add('<circle cx="67" cy="57" r="28.4" fill="#FFFFFF"/>')
+    # colours: crimson N, black triangles, white gaps, inside the thin black outer ring
+    # every rendering of the mark carries (ring = 8% of the mark's radius: 27 -> 29.16).
+    add('<circle cx="67" cy="57" r="29.16" fill="#000000"/>')
     add(f'<g transform="translate(40 30) scale(0.54)" clip-path="url(#mk)">'
         f'<rect x="-5" y="-5" width="110" height="110" fill="#FFFFFF"/>'
         f'<path fill="#A90533" d="M-5-5H6.8L82.1 100H74.3L18.6 21.6Q17.3 20.4 15.8 21.4Q14.4 22.6 14.4 24V105H-5Z"/>'
