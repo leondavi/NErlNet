@@ -225,9 +225,10 @@ fn label_text_reaches_readable_contrast_on_the_surface() {
             nerl_theme::palette::role::ROUTER,
             nerl_theme::palette::role::SOURCE,
             nerl_theme::palette::role::CLIENT,
+            nerl_theme::palette::role::CLIENT_SPHERE,
             nerl_theme::palette::role::WORKER,
         ] {
-            let core = paint::over(base, s.core_a, s.surface);
+            let core = paint::backing_color(base, &s);
             let g = paint::glyph_color(base, &s);
             let g = Color32::from_rgb(g.r(), g.g(), g.b());
             assert!(nerl_theme::palette::contrast(g, core) >= 4.4, "{base:?}: {}", nerl_theme::palette::contrast(g, core));
@@ -239,5 +240,65 @@ fn label_text_reaches_readable_contrast_on_the_surface() {
 fn sphere_mesh_budget() {
     // SPEC 13: about 1,150 vertices at 48 segments; a flat disc below 7 px
     assert!(paint::sphere_vertex_count(15.0, 2.0) <= 1300, "{}", paint::sphere_vertex_count(15.0, 2.0));
-    assert_eq!(paint::sphere_vertex_count(5.0, 2.0), 24);
+    // the level of detail counts physical pixels: 5 pt is a disc at 1x, glass at 2x
+    assert_eq!(paint::sphere_vertex_count(5.0, 1.0), 24);
+    assert_eq!(paint::sphere_vertex_count(3.0, 2.0), 24);
+    assert!(paint::sphere_vertex_count(5.0, 2.0) > 24);
+}
+
+/// Sphere colours of the entity kinds stay apart for colour-blind users:
+/// CIELAB distance between composited glass cores under normal vision and
+/// simulated deuteranopia, protanopia and tritanopia (Machado et al. 2009,
+/// severity 1). Size and glyph add redundancy; this guards the hue itself.
+#[test]
+fn sphere_kinds_distinguishable_for_colour_blind_users() {
+    use nerl_theme::palette::{role, CRIMSON};
+    fn lin(v: u8) -> f32 {
+        let s = v as f32 / 255.0;
+        if s <= 0.04045 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    fn lab(c: [f32; 3]) -> [f32; 3] {
+        let x = (0.4124 * c[0] + 0.3576 * c[1] + 0.1805 * c[2]) / 0.95047;
+        let y = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        let z = (0.0193 * c[0] + 0.1192 * c[1] + 0.9505 * c[2]) / 1.08883;
+        let f = |t: f32| if t > 0.008856 { t.cbrt() } else { 7.787 * t + 16.0 / 116.0 };
+        [116.0 * f(y) - 16.0, 500.0 * (f(x) - f(y)), 200.0 * (f(y) - f(z))]
+    }
+    let sims: [[[f32; 3]; 3]; 4] = [
+        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        [[0.367322, 0.860646, -0.227968], [0.280085, 0.672501, 0.047413], [-0.011820, 0.042940, 0.968881]],
+        [[0.152286, 1.052583, -0.204868], [0.114503, 0.786281, 0.099216], [-0.003882, -0.048116, 1.051998]],
+        [[1.255528, -0.076749, -0.178779], [-0.078411, 0.930809, 0.147602], [0.004733, 0.691367, 0.303900]],
+    ];
+    let kinds = [CRIMSON, role::API_SERVER, role::ROUTER, role::SOURCE, role::CLIENT_SPHERE, role::WORKER];
+    for dark in [true, false] {
+        let s = paint::SphereStyle::for_theme(dark);
+        let cores: Vec<[f32; 3]> = kinds
+            .iter()
+            .map(|b| {
+                let c = paint::backing_color(*b, &s);
+                [lin(c.r()), lin(c.g()), lin(c.b())]
+            })
+            .collect();
+        for m in &sims {
+            let sim = |c: &[f32; 3]| {
+                let v = |r: usize| (m[r][0] * c[0] + m[r][1] * c[1] + m[r][2] * c[2]).clamp(0.0, 1.0);
+                lab([v(0), v(1), v(2)])
+            };
+            for i in 0..kinds.len() {
+                for j in i + 1..kinds.len() {
+                    let (a, b) = (sim(&cores[i]), sim(&cores[j]));
+                    let d = ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
+                    // >= 10 for every pair (the API satellite and the router are
+                    // the closest under tritanopia; they also differ in size and
+                    // the satellite is always docked to the main server)
+                    assert!(d >= 10.0, "dark={dark} {:?} vs {:?}: dE {d:.1}", kinds[i], kinds[j]);
+                }
+            }
+        }
+    }
 }

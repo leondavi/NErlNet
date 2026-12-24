@@ -978,7 +978,7 @@ impl Canvas {
             ("API endpoint", palette::role::API_SERVER, 6.0),
             ("Router", palette::role::ROUTER, 8.0),
             ("Source", palette::role::SOURCE, 7.0),
-            ("Client", palette::role::CLIENT, 7.5),
+            ("Client", palette::role::CLIENT_SPHERE, 7.5),
             ("Worker", palette::role::WORKER, 6.0),
         ];
         let row = 22.0;
@@ -1036,8 +1036,9 @@ impl Canvas {
         }
         let view_world = Rect::from_min_max(self.to_world(rect.min, rect.min), self.to_world(rect.min, rect.max));
         let vr = Rect::from_min_max(map(view_world.min), map(view_world.max)).intersect(mr);
-        painter.rect_filled(vr, 3, alpha(c.glow, 18));
-        painter.rect_stroke(vr, 3, Stroke::new(1.2, c.glow), StrokeKind::Inside);
+        // neutral viewport frame: crimson belongs to the main server sphere
+        painter.rect_filled(vr, 3, alpha(c.text, 14));
+        painter.rect_stroke(vr, 3, Stroke::new(1.2, alpha(c.text, 170)), StrokeKind::Inside);
         let r = ui.interact(mr, ui.scope_id().with("minimap"), Sense::click_and_drag());
         if r.clicked() || r.dragged() {
             if let Some(p) = r.interact_pointer_pos() {

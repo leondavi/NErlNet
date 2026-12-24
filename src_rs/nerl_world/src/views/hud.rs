@@ -241,7 +241,16 @@ pub fn capsule_scaled(
     let rect = Rect::from_center_size(centre, size);
     let (c, r) = node_sphere(rect);
     let s = SphereStyle::for_theme(m.is_dark());
-    let led = if let Some(led) = st.led {
+    // colour means kind: a machine keeps the device colour and shows its
+    // health on the light instead of tinting the sphere
+    let device_health =
+        (icon == nerl_theme::icons::DESKTOP && color != palette::role::DEVICE).then_some(color);
+    let color = if device_health.is_some() {
+        palette::role::DEVICE
+    } else {
+        color
+    };
+    let led = if let Some(led) = st.led.or(device_health) {
         Some(led)
     } else if st.failed {
         Some(palette::ERROR)
@@ -253,11 +262,11 @@ pub fn capsule_scaled(
         None
     };
     let reduce = nerl_theme::anim::reduce_motion(ui.ctx());
-    // the main server is the official crimson; workers amber
+    // the sphere colour of the role (official crimson, deep client blue …)
     let base = if color == palette::CRIMSON_GLOW {
         palette::CRIMSON
     } else {
-        color
+        nerl_theme::roles::sphere_color_of(color)
     };
     let fam = nerl_theme::fonts::heading_family();
     let mut n = SphereNode::new(base, icon, "", "", 1.0, LabelPlace::Hidden);
@@ -305,11 +314,7 @@ pub fn capsule_scaled(
             (spos, sg)
         });
         // a plate under the text: links never cross the labels
-        p.rect_filled(
-            plate.expand2(Vec2::new(4.0, 1.0)),
-            CornerRadius::same(4),
-            s.plate(),
-        );
+        paint::label_plate(p, plate.expand2(Vec2::new(4.0, 1.0)), &s);
         p.galley(tpos, tg, s.text);
         if let Some((spos, sg)) = sub {
             p.galley(spos, sg, s.text_weak);

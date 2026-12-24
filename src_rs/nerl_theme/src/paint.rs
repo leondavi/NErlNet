@@ -522,7 +522,10 @@ pub fn space_background(painter: &Painter, rect: Rect, c: &Colors, pan: Vec2, zo
     let major_every = 4i64;
     let dot = |a: f32| alpha(gc, (a * 255.0) as u8);
     let (mi, ma) = (dot(minor_a), dot(major_a));
-    let step = if minor >= 10.0 { minor } else { minor * major_every as f32 };
+    // the minor grid needs at least 10 pt between dots and at most ~25k dots
+    // on screen (a 5K canvas zoomed out keeps only the major grid)
+    let minor_dots = (rect.width() / minor.max(1.0)) * (rect.height() / minor.max(1.0));
+    let step = if minor >= 10.0 && minor_dots <= 25_000.0 { minor } else { minor * major_every as f32 };
     let only_major = step > minor;
     let i0 = (-pan.x / step).floor() as i64;
     let j0 = (-pan.y / step).floor() as i64;

@@ -37,6 +37,11 @@ pub mod role {
     pub const ROUTER: Color32 = Color32::from_rgb(0x94, 0xA3, 0xB8);
     pub const SOURCE: Color32 = super::CYAN;
     pub const CLIENT: Color32 = Color32::from_rgb(0x60, 0xA5, 0xFA);
+    /// Client spheres: a deeper blue than the UI's client colour, so a client
+    /// never looks like a source (cyan) or the API endpoint (violet), also
+    /// under deuteranopia, protanopia and tritanopia (CIELAB distance >= 20
+    /// to every other sphere colour in all four visions).
+    pub const CLIENT_SPHERE: Color32 = Color32::from_rgb(0x1F, 0x5B, 0xE0);
     pub const WORKER: Color32 = super::AMBER;
     pub const FED_SERVER: Color32 = Color32::from_rgb(0xF4, 0x72, 0xB6);
     pub const FED_CLIENT: Color32 = Color32::from_rgb(0xC0, 0x84, 0xFC);

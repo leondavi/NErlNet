@@ -1,14 +1,17 @@
-//! Connected glass spheres: the entities of a cluster diagram and the tubes
-//! that join them (NerlDesigner's cluster canvas, NerlWorld's network map).
+//! Connected bubble spheres: the entities of a cluster diagram and the
+//! tubes that join them (NerlDesigner's cluster canvas, NerlWorld's network
+//! map).
 //!
-//! A sphere is partly glassy: a solid core where the glyph sits, a thin
-//! translucent band (the background and the tube ends show faintly through
-//! it), a Fresnel rim, a crisp specular highlight, a soft lower reflection,
-//! a hue-tinted shadow, a contact shadow and a caustic. Every layer is a
-//! radial gradient built as a fan mesh with one ring of vertices per colour
-//! stop, so the look matches the SVG export layer for layer. Tubes are three
-//! strokes (shadow, body, sheen) cut at `0.88 r` inside each sphere and bent
-//! only when a sphere is in the way.
+//! A sphere is a bubble: a half-transparent body (the canvas, grid and tube
+//! ends show through it), denser towards a thin, bright Fresnel rim with a
+//! gentle iridescent film, a window highlight along the upper-left rim, a
+//! small glint at the lower right, a faint inner reflection and a soft,
+//! light, floating shadow. A denser inner disc backs the glyph so it stays
+//! readable. Every layer is a radial gradient or an arc strip built as a
+//! mesh with per-vertex alpha, so the look matches the SVG export layer for
+//! layer. Tubes are four strokes (shadow, body, underside, sheen) that run
+//! behind the bubble to the edge of the glyph backing and bend only when a
+//! sphere is in the way.
 //!
 //! All visual parameters live in [`SphereStyle`] and [`TubeStyle`] (one value
 //! per theme), so the look is tuned in one place.
@@ -20,6 +23,9 @@ use egui::{pos2, vec2, Color32, CornerRadius, FontId, Galley, Painter, Pos2, Rec
 use std::f32::consts::{PI, TAU};
 use std::sync::Arc;
 
+/// Glyph size as a fraction of the sphere radius (it sits on the backing).
+pub const GLYPH: f32 = 0.66;
+
 /// Ink black that keeps shading from going muddy.
 pub const INK: Color32 = Color32::from_rgb(0x0A, 0x0B, 0x10);
 const W: Color32 = Color32::WHITE;
@@ -30,7 +36,7 @@ const BADGE_INK: Color32 = Color32::from_rgb(0x12, 0x13, 0x1A);
 // Styles
 // ---------------------------------------------------------------------------
 
-/// Visual parameters of a glass sphere (one value per theme). Alphas are
+/// Visual parameters of a bubble sphere (one value per theme). Alphas are
 /// 0..1; lengths are fractions of the radius unless noted otherwise.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SphereStyle {
@@ -38,33 +44,36 @@ pub struct SphereStyle {
     /// Colour under the labels (device frame over the canvas): label plates,
     /// LED and badge cut-outs, glyph contrast.
     pub surface: Color32,
-    /// Body: solid core, translucent band, denser edge darkened towards ink.
-    pub core_a: f32,
-    pub band_a: f32,
-    pub edge_a: f32,
-    pub edge_k: f32,
-    /// Volume: focal light tint and the terminator darkening.
-    pub vol_hi: f32,
-    pub vol_k1: f32,
-    pub vol_k2: f32,
-    /// Inner refraction tint (hue gathered on the far side).
-    pub refr_a: f32,
-    /// Fresnel rim: peak alpha; the dark theme uses a hue-light rim, light white.
+    /// Half-transparent body: alpha at the centre, at 0.70 r and at the rim
+    /// (denser towards the rim, like a soap film seen edge-on).
+    pub body_c: f32,
+    pub body_m: f32,
+    pub body_e: f32,
+    /// Rim colour of the body: the hue mixed this much towards white.
+    pub rim_tint: f32,
+    /// Fresnel rim: peak alpha and how far its colour mixes towards white.
     pub fresnel_a: f32,
-    pub fresnel_hue: bool,
-    /// Secondary reflection along the lower edge: peak alpha.
-    pub lower_a: f32,
-    /// Crisp specular: peak alpha.
-    pub spec_a: f32,
+    pub fresnel_white: f32,
+    /// Iridescent film on the rim: alpha and the largest hue drift (degrees).
+    pub irid_a: f32,
+    pub irid_deg: f32,
+    /// Faint inner reflection of the far wall (lower half): peak alpha.
+    pub inner_a: f32,
+    /// Window highlight along the upper-left rim and the lower-right glint.
+    pub window_a: f32,
+    pub glint_a: f32,
+    /// Glyph backing: alpha of the denser inner disc (the glyph's contrast is
+    /// measured on it) and its radius.
+    pub core_a: f32,
+    pub back_r: f32,
     /// Outline (1 px): mix towards white (dark) or ink (light) and alpha.
     pub outline_mix: f32,
     pub outline_a: f32,
-    /// Hue-tinted soft shadow, contact shadow, caustic.
+    /// Soft floating shadow (hue-tinted) and a faint contact shadow.
     pub shadow_ink: Color32,
     pub shadow_hue: f32,
     pub shadow_a: f32,
     pub contact_a: f32,
-    pub caustic_a: f32,
     /// Label plates: alpha of `surface`.
     pub plate_a: f32,
     /// Neutral selection ring colour.
@@ -82,26 +91,28 @@ impl SphereStyle {
     pub fn dark() -> SphereStyle {
         SphereStyle {
             dark: true,
-            surface: Color32::from_rgb(0x14, 0x14, 0x1A),
-            core_a: 0.90,
-            band_a: 0.52,
-            edge_a: 0.82,
-            edge_k: 0.20,
-            vol_hi: 0.30,
-            vol_k1: 0.22,
-            vol_k2: 0.34,
-            refr_a: 0.38,
-            fresnel_a: 0.55,
-            fresnel_hue: true,
-            lower_a: 0.26,
-            spec_a: 0.92,
-            outline_mix: 0.45,
-            outline_a: 0.55,
+            // a device frame over the vignette near the canvas centre, where
+            // clusters sit: label plates match it instead of showing as boxes
+            surface: Color32::from_rgb(0x17, 0x17, 0x1E),
+            body_c: 0.30,
+            body_m: 0.36,
+            body_e: 0.62,
+            rim_tint: 0.18,
+            fresnel_a: 0.78,
+            fresnel_white: 0.62,
+            irid_a: 0.28,
+            irid_deg: 26.0,
+            inner_a: 0.16,
+            window_a: 0.92,
+            glint_a: 0.50,
+            core_a: 0.88,
+            back_r: 0.56,
+            outline_mix: 0.50,
+            outline_a: 0.70,
             shadow_ink: Color32::BLACK,
-            shadow_hue: 0.30,
-            shadow_a: 0.50,
-            contact_a: 0.55,
-            caustic_a: 0.16,
+            shadow_hue: 0.35,
+            shadow_a: 0.30,
+            contact_a: 0.10,
             plate_a: 0.80,
             select: Color32::from_rgb(0xEE, 0xEF, 0xF4),
             violet_ink: Color32::from_rgb(0xA7, 0x8B, 0xFA),
@@ -116,25 +127,26 @@ impl SphereStyle {
         SphereStyle {
             dark: false,
             surface: Color32::from_rgb(0xFC, 0xFC, 0xFE),
+            body_c: 0.24,
+            body_m: 0.30,
+            body_e: 0.58,
+            rim_tint: 0.10,
+            fresnel_a: 0.70,
+            fresnel_white: 1.0,
+            irid_a: 0.24,
+            irid_deg: 26.0,
+            inner_a: 0.30,
+            window_a: 0.96,
+            glint_a: 0.60,
             core_a: 0.88,
-            band_a: 0.46,
-            edge_a: 0.90,
-            edge_k: 0.34,
-            vol_hi: 0.30,
-            vol_k1: 0.14,
-            vol_k2: 0.22,
-            refr_a: 0.30,
-            fresnel_a: 0.42,
-            fresnel_hue: false,
-            lower_a: 0.45,
-            spec_a: 0.95,
-            outline_mix: 0.50,
-            outline_a: 0.70,
+            back_r: 0.56,
+            // a defined edge on white: at least 3:1 against the surface
+            outline_mix: 0.46,
+            outline_a: 0.75,
             shadow_ink: Color32::from_rgb(0x14, 0x18, 0x28),
             shadow_hue: 0.45,
-            shadow_a: 0.22,
-            contact_a: 0.28,
-            caustic_a: 0.22,
+            shadow_a: 0.12,
+            contact_a: 0.06,
             plate_a: 0.85,
             select: Color32::from_rgb(0x12, 0x13, 0x1A),
             violet_ink: Color32::from_rgb(0x6D, 0x28, 0xD9),
@@ -274,9 +286,15 @@ pub mod radius {
     pub const WORKER: f32 = 14.0;
 }
 
-/// Below this on-screen radius (points, independent of the canvas zoom) a
-/// sphere is a flat disc.
+/// Below this on-screen radius in physical pixels a sphere is a flat disc
+/// (compare `r * pixels_per_point`, see [`is_flat`]).
 pub const LOD_FLAT_PX: f32 = 7.0;
+
+/// Whether a sphere of radius `r` (points) is drawn as a flat disc at `ppp`
+/// pixels per point.
+pub fn is_flat(r: f32, ppp: f32) -> bool {
+    r * ppp < LOD_FLAT_PX
+}
 
 /// Hit radius of a sphere of on-screen radius `r` (points).
 pub fn hit_radius(r: f32) -> f32 {
@@ -311,8 +329,10 @@ fn bez(cp: &[Pos2; 4], t: f32) -> Pos2 {
         .to_pos2()
 }
 
-/// Fraction of the radius at which tubes stop inside a sphere.
-pub const TUBE_CUT: f32 = 0.88;
+/// Fraction of the radius at which tubes stop inside a sphere: they run
+/// behind the half-transparent bubble (visible through it) and end at the
+/// edge of the glyph backing, never under the glyph.
+pub const TUBE_CUT: f32 = 0.60;
 
 /// Control points (a cubic carrying a quadratic) of the tube between the
 /// spheres (`a`, `ra`) and (`b`, `rb`). Straight by default; when the line
@@ -492,32 +512,27 @@ fn fan(mesh: &mut Mesh, c: Pos2, rx: f32, ry: f32, rot: f32, origin: Pos2, stops
     }
 }
 
-/// Shadow layers under a sphere: hue-tinted soft shadow, contact shadow and
-/// caustic (draw every shadow before every sphere). `lifted`: dragged.
+/// Shadow under a bubble: a soft, light, hue-tinted shadow offset below it
+/// (bubbles float) and a faint contact shadow (draw every shadow before every
+/// sphere). `lifted`: dragged.
 pub fn sphere_shadow(painter: &Painter, c: Pos2, r: f32, base: Color32, s: &SphereStyle, lifted: bool, offline: bool) {
     let ppp = painter.pixels_per_point();
-    if r < LOD_FLAT_PX {
+    if is_flat(r, ppp) {
         return;
     }
     let d = dirs(segments_for(r * ppp).min(48));
     let mut m = Mesh::default();
-    m.reserve_vertices(4 + 5 * d.len());
+    m.reserve_vertices(2 + 6 * d.len());
     let dim = if offline { 0.5 } else { 1.0 };
     let base = if offline { offline_base(base) } else { base };
     let ink = mix(s.shadow_ink, base, s.shadow_hue);
-    let lift = if lifted { 2.0 } else { 1.0 };
+    let lift = if lifted { 1.6 } else { 1.0 };
     let sa = s.shadow_a * dim * if lifted { 0.8 } else { 1.0 };
-    let sc = c + vec2(0.12 * r * lift, 0.30 * r * lift);
-    let sr = 1.18 * r * if lifted { 1.15 } else { 1.0 };
-    fan(&mut m, sc, sr, sr, 0.0, sc, &[(0.0, fa(ink, sa)), (0.62, fa(ink, sa * 0.55)), (1.0, fa(ink, 0.0))], &d, 0.0);
-    if !lifted {
-        let cc = c + vec2(0.0, 0.90 * r);
-        fan(&mut m, cc, 0.78 * r, 0.20 * r, 0.0, cc, &[(0.0, fa(ink, s.contact_a * dim)), (1.0, fa(ink, 0.0))], &d, 0.0);
-        if !offline {
-            let ca = c + vec2(0.34 * r, 1.02 * r);
-            let col = mix(base, W, 0.35);
-            fan(&mut m, ca, 0.42 * r, 0.13 * r, 0.0, ca, &[(0.0, fa(col, s.caustic_a)), (1.0, fa(col, 0.0))], &d, 0.0);
-        }
+    let sc = c + vec2(0.10 * r * lift, 0.62 * r * lift);
+    fan(&mut m, sc, 1.05 * r, 0.62 * r, 0.0, sc, &[(0.0, fa(ink, sa)), (0.5, fa(ink, sa * 0.6)), (1.0, fa(ink, 0.0))], &d, 0.0);
+    if !lifted && s.contact_a > 0.0 {
+        let cc = c + vec2(0.0, 1.04 * r);
+        fan(&mut m, cc, 0.62 * r, 0.12 * r, 0.0, cc, &[(0.0, fa(ink, s.contact_a * dim)), (1.0, fa(ink, 0.0))], &d, 0.0);
     }
     painter.add(Shape::mesh(m));
 }
@@ -528,35 +543,116 @@ pub fn offline_base(base: Color32) -> Color32 {
     mix(base, Color32::from_rgb(g, g, g), 0.80)
 }
 
-/// Number of vertices of a glass sphere body of radius `r` (points) at
-/// `ppp` pixels per point (for the performance report and tests).
+/// `c` with its hue turned by `deg` degrees and its saturation scaled by
+/// `sat` (HSL), for the bubble's iridescent film.
+pub fn hue_shift(c: Color32, deg: f32, sat: f32) -> Color32 {
+    let (r, g, b) = (c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0);
+    let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
+    let l = (mx + mn) / 2.0;
+    let dlt = mx - mn;
+    if dlt < 1e-5 {
+        return c;
+    }
+    let s = if l > 0.5 { dlt / (2.0 - mx - mn) } else { dlt / (mx + mn) };
+    let h = if mx == r {
+        ((g - b) / dlt).rem_euclid(6.0)
+    } else if mx == g {
+        (b - r) / dlt + 2.0
+    } else {
+        (r - g) / dlt + 4.0
+    } / 6.0;
+    let h = (h + deg / 360.0).rem_euclid(1.0);
+    let s = (s * sat).clamp(0.0, 1.0);
+    let q = if l < 0.5 { l * (1.0 + s) } else { l + s - l * s };
+    let p = 2.0 * l - q;
+    let ch = |t: f32| {
+        let t = t.rem_euclid(1.0);
+        let v = if t < 1.0 / 6.0 {
+            p + (q - p) * 6.0 * t
+        } else if t < 0.5 {
+            q
+        } else if t < 2.0 / 3.0 {
+            p + (q - p) * (2.0 / 3.0 - t) * 6.0
+        } else {
+            p
+        };
+        (v * 255.0).round().clamp(0.0, 255.0) as u8
+    };
+    Color32::from_rgb(ch(h + 1.0 / 3.0), ch(h), ch(h - 1.0 / 3.0))
+}
+
+/// Number of vertices of a bubble body of radius `r` (points) at `ppp`
+/// pixels per point (for the performance report and tests).
 pub fn sphere_vertex_count(r: f32, ppp: f32) -> usize {
-    if r < LOD_FLAT_PX {
+    if is_flat(r, ppp) {
         return 24;
     }
     let s = segments_for(r * ppp);
-    let body = 1 + 5 * s; // 4 stops + the extra 0.75 ring + feather
-    let volume = 1 + 4 * s;
-    let refr = 1 + s;
+    let body = 1 + 5 * s; // 4 stops + feather
+    let irid = 3 * s;
+    let backing = 1 + 2 * s;
+    let inner = 34;
     let fresnel = 1 + 3 * s;
-    let lower = 34;
-    let spec = 1 + 2 * 24;
-    body + volume + refr + fresnel + lower + spec
+    let window = 4 * 21;
+    let glint = 1 + 2 * 24;
+    body + irid + backing + inner + fresnel + window + glint
 }
 
-/// The glass body: layers 2 to 8 (body, volume, refraction tint, Fresnel
-/// rim, lower reflection, specular, outline). `hover` raises the outline;
-/// `offline` drops the glass layers and dashes the outline.
+/// A strip along an arc (`a0`..`a1` degrees) between radii `r0` and `r1`
+/// with alpha `profile(s)` (s = 0..1 along the arc) of `col`; `feather`
+/// (points) adds transparent edge rows so the strip stays anti-aliased.
+#[allow(clippy::too_many_arguments)]
+fn arc_strip(
+    m: &mut Mesh,
+    c: Pos2,
+    r0: f32,
+    r1: f32,
+    a0: f32,
+    a1: f32,
+    n: usize,
+    col: Color32,
+    feather: f32,
+    profile: impl Fn(f32) -> f32,
+) {
+    let rows: Vec<(f32, bool)> = if feather > 0.0 {
+        vec![(r0 - feather, false), (r0, true), (r1, true), (r1 + feather, false)]
+    } else {
+        vec![(r0, true), (r1, true)]
+    };
+    let base = m.vertices.len() as u32;
+    let k = rows.len() as u32;
+    for i in 0..=n {
+        let s01 = i as f32 / n as f32;
+        let a = (a0 + (a1 - a0) * s01).to_radians();
+        let dir = vec2(a.cos(), a.sin());
+        let al = profile(s01).clamp(0.0, 1.0);
+        for (rr, on) in &rows {
+            m.colored_vertex(c + dir * *rr, if *on { fa(col, al) } else { Color32::TRANSPARENT });
+        }
+    }
+    for i in 0..n as u32 {
+        for j in 0..k - 1 {
+            let (p, q) = (base + i * k + j, base + (i + 1) * k + j);
+            m.add_triangle(p, q, q + 1);
+            m.add_triangle(p, q + 1, p + 1);
+        }
+    }
+}
+
+/// The bubble: layers 2 to 9 (half-transparent body, iridescent film, glyph
+/// backing, inner reflection, Fresnel rim, window highlight, glint, outline).
+/// `hover` raises the outline; `offline` keeps only the body, a lighter
+/// backing and a dashed outline.
 pub fn sphere_body(painter: &Painter, c: Pos2, r: f32, base: Color32, s: &SphereStyle, hover: bool, offline: bool) {
     let ppp = painter.pixels_per_point();
     let r_px = r * ppp;
     let base = if offline { offline_base(base) } else { base };
     let group = if offline { 0.62 } else { 1.0 };
     let g = |col: Color32, a: f32| fa(col, a * group);
-    if r < LOD_FLAT_PX {
+    if is_flat(r, ppp) {
         // level of detail: a flat disc (at least 4 px) and the outline
         let rr = r.max(4.0);
-        painter.circle_filled(c, rr, g(base, 1.0));
+        painter.circle_filled(c, rr, g(base, 0.85));
         painter.circle_stroke(c, rr - 0.5, Stroke::new(1.0, outline_color(base, s, false)));
         return;
     }
@@ -565,11 +661,8 @@ pub fn sphere_body(painter: &Painter, c: Pos2, r: f32, base: Color32, s: &Sphere
     let rb = r - feather;
     let mut m = Mesh::default();
     m.reserve_vertices(sphere_vertex_count(r, ppp));
-    // 2. translucent body: solid core, thin translucent band, denser edge
-    let edge = mix(base, INK, s.edge_k);
-    let band = mix(base, W, 0.10);
-    let core = g(base, s.core_a);
-    let t75 = (0.75 - 0.62) / (0.90 - 0.62);
+    // 2. half-transparent body, denser towards the rim
+    let rim = mix(base, W, s.rim_tint);
     fan(
         &mut m,
         c,
@@ -577,37 +670,41 @@ pub fn sphere_body(painter: &Painter, c: Pos2, r: f32, base: Color32, s: &Sphere
         rb,
         0.0,
         c,
-        &[
-            (0.0, core),
-            (0.62, core),
-            (0.75, g(mix(base, band, t75), s.core_a + (s.band_a - s.core_a) * t75)),
-            (0.90, g(band, s.band_a)),
-            (1.0, g(edge, s.edge_a)),
-        ],
+        &[(0.0, g(base, s.body_c)), (0.70, g(base, s.body_m)), (0.92, g(rim, s.body_e * 0.8)), (1.0, g(rim, s.body_e))],
         &d,
         feather * 2.0,
     );
-    // 3. volume: focal light tint fading into a soft terminator
-    let hi = s.vol_hi * if offline { 0.4 } else { 1.0 };
-    let focal = c + vec2((0.34 - 0.5) * 2.0 * rb, (0.31 - 0.5) * 2.0 * rb);
-    fan(
-        &mut m,
-        c,
-        rb,
-        rb,
-        0.0,
-        focal,
-        &[(0.0, g(W, hi)), (0.28, g(W, hi * 0.2)), (0.55, fa(INK, 0.0)), (0.86, g(INK, s.vol_k1)), (1.0, g(INK, s.vol_k2))],
-        &d,
-        0.0,
-    );
     if !offline {
-        // 4. inner refraction tint
-        let rc = mix(base, W, 0.40);
-        let rcen = c + vec2(0.14 * r, 0.18 * r);
-        fan(&mut m, rcen, 0.60 * r, 0.60 * r, 0.0, rcen, &[(0.0, fa(rc, s.refr_a)), (1.0, fa(rc, 0.0))], &d, 0.0);
-        // 5. Fresnel rim
-        let fcol = if s.fresnel_hue { mix(base, W, 0.55) } else { W };
+        // 3. iridescent film: a gentle hue drift around the rim (the entity's
+        // hue stays dominant), flat across the band, fading at both edges
+        let n = d.len() as u32;
+        let base_i = m.vertices.len() as u32;
+        for &(rr, on) in &[(0.86f32, 0.0f32), (0.93, 1.0), (0.99, 0.55)] {
+            for (j, (dx, dy)) in d.iter().enumerate() {
+                let th = j as f32 / n as f32 * TAU;
+                let col = mix(hue_shift(base, s.irid_deg * (2.0 * th + 0.6).sin(), 0.75), W, 0.35);
+                m.colored_vertex(c + vec2(*dx, *dy) * rr * r, fa(col, s.irid_a * on));
+            }
+        }
+        for k in 0..2u32 {
+            let (r0, r1) = (base_i + k * n, base_i + (k + 1) * n);
+            for i in 0..n {
+                let j = (i + 1) % n;
+                m.add_triangle(r0 + i, r1 + i, r1 + j);
+                m.add_triangle(r0 + i, r1 + j, r0 + j);
+            }
+        }
+    }
+    // 4. glyph backing: a denser inner disc with a soft edge
+    let back = if offline { s.core_a * 0.7 } else { s.core_a };
+    let br = s.back_r * r;
+    fan(&mut m, c, br, br, 0.0, c, &[(0.0, g(base, back)), (0.72, g(base, back)), (1.0, fa(base, 0.0))], &d, 0.0);
+    if !offline {
+        // 5. faint inner reflection of the far wall, lower half
+        let w = (0.07 * r).max(1.0 / ppp);
+        arc_strip(&mut m, c, 0.80 * r - w / 2.0, 0.80 * r + w / 2.0, 30.0, 150.0, 16, W, 0.0, |t| s.inner_a * (PI * t).sin());
+        // 6. bright, crisp Fresnel rim
+        let fcol = mix(base, W, s.fresnel_white);
         fan(
             &mut m,
             c,
@@ -615,43 +712,37 @@ pub fn sphere_body(painter: &Painter, c: Pos2, r: f32, base: Color32, s: &Sphere
             rb,
             0.0,
             c,
-            &[(0.0, fa(fcol, 0.0)), (0.80, fa(fcol, 0.0)), (0.95, fa(fcol, s.fresnel_a)), (1.0, fa(fcol, s.fresnel_a * 0.55))],
+            &[(0.0, fa(fcol, 0.0)), (0.86, fa(fcol, 0.0)), (0.965, fa(fcol, s.fresnel_a)), (1.0, fa(fcol, s.fresnel_a * 0.55))],
             &d,
             0.0,
         );
-        // 6. secondary reflection along the lower edge (35° to 145°)
-        let base_i = m.vertices.len() as u32;
-        let (r0, r1) = (0.84 * r, 0.92 * r);
-        for i in 0..17 {
-            let s01 = i as f32 / 16.0;
-            let a = (35.0 + 110.0 * s01).to_radians();
-            let col = fa(W, s.lower_a * (PI * s01).sin());
-            let dir = vec2(a.cos(), a.sin());
-            m.colored_vertex(c + dir * r0, col);
-            m.colored_vertex(c + dir * r1, col);
-        }
-        for i in 0..16u32 {
-            let k = base_i + 2 * i;
-            m.add_triangle(k, k + 1, k + 3);
-            m.add_triangle(k, k + 3, k + 2);
-        }
-        // 7. crisp specular: a flat plateau to t = 0.55, then falling off
+        // 7. window highlight: a curved pane along the upper-left rim with
+        // crisp (feathered, not blurred) edges and short fades at its ends
+        let (rw, ww) = (0.76 * r, 0.13 * r);
+        arc_strip(&mut m, c, rw - ww / 2.0, rw + ww / 2.0, 196.0, 252.0, 20, W, feather, |t| {
+            s.window_a * (t / 0.18).min((1.0 - t) / 0.18).min(1.0)
+        });
+        // 8. small secondary glint, lower right
         let sd = dirs(24);
-        let sc = c + vec2(-0.34 * r, -0.46 * r);
+        let gc = c + vec2(0.50 * r, 0.50 * r);
         fan(
             &mut m,
-            sc,
-            0.26 * r,
-            0.14 * r,
-            (-32.0f32).to_radians(),
-            sc,
-            &[(0.0, fa(W, s.spec_a)), (0.55, fa(W, s.spec_a * 0.80)), (1.0, fa(W, 0.0))],
+            gc,
+            0.13 * r,
+            0.06 * r,
+            (-45.0f32).to_radians(),
+            gc,
+            &[(0.0, fa(W, s.glint_a)), (0.6, fa(W, s.glint_a * 0.6)), (1.0, fa(W, 0.0))],
             &sd,
             0.0,
         );
     }
     painter.add(Shape::mesh(m));
-    // 8. outline: 1 px that does not scale with the canvas zoom
+    if !offline {
+        // a small round glint beside the window pane (egui feathers circles)
+        painter.circle_filled(c + vec2(-0.28 * r, -0.46 * r), (0.045 * r).max(0.6), fa(W, s.window_a * 0.85));
+    }
+    // 9. outline: 1 px that does not scale with the canvas zoom
     let w = 1.0;
     if offline {
         let pts: Vec<Pos2> = (0..=72)
@@ -667,26 +758,27 @@ pub fn sphere_body(painter: &Painter, c: Pos2, r: f32, base: Color32, s: &Sphere
 }
 
 fn outline_color(base: Color32, s: &SphereStyle, hover: bool) -> Color32 {
-    let (col, a) = if s.dark {
-        if palette::contrast(Color32::from_rgb(base.r(), base.g(), base.b()), s.surface) < 3.0 {
-            (mix(base, W, 0.55), 0.70)
-        } else {
-            (mix(base, W, s.outline_mix), s.outline_a)
-        }
-    } else {
-        (mix(base, INK, s.outline_mix), s.outline_a)
-    };
-    fa(col, (a * if hover { 1.35 } else { 1.0 }).min(1.0))
+    let col = if s.dark { mix(base, W, s.outline_mix) } else { mix(base, INK, s.outline_mix) };
+    fa(col, (s.outline_a * if hover { 1.25 } else { 1.0 }).min(1.0))
 }
 
-/// Glyph colour on a sphere of `base`: white @ 0.94 when it reaches 4.5:1 on
-/// the composited core, else a deep tone of the core.
+/// What the glyph backing of a bubble of `base` looks like on the canvas
+/// surface (the backing over the half-transparent body).
+pub fn backing_color(base: Color32, s: &SphereStyle) -> Color32 {
+    over(base, s.core_a, over(base, s.body_c, s.surface))
+}
+
+/// Glyph colour on a bubble of `base`: opaque white when it reaches 4.5:1 on
+/// the glyph backing, else whichever of white and a deep tone of the backing
+/// contrasts more (mid-dark blues read better in white).
 pub fn glyph_color(base: Color32, s: &SphereStyle) -> Color32 {
-    let core = over(base, s.core_a, s.surface);
-    if palette::contrast(W, core) >= 4.5 {
-        fa(W, 0.94)
+    let core = backing_color(base, s);
+    let white = palette::contrast(W, core);
+    let deep = mix(core, INK, 0.78);
+    if white >= 4.5 || white >= palette::contrast(deep, core) {
+        W
     } else {
-        mix(core, INK, 0.78)
+        deep
     }
 }
 
@@ -697,9 +789,11 @@ pub fn sphere(painter: &Painter, c: Pos2, r: f32, base: Color32, icon: &str, s: 
     glyph(painter, c, r, base, icon, s, 9.0);
 }
 
+/// `min_px`: smallest glyph worth drawing, in physical pixels (a 2x display
+/// keeps the glyphs of small spheres that a 1x display drops).
 fn glyph(painter: &Painter, c: Pos2, r: f32, base: Color32, icon: &str, s: &SphereStyle, min_px: f32) {
-    let size = 0.78 * r;
-    if icon.is_empty() || size < min_px {
+    let size = GLYPH * r;
+    if icon.is_empty() || size * painter.pixels_per_point() < min_px {
         return;
     }
     painter.text(c, egui::Align2::CENTER_CENTER, icon, FontId::proportional(size), glyph_color(base, s));
@@ -709,12 +803,13 @@ fn glyph(painter: &Painter, c: Pos2, r: f32, base: Color32, icon: &str, s: &Sphe
 // Decorations
 // ---------------------------------------------------------------------------
 
-/// Neutral selection ring: 2 px in the text colour at `r + 4 √zoom`, with a
-/// 6 px halo in the base colour.
+/// Neutral selection ring: 1.5 px in the text colour at `r + 4 √zoom`, with
+/// a 4 px halo in the base colour.
 pub fn selection_ring(painter: &Painter, c: Pos2, r: f32, base: Color32, s: &SphereStyle, zoom: f32, strength: f32) {
+    // a precise thin ring with a quiet halo in the hue (no heavy outline)
     let rr = r + 4.0 * zoom.max(0.25).sqrt();
-    painter.circle_stroke(c, rr + 3.0, Stroke::new(6.0, fa(base, 0.22 * strength)));
-    painter.circle_stroke(c, rr, Stroke::new(2.0, fa(s.select, strength)));
+    painter.circle_stroke(c, rr + 2.5, Stroke::new(4.0, fa(base, 0.16 * strength)));
+    painter.circle_stroke(c, rr, Stroke::new(1.5, fa(s.select, 0.88 * strength)));
 }
 
 /// A coloured focus ring (route destination …) in the selection geometry.
@@ -751,9 +846,12 @@ pub fn activity_ring(painter: &Painter, c: Pos2, r: f32, base: Color32, zoom: f3
 
 /// Health LED at the lower right of a sphere (NerlWorld).
 pub fn led(painter: &Painter, c: Pos2, r: f32, color: Color32, s: &SphereStyle) {
-    let lr = (0.13 * r).clamp(3.0, 4.5);
+    // small spheres (workers, compact maps) get a smaller light and cut-out,
+    // so the light never covers the glyph
+    let lr = (0.13 * r).clamp(2.0, 4.5);
+    let cut = if r < 14.0 { 1.0 } else { 1.5 };
     let p = c + vec2(0.707, 0.707) * 0.80 * r;
-    painter.circle_filled(p, lr + 1.5, s.surface);
+    painter.circle_filled(p, lr + cut, s.surface);
     painter.circle_filled(p, lr, color);
 }
 
@@ -768,7 +866,8 @@ pub enum Badge {
 
 /// Badge position and radius on a sphere.
 pub fn badge_anchor(c: Pos2, r: f32, zoom: f32) -> (Pos2, f32) {
-    (c + vec2(0.707, -0.707) * r, 7.0 * zoom.clamp(1.0, 1.4))
+    // never more than 0.42 r, so a badge on a worker leaves its glyph visible
+    (c + vec2(0.707, -0.707) * r, (7.0 * zoom.clamp(1.0, 1.4)).min((0.42 * r).max(3.5)))
 }
 
 /// Draw a warning or error badge.
@@ -831,6 +930,17 @@ pub fn fit_middle(painter: &Painter, text: &str, font: FontId, color: Color32, m
     }
     let f = crate::text::fit_galley(painter, text, font, color, max_w);
     (f.galley, true)
+}
+
+/// A label plate: the surface colour behind the text with soft (blurred)
+/// edges, so it hides the tubes under the text without showing as a box
+/// where the canvas vignette or a device frame differs from `surface`.
+pub fn label_plate(painter: &Painter, rect: Rect, s: &SphereStyle) {
+    // the blur fades half inside and half outside the shape: grow it by half
+    // the blur so `rect` itself stays fully covered
+    let blur = (rect.height() * 0.45).clamp(4.0, 8.0);
+    let shape = egui::epaint::RectShape::filled(rect.expand(blur * 0.5), CornerRadius::same(4 + (blur * 0.5) as u8), s.plate());
+    painter.add(shape.with_blur_width(blur));
 }
 
 /// Where the name and kind/status text go.
@@ -1031,17 +1141,12 @@ pub fn sphere_node(painter: &Painter, c: Pos2, r: f32, _colors: &Colors, dark: b
     }
     sphere_body(painter, c, r, n.base, &s, n.hover > 0.5 || n.dragging, n.offline);
     let min_px = if matches!(n.label, LabelPlace::Right) { 8.0 } else { 9.0 };
-    if r >= LOD_FLAT_PX {
+    let ppp = painter.pixels_per_point();
+    if !is_flat(r, ppp) {
         if n.offline {
-            let size = 0.78 * r;
-            if !n.icon.is_empty() && size >= min_px {
-                painter.text(
-                    c,
-                    egui::Align2::CENTER_CENTER,
-                    n.icon,
-                    FontId::proportional(size),
-                    fa(mix(offline_base(n.base), INK, 0.6), 0.9),
-                );
+            let size = GLYPH * r;
+            if !n.icon.is_empty() && size * ppp >= min_px {
+                painter.text(c, egui::Align2::CENTER_CENTER, n.icon, FontId::proportional(size), fa(s.text_weak, 0.9));
             }
         } else {
             glyph(painter, c, r, n.base, n.icon, &s, min_px);
@@ -1050,7 +1155,7 @@ pub fn sphere_node(painter: &Painter, c: Pos2, r: f32, _colors: &Colors, dark: b
     sphere_decorations(painter, c, r, &s, n);
     let lay = sphere_layout(painter, c, r, &s, n);
     if lay.plate.is_positive() {
-        painter.rect_filled(lay.plate, CornerRadius::same(4), s.plate());
+        label_plate(painter, lay.plate, &s);
     }
     if let Some((p, g)) = &lay.title {
         painter.galley(*p, g.clone(), s.text);
@@ -1194,15 +1299,18 @@ pub fn tube(painter: &Painter, cp: [Pos2; 4], k: TubeKind, t: &TubeStyle, zoom: 
     }
     // 2. body
     stroke_path(painter, pts.clone(), w, body);
-    // 3. sheen on the side facing the light
+    // 3. a darker underside and 4. a sheen on the side facing the light: a
+    // subtle gradient across the tube
     let d = cp[3] - cp[0];
     let mut n = vec2(-d.y, d.x).normalized();
     if n.dot(vec2(-0.6, -0.8)) < 0.0 {
         n = -n;
     }
+    let under: Vec<Pos2> = pts.iter().map(|p| *p - n * 0.24 * w).collect();
+    stroke_path(painter, under, (0.30 * w).max(0.6), fa(mix(body, INK, 0.30), 0.55 * a));
     let sheen_col = if k == TubeKind::Backbone { t.backbone_sheen } else { t.conn_sheen };
     let sheen: Vec<Pos2> = pts.iter().map(|p| *p + n * 0.22 * w).collect();
-    stroke_path(painter, sheen, (0.35 * w).max(0.8), fa(sheen_col, t.sheen_a * a));
+    stroke_path(painter, sheen, (0.30 * w).max(0.8), fa(sheen_col, t.sheen_a * a));
 }
 
 fn stroke_path(painter: &Painter, pts: Vec<Pos2>, w: f32, col: Color32) {
@@ -1254,18 +1362,37 @@ pub fn traffic_dots(
     let n = count.unwrap_or_else(|| ((span_u / 90.0).round() as usize).clamp(1, 4));
     let speed = 70.0 * zoom; // points per second
     let phase = ((time as f32 * speed / len) % 1.0 + 1.0) % 1.0;
-    let dr = (2.4 * zoom).clamp(1.8, 3.6);
+    let dr = (2.2 * zoom).clamp(1.7, 3.2);
+    let glow = t.dot_halo.map_or(t.dot, |h| Color32::from_rgb(h.r(), h.g(), h.b()));
+    let glow = if t.dark { palette::CYAN } else { glow };
+    let step = 3.0 * zoom.max(0.5) / len; // trail sample spacing (curve parameter)
     for k in 0..n {
         let u = ga + (1.0 - ga - gb) * ((phase + k as f32 / n as f32) % 1.0);
-        let p = curve_point(cp, u);
-        if let Some(h) = t.dot_halo {
-            painter.circle_filled(p, dr * 1.9, h);
+        // a short trail behind the head: six samples, thinning and fading
+        for q in (1..=6).rev() {
+            let uu = u - q as f32 * step;
+            if uu < ga {
+                continue;
+            }
+            let f = 1.0 - q as f32 / 7.0;
+            painter.circle_filled(curve_point(cp, uu), dr * (0.45 + 0.45 * f), fa(glow, 0.10 + 0.30 * f));
         }
+        let p = curve_point(cp, u);
+        soft_disc(painter, p, dr * 2.6, fa(glow, if t.dark { 0.35 } else { 0.22 }));
         if let Some(ring) = t.dot_ring {
             painter.circle_filled(p, dr + 1.0, ring);
         }
         painter.circle_filled(p, dr, t.dot);
     }
+}
+
+/// A disc fading from `col` at the centre to transparent at radius `r` (soft
+/// glow without a hard edge).
+pub fn soft_disc(painter: &Painter, c: Pos2, r: f32, col: Color32) {
+    let d = dirs(16);
+    let mut m = Mesh::default();
+    fan(&mut m, c, r, r, 0.0, c, &[(0.0, col), (1.0, Color32::TRANSPARENT)], &d, 0.0);
+    painter.add(Shape::mesh(m));
 }
 
 /// An open chevron with its tip at `tip`, pointing along `dir`: two strokes
@@ -1381,7 +1508,10 @@ pub fn comb_worker(c: Pos2, n: usize, i: usize) -> Pos2 {
     let full_rows = n / per;
     let in_row = if row < full_rows { per } else { n % per };
     let in_row = if in_row == 0 { per } else { in_row };
-    pos2(c.x + (col as f32 - (in_row as f32 - 1.0) / 2.0) * comb::PITCH - 24.0, c.y + comb::ROW + row as f32 * comb::ROW_PITCH)
+    // a lone worker sits straight under its client (a straight stem); a row
+    // shifts left so the sphere-and-label units centre under the client
+    let shift = if n == 1 { 0.0 } else { 24.0 };
+    pos2(c.x + (col as f32 - (in_row as f32 - 1.0) / 2.0) * comb::PITCH - shift, c.y + comb::ROW + row as f32 * comb::ROW_PITCH)
 }
 
 /// The hosting comb under a client at (`c`, `r`) with workers (radius `wr`)

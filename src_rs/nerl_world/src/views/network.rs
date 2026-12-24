@@ -1051,7 +1051,7 @@ fn minimap(ui: &Ui, canvas: Rect, g: &NetGraph, state: &NetworkUi, colors: &nerl
     p.rect_stroke(
         view,
         egui::CornerRadius::same(2),
-        Stroke::new(1.0, palette::CRIMSON_GLOW),
+        Stroke::new(1.0, palette::alpha(colors.text, 170)),
         egui::StrokeKind::Inside,
     );
 }
