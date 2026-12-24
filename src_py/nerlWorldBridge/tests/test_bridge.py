@@ -523,14 +523,30 @@ class ReceiverPreflightTest(unittest.TestCase):
     def test_port_with_a_listener_is_reported(self):
         import socket
         from session import ExperimentSession, SessionError
+        import session as session_module
         listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         listener.bind(("127.0.0.1", 0))
         listener.listen(1)
+        saved = session_module.RECEIVER_PORT_WAIT_S
+        session_module.RECEIVER_PORT_WAIT_S = 0.5
         try:
             with self.assertRaises(SessionError):
                 ExperimentSession._check_receiver_bindable("127.0.0.1", str(listener.getsockname()[1]))
         finally:
+            session_module.RECEIVER_PORT_WAIT_S = saved
             listener.close()
+
+    def test_port_released_shortly_after_is_waited_for(self):
+        # a sweep's next variant starts while the previous receiver is still closing
+        import socket
+        import threading
+        from session import ExperimentSession
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        port = listener.getsockname()[1]
+        threading.Timer(0.8, listener.close).start()
+        ExperimentSession._check_receiver_bindable("127.0.0.1", str(port))   # no error: waited for the release
 
 
 if __name__ == "__main__":

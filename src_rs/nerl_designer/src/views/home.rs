@@ -50,7 +50,7 @@ impl HomeView {
                 // full width, like the cards below (one right edge for the whole page)
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.add(nerl_theme::assets::logo(mode).fit_to_exact_size(egui::vec2(132.0, 120.0)));
+                    nerl_theme::logo::logo(ui, egui::vec2(132.0, 120.0));
                     ui.add_space(18.0);
                     ui.vertical(|ui| {
                         ui.label(RichText::new("Welcome to NerlDesigner").font(egui::FontId::new(26.0, nerl_theme::fonts::heading_family())).color(c.text));

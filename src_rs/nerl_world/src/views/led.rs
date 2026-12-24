@@ -45,7 +45,30 @@ pub fn led_word(led: Led) -> &'static str {
     }
 }
 
-/// Paint a LED at `center` (no interaction).
+/// Outer radius of a LED's glow at the peak of its pulse, in LED radii.
+pub const GLOW: f32 = 2.6;
+
+/// How far a LED of `radius` paints from its centre (glow at its peak):
+/// the room every layout must leave around it so the glow is never clipped.
+pub fn led_extent(radius: f32) -> f32 {
+    radius * GLOW
+}
+
+/// Side of the square a LED needs for its whole glow.
+pub fn led_slot_size(radius: f32) -> f32 {
+    (2.0 * led_extent(radius)).ceil()
+}
+
+/// Allocate room for a LED with its whole glow (rows, tables, chips) and
+/// paint it in the middle.
+pub fn led_slot(ui: &mut Ui, radius: f32, led: Led) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(led_slot_size(radius)), Sense::hover());
+    paint_led(ui, rect.center(), radius, led);
+    resp
+}
+
+/// Paint a LED at `center` (no interaction). It paints up to
+/// [`led_extent`]`(radius)` from the centre.
 pub fn paint_led(ui: &Ui, center: egui::Pos2, radius: f32, led: Led) {
     let dark = ui.visuals().dark_mode;
     let col = led_color(led, dark);
@@ -58,7 +81,7 @@ pub fn paint_led(ui: &Ui, center: egui::Pos2, radius: f32, led: Led) {
     if led != Led::Off {
         p.circle_filled(
             center,
-            radius * (2.0 + 0.6 * pulse),
+            radius * (GLOW - 0.6 + 0.6 * pulse),
             col.gamma_multiply(0.10 + 0.10 * pulse),
         );
         p.circle_filled(center, radius * 1.45, col.gamma_multiply(0.25));
@@ -76,7 +99,8 @@ pub fn paint_led(ui: &Ui, center: egui::Pos2, radius: f32, led: Led) {
 
 /// An interactive LED (hover → card, click/Enter → pinned card).
 pub fn led_button(ui: &mut Ui, id: egui::Id, state: &LedState, radius: f32) -> Response {
-    let size = Vec2::splat(radius * 2.0 + 8.0);
+    // the whole glow inside the allocation (it was clipped at a scroll area's edge)
+    let size = Vec2::splat(led_slot_size(radius).max(radius * 2.0 + 8.0));
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let resp = ui.interact(rect, id, Sense::click());
     paint_led(ui, rect.center(), radius, state.led);
@@ -174,8 +198,7 @@ fn link(ui: &mut Ui, text: &str) -> bool {
 }
 
 fn row_led(ui: &mut Ui, led: Led) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
-    paint_led(ui, rect.center(), 3.5, led);
+    led_slot(ui, 3.5, led);
 }
 
 /// The card body. Returns an action when an item was clicked.
@@ -585,4 +608,121 @@ fn results_details(ui: &mut Ui, app: &NerlWorldApp) -> Option<CardAction> {
         }
     }
     action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{pos2, vec2, Rect};
+
+    /// Run one frame at `time` seconds (a pulse with period 1.6 s peaks at 0.8 s)
+    /// and return the visual bounds of everything painted by `f`.
+    fn painted_bounds(time: f64, f: impl FnMut(&mut Ui)) -> Rect {
+        let ctx = egui::Context::default();
+        let input = |t: f64| egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 300.0))),
+            time: Some(t),
+            ..Default::default()
+        };
+        // headless runs: the font atlas deltas are never uploaded, so clear
+        // them (egui asserts on dropped deltas in debug builds)
+        ctx.run_ui(input(0.0), |_| {}).textures_delta.clear();
+        let mut f = f;
+        let mut out = ctx.run_ui(input(time), |ui| f(ui));
+        out.textures_delta.clear();
+        out.shapes.iter().fold(Rect::NOTHING, |r, s| {
+            r.union(s.shape.visual_bounding_rect())
+        })
+    }
+
+    /// The glow of every pulsing LED at its peak stays within `led_extent`.
+    #[test]
+    fn led_glow_at_its_peak_fits_led_extent() {
+        let c = pos2(200.0, 150.0);
+        for led in [
+            Led::Blue,
+            Led::GreenPulse,
+            Led::Green,
+            Led::Teal,
+            Led::Amber,
+            Led::Red,
+            Led::Off,
+        ] {
+            for radius in [3.5f32, 4.0, 5.0] {
+                for t in [0.0, 0.4, 0.8, 1.2] {
+                    let b = painted_bounds(t, |ui| paint_led(ui, c, radius, led));
+                    let reach = (b.max - c).max_elem().max((c - b.min).max_elem());
+                    assert!(
+                        reach <= led_extent(radius) + 0.6,
+                        "{led:?} r {radius} t {t}: paints {reach} from its centre, extent {}",
+                        led_extent(radius)
+                    );
+                }
+            }
+        }
+    }
+
+    /// A LED slot (rows, tables, chips) and a LED button hold the whole glow,
+    /// so a scroll area's or row's clip at the slot's edge never cuts it.
+    #[test]
+    fn led_slots_and_buttons_hold_the_whole_glow() {
+        for radius in [3.5f32, 4.0, 5.0] {
+            assert!(
+                led_slot_size(radius) / 2.0 >= led_extent(radius),
+                "slot for r {radius}"
+            );
+            let mut slot = Rect::NOTHING;
+            let mut glow = Rect::NOTHING;
+            let b = painted_bounds(0.8, |ui| {
+                // a table cell at the very left of a clipped area
+                ui.set_clip_rect(ui.max_rect());
+                let r = led_slot(ui, radius, Led::Blue);
+                slot = r.rect;
+                glow =
+                    Rect::from_center_size(r.rect.center(), Vec2::splat(2.0 * led_extent(radius)));
+            });
+            assert!(
+                slot.contains_rect(glow.shrink(0.01)),
+                "r {radius}: slot {slot:?} glow {glow:?}"
+            );
+            assert!(
+                slot.expand(0.6).contains_rect(b),
+                "r {radius}: paints {b:?} outside its slot {slot:?}"
+            );
+        }
+    }
+
+    /// The pulse ring of a status dot fits its allocation.
+    #[test]
+    fn status_dot_pulse_fits_its_allocation() {
+        for t in [0.0, 0.8, 1.6] {
+            let mut alloc = Rect::NOTHING;
+            let b = painted_bounds(t, |ui| {
+                alloc = super::super::widgets::status_dot(ui, palette::INFO, true).rect;
+            });
+            assert!(
+                alloc.expand(0.6).contains_rect(b),
+                "t {t}: paints {b:?} outside {alloc:?}"
+            );
+        }
+    }
+
+    /// The step bar and the sidebar leave each LED room for its glow.
+    #[test]
+    fn stepper_and_sidebar_leave_room_for_the_glow() {
+        use super::super::shell::{
+            rect_top_for_step_led, STEP_CIRCLE_R, STEP_LED_INSET, STEP_LED_OFFSET,
+        };
+        // LED centre below the bar's top, minus the glow, stays inside the bar
+        let led_y = rect_top_for_step_led() - STEP_CIRCLE_R + STEP_LED_OFFSET.y;
+        assert!(
+            led_y - led_extent(3.5) >= 0.0,
+            "step LED glow reaches {} above the bar",
+            led_extent(3.5) - led_y
+        );
+        assert!(
+            STEP_LED_INSET >= led_extent(3.5) + 1.0,
+            "sidebar LED glow crosses the row's right edge"
+        );
+    }
 }

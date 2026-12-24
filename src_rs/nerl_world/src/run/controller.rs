@@ -122,6 +122,10 @@ pub struct ActiveRun {
     pending: HashMap<u64, String>,
     cancel_at: Option<Instant>,
     preflight_rx: Option<Receiver<Vec<String>>>,
+    /// The bridge starts once the previous run's bridge has exited (its
+    /// ApiServer receiver holds the apiServer port), at the latest at this
+    /// instant (then the old bridge is killed).
+    spawn_at: Option<Instant>,
     waker: Waker,
 }
 
@@ -166,7 +170,10 @@ impl RunController {
             }
         }
         let mut console = LogBuffer::default();
-        console.info(SOURCE, format!("Run folder: {}", prepared.dir.display()));
+        console.info(
+            SOURCE,
+            format!("Run folder: {}", crate::paths::display(&prepared.dir)),
+        );
         console.info(SOURCE, format!("Variant: {}", prepared.variant.label));
         let timeline = Timeline::build(&prepared.exp);
         let entities = EntityBoard::build(&prepared.dc, &prepared.exp);
@@ -197,10 +204,11 @@ impl RunController {
             pending: HashMap::new(),
             cancel_at: None,
             preflight_rx: None,
+            spawn_at: None,
             waker: waker.clone(),
         };
         if preflight.is_empty() {
-            spawn_bridge(&mut run);
+            request_spawn(&mut run);
         } else {
             let (tx, rx) = channel();
             run.console.info(
@@ -235,7 +243,7 @@ impl RunController {
     pub fn continue_anyway(&mut self) {
         if let Some(run) = &mut self.run {
             if matches!(run.state, RunState::PreflightFailed(_)) {
-                spawn_bridge(run);
+                request_spawn(run);
             }
         }
     }
@@ -304,13 +312,34 @@ impl RunController {
                 if unreachable.is_empty() {
                     run.console
                         .ok(SOURCE, "All devices answer on the Nerlnet init port");
-                    spawn_bridge(run);
+                    request_spawn(run);
                 } else {
                     run.console.warn(
                         SOURCE,
                         format!("Not answering on port 8484: {}", unreachable.join(", ")),
                     );
                     run.state = RunState::PreflightFailed(unreachable);
+                }
+            }
+        }
+
+        // start the bridge once the previous run's bridge (and its ApiServer receiver on
+        // the apiServer port) is gone: a sweep's next variant failed with "port already in use"
+        if let Some(deadline) = run.spawn_at {
+            match spawn_decision(self.retiring.len(), Instant::now(), deadline) {
+                SpawnDecision::Wait => {}
+                SpawnDecision::Spawn { kill_previous } => {
+                    if kill_previous {
+                        run.console.warn(
+                            SOURCE,
+                            "The previous run's bridge did not exit in time; stopping it",
+                        );
+                    }
+                    for mut b in self.retiring.drain(..) {
+                        b.kill();
+                    }
+                    run.spawn_at = None;
+                    spawn_bridge(run);
                 }
             }
         }
@@ -345,6 +374,38 @@ impl RunController {
         }
         notices
     }
+}
+
+/// How long a new run waits for the previous run's bridge to exit.
+pub const PREVIOUS_BRIDGE_GRACE: Duration = Duration::from_secs(8);
+
+/// What a run waiting for its bridge does now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpawnDecision {
+    /// The previous bridge is still exiting (it holds the apiServer port).
+    Wait,
+    /// Start the bridge (stopping the previous ones first when they overstayed).
+    Spawn { kill_previous: bool },
+}
+
+pub fn spawn_decision(previous_running: usize, now: Instant, deadline: Instant) -> SpawnDecision {
+    if previous_running == 0 {
+        SpawnDecision::Spawn {
+            kill_previous: false,
+        }
+    } else if now >= deadline {
+        SpawnDecision::Spawn {
+            kill_previous: true,
+        }
+    } else {
+        SpawnDecision::Wait
+    }
+}
+
+/// Start the bridge on the next tick, after the previous bridge has exited.
+fn request_spawn(run: &mut ActiveRun) {
+    run.state = RunState::Starting;
+    run.spawn_at = Some(Instant::now() + PREVIOUS_BRIDGE_GRACE);
 }
 
 fn spawn_bridge(run: &mut ActiveRun) {
@@ -749,6 +810,28 @@ fn fl_round_to_value(r: &FlRound) -> Value {
 
 #[cfg(test)]
 mod tests {
+
+    /// A sweep's next variant waits for the previous bridge (and its ApiServer
+    /// receiver on the apiServer port) to exit, and stops it if it overstays.
+    #[test]
+    fn next_run_waits_for_the_previous_bridge() {
+        let now = Instant::now();
+        let deadline = now + PREVIOUS_BRIDGE_GRACE;
+        assert_eq!(
+            spawn_decision(0, now, deadline),
+            SpawnDecision::Spawn {
+                kill_previous: false
+            }
+        );
+        assert_eq!(spawn_decision(1, now, deadline), SpawnDecision::Wait);
+        assert_eq!(
+            spawn_decision(1, deadline, deadline),
+            SpawnDecision::Spawn {
+                kill_previous: true
+            }
+        );
+    }
+
     use super::*;
 
     #[test]

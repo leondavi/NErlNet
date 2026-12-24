@@ -37,19 +37,27 @@ pub fn severity_label(s: nerl_model::Severity) -> &'static str {
 }
 
 /// A filled status dot; `pulse` animates it for active states.
+///
+/// The allocation holds the whole pulse ([`STATUS_DOT_EXTENT`] from the
+/// centre), so a dot at the edge of a clipped row keeps its full ring.
 pub fn status_dot(ui: &mut Ui, color: Color32, pulse: bool) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(2.0 * STATUS_DOT_EXTENT), Sense::hover());
     let center = rect.center();
     if pulse {
-        let t = ui.input(|i| i.time) as f32;
-        let r = 4.0 + 2.5 * (0.5 + 0.5 * (t * 4.0).sin());
+        let p = nerl_theme::anim::pulse(ui.ctx(), 1.6);
+        let r = STATUS_DOT_R + 2.5 * p;
         ui.painter()
             .circle_filled(center, r + 1.5, color.gamma_multiply(0.25));
-        ui.ctx().request_repaint_after(Duration::from_millis(50));
+        nerl_theme::anim::keep_alive(ui.ctx());
     }
-    ui.painter().circle_filled(center, 4.0, color);
+    ui.painter().circle_filled(center, STATUS_DOT_R, color);
     resp
 }
+
+/// Radius of a [`status_dot`].
+pub const STATUS_DOT_R: f32 = 4.0;
+/// How far a pulsing [`status_dot`] paints from its centre (+1 of margin).
+pub const STATUS_DOT_EXTENT: f32 = STATUS_DOT_R + 2.5 + 1.5 + 1.0;
 
 /// A small pill.
 pub fn pill(ui: &mut Ui, text: &str, color: Color32) -> Response {

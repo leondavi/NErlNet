@@ -89,8 +89,10 @@ pub fn http(
     timeout: Duration,
 ) -> Result<HttpResponse, String> {
     let mut s = connect(ip, port, timeout).map_err(|e| format!("connect {ip}:{port}: {e}"))?;
+    // POST carries the cluster token when one is configured (never logged)
+    let token = nerl_model::discovery::token_header_line(method);
     let req = format!(
-        "{method} {path} HTTP/1.0\r\nHost: {ip}:{port}\r\nUser-Agent: NerlWorld\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "{method} {path} HTTP/1.0\r\nHost: {ip}:{port}\r\nUser-Agent: NerlWorld\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n{token}Connection: close\r\n\r\n{body}",
         body.len()
     );
     s.write_all(req.as_bytes())
@@ -149,19 +151,19 @@ pub fn init_status(ip: &str, timeout: Duration) -> Result<Option<InitStatus>, St
 
 /// Ask a device to reset (`POST /reset` on the initiator).
 pub fn reset_device(ip: &str, timeout: Duration) -> Result<String, String> {
-    let r = http(
-        ip,
-        crate::paths::NERLNET_INIT_PORT,
-        "POST",
-        "/reset",
-        "reset",
-        timeout,
-    )?;
+    reset_device_at(ip, crate::paths::NERLNET_INIT_PORT, timeout)
+}
+
+fn reset_device_at(ip: &str, port: u16, timeout: Duration) -> Result<String, String> {
+    let r = http(ip, port, "POST", "/reset", "reset", timeout)?;
     match r.status {
         200..=299 => Ok(format!("reset accepted ({})", r.status)),
         404 | 405 => {
             Err("this Nerlnet version has no /reset endpoint – restart the daemon instead".into())
         }
+        s @ (401 | 403) => Err(nerl_model::discovery::access_error(s)
+            .unwrap_or_default()
+            .to_string()),
         s => Err(format!("reset refused with HTTP {s}: {}", r.body.trim())),
     }
 }
@@ -170,6 +172,27 @@ pub fn reset_device(ip: &str, timeout: Duration) -> Result<String, String> {
 mod tests {
     use super::*;
     use std::net::TcpListener;
+
+    /// A device with access control answers 401 without the cluster token.
+    #[test]
+    fn reset_reports_a_missing_cluster_token() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Some(Ok(mut s)) = l.incoming().next() {
+                let mut buf = [0u8; 2048];
+                let _ = s.read(&mut buf);
+                let body = r#"{"error":"token_required"}"#;
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 401 Unauthorized\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        let e = reset_device_at("127.0.0.1", port, Duration::from_secs(3)).unwrap_err();
+        assert!(e.contains("cluster token"), "{e}");
+    }
 
     #[test]
     fn parses_http_and_status() {

@@ -216,10 +216,8 @@ pub fn brand_header(ui: &mut Ui, app_name: &str, tagline: &str) {
     let mode = ThemeMode::of_ui(ui);
     let c = colors(mode);
     ui.horizontal(|ui| {
-        let r = ui.add(assets::mark(mode).fit_to_exact_size(Vec2::splat(30.0))).rect;
-        if mode.is_dark() {
-            paint::glow_ellipse(ui.painter(), r.shrink(1.0), c.glow, 0.45);
-        }
+        // the mark with a soft shadow (and a brand halo on dark), all inside its room
+        crate::logo::with_depth(ui, assets::mark(mode), Vec2::splat(30.0), crate::logo::LogoShape::Mark);
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.label(RichText::new(app_name).font(FontId::new(16.0, heading_family())).color(c.text));

@@ -366,6 +366,23 @@ fn federated(st: &mut State) {
     st.selection = Selection::Collab(0);
 }
 
+/// Replace the project with the image-tiles fusion preset and select its
+/// collaboration: the inspector shows the "Image tiles" editor (grid,
+/// overlap, member of every tile, live preview), for `docs/ImageTiles.md`.
+fn image_tiles(st: &mut State) {
+    let preset = nerl_model::generate::COLLAB_PRESETS
+        .iter()
+        .find(|p| (p.build)().sections.contains_key(nerl_model::tiles::KEY))
+        .expect("an image-tiles preset");
+    let p = nerl_model::generate::generate(&(preset.build)());
+    st.project.dc = p.dc;
+    st.project.conn = p.conn;
+    st.project.exp = p.exp;
+    st.layout.positions.clear();
+    st.selection = Selection::Collab(0);
+    st.reveal_tiles = true;
+}
+
 impl Snapshots {
     pub fn from_env() -> Option<Snapshots> {
         let dir = PathBuf::from(std::env::var_os("NERLDESIGNER_SNAPSHOT")?);
@@ -410,6 +427,8 @@ impl Snapshots {
             Step { name: "33_discover_hosts", view: View::Cluster, dark: true, prepare: discovered, wizard: false },
             Step { name: "34_discover_hosts_light", view: View::Cluster, dark: false, prepare: discovered, wizard: false },
             Step { name: "35_worker_host_backends", view: View::Cluster, dark: true, prepare: worker_host_backends, wizard: false },
+            Step { name: "36_image_tiles", view: View::Cluster, dark: true, prepare: image_tiles, wizard: false },
+            Step { name: "37_image_tiles_light", view: View::Cluster, dark: false, prepare: image_tiles, wizard: false },
         ];
         // NERLDESIGNER_SNAPSHOT_ONLY=19,22 keeps the steps whose name starts with one of the prefixes
         let mut steps = steps;
@@ -498,5 +517,18 @@ mod tests {
         assert_eq!(parse_dialog("palette"), Some(Dialog::Palette));
         assert_eq!(parse_dialog("empty"), Some(Dialog::Empty));
         assert_eq!(parse_dialog("nope"), None);
+    }
+
+    /// The image-tiles step selects a fusion collaboration that has a tiles
+    /// section, so the inspector opens the "Image tiles" editor.
+    #[test]
+    fn image_tiles_step_selects_a_tiled_collaboration() {
+        let mut st = State::new(Default::default());
+        image_tiles(&mut st);
+        assert_eq!(st.selection, Selection::Collab(0));
+        let c = &st.project.dc.as_ref().unwrap().collaborations[0];
+        assert_eq!(c.paradigm, "fusion");
+        assert!(c.sections.contains_key(nerl_model::tiles::KEY));
+        assert!(st.reveal_tiles);
     }
 }

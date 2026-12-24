@@ -109,6 +109,8 @@ pub struct State {
     pub experiment_request: Option<&'static str>,
     /// Ask the Configuration page to open and scroll to the advanced settings.
     pub reveal_advanced_settings: bool,
+    /// Ask the collaboration inspector to scroll to its "Image tiles" editor.
+    pub reveal_tiles: bool,
     /// With `reveal_advanced_settings`: the settings group to scroll to (`routing`).
     pub reveal_settings_group: Option<&'static str>,
     /// Destination of the canvas "Routes" overlay (`None`: overlay off).
@@ -139,6 +141,7 @@ impl State {
             open_templates: false,
             experiment_request: None,
             reveal_advanced_settings: false,
+            reveal_tiles: false,
             routes_to: None,
             reveal_settings_group: None,
             discovery: Default::default(),

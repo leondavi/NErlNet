@@ -2,7 +2,7 @@
 //! strip, the grouped step sidebar, the step bar of the current section,
 //! Back/Next navigation, the status bar and keyboard shortcuts.
 
-use super::led::{attach_card, led_button, paint_led, Target};
+use super::led::{attach_card, led_button, led_extent, led_slot, paint_led, Target};
 use super::widgets::{c, fmt_duration, status_dot};
 use crate::app::{NerlWorldApp, Page, Section};
 use crate::monitor::Health;
@@ -271,8 +271,7 @@ fn machine_strip(app: &mut NerlWorldApp, ui: &mut Ui) {
                         .size(12.0)
                         .color(col.text),
                 );
-                let (r, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
-                paint_led(ui, r.center(), 4.0, led);
+                led_slot(ui, 4.0, led);
             });
         })
         .response
@@ -331,10 +330,12 @@ fn step_bar(app: &mut NerlWorldApp, ui: &mut Ui) {
     let facts = app.nav_facts();
     let pages = section.pages();
     let width = ui.available_width();
-    let h = 46.0;
+    // the step LED sits on the circle's top-right; the bar starts low enough for its glow
+    let cy = rect_top_for_step_led();
+    let h = 46.0 + (cy - 14.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, h), Sense::hover());
     let seg = width / pages.len() as f32;
-    let cy = rect.top() + 14.0;
+    let cy = rect.top() + cy;
     // Connecting line behind the circles.
     let first = rect.left() + seg * 0.5;
     let last = rect.left() + seg * (pages.len() as f32 - 0.5);
@@ -397,12 +398,7 @@ fn step_bar(app: &mut NerlWorldApp, ui: &mut Ui) {
                 col.text_weak
             },
         );
-        paint_led(
-            ui,
-            circle.right_top() + Vec2::new(-2.0, 2.0),
-            3.5,
-            state.led,
-        );
+        paint_led(ui, circle.right_top() + STEP_LED_OFFSET, 3.5, state.led);
         ui.painter().text(
             egui::pos2(cx, cy + 22.0),
             egui::Align2::CENTER_CENTER,
@@ -628,13 +624,34 @@ fn step_item(ui: &mut Ui, selected: bool, page: Page, led: Led, height: f32) -> 
         if selected { col.text } else { col.text_weak },
         rect.width() - 54.0 - STEP_LED_ROOM,
     );
-    paint_led(ui, rect.right_center() - Vec2::new(12.0, 0.0), 3.5, led);
+    paint_led(
+        ui,
+        rect.right_center() - Vec2::new(STEP_LED_INSET, 0.0),
+        3.5,
+        led,
+    );
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     if cut {
         resp.on_hover_text(page.title())
     } else {
         resp
     }
+}
+
+/// Distance of a sidebar step's status light from the row's right edge
+/// (its glow stays inside the row: see [`led_extent`]).
+pub(crate) const STEP_LED_INSET: f32 = 12.0;
+
+/// Radius of the step circles of the step bar and the offset of their LED.
+pub(crate) const STEP_CIRCLE_R: f32 = 12.0;
+pub(crate) const STEP_LED_OFFSET: Vec2 = Vec2::new(-2.0, 2.0);
+
+/// Height of the step circles' centre below the top of the step bar: the LED
+/// on a circle's top-right corner keeps its whole glow inside the bar.
+pub(crate) fn rect_top_for_step_led() -> f32 {
+    (STEP_CIRCLE_R - STEP_LED_OFFSET.y + led_extent(3.5) + 1.0)
+        .max(14.0)
+        .ceil()
 }
 
 /// Room kept free for the status light at the right of a sidebar step.

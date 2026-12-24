@@ -1,7 +1,7 @@
 //! Execution step 2 – Machines & network: live reachability of every device
 //! and the connection map with live overlays (see `views::network`).
 
-use super::led::{led_color, paint_led};
+use super::led::led_color;
 use super::monitor::{confirm_dialog, run_daemon, Pending};
 use super::widgets::{c, empty_state, fmt_duration, pill};
 use crate::app::{NerlWorldApp, Page};
@@ -136,9 +136,7 @@ fn machines(app: &mut NerlWorldApp, ui: &mut Ui) {
                     egui::Sides::new().shrink_left().show(
                         ui,
                         |ui| {
-                            let (rect, _) = ui
-                                .allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
-                            paint_led(ui, rect.center(), 5.0, state_led(r.state));
+                            super::led::led_slot(ui, 5.0, state_led(r.state));
                             ui.vertical(|ui| {
                                 ui.horizontal(|ui| {
                                     ui.label(

@@ -41,6 +41,10 @@ DEFAULT_SEND_JSONS_TIMEOUT_S = 60
 FL_POLL_INTERVAL_S = 1.0  # live FL round polling cadence while a phase runs
 
 
+
+# How long a run waits for a previous run's ApiServer receiver to release the apiServer port.
+RECEIVER_PORT_WAIT_S = 6.0
+
 class SessionError(Exception):
     """A user-facing error with an optional suggested fix."""
 
@@ -545,25 +549,42 @@ class ExperimentSession():
         if not ip or not str(port).isdigit():
             raise SessionError("the DC file does not define the apiServer device/port",
                                "Add 'apiServer' to the entities of the device that runs NerlWorld.")
+        # a previous run's receiver may still be releasing the port (a sweep starts the next
+        # variant right after the last one): retry for a few seconds before giving up
+        deadline = time.monotonic() + RECEIVER_PORT_WAIT_S
+        while True:
+            try:
+                ExperimentSession._try_bind(ip, port)
+                return
+            except OSError as err:
+                if getattr(err, "errno", None) == errno.EADDRINUSE and time.monotonic() < deadline:
+                    time.sleep(0.25)
+                    continue
+                ExperimentSession._raise_bind_error(err, ip, port)
+
+    @staticmethod
+    def _try_bind(ip: str, port: str):
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
             if os.name != 'nt':
                 # as the receiver binds (receiver._bind_listen_socket): TIME_WAIT sockets of a previous run are not "in use"
                 sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             sock.bind((ip, int(port)))
-        except OSError as err:
-            if isinstance(err, socket.gaierror):
-                raise SessionError(f"apiServer IP '{ip}' is not a valid address",
-                                   "Set the ipv4 of the device that hosts 'apiServer' to this computer's IP (Setup tab -> Devices).")
-            if err.errno == errno.EADDRINUSE:
-                raise SessionError(f"apiServer port {port} on {ip} is already in use",
-                                   "Close the other ApiServer (e.g. a Jupyter kernel) or change the apiServer port in the DC file.")
-            if err.errno == errno.EADDRNOTAVAIL:
-                raise SessionError(f"apiServer IP {ip} is not an address of this machine",
-                                   "Set the ipv4 of the device that hosts 'apiServer' to this computer's IP (Setup tab -> Devices).")
-            raise
         finally:
             sock.close()
+
+    @staticmethod
+    def _raise_bind_error(err: OSError, ip: str, port: str):
+        if isinstance(err, socket.gaierror):
+            raise SessionError(f"apiServer IP '{ip}' is not a valid address",
+                               "Set the ipv4 of the device that hosts 'apiServer' to this computer's IP (Setup tab -> Devices).")
+        if err.errno == errno.EADDRINUSE:
+            raise SessionError(f"apiServer port {port} on {ip} is already in use",
+                               "Close the other ApiServer (e.g. a Jupyter kernel) or change the apiServer port in the DC file.")
+        if err.errno == errno.EADDRNOTAVAIL:
+            raise SessionError(f"apiServer IP {ip} is not an address of this machine",
+                               "Set the ipv4 of the device that hosts 'apiServer' to this computer's IP (Setup tab -> Devices).")
+        raise err
 
     # ------------------------------------------------------------------
     # Default ApiServer construction (real Nerlnet environment)

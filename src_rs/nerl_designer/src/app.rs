@@ -451,7 +451,7 @@ impl DesignerApp {
                 ui.add_space(8.0);
                 ui.label(RichText::new(format!("Nerlnet v{VERSION}")).small().color(c.text_faint));
                 // the logo asset as it is (original colours), smaller rather than dimmed
-                ui.add(nerl_theme::assets::logo(self.mode()).fit_to_exact_size(egui::vec2(96.0, 86.0)));
+                nerl_theme::logo::logo(ui, egui::vec2(96.0, 86.0));
             });
         });
     }
@@ -531,11 +531,10 @@ impl DesignerApp {
             }
         }
         if self.show_about {
-            let mode = self.mode();
             let r = egui::Modal::new(egui::Id::unique("about")).show(ctx, |ui| {
                 ui.set_width(420.0);
                 ui.vertical_centered(|ui| {
-                    ui.add(nerl_theme::assets::logo(mode).fit_to_exact_size(egui::vec2(220.0, 200.0)));
+                    nerl_theme::logo::logo(ui, egui::vec2(220.0, 200.0));
                     ui.add_space(6.0);
                     ui.heading(format!("NerlDesigner {VERSION}"));
                     ui.label("Design Nerlnet clusters, worker models and experiments.");
@@ -720,6 +719,15 @@ impl DesignerApp {
 }
 
 impl eframe::App for DesignerApp {
+    /// A snapshot walk needs real frames to count and capture, also when the
+    /// window is behind other windows (it used to stall until uncovered).
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.snapshots.is_some() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+            ctx.request_repaint();
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let theme_key = (self.st.settings.dark, self.st.settings.ui_scale);

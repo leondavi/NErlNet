@@ -3,7 +3,7 @@
 use super::widgets::{c, path_label};
 use crate::app::{NerlWorldApp, Page};
 use crate::config::discover;
-use egui::{RichText, Ui, Vec2};
+use egui::{RichText, Ui};
 use nerl_theme::widgets::{card, card_full, page_header, primary_button};
 use std::path::{Path, PathBuf};
 
@@ -75,10 +75,9 @@ fn create_from(src: Option<&Path>, dir: &Path) -> Result<(), String> {
 
 pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
     let col = c(ui);
-    let mode = app.mode;
     egui::ScrollArea::vertical().show(ui, |ui| {
         ui.horizontal(|ui| {
-            ui.add(nerl_theme::assets::mark(mode).fit_to_exact_size(Vec2::splat(64.0)));
+            nerl_theme::logo::mark(ui, 64.0);
             ui.add_space(8.0);
             ui.vertical(|ui| {
                 ui.label(RichText::new("Welcome to NerlWorld").size(26.0).strong().color(col.text));

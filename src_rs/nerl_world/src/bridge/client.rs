@@ -50,6 +50,11 @@ impl BridgeSpec {
                 cmd.env("PATH", joined);
             }
         }
+        // The ApiServer reads the cluster token from NERLNET_TOKEN only: hand it a
+        // token that came from NERLNET_TOKEN_FILE or the settings (child env only).
+        if let Some(t) = nerl_model::discovery::control_token() {
+            cmd.env("NERLNET_TOKEN", t);
+        }
         cmd
     }
 }
@@ -205,6 +210,36 @@ mod tests {
     use super::*;
     use std::sync::Arc;
     use std::time::Instant;
+
+    /// A token from the settings file reaches the bridge as NERLNET_TOKEN (the
+    /// ApiServer reads only that variable); without a token nothing is added.
+    #[test]
+    fn bridge_gets_the_cluster_token_only_when_configured() {
+        if std::env::var_os("NERLNET_TOKEN").is_some()
+            || std::env::var_os("NERLNET_TOKEN_FILE").is_some()
+        {
+            return;
+        }
+        let spec = BridgeSpec {
+            python: PathBuf::from("python3"),
+            repo: PathBuf::from("."),
+        };
+        let token_env = |cmd: &Command| {
+            cmd.get_envs()
+                .find(|(k, _)| *k == "NERLNET_TOKEN")
+                .and_then(|(_, v)| v)
+                .map(|v| v.to_string_lossy().to_string())
+        };
+        nerl_model::discovery::set_token_file(None);
+        assert_eq!(token_env(&spec.command()), None);
+        let dir = std::env::temp_dir().join(format!("nw_bridge_tok_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("t"), "s3cret\n").unwrap();
+        nerl_model::discovery::set_token_file(Some(dir.join("t")));
+        assert_eq!(token_env(&spec.command()).as_deref(), Some("s3cret"));
+        nerl_model::discovery::set_token_file(None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn repo() -> Option<PathBuf> {
         let r = Path::new(env!("CARGO_MANIFEST_DIR"))

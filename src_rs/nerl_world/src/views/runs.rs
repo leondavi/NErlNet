@@ -1,7 +1,7 @@
 //! Runs step: every run of the workspace, newest first, with status,
 //! variant, key numbers and quick actions (open, compare, folder).
 
-use super::led::{led_color, paint_led};
+use super::led::led_color;
 use super::widgets::{c, empty_state, fmt_opt, pill};
 use crate::app::{NerlWorldApp, Page};
 use crate::nav::Led;
@@ -103,9 +103,8 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
                         ui.end_row();
                         for e in &entries {
                             let led = status_led(&e.manifest.status);
-                            let (r, _) = ui
-                                .allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
-                            paint_led(ui, r.center(), 4.0, led);
+                            // room for the whole glow: the table starts at the scroll area's clip edge
+                            super::led::led_slot(ui, 4.0, led);
                             ui.label(RichText::new(e.when()).monospace().size(12.0));
                             let selected = app.results.selected.as_ref() == Some(&e.dir);
                             let name = if e.manifest.experiment_name.is_empty() {

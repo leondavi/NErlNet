@@ -141,12 +141,30 @@ pub fn which(cmd: &str) -> Option<PathBuf> {
 }
 
 /// Shorten a path for display by replacing `$HOME` with `~`.
+/// Works whether `$HOME` or `path` went through a symlink (`/tmp` and
+/// `/private/tmp` on macOS), so a canonicalized path still reads `~/…`.
 pub fn display(path: &Path) -> String {
-    let home = home_dir();
-    match path.strip_prefix(&home) {
-        Ok(rest) if home.as_os_str().len() > 1 => format!("~/{}", rest.display()),
-        _ => path.display().to_string(),
+    display_with_home(path, &home_dir())
+}
+
+fn display_with_home(path: &Path, home: &Path) -> String {
+    if home.as_os_str().len() <= 1 {
+        return path.display().to_string();
     }
+    let homes = [Some(home.to_path_buf()), home.canonicalize().ok()];
+    let paths = [Some(path.to_path_buf()), path.canonicalize().ok()];
+    for h in homes.iter().flatten() {
+        for p in paths.iter().flatten() {
+            if let Ok(rest) = p.strip_prefix(h) {
+                return if rest.as_os_str().is_empty() {
+                    "~".to_string()
+                } else {
+                    format!("~/{}", rest.display())
+                };
+            }
+        }
+    }
+    path.display().to_string()
 }
 
 /// Express `path` relative to `base` when it lives below it.
@@ -164,6 +182,26 @@ mod tests {
     fn display_uses_tilde() {
         let p = home_dir().join("x").join("y");
         assert_eq!(display(&p), "~/x/y");
+    }
+
+    /// A home reached through a symlink (macOS `/tmp` -> `/private/tmp`) and a
+    /// canonicalized path below it still read `~/…` (Doctor and the Prepare
+    /// card showed `/private/tmp/…` while the footer showed `~/…`).
+    #[cfg(unix)]
+    #[test]
+    fn display_sees_through_symlinked_home() {
+        let base = std::env::temp_dir().join(format!("nw_disp_{}", std::process::id()));
+        let real = base.join("real_home");
+        std::fs::create_dir_all(real.join("ws")).unwrap();
+        let link = base.join("link_home");
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let canonical_ws = real.join("ws").canonicalize().unwrap();
+        assert_eq!(display_with_home(&canonical_ws, &link), "~/ws");
+        assert_eq!(display_with_home(&link.join("ws"), &real), "~/ws");
+        assert_eq!(display_with_home(&link, &link), "~");
+        assert_eq!(display_with_home(Path::new("/opt/x"), &link), "/opt/x");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// `NerlWorld.sh --python` must win over a detected venv and the saved pick.

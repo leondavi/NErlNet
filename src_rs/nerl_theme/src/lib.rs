@@ -29,6 +29,7 @@ pub mod assets;
 pub mod code;
 pub mod fonts;
 pub mod launch;
+pub mod logo;
 pub mod paint;
 pub mod palette;
 pub mod roles;

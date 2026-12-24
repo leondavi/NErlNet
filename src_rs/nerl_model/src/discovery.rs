@@ -788,15 +788,90 @@ impl Job {
 // HTTP (initiator, port 8484)
 // ---------------------------------------------------------------------------
 
-/// A minimal HTTP/1.0 exchange: `(status, body)`.
+// ---------------------------------------------------------------------------
+// Cluster token (optional access control of the devices, `nerlAccess`)
+// ---------------------------------------------------------------------------
+
+/// Header that carries the cluster token on control requests.
+pub const TOKEN_HEADER: &str = "x-nerl-token";
+/// Longest token the devices accept (bytes); longer secrets are cut like the node does.
+pub const TOKEN_MAX_BYTES: usize = 256;
+/// Error of a device that requires the cluster token (HTTP 401).
+pub const TOKEN_REQUIRED: &str = "the device requires the cluster token (set NERLNET_TOKEN or NERLNET_TOKEN_FILE for NerlWorld)";
+/// Error of a device that does not take control requests from this machine (HTTP 403).
+pub const SOURCE_NOT_ALLOWED: &str = "the device does not accept control requests from this machine (NERLNET_CONTROL_ALLOW)";
+
+static TOKEN_FILE_SETTING: std::sync::RwLock<Option<std::path::PathBuf>> = std::sync::RwLock::new(None);
+
+/// A token file chosen in the app's settings; used when neither
+/// `NERLNET_TOKEN` nor `NERLNET_TOKEN_FILE` is set.
+pub fn set_token_file(path: Option<std::path::PathBuf>) {
+    if let Ok(mut g) = TOKEN_FILE_SETTING.write() {
+        *g = path.filter(|p| !p.as_os_str().is_empty());
+    }
+}
+
+/// Secret of the cluster: `NERLNET_TOKEN`, else the first line of
+/// `NERLNET_TOKEN_FILE` (else of the file set with [`set_token_file`]);
+/// trimmed, at most [`TOKEN_MAX_BYTES`], `None` when empty or unset. An
+/// unreadable file gives `None` (the device then answers 401, shown to the user).
+pub fn control_token() -> Option<String> {
+    let setting = TOKEN_FILE_SETTING.read().ok().and_then(|g| g.clone());
+    token_from(|k| std::env::var(k).ok(), setting.as_deref())
+}
+
+/// [`control_token`] over an explicit environment and settings file.
+pub fn token_from(env: impl Fn(&str) -> Option<String>, setting: Option<&std::path::Path>) -> Option<String> {
+    fn clean(s: &str) -> Option<String> {
+        let line = s.lines().next().unwrap_or("").trim();
+        if line.is_empty() {
+            return None;
+        }
+        let mut end = line.len().min(TOKEN_MAX_BYTES);
+        while !line.is_char_boundary(end) {
+            end -= 1;
+        }
+        Some(line[..end].to_string())
+    }
+    if let Some(t) = env("NERLNET_TOKEN").as_deref().and_then(clean) {
+        return Some(t);
+    }
+    let file = env("NERLNET_TOKEN_FILE")
+        .filter(|f| !f.trim().is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| setting.map(std::path::Path::to_path_buf))?;
+    std::fs::read_to_string(file).ok().as_deref().and_then(clean)
+}
+
+/// The token header line for a request (`""` for GET or without a token).
+pub fn token_header_line(method: &str) -> String {
+    match control_token() {
+        Some(t) if method.eq_ignore_ascii_case("POST") => format!("{TOKEN_HEADER}: {t}\r\n"),
+        _ => String::new(),
+    }
+}
+
+/// The access-control answers of a device as clear errors (401, 403).
+pub fn access_error(status: u16) -> Option<&'static str> {
+    match status {
+        401 => Some(TOKEN_REQUIRED),
+        403 => Some(SOURCE_NOT_ALLOWED),
+        _ => None,
+    }
+}
+
+/// A minimal HTTP/1.0 exchange: `(status, body)`. POST requests carry the
+/// cluster token when one is configured (see [`control_token`]); the request
+/// text is never logged.
 pub fn http_request(ip: &str, port: u16, method: &str, path: &str, timeout: Duration) -> Result<(u16, String), String> {
     let addr = (ip.trim(), port).to_socket_addrs().map_err(|e| format!("{ip}: {e}"))?.next().ok_or_else(|| format!("{ip}: no address"))?;
     let mut s = TcpStream::connect_timeout(&addr, timeout).map_err(|e| format!("connect {ip}:{port}: {e}"))?;
     let _ = s.set_read_timeout(Some(timeout));
     let _ = s.set_write_timeout(Some(timeout));
     let host = if ip.contains(':') { format!("[{ip}]:{port}") } else { format!("{ip}:{port}") };
+    let token = token_header_line(method);
     let req = format!(
-        "{method} {path} HTTP/1.0\r\nHost: {host}\r\nUser-Agent: Nerlnet\r\nAccept: application/json\r\nContent-Type: text/plain\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        "{method} {path} HTTP/1.0\r\nHost: {host}\r\nUser-Agent: Nerlnet\r\nAccept: application/json\r\nContent-Type: text/plain\r\nContent-Length: 0\r\n{token}Connection: close\r\n\r\n"
     );
     s.write_all(req.as_bytes()).map_err(|e| format!("write {ip}:{port}: {e}"))?;
     let mut buf = Vec::new();
@@ -942,6 +1017,9 @@ fn url_encode(s: &str) -> String {
 
 /// Interpret the answer of `POST /session/end`.
 pub fn end_result(status: u16, body: &str) -> Result<EndResult, String> {
+    if let Some(e) = access_error(status) {
+        return Err(e.to_string());
+    }
     let v: Option<Value> = serde_json::from_str(body.trim()).ok().filter(Value::is_object);
     let session = || v.as_ref().and_then(|v| v.get("session")).cloned().unwrap_or(Value::Null);
     match (status, v.as_ref().and_then(|v| v.get("result")).and_then(Value::as_str)) {
@@ -969,6 +1047,9 @@ pub fn end_session(ip: &str, port: u16, id: Option<&str>, timeout: Duration) -> 
 /// `POST /reset`: tears the deployment down; the status JSON (or the text reply of an old device).
 pub fn reset(ip: &str, port: u16, timeout: Duration) -> Result<Value, String> {
     let (status, body) = http_request(ip, port, "POST", "/reset", timeout)?;
+    if let Some(e) = access_error(status) {
+        return Err(e.to_string());
+    }
     if status != 200 {
         return Err(format!("{ip}:{port}/reset answered HTTP {status}"));
     }
@@ -1108,6 +1189,86 @@ mod tests {
         assert_eq!(end_result(200, "ok").unwrap(), EndResult::Unsupported);
         assert_eq!(end_result(500, r#"{"error":"session_end_failed"}"#).unwrap_err(), "session_end_failed");
         assert_eq!(url_encode("api-4f:1 c"), "api-4f%3A1%20c");
+    }
+
+    /// Tests that change the token setting run one at a time.
+    static TOKEN_LOCK: Mutex<()> = Mutex::new(());
+
+    /// One-shot HTTP stub: answers `status`/`body` once and hands back the whole request text.
+    fn one_shot(status: u16, body: &'static str) -> (u16, std::sync::mpsc::Receiver<String>) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            if let Some(Ok(mut s)) = l.incoming().next() {
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let _ = tx.send(String::from_utf8_lossy(&buf[..n]).to_string());
+                let _ = write!(s, "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}", body.len());
+            }
+        });
+        (port, rx)
+    }
+
+    #[test]
+    fn token_comes_from_env_then_file_then_setting() {
+        let dir = std::env::temp_dir().join(format!("nerl_tok_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("token");
+        std::fs::write(&file, "  from-file \nsecond line\n").unwrap();
+        let setting = dir.join("setting");
+        std::fs::write(&setting, "from-setting\n").unwrap();
+        let env =
+            |pairs: &'static [(&'static str, &'static str)]| move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string());
+        let f = file.to_str().unwrap().to_string();
+        let file_env = move |k: &str| (k == "NERLNET_TOKEN_FILE").then(|| f.clone());
+        assert_eq!(token_from(env(&[("NERLNET_TOKEN", " s3cret ")]), Some(&setting)).as_deref(), Some("s3cret"));
+        assert_eq!(token_from(&file_env, Some(&setting)).as_deref(), Some("from-file"));
+        assert_eq!(token_from(env(&[("NERLNET_TOKEN", "  ")]), Some(&setting)).as_deref(), Some("from-setting"));
+        assert_eq!(token_from(env(&[]), None), None);
+        assert_eq!(token_from(env(&[("NERLNET_TOKEN_FILE", "/definitely/not/here")]), None), None);
+        let long = "é".repeat(200); // 400 bytes: cut to 256 on a char boundary
+        let long_env = move |k: &str| (k == "NERLNET_TOKEN").then(|| long.clone());
+        assert_eq!(token_from(long_env, None).unwrap().len(), TOKEN_MAX_BYTES);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn control_requests_carry_the_token_only_when_configured() {
+        let _g = TOKEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if std::env::var_os("NERLNET_TOKEN").is_some() || std::env::var_os("NERLNET_TOKEN_FILE").is_some() {
+            return; // the test environment configures a token itself
+        }
+        let t = Duration::from_secs(3);
+        // no token: requests are unchanged
+        set_token_file(None);
+        let (port, rx) = one_shot(200, r#"{"result":"no_session","session":{}}"#);
+        end_session("127.0.0.1", port, None, t).unwrap();
+        assert!(!rx.recv().unwrap().to_ascii_lowercase().contains(TOKEN_HEADER));
+        // with a token: POST sends it, GET does not
+        let dir = std::env::temp_dir().join(format!("nerl_tok_http_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("t"), "s3cret\n").unwrap();
+        set_token_file(Some(dir.join("t")));
+        let (port, rx) = one_shot(200, r#"{"result":"ended","session":{}}"#);
+        end_session("127.0.0.1", port, Some("s-1"), t).unwrap();
+        assert!(rx.recv().unwrap().contains("x-nerl-token: s3cret\r\n"));
+        let (port, rx) = one_shot(200, "{}");
+        http_request("127.0.0.1", port, "GET", "/status", t).unwrap();
+        assert!(!rx.recv().unwrap().contains(TOKEN_HEADER));
+        set_token_file(None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn access_answers_map_to_clear_errors() {
+        let _g = TOKEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(end_result(401, r#"{"error":"token_required"}"#).unwrap_err(), TOKEN_REQUIRED);
+        assert_eq!(end_result(403, r#"{"error":"source_not_allowed"}"#).unwrap_err(), SOURCE_NOT_ALLOWED);
+        let (port, _rx) = one_shot(401, r#"{"error":"token_required"}"#);
+        assert!(reset("127.0.0.1", port, Duration::from_secs(3)).unwrap_err().contains("cluster token"));
+        let (port, _rx) = one_shot(403, r#"{"error":"source_not_allowed"}"#);
+        assert!(reset("127.0.0.1", port, Duration::from_secs(3)).unwrap_err().contains("NERLNET_CONTROL_ALLOW"));
     }
 
     /// A tiny HTTP server answering `routes` (path with query -> (status, body)); returns its port.

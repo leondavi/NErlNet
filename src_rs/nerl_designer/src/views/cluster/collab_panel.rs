@@ -150,6 +150,7 @@ fn single_select(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, all: &
 }
 
 pub fn show(ui: &mut Ui, st: &mut State, idx: usize) {
+    let reveal_tiles = std::mem::take(&mut st.reveal_tiles);
     let Some(dc) = st.project.dc.as_mut() else { return };
     if idx >= dc.collaborations.len() {
         st.selection = Selection::None;
@@ -285,6 +286,9 @@ pub fn show(ui: &mut Ui, st: &mut State, idx: usize) {
     tw::caption(ui, "Rounds & policies");
     for s in collab::sections_for(&c.paradigm) {
         if s == nerl_model::tiles::KEY {
+            if reveal_tiles {
+                ui.scroll_to_cursor(Some(egui::Align::TOP));
+            }
             super::tiles_panel::editor(ui, idx, c);
         } else {
             section_editor(ui, &format!("sec{idx}"), s, &mut c.sections);

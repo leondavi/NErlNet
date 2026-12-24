@@ -27,6 +27,11 @@ pub struct AppSettings {
     /// Freeze decorative animations (glow pulses, particles, drifting grid).
     #[serde(default)]
     pub reduce_motion: bool,
+    /// File whose first line is the cluster token (devices started with
+    /// `NERLNET_TOKEN`); used when neither `NERLNET_TOKEN` nor
+    /// `NERLNET_TOKEN_FILE` is set. Only the path is stored, never the secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_file: Option<PathBuf>,
 }
 
 impl Default for AppSettings {
@@ -38,6 +43,7 @@ impl Default for AppSettings {
             recent_workspaces: Vec::new(),
             show_splash: true,
             reduce_motion: false,
+            token_file: None,
         }
     }
 }

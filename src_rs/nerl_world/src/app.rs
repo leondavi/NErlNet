@@ -221,6 +221,7 @@ impl NerlWorldApp {
         let ctx = cc.egui_ctx.clone();
         let waker: Waker = Arc::new(move || ctx.request_repaint());
         let settings = AppSettings::load();
+        nerl_model::discovery::set_token_file(settings.token_file.clone());
         let repo = settings
             .repo_path
             .clone()
@@ -353,8 +354,10 @@ impl NerlWorldApp {
             Ok(ws) => {
                 self.settings.remember_workspace(ws.dir.clone());
                 self.persist_settings();
-                self.app_log
-                    .info("workspace", format!("opened {}", ws.dir.display()));
+                self.app_log.info(
+                    "workspace",
+                    format!("opened {}", crate::paths::display(&ws.dir)),
+                );
                 self.toasts
                     .info(format!("Workspace “{}” opened", ws.name()));
                 self.monitor.rules = ws.file.alerts.clone();
@@ -555,6 +558,7 @@ impl NerlWorldApp {
     }
 
     pub fn persist_settings(&mut self) {
+        nerl_model::discovery::set_token_file(self.settings.token_file.clone());
         if !self.theme_from_cli {
             self.settings.dark_mode = self.mode.is_dark();
         }
@@ -754,8 +758,10 @@ impl NerlWorldApp {
                 } else {
                     Vec::new()
                 };
-                self.app_log
-                    .info("run", format!("prepared {}", prepared.dir.display()));
+                self.app_log.info(
+                    "run",
+                    format!("prepared {}", crate::paths::display(&prepared.dir)),
+                );
                 let spec = crate::bridge::BridgeSpec {
                     python: self.python.clone(),
                     repo: self.repo.clone(),
@@ -1333,24 +1339,13 @@ impl NerlWorldApp {
     }
 }
 
-impl eframe::App for NerlWorldApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
-        self.apply_theme(&ctx);
-        nerl_theme::anim::set_reduce_motion(&ctx, self.settings.reduce_motion);
-        self.tick();
-        views::shell::show(self, ui);
-        self.frame_count += 1;
-        if self.frame_count == 2 {
-            if let Some([w, h]) = self.pending_size.take() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w, h)));
-            }
-        }
-        self.autostart_step();
-        self.quit_step(&ctx);
-        self.autoshot_step(&ctx);
-        // Keep animating while something is in flight (elapsed timers, spinners).
+impl NerlWorldApp {
+    /// Ask for the next logic tick while something is in flight (elapsed
+    /// timers, spinners, runs, monitoring); works with the window hidden too.
+    fn schedule_wakeups(&self, ctx: &egui::Context) {
         if self.runs.is_busy()
+            || self.sweep.is_some()
+            || self.autostart.is_some()
             || self.cluster.any_starting()
             || self.doctor_running()
             || self.splash_until.is_some()
@@ -1367,6 +1362,39 @@ impl eframe::App for NerlWorldApp {
                     .max(Duration::from_millis(500)),
             );
         }
+    }
+}
+
+impl eframe::App for NerlWorldApp {
+    /// Everything that is not drawing: background jobs, the run and sweep
+    /// controllers, monitoring, unattended start / quit. eframe calls this
+    /// before every frame *and* while the window is hidden or covered (when a
+    /// repaint was requested), so runs and sweeps progress at full speed even
+    /// when nothing is painted (an unattended `--run` behind other windows
+    /// used to wait minutes between steps).
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.tick();
+        self.autostart_step();
+        self.quit_step(ctx);
+        if self.autoshot.is_some() {
+            // a pending `--screenshot` needs real frames, even behind other windows
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+        }
+        self.schedule_wakeups(ctx);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.apply_theme(&ctx);
+        nerl_theme::anim::set_reduce_motion(&ctx, self.settings.reduce_motion);
+        views::shell::show(self, ui);
+        self.frame_count += 1;
+        if self.frame_count == 2 {
+            if let Some([w, h]) = self.pending_size.take() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w, h)));
+            }
+        }
+        self.autoshot_step(&ctx);
     }
 
     fn on_exit(&mut self) {

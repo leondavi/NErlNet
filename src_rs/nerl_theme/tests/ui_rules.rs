@@ -352,3 +352,62 @@ fn vignettes_are_clipped_to_their_page() {
     }
     assert!(bad.is_empty(), "vignettes painted without a clip rect wash over panels above them:\n{}", bad.join("\n"));
 }
+
+// ----- LEDs: room for the glow ------------------------------------------------
+
+/// A NerlWorld LED is painted through `led::led_slot` / `led_button` (they
+/// allocate the whole glow) or at a position whose room is tested
+/// (step bar, sidebar, the map's device header): a bare `paint_led` in a
+/// small allocation had its glow cut by the clip of the row or scroll area.
+#[test]
+fn leds_are_painted_with_room_for_their_glow() {
+    let mut bad = Vec::new();
+    for (p, text) in sources() {
+        let n = name(&p);
+        if !n.contains("nerl_world") || n.ends_with("led.rs") {
+            continue;
+        }
+        let lines = code_lines(&text);
+        for (k, (i, l)) in lines.iter().enumerate() {
+            // the call with its arguments (cargo fmt may break it over lines)
+            let call: String = lines[k..(k + 4).min(lines.len())].iter().map(|(_, l)| l.as_str()).collect();
+            if l.contains("paint_led(")
+                && !l.contains("fn paint_led")
+                && !(call.contains("STEP_LED_OFFSET") || call.contains("STEP_LED_INSET") || n.ends_with("views/network.rs"))
+            {
+                bad.push(format!("{n}:{i}: {} (use led::led_slot)", l.trim()));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "\n{}", bad.join("\n"));
+}
+
+// ----- Logo depth: halo and shadow inside the logo's room ---------------------
+
+#[test]
+fn logo_halo_and_shadow_fit_their_room() {
+    use nerl_theme::logo::{margin, paint_depth, LogoShape};
+    for mode in [ThemeMode::Dark, ThemeMode::Light] {
+        for (size, shape) in [
+            (vec2(30.0, 30.0), LogoShape::Mark),
+            (vec2(64.0, 64.0), LogoShape::Mark),
+            (vec2(96.0, 86.0), LogoShape::Card),
+            (vec2(132.0, 120.0), LogoShape::Stacked),
+            (vec2(260.0, 235.0), LogoShape::Card),
+        ] {
+            let ctx = egui::Context::default();
+            let input = || egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 600.0))),
+                ..Default::default()
+            };
+            let m = margin(size, shape);
+            let room = egui::Rect::from_min_size(egui::pos2(100.0, 100.0), size + egui::Vec2::splat(2.0 * m));
+            let logo = egui::Rect::from_center_size(room.center(), size);
+            let mut out = ctx.run_ui(input(), |ui| paint_depth(ui.painter(), logo, room, shape, mode));
+            out.textures_delta.clear(); // headless: never uploaded (egui asserts in debug builds)
+            let painted = out.shapes.iter().fold(egui::Rect::NOTHING, |r, s| r.union(s.shape.visual_bounding_rect()));
+            assert!(!out.shapes.is_empty(), "{mode:?} {size:?}: nothing painted");
+            assert!(room.expand(0.6).contains_rect(painted), "{mode:?} {size:?} {shape:?}: paints {painted:?} outside its room {room:?}");
+        }
+    }
+}
