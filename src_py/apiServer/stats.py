@@ -9,6 +9,7 @@ import os
 import nerl_paths
 from experiment_phase import *
 from nerlFLDB import NerlFLDB
+from nerlGossipDB import NerlGossipDB
 import globalVars as globe
 from logger import *
 from definitions import *
@@ -942,7 +943,8 @@ class Stats():
         """
         One row per (collaboration, round) with columns: collaboration, round, version, strategy, server,
         t_start_us, t_end_us, duration_ms, num_participants, num_stragglers, participation_rate, samples,
-        bytes_up, bytes_down, bytes_total, mean_update_norm, max_update_norm, skipped, phase
+        bytes_up, bytes_down, bytes_total, mean_update_norm, max_update_norm, skipped, phase, mean_loss,
+        global_loss, global_accuracy (classification), client_loss, closed_by, pseudo_gradient_norm
         """
         return self.get_fl_db().get_rounds_df(collaboration)
 
@@ -963,6 +965,37 @@ class Stats():
     def get_fl_participation(self, collaboration : str = None) -> pd.DataFrame:
         """Per round per worker: participated True, or False when the worker was a straggler"""
         return self.get_fl_db().get_participation_df(collaboration)
+
+    # ------------------------------------------------------------------
+    # Gossip mixes (records posted by gossip peers to /gossipMix)
+    # ------------------------------------------------------------------
+    def get_gossip_db(self):
+        """NerlGossipDB of this phase (empty DB for phases created by older code)"""
+        gossip_db = getattr(self.experiment_phase, 'get_nerl_gossip_db', None)
+        return gossip_db() if gossip_db is not None else NerlGossipDB(self.experiment_phase.get_name())
+
+    def get_gossip_mixes_df(self, collaboration : str = None, kind : str = None) -> pd.DataFrame:
+        """
+        One row per gossip mix of a peer: kind (mix | consensus | final), step, mix, round, rounds,
+        num_neighbours, num_mixed, mixed, silent, consensus_distance (||x_i - mean of the mixed
+        neighbour models||), agreed / leader / timeouts (final consensus), phase
+        """
+        return self.get_gossip_db().get_mixes_df(collaboration, kind)
+
+    def get_gossip_consensus(self, collaboration : str = None, plot : bool = False) -> pd.DataFrame:
+        """Mean / max consensus distance over the peers per mix (training) and per final consensus round"""
+        df = self.get_gossip_db().get_consensus_df(collaboration)
+        if plot and not df.empty:
+            plt.figure(figsize=(10, 6))
+            for (collaboration_name, kind), group_df in df.groupby(['collaboration', 'kind']):
+                plt.plot(group_df['index'], group_df['mean_consensus_distance'], marker='o', label=f"{collaboration_name} ({kind})")
+            plt.xlabel('Mix / consensus round')
+            plt.ylabel('Mean consensus distance')
+            plt.yscale('log')
+            plt.title(f'Gossip Consensus Distance ({self.experiment_phase.get_name()})')
+            plt.legend()
+            plt.show()
+        return df
 
     # ------------------------------------------------------------------
     # Data partitioning (label histograms of the source pieces)

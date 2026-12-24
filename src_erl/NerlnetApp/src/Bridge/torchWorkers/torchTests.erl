@@ -38,6 +38,7 @@ run_tests() ->
                {weights_exchange, fun test_weights_exchange/0},
                {fedprox_proximal_term, fun test_fedprox_proximal_term/0},
                {fedprox_anchor, fun test_fedprox_anchor/0},
+               {train_accuracy, fun test_train_accuracy/0},
                {update_and_checkpoint, fun test_update_and_checkpoint/0},
                {optimizers_and_schedules, fun test_optimizers_and_schedules/0},
                {negotiators, fun test_negotiators/0},
@@ -315,6 +316,23 @@ test_fedprox_anchor() ->
       {error, _} = nerlTorchNIF:set_fedprox_anchor_nif(Anchored, Short, float),
       ok = nerlTorchNIF:set_fedprox_anchor_nif(Plain, GBin, GType),
       lists:foreach(fun remove_worker/1, [Plain, SetOnly, Anchored]).
+
+%% train_accuracy_nif: the accuracy of the forward pass of the last train loss (the
+%% federated global_accuracy): undefined before training, in [0, 1] after a batch,
+%% high once the separable blobs are learned; errors for unknown models.
+test_train_accuracy() ->
+      ModelId = new_worker(?TORCH_TEST_MLP_TRAIN_PARAMS),
+      undefined = nerlTorchNIF:train_accuracy_nif(ModelId),
+      Accuracies = [begin
+                          {Bin, float} = train_batch(blobs_rows(?TORCH_TEST_BATCH), float),
+                          {nerlnif, _, float, _} = nerlTorchNIF:train_nif(ModelId, Bin, float),
+                          A = nerlTorchNIF:train_accuracy_nif(ModelId),
+                          expect(is_float(A) andalso A >= 0.0 andalso A =< 1.0, {accuracy_in_range, A}),
+                          A
+                    end || _ <- lists:seq(1, 30)],
+      expect(lists:last(Accuracies) >= 0.9, {accuracy_learned, Accuracies}),
+      {error, _} = nerlTorchNIF:train_accuracy_nif(erlang:unique_integer([positive])),
+      remove_worker(ModelId).
 
 test_update_and_checkpoint() ->
       ModelId = new_worker(?TORCH_TEST_MLP_TRAIN_PARAMS),

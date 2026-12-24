@@ -12,6 +12,9 @@
  *   predict_nif(ModelId, Binary, Type)  -> {nerlnif, PredBinary, PredType, TimeUs} | {error, Msg}
  *   get_weights_nif(ModelId)            -> {Binary, float} | {error, Msg}
  *   set_weights_nif(ModelId, Binary, Type) -> ok | {error, Msg}
+ *   train_accuracy_nif(ModelId)         -> float() | undefined | {error, Msg}
+ *       accuracy of the forward pass of the last train step (needs the predictions as the training
+ *       model's second output; undefined otherwise and when the task is not a classification)
  *   get_param_count_nif(ModelId)        -> integer() | {error, Msg}
  *   get_distributed_system_train_labels_count_nif(ModelId) -> {Binary, float} | {error, Msg}
  *   save_model_nif(ModelId, Path)       -> ok | {error, Msg}
@@ -219,6 +222,14 @@ static ERL_NIF_TERM set_weights_nif(ErlNifEnv *env, int, const ERL_NIF_TERM argv
                          reinterpret_cast<unsigned char *>(values.data()));
         worker->set_weights(values);
         return make_ok(env);
+    });
+}
+
+static ERL_NIF_TERM train_accuracy_nif(ErlNifEnv *env, int, const ERL_NIF_TERM argv[])
+{
+    return guard(env, "train_accuracy_nif", [&]() -> ERL_NIF_TERM {
+        const std::optional<double> accuracy = detail::worker_of(env, argv[0])->last_train_accuracy();
+        return accuracy ? enif_make_double(env, *accuracy) : make_atom(env, "undefined");
     });
 }
 

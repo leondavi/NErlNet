@@ -41,6 +41,7 @@
 
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -103,6 +104,10 @@ public:
     void set_fedprox_anchor(const TorchTensor &flat);
     /// Current value of the proximal term mu/2 ||w - w_global||^2 (0 without an anchor).
     double proximal_term();
+    /// Accuracy of the forward pass whose loss the last train_batch returned (trainAccuracy.h:
+    /// argmax classification, binary for bce / bce_logits); empty for regression, before the
+    /// first batch and after a non finite loss.
+    std::optional<double> last_train_accuracy();
     /// Number of trainable parameter elements.
     int64_t param_count();
     /// Length of get_weights().
@@ -166,6 +171,8 @@ private:
     std::vector<int64_t> _output_shape; // dry run output (batch dim included)
     std::vector<float> _label_counts;
     std::vector<TorchTensor> _global_params; // FedProx: trainable parameters at the last set_weights
+    TorchTensor _last_output; // predictions / labels of the forward pass of the last reported loss
+    TorchTensor _last_labels; // (owned copies, undefined after a non finite loss): last_train_accuracy
 };
 
 } // namespace nerlnet::torchbridge

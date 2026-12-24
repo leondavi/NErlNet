@@ -27,7 +27,7 @@
                           <<"startCasting">>, <<"stopCasting">>, <<"clientReady">>, <<"dataReady">>,
                           <<"sourceDone">>, <<"ackPy">>, <<"apiserver_ack_validation">>, <<"jsonReceived">>,
                           <<"start_stream">>, <<"end_stream">>, <<"credit">>]).
--define(FL_ACTIONS, [<<"worker_to_worker_msg">>, <<"custom_worker_message">>, <<"pass">>, <<"flRound">>]).
+-define(FL_ACTIONS, [<<"worker_to_worker_msg">>, <<"custom_worker_message">>, <<"pass">>, <<"flRound">>, <<"gossipMix">>]).
 -define(DATA_ACTIONS, [<<"batch">>, <<"batchMulti">>]).
 
 %% Actions that must not overtake anything queued before them on the same link

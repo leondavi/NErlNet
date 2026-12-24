@@ -14,6 +14,7 @@
 
 #include <Logger.h>
 
+#include "../common/trainAccuracy.h"
 #include "OnnxRuntimeEnv.h"
 #include "OnnxTempDir.h"
 
@@ -358,6 +359,9 @@ NerlWorkerOnnx::TrainResult NerlWorkerOnnx::train_batch(const NerlTensorView &ba
     const size_t x_row = static_cast<size_t>(_layout.input_span) * onnx_dtype_size(x_type);
     const size_t y_row = y.size() / static_cast<size_t>(samples);
     TrainResult result;
+    _last_accuracy.reset();
+    std::vector<float> predictions;
+    Shape predictions_shape;
     for (int64_t epoch = 0; epoch < _config.epochs; epoch++)
     {
         for (int64_t start = 0; start < samples; start += mini)
@@ -368,17 +372,42 @@ NerlWorkerOnnx::TrainResult NerlWorkerOnnx::train_batch(const NerlTensorView &ba
             Shape ys = y_shape;
             ys[0] = len;
             bool finite = true;
+            const bool last_step = epoch + 1 == _config.epochs && start + len >= samples; // its loss is reported
             result.loss = _trainer->train_step(x.data() + static_cast<size_t>(start) * x_row, xs, y.data() + static_cast<size_t>(start) * y_row,
-                                               ys, finite);
+                                               ys, finite, last_step ? &predictions : nullptr, &predictions_shape);
             _inference_stale = true;
             if (!finite)
             {
                 result.finite = false;
                 return result;
             }
+            if (last_step) _last_accuracy = step_accuracy(batch, start, len, predictions);
         }
     }
     return result;
+}
+
+std::optional<double> NerlWorkerOnnx::step_accuracy(const NerlTensorView &batch, int64_t start, int64_t len,
+                                                    const std::vector<float> &predictions) const
+{
+    if (predictions.empty() || len <= 0 || predictions.size() % static_cast<size_t>(len) != 0) return std::nullopt;
+    // the labels of the mini-batch as values (float32, never scaled): class indices or one-hot rows
+    std::vector<float> labels(static_cast<size_t>(len * _layout.label_span));
+    const size_t src_esize = nerltensor::tensor_type_size(batch.type);
+    for (int64_t s = 0; s < len; s++)
+    {
+        convert_elements(batch.data + static_cast<size_t>((start + s) * _layout.sample_span + _layout.labels_offset) * src_esize,
+                         batch.type, static_cast<size_t>(_layout.label_span), onnx_dtype::FLOAT, 1.0,
+                         reinterpret_cast<unsigned char *>(labels.data() + static_cast<size_t>(s * _layout.label_span)));
+    }
+    const auto pred_cols = static_cast<int64_t>(predictions.size() / static_cast<size_t>(len));
+    return train_accuracy(predictions.data(), len, pred_cols, labels.data(), _layout.label_span, AccuracyMode::Argmax);
+}
+
+std::optional<double> NerlWorkerOnnx::last_train_accuracy()
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    return _last_accuracy;
 }
 
 OnnxRunResult NerlWorkerOnnx::predict_batch(const NerlTensorView &batch)

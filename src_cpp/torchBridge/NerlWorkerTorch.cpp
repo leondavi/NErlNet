@@ -15,6 +15,7 @@
 
 #include "TorchDevice.h"
 #include "../common/bridgeController.h"
+#include "../common/trainAccuracy.h"
 #include "TorchOptim.h"
 
 namespace nerlnet::torchbridge
@@ -440,6 +441,8 @@ NerlWorkerTorch::TrainResult NerlWorkerTorch::train_batch(const TorchTensor &bat
 
     const int64_t mini = (_config.batch_size > 0) ? std::min(_config.batch_size, samples) : samples;
     TorchTensor last_loss;
+    _last_output = TorchTensor();
+    _last_labels = TorchTensor();
     for (int64_t epoch = 0; epoch < _config.epochs; epoch++)
     {
         const TorchTensor order = _config.shuffle ? torch::randperm(samples, torch::TensorOptions().dtype(torch::kLong).device(_device))
@@ -464,32 +467,48 @@ NerlWorkerTorch::TrainResult NerlWorkerTorch::train_batch(const TorchTensor &bat
             {
                 apply_scheduled_lr();
                 TorchTensor task_loss; // first evaluation, without the FedProx term
+                TorchTensor task_output;
                 const TorchTensor loss = _optimizer->step([&]() -> TorchTensor {
                     _optimizer->zero_grad();
-                    TorchTensor closure_loss = compute_loss(_config, _model->forward(x), y);
+                    const TorchTensor output = _model->forward(x);
+                    TorchTensor closure_loss = compute_loss(_config, output, y);
                     closure_loss.backward();
-                    if (!task_loss.defined()) task_loss = closure_loss.detach();
+                    if (!task_loss.defined())
+                    {
+                        task_loss = closure_loss.detach();
+                        task_output = output.detach();
+                    }
                     const double prox = add_proximal_gradient(true); // the line search minimizes loss + proximal term
                     if (_config.grad_clip > 0.0) torch::nn::utils::clip_grad_norm_(params, _config.grad_clip);
                     return prox > 0.0 ? closure_loss.detach() + prox : closure_loss;
                 });
-                if (!torch::isfinite(loss).item<bool>()) return TrainResult{loss.item<float>(), false};
+                if (!torch::isfinite(loss).item<bool>())
+                {
+                    _last_output = _last_labels = TorchTensor();
+                    return TrainResult{loss.item<float>(), false};
+                }
                 last_loss = task_loss.defined() ? task_loss : loss.detach();
+                _last_output = task_output;
+                _last_labels = y;
                 after_optimizer_step(last_loss);
                 continue;
             }
 
             if (_accum_count == 0) _optimizer->zero_grad(); // a new accumulation window
-            const TorchTensor loss = compute_loss(_config, _model->forward(x), y);
+            const TorchTensor output = _model->forward(x);
+            const TorchTensor loss = compute_loss(_config, output, y);
             if (!torch::isfinite(loss).item<bool>())
             {
                 // Drop the window: a NaN / inf step would corrupt the weights.
                 _optimizer->zero_grad();
                 _accum_count = 0;
+                _last_output = _last_labels = TorchTensor();
                 return TrainResult{loss.item<float>(), false};
             }
             (accum > 1 ? loss / static_cast<double>(accum) : loss).backward();
             last_loss = loss.detach();
+            _last_output = output.detach();
+            _last_labels = y;
             if (++_accum_count < accum) continue; // keep accumulating (also across received batches)
             apply_scheduled_lr();
             add_proximal_gradient();
@@ -504,7 +523,22 @@ NerlWorkerTorch::TrainResult NerlWorkerTorch::train_batch(const TorchTensor &bat
             apply_scheduled_lr();
         }
     }
+    // the labels may view the caller's batch buffer (zero-copy NIF binary, valid for this call only)
+    if (_last_labels.defined()) _last_labels = _last_labels.clone();
     return TrainResult{last_loss.item<float>(), true};
+}
+
+std::optional<double> NerlWorkerTorch::last_train_accuracy()
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    if (!_last_output.defined() || !_last_labels.defined() || _last_output.dim() == 0) return std::nullopt;
+    const int64_t samples = _last_output.size(0);
+    if (samples <= 0 || _last_labels.numel() % samples != 0) return std::nullopt;
+    torch::NoGradGuard no_grad;
+    const TorchTensor pred = _last_output.reshape({samples, -1}).to(torch::kCPU, torch::kFloat).contiguous();
+    const TorchTensor labels = _last_labels.reshape({samples, -1}).to(torch::kCPU, torch::kFloat).contiguous();
+    return train_accuracy(pred.data_ptr<float>(), samples, pred.size(1), labels.data_ptr<float>(), labels.size(1),
+                          accuracy_mode_for_loss(_config.loss));
 }
 
 TorchTensor NerlWorkerTorch::predict_batch(const TorchTensor &batch)

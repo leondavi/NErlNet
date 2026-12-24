@@ -284,6 +284,8 @@ test_inference_only_training() ->
       Reply = nerlOnnxNIF:train_nif(Id, Bin, float),
       {error, ?ONNX_INFERENCE_ONLY_MSG} = Reply,
       true = nerlOnnxNIF:is_inference_only_error(Reply),
+      undefined = nerlOnnxNIF:train_accuracy_nif(Id),   % no training forward pass: no accuracy
+      {error, _} = nerlOnnxNIF:train_accuracy_nif(model_id()),
       ok = nerlOnnxNIF:update_nerlworker_train_params_nif(Id, "0.01", "2", "", "", ""),
       case nerlOnnxNIF:get_onnx_info_nif() of
             #{training_api := false} ->

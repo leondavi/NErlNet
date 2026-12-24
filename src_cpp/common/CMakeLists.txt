@@ -19,6 +19,7 @@ set(SRC_CODE
     "utilities.h"
     "worker_definitions_ag.h"
     "bridgeController.h"
+    "trainAccuracy.h"
     )
 
 # Static + PIC: linked into every NIF module.

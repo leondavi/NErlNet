@@ -12,6 +12,8 @@
  *   get_weights_nif(ModelId)            -> {Binary, float} | {error, Msg}
  *   set_weights_nif(ModelId, Binary, Type) -> ok | {error, Msg}
  *   set_fedprox_anchor_nif(ModelId, Binary, Type) -> ok | {error, Msg}  (FedProx w_global, model unchanged)
+ *   train_accuracy_nif(ModelId)         -> float() | undefined | {error, Msg}
+ *       accuracy of the forward pass of the last reported train loss (undefined: not a classification)
  *   get_param_count_nif(ModelId)        -> integer() | {error, Msg}
  *   save_model_nif(ModelId, Path)       -> ok | {error, Msg}
  *   load_model_nif(ModelId, Path)       -> ok | {error, Msg}
@@ -235,6 +237,14 @@ static ERL_NIF_TERM set_fedprox_anchor_nif(ErlNifEnv *env, int, const ERL_NIF_TE
         auto worker = detail::worker_of(env, argv[ARG_MODEL_ID]);
         worker->set_fedprox_anchor(decode_nerltensor(bin.data, bin.size, type).tensor);
         return make_ok(env);
+    });
+}
+
+static ERL_NIF_TERM train_accuracy_nif(ErlNifEnv *env, int, const ERL_NIF_TERM argv[])
+{
+    return guard(env, "train_accuracy_nif", [&]() -> ERL_NIF_TERM {
+        const std::optional<double> accuracy = detail::worker_of(env, argv[0])->last_train_accuracy();
+        return accuracy ? enif_make_double(env, *accuracy) : make_atom(env, "undefined");
     });
 }
 

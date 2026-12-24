@@ -25,6 +25,7 @@ Routes:
   /trainRes /predRes  legacy json results (one message per phase).
   /statistics    statistics of all entities (COMMUNICATION_STATS event).
   /flRound       federated learning round records (nerlFLDB.py).
+  /gossipMix     gossip mix records of gossip peers (nerlGossipDB.py).
   /modelsCheckpoint  report of a saveModels / loadModels request (json, see
                  CheckpointReports); always answered 200 when it is a report.
   /terminate     TERMINATE event, then the receiver stops.
@@ -50,6 +51,7 @@ from decoderHttpMainServer import *
 from logger import *
 from nerl_errors import NerlnetError
 from nerlFLDB import NerlFLDB, handle_fl_round_post, FL_RECORD_STATUS_STORED
+from nerlGossipDB import NerlGossipDB, handle_gossip_mix_post, GOSSIP_RECORD_STATUS_STORED
 
 # debug flask with receiver.logger.info("message") instead of print("message
 #import logging # To debug flask
@@ -412,6 +414,26 @@ class flRound(Resource):
         return "OK", 200
 
 
+# Gossip mix records that arrived while no experiment was focused (kept so they are not lost)
+orphan_gossip_mixes_db = NerlGossipDB()
+
+class gossipMix(Resource):
+    """
+    Per mix record of a gossip peer (json body, see nerlGossipDB.py). Always answers
+    200 immediately (like /flRound); invalid records are logged and ignored.
+    """
+    def post(self):
+        try:
+            raw_body = request.get_data()
+            status, records, error_message = handle_gossip_mix_post(raw_body, globe.experiment_focused_on, orphan_gossip_mixes_db)
+        except Exception as error:
+            status, error_message = None, str(error)
+        if status != GOSSIP_RECORD_STATUS_STORED:
+            LOG_WARNING(f"/gossipMix record ignored: {error_message}")
+            return "IGNORED", 200
+        return "OK", 200
+
+
 class CheckpointReports():
     """
     Reports of saveModels / loadModels requests, by request id:
@@ -473,5 +495,6 @@ api.add_resource(predictRes, "/predRes")
 api.add_resource(phaseResults, "/phaseResults")
 api.add_resource(statistics, "/statistics")
 api.add_resource(flRound, "/flRound")
+api.add_resource(gossipMix, "/gossipMix")
 api.add_resource(modelsCheckpoint, "/modelsCheckpoint")
 api.add_resource(terminate, "/terminate")

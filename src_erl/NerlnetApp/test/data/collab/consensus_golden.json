@@ -1,0 +1,18 @@
+{
+  "about": "Gossip topology.final_consensus (none | average) and its keys consensus_tol, consensus_max_rounds, consensus_timeout_ms: the same accepted values and messages in nerlFedConfig (nerlFedGossipConsensus_tests) and src_py/apiServer/collaboration_params.py (test_collaboration_params.py). A case is a gossip collaboration of the peers p1..p4 with this topology; error: the message after 'collaboration <name>: ' (null: accepted); normalized: topology values after parsing",
+  "cases": [
+    {"topology": {}, "error": null, "normalized": {"final_consensus": "none", "consensus_tol": 0.001, "consensus_max_rounds": 100, "consensus_timeout_ms": 60000}},
+    {"topology": {"final_consensus": "average"}, "error": null, "normalized": {"final_consensus": "average"}},
+    {"topology": {"final_consensus": "Average", "consensus_tol": "1e-4", "consensus_max_rounds": "20", "consensus_timeout_ms": 5000.0}, "error": null, "normalized": {"final_consensus": "average", "consensus_tol": 0.0001, "consensus_max_rounds": 20, "consensus_timeout_ms": 5000}},
+    {"topology": {"final_consensus": "exact"}, "error": "topology.final_consensus \"exact\" is not one of [none,average]"},
+    {"topology": {"consensus_tol": 0}, "error": "topology.consensus_tol must be in (0, 1), got 0"},
+    {"topology": {"consensus_tol": 1.5}, "error": "topology.consensus_tol must be in (0, 1), got 1.5"},
+    {"topology": {"consensus_tol": "small"}, "error": "topology.consensus_tol must be a number, got \"small\""},
+    {"topology": {"consensus_max_rounds": 0}, "error": "topology.consensus_max_rounds must be >= 1, got 0"},
+    {"topology": {"consensus_max_rounds": 2.5}, "error": "topology.consensus_max_rounds must be an integer, got 2.5"},
+    {"topology": {"consensus_timeout_ms": 50}, "error": "topology.consensus_timeout_ms must be >= 100, got 50"},
+    {"topology": {"graph": "connection_map", "connections": {"p1": ["p2"], "p3": ["p4"]}, "final_consensus": "average"}, "error": "topology.final_consensus average needs a connected graph: peer(s) [p3,p4] cannot be reached from p1"},
+    {"topology": {"graph": "connection_map", "connections": {"p1": ["p2"], "p3": ["p4"]}}, "error": null, "normalized": {"final_consensus": "none"}},
+    {"topology": {"graph": "connection_map", "connections": {"p1": ["p2"], "p2": ["p3"], "p3": ["p4"]}, "final_consensus": "average"}, "error": null, "normalized": {"graph": "connection_map"}}
+  ]
+}

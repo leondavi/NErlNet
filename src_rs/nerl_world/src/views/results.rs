@@ -327,13 +327,20 @@ fn run_view(
             .flat_map(|p| p.fl_rounds.clone())
             .collect::<Vec<_>>(),
     );
+    let mixes = crate::results::gossip::GossipMix::parse_all(
+        &record
+            .phases
+            .iter()
+            .flat_map(|p| p.gossip_mixes.clone())
+            .collect::<Vec<_>>(),
+    );
     let mut tabs = vec![
         (Tab::Overview, "Overview"),
         (Tab::Training, "Training"),
         (Tab::Prediction, "Prediction"),
         (Tab::Communication, "Communication"),
     ];
-    if !rounds.is_empty() {
+    if !rounds.is_empty() || !mixes.is_empty() {
         tabs.push((Tab::Federated, "Federated"));
     }
     tabs.push((Tab::Reproducibility, "Reproducibility"));
@@ -353,7 +360,13 @@ fn run_view(
                     .results
                     .fl_axis
                     .unwrap_or(crate::results::fl::XAxis::Round);
-                super::federated::dashboard(ui, &rounds, record, &mut collab, &mut axis);
+                if !rounds.is_empty() {
+                    super::federated::dashboard(ui, &rounds, record, &mut collab, &mut axis);
+                }
+                if !mixes.is_empty() {
+                    ui.add_space(10.0);
+                    super::federated::gossip_dashboard(ui, &mixes, &mut collab);
+                }
                 app.results.collab = collab;
                 app.results.fl_axis = Some(axis);
             }

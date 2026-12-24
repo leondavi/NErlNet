@@ -53,15 +53,25 @@ FL_ROUND_ROLE_FIELD = 'role'                    # server (default) | aggregator 
 FL_ROLE_AGGREGATOR = 'aggregator'
 FL_ROUND_MEAN_LOSS_FIELD = 'mean_loss'          # mean of the clients' last local training loss
 FL_ROUND_GLOBAL_LOSS_FIELD = 'global_loss'      # loss of the round's starting global model on fresh client batches
+FL_ROUND_GLOBAL_ACCURACY_FIELD = 'global_accuracy'  # accuracy of the same forward pass (classification only)
 FL_ROUND_CLIENT_LOSS_FIELD = 'client_loss'      # {worker: last local training loss}
 FL_ROUND_CLOSED_BY_FIELD = 'closed_by'          # complete | deadline | phase_end
 FL_ROUND_PSEUDO_GRADIENT_NORM_FIELD = 'pseudo_gradient_norm'  # server optimizers (fedavgm, fedadam, ...)
+# round.mode buffered (FedBuff): one record per buffer aggregation
+FL_ROUND_MODE_FIELD = 'mode'                    # buffered (absent: synchronous round)
+FL_ROUND_BUFFER_SIZE_FIELD = 'buffer_size'      # round.buffer_size K
+FL_ROUND_BUFFERED_UPDATES_FIELD = 'buffered_updates'  # updates aggregated (a fast client's updates each count)
+FL_ROUND_STALENESS_MEAN_FIELD = 'staleness_mean'      # versions between an update's base model and the aggregation
+FL_ROUND_STALENESS_MAX_FIELD = 'staleness_max'
+FL_ROUND_DROPPED_STALE_FIELD = 'dropped_stale'  # updates dropped as older than round.max_staleness
 
 # Columns of the rounds DataFrame (Stats.get_fl_rounds_df)
 FL_ROUNDS_DF_COLUMNS = ['collaboration', 'round', 'version', 'strategy', 'server', 't_start_us', 't_end_us', 'duration_ms',
                         'num_participants', 'num_stragglers', 'participation_rate', 'samples', 'bytes_up', 'bytes_down',
                         'bytes_total', 'mean_update_norm', 'max_update_norm', 'skipped', 'phase',
-                        'mean_loss', 'global_loss', 'client_loss', 'closed_by', 'pseudo_gradient_norm']
+                        'mean_loss', 'global_loss', 'client_loss', 'closed_by', 'pseudo_gradient_norm',
+                        'global_accuracy', 'mode', 'buffer_size', 'buffered_updates', 'staleness_mean',
+                        'staleness_max', 'dropped_stale']
 FL_COMMUNICATION_DF_COLUMNS = ['collaboration', 'round', 'phase', 'bytes_up', 'bytes_down', 'bytes_total',
                                'cumulative_bytes_up', 'cumulative_bytes_down', 'cumulative_bytes_total']
 FL_PARTICIPATION_DF_COLUMNS = ['collaboration', 'round', 'phase', 'worker', 'participated', 'straggler', 'update_norm']
@@ -145,7 +155,8 @@ class FLRoundRecord():
                  stragglers = None, samples = None, bytes_up = None, bytes_down = None, update_norms = None,
                  strategy = None, version = None, skipped = False, server = None, phase = None,
                  mean_loss = None, global_loss = None, client_loss = None, closed_by = None, pseudo_gradient_norm = None,
-                 role = None):
+                 role = None, global_accuracy = None, mode = None, buffer_size = None, buffered_updates = None,
+                 staleness_mean = None, staleness_max = None, dropped_stale = None):
         self.collaboration = collaboration
         self.round = round_index
         self.t_start_us = t_start_us
@@ -167,6 +178,13 @@ class FLRoundRecord():
         self.closed_by = closed_by
         self.pseudo_gradient_norm = pseudo_gradient_norm
         self.role = role
+        self.global_accuracy = global_accuracy
+        self.mode = mode
+        self.buffer_size = buffer_size
+        self.buffered_updates = buffered_updates
+        self.staleness_mean = staleness_mean
+        self.staleness_max = staleness_max
+        self.dropped_stale = dropped_stale
 
     @staticmethod
     def from_dict(record_dict: dict):
@@ -196,7 +214,14 @@ class FLRoundRecord():
                              client_loss = _to_norms_dict(record_dict.get(FL_ROUND_CLIENT_LOSS_FIELD)),
                              closed_by = _to_str(record_dict.get(FL_ROUND_CLOSED_BY_FIELD)),
                              pseudo_gradient_norm = _to_float(record_dict.get(FL_ROUND_PSEUDO_GRADIENT_NORM_FIELD)),
-                             role = _to_str(record_dict.get(FL_ROUND_ROLE_FIELD)))
+                             role = _to_str(record_dict.get(FL_ROUND_ROLE_FIELD)),
+                             global_accuracy = _to_float(record_dict.get(FL_ROUND_GLOBAL_ACCURACY_FIELD)),
+                             mode = _to_str(record_dict.get(FL_ROUND_MODE_FIELD)),
+                             buffer_size = _to_int(record_dict.get(FL_ROUND_BUFFER_SIZE_FIELD)),
+                             buffered_updates = _to_int(record_dict.get(FL_ROUND_BUFFERED_UPDATES_FIELD)),
+                             staleness_mean = _to_float(record_dict.get(FL_ROUND_STALENESS_MEAN_FIELD)),
+                             staleness_max = _to_int(record_dict.get(FL_ROUND_STALENESS_MAX_FIELD)),
+                             dropped_stale = _to_int(record_dict.get(FL_ROUND_DROPPED_STALE_FIELD)))
 
     def is_aggregator(self) -> bool:
         """True for a record of a hierarchical aggregator (its own round numbers)"""
@@ -232,7 +257,11 @@ class FLRoundRecord():
                             ('skipped', self.skipped), ('phase', self.phase),
                             ('mean_loss', self.mean_loss), ('global_loss', self.global_loss),
                             ('client_loss', dict(self.client_loss)), ('closed_by', self.closed_by),
-                            ('pseudo_gradient_norm', self.pseudo_gradient_norm)])
+                            ('pseudo_gradient_norm', self.pseudo_gradient_norm),
+                            ('global_accuracy', self.global_accuracy), ('mode', self.mode),
+                            ('buffer_size', self.buffer_size), ('buffered_updates', self.buffered_updates),
+                            ('staleness_mean', self.staleness_mean), ('staleness_max', self.staleness_max),
+                            ('dropped_stale', self.dropped_stale)])
 
     def to_dict(self) -> dict:
         """Json friendly representation of the raw record"""
@@ -245,7 +274,11 @@ class FLRoundRecord():
                 FL_ROUND_SKIPPED_FIELD: self.skipped, FL_ROUND_SERVER_FIELD: self.server, FL_ROUND_PHASE_FIELD: self.phase,
                 FL_ROUND_MEAN_LOSS_FIELD: self.mean_loss, FL_ROUND_GLOBAL_LOSS_FIELD: self.global_loss,
                 FL_ROUND_CLIENT_LOSS_FIELD: dict(self.client_loss), FL_ROUND_CLOSED_BY_FIELD: self.closed_by,
-                FL_ROUND_PSEUDO_GRADIENT_NORM_FIELD: self.pseudo_gradient_norm, FL_ROUND_ROLE_FIELD: self.role}
+                FL_ROUND_PSEUDO_GRADIENT_NORM_FIELD: self.pseudo_gradient_norm, FL_ROUND_ROLE_FIELD: self.role,
+                FL_ROUND_GLOBAL_ACCURACY_FIELD: self.global_accuracy, FL_ROUND_MODE_FIELD: self.mode,
+                FL_ROUND_BUFFER_SIZE_FIELD: self.buffer_size, FL_ROUND_BUFFERED_UPDATES_FIELD: self.buffered_updates,
+                FL_ROUND_STALENESS_MEAN_FIELD: self.staleness_mean, FL_ROUND_STALENESS_MAX_FIELD: self.staleness_max,
+                FL_ROUND_DROPPED_STALE_FIELD: self.dropped_stale}
 
 
 def parse_fl_round_payload(payload) -> list:

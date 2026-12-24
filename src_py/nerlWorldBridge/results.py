@@ -56,6 +56,7 @@ class PhaseResultsCollector():
             "frequencies": {},
             "batches": [],
             "fl_rounds": [],
+            "gossip_mixes": [],
             "warnings": [],
             "results_partial": partial,
             "missing_results_chunks": missing,
@@ -75,6 +76,8 @@ class PhaseResultsCollector():
             self._try("confusion matrices / model performance", self._collect_prediction)
         if hasattr(self.stats, "get_fl_rounds_df"):  # federated collaborations (newer ApiServer)
             self._try("federated rounds", self._collect_fl_rounds)
+        if hasattr(self.stats, "get_gossip_mixes_df"):  # gossip collaborations (newer ApiServer)
+            self._try("gossip mixes", self._collect_gossip_mixes)
         return to_jsonable(self.record)
 
     def _try(self, what: str, func):
@@ -108,6 +111,9 @@ class PhaseResultsCollector():
         if hasattr(self.stats, "get_fl_participation"):
             attach_participation(rounds, records_of(self.stats.get_fl_participation()))
         self.record["fl_rounds"] = rounds
+
+    def _collect_gossip_mixes(self):
+        self.record["gossip_mixes"] = records_of(self.stats.get_gossip_mixes_df())
 
     # ---- communication --------------------------------------------------
     def _collect_comm(self):
@@ -236,6 +242,7 @@ def write_results(results_dir: str, run_record: dict) -> list:
         freqs = [{"source": s, "actual_frequency": f} for s, f in phase.get("frequencies", {}).items()]
         written += _write_records_csv(f"{prefix}_frequencies.csv", freqs)
         written += _write_records_csv(f"{prefix}_fl_rounds.csv", phase.get("fl_rounds", []))
+        written += _write_records_csv(f"{prefix}_gossip_mixes.csv", phase.get("gossip_mixes", []))
     return written
 
 

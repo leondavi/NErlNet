@@ -28,9 +28,14 @@ CollaborationEnums = OrderedDict([
     ("unselected_policies", ["train", "idle", "rebase", "discard"]),
     ("privacy_modes",    ["none", "central", "local"]),
     ("uplink_codecs",    ["none", "float16", "bfloat16", "int8", "int8_stochastic", "topk", "randk", "delta_int8"]),
-    ("downlink_codecs",  ["none", "float16", "bfloat16"]),
+    ("downlink_codecs",  ["none", "float16", "bfloat16", "delta_int8"]),
     ("topologies",       ["ring", "full", "k_regular", "connection_map"]),
+    # topology.final_consensus (gossip): end a phase on the peers' own models or on their average
+    ("final_consensus_modes", ["none", "average"]),
     ("eval_models",      ["global", "local"]),
+    # round.mode: synchronous rounds or asynchronous buffered aggregation (FedBuff)
+    ("round_modes",      ["sync", "buffered"]),
+    ("staleness_weightings", ["polynomial", "constant", "hinge"]),
 ])
 
 # roles each paradigm defines (keys of "roles")
@@ -55,5 +60,14 @@ CollaborationDefaults = OrderedDict([
     ("delta", "false"),
     ("degree", 2),
     ("mix_every_steps", 20),
+    # topology.final_consensus average: relative tolerance, round cap, wait per round
+    ("consensus_tol", 0.001),
+    ("consensus_max_rounds", 100),
+    ("consensus_timeout_ms", 60000),
     ("token_length", 5),
+    # round.mode buffered (FedBuff): buffer size K, staleness bound and weighting parameters
+    ("buffer_size", 2),
+    ("max_staleness", 20),
+    ("staleness_alpha", 0.5),
+    ("staleness_hinge", 4),
 ])

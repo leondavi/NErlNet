@@ -1179,7 +1179,11 @@ pub fn validate_collaborations(dc: &DistributedConfig, exp: Option<&Experiment>)
                 if let Some(e) = chk.error {
                     add(Error, loc(c), format!("collaboration {}: {e}", c.name));
                 }
-                for w in chk.warnings {
+                // round.mode buffered reads server_lr of fedavg / fedprox (checked with the round mode)
+                let buffered = c.get("round", "mode").is_some_and(|m| m.trim().eq_ignore_ascii_case("buffered"));
+                let read_when_buffered: Vec<String> =
+                    collab::buffered_params(&s.name).iter().map(|k| format!("strategy.params {k} is not used by {}", s.name)).collect();
+                for w in chk.warnings.into_iter().filter(|w| !(buffered && read_when_buffered.contains(w))) {
                     add(Warning, loc(c), format!("collaboration {}: {w}", c.name));
                 }
             }
@@ -1193,6 +1197,16 @@ pub fn validate_collaborations(dc: &DistributedConfig, exp: Option<&Experiment>)
         }
         if let Some(e) = c.sections.get("participation").and_then(|p| collab::check_participation(p).error) {
             add(Error, loc(c), format!("collaboration {}: {e}", c.name));
+        }
+        if let Some(e) = collab::check_topology_consensus(c).error {
+            add(Error, loc(c), format!("collaboration {}: {e}", c.name));
+        }
+        let round = collab::check_round_mode(c);
+        if let Some(e) = round.error {
+            add(Error, loc(c), format!("collaboration {}: {e}", c.name));
+        }
+        for w in round.warnings {
+            add(Warning, loc(c), format!("collaboration {}: {w}", c.name));
         }
         let r = &c.roles;
         let len = |l: &Option<Vec<String>>| l.as_ref().map(Vec::len).unwrap_or(0);

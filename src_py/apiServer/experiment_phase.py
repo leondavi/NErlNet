@@ -5,6 +5,7 @@ from definitions import *
 from nerl_csv_dataset_db import *
 from decoderHttpMainServer import *
 from nerlFLDB import NerlFLDB
+from nerlGossipDB import NerlGossipDB
 from logger import *
 import threading
 import pandas as pd
@@ -41,6 +42,7 @@ class ExperimentPhase():
         self.results_bad_records = 0   # malformed results records skipped by process_experiment_phase_data
         self.network_components = network_components
         self.nerl_fl_db = NerlFLDB(self.name) # federated learning rounds reported by FL servers (/flRound)
+        self.nerl_gossip_db = NerlGossipDB(self.name) # gossip mixes reported by gossip peers (/gossipMix)
         self.partitioning_config = None # PartitioningConfig of this phase (None = contiguous)
         self.partition_summary = None # dict returned by CsvDataSet.partition_source_pieces
 
@@ -260,6 +262,13 @@ class ExperimentPhase():
 
     def get_nerl_fl_db(self) -> NerlFLDB:
         return self.nerl_fl_db
+
+    def get_nerl_gossip_db(self) -> NerlGossipDB:
+        return self.nerl_gossip_db
+
+    def get_gossip_mixes(self, collaboration: str = None) -> list:
+        """Snapshot of the gossip mix records of this phase (/gossipMix), one dict per mix (thread safe)."""
+        return [dict(row) for row in self.nerl_gossip_db.get_mixes_rows(collaboration)]
 
     def get_fl_rounds(self, collaboration: str = None) -> list:
         """

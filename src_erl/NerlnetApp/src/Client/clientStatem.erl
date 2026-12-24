@@ -30,6 +30,7 @@
 -define(SERVER, ?MODULE).
 -define(MEMORY_SAMPLE_INTERVAL_MS, 1000). % memory usage sampling period during a phase
 -define(FL_ROUND_ACTION, "flRound").      % apiServer route of collaborative learning round records
+-define(GOSSIP_MIX_ACTION, "gossipMix").  % apiServer route of gossip mix records
 %% loss reports are sent to the main server in batches (lossFunctionBatch)
 -define(LOSS_BATCH_ACTION, "lossFunctionBatch").
 -define(LOSS_BATCH_SIZE, 16).              % flush after this many loss reports
@@ -675,6 +676,12 @@ common_event({fl_round_report, Record}, EtsRef) ->
   %% per round collaborative learning record of a local FL server -> apiServer (/flRound)
   {RouterHost,RouterPort} = ets:lookup_element(EtsRef, my_router, ?DATA_IDX),
   nerl_tools:http_router_request(RouterHost, RouterPort, [?API_SERVER_ATOM], ?FL_ROUND_ACTION, {json, Record}),
+  stats:increment_messages_sent(get(client_stats_ets)),
+  handled;
+common_event({fl_gossip_report, Record}, EtsRef) ->
+  %% per mix record of a local gossip peer -> apiServer (/gossipMix)
+  {RouterHost,RouterPort} = ets:lookup_element(EtsRef, my_router, ?DATA_IDX),
+  nerl_tools:http_router_request(RouterHost, RouterPort, [?API_SERVER_ATOM], ?GOSSIP_MIX_ACTION, {json, Record}),
   stats:increment_messages_sent(get(client_stats_ets)),
   handled;
 %% virtual streams of collaborative learning servers (busy while their clients train)

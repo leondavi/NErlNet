@@ -13,7 +13,8 @@
 %%%     participation => #{fraction, min_clients, deadline_ms, seed, unselected},
 %%%     privacy => #{mode, clip_norm, noise_multiplier},
 %%%     compression => #{uplink, downlink, delta, ratio, error_feedback},
-%%%     topology => #{graph, degree, mix_every_steps, connections},
+%%%     topology => #{graph, degree, mix_every_steps, connections, final_consensus,
+%%%                   consensus_tol, consensus_max_rounds, consensus_timeout_ms},
 %%%     evaluation => #{eval_model}, warnings => [string()],
 %%%     tiles => nerlTiles:spec()}     (fusion only, when the entry has "tiles")
 %%% roles per paradigm:
@@ -157,7 +158,8 @@ derive_token(Name) ->
 %% @doc Validate a normalized collaboration. Raises on errors, returns the
 %% collaboration with an updated `warnings` list.
 -spec validate(map(), map()) -> map().
-validate(Collab = #{name := Name, paradigm := Paradigm, roles := Roles}, WorkerInfo) ->
+validate(Collab0 = #{name := Name, paradigm := Paradigm, roles := Roles}, WorkerInfo) ->
+  Collab = validate_round_mode(Collab0),
   Workers = collab_workers(Collab),
   Dups = Workers -- lists:usort(Workers),
   Dups =:= [] orelse config_error("collaboration ~s: worker(s) ~p appear in more than one role", [Name, lists:usort(Dups)]),
@@ -169,7 +171,7 @@ validate(Collab = #{name := Name, paradigm := Paradigm, roles := Roles}, WorkerI
   end,
   validate_roles(Paradigm, Roles, Collab),
   validate_compression(Paradigm, Collab),
-  New = warn_fedprox(Collab, WorkerInfo) ++ warn_central_dp(Collab) ++ warn_participation(Collab) ++ warn_strategy_params(Collab),
+  New = warn_fedprox(Collab, WorkerInfo) ++ warn_central_dp(Collab) ++ warn_participation(Collab) ++ warn_strategy_params(Collab) ++ warn_round_mode(Collab),
   [?LOG_WARNING("collaboration ~s: ~s", [Name, W]) || W <- New],
   Collab#{warnings => maps:get(warnings, Collab, []) ++ New}.
 
@@ -261,7 +263,9 @@ client_cfg(Collab = #{round := Round, compression := Comp, privacy := Priv, stra
     error_feedback => maps:get(error_feedback, Comp, ?FL_DEFAULT_ERROR_FEEDBACK(maps:get(uplink, Comp))),
     privacy => Priv,
     strategy => maps:get(name, Strat),
-    sampling => maps:get(fraction, Part) < 1.0,
+    %% buffered mode (FedBuff): no client sampling, every active client trains
+    sampling => maps:get(fraction, Part) < 1.0 andalso maps:get(mode, Round, ?FL_DEFAULT_ROUND_MODE) =/= buffered,
+    round_mode => maps:get(mode, Round, ?FL_DEFAULT_ROUND_MODE),
     unselected => maps:get(unselected, Part, ?FL_DEFAULT_UNSELECTED),
     sync_timeout_ms => max(?FL_CLIENT_SYNC_TIMEOUT_MIN_MS, 3 * maps:get(deadline_ms, Part))}.
 
@@ -321,11 +325,29 @@ validate_roles(gossip, #{peers := Peers}, Collab = #{name := Name, topology := T
       Isolated =:= [] orelse config_error("collaboration ~s: peer(s) ~p have no neighbours in topology.connections", [Name, Isolated]);
     _ -> ok
   end,
+  %% the final average reaches every peer only on a connected graph
+  case maps:get(final_consensus, Topo, ?FL_DEFAULT_FINAL_CONSENSUS) of
+    average ->
+      [First | _] = Peers,
+      Unreached = Peers -- reachable([First], Collab, []),
+      Unreached =:= [] orelse
+        config_error("collaboration ~s: topology.final_consensus average needs a connected graph: peer(s) ~0p cannot be reached from ~0p",
+                     [Name, Unreached, First]);
+    none -> ok
+  end,
   ok;
 validate_roles(fusion, #{members := Ms, fuser := F}, #{name := Name}) ->
   Ms =/= [] orelse config_error("collaboration ~s: fusion needs at least one member", [Name]),
   lists:member(F, Ms) andalso config_error("collaboration ~s: the fuser ~p is also a member", [Name, F]),
   ok.
+
+%% peers reachable from Frontier through the gossip graph (breadth first)
+reachable([], _Collab, Seen) -> Seen;
+reachable([P | Rest], Collab, Seen) ->
+  case lists:member(P, Seen) of
+    true -> reachable(Rest, Collab, Seen);
+    false -> reachable(Rest ++ neighbours(P, Collab), Collab, [P | Seen])
+  end.
 
 collab_workers(#{roles := Roles}) ->
   lists:append([case V of
@@ -424,11 +446,70 @@ param_value(V) when is_binary(V) ->
 param_value(V) -> V.
 
 parse_round(R, Name) ->
+  maps:merge(parse_round_mode(R, Name),
   #{local_steps => int(maps:get(<<"local_steps">>, R, ?FL_DEFAULT_LOCAL_STEPS), 1, Name, "round.local_steps"),
     weighting => weighting(enum(maps:get(<<"weighting">>, R, atom_to_binary(?FL_DEFAULT_WEIGHTING)), ?FL_WEIGHTINGS, Name, "round.weighting"), Name),
     final_sync => bool(maps:get(<<"final_sync">>, R, ?FL_DEFAULT_FINAL_SYNC), Name, "round.final_sync"),
     on_wait => enum(maps:get(<<"on_wait">>, R, atom_to_binary(?FL_DEFAULT_ON_WAIT)), ?FL_ON_WAIT_POLICIES, Name, "round.on_wait"),
-    buffer_batches => int(maps:get(<<"buffer_batches">>, R, ?FL_DEFAULT_BUFFER_BATCHES), 0, Name, "round.buffer_batches")}.
+    buffer_batches => int(maps:get(<<"buffer_batches">>, R, ?FL_DEFAULT_BUFFER_BATCHES), 0, Name, "round.buffer_batches")}).
+
+%% round.mode (sync | buffered) and the keys of buffered aggregation (FedBuff,
+%% nerlFedBuffer): buffer_size K >= 1, max_staleness >= 0, staleness_weighting
+%% (polynomial | constant | hinge), staleness_alpha >= 0, staleness_hinge >= 0.
+%% Present with their defaults in sync mode too (unused there).
+parse_round_mode(R, Name) ->
+  Mode = enum(maps:get(<<"mode">>, R, atom_to_binary(?FL_DEFAULT_ROUND_MODE)), ?FL_ROUND_MODES, Name, "round.mode"),
+  K = checked_value(maps:get(<<"buffer_size">>, R, ?FL_DEFAULT_BUFFER_SIZE), integer, {ge, 1}, Name, "round.buffer_size"),
+  MaxStaleness = checked_value(maps:get(<<"max_staleness">>, R, ?FL_DEFAULT_MAX_STALENESS), integer, {ge, 0}, Name, "round.max_staleness"),
+  Weighting = enum(maps:get(<<"staleness_weighting">>, R, atom_to_binary(?FL_DEFAULT_STALENESS_WEIGHTING)),
+                   ?FL_STALENESS_WEIGHTINGS, Name, "round.staleness_weighting"),
+  Alpha = checked_value(maps:get(<<"staleness_alpha">>, R, ?FL_DEFAULT_STALENESS_ALPHA), number, {ge, 0}, Name, "round.staleness_alpha"),
+  Hinge = checked_value(maps:get(<<"staleness_hinge">>, R, ?FL_DEFAULT_STALENESS_HINGE), integer, {ge, 0}, Name, "round.staleness_hinge"),
+  #{mode => Mode, buffer_size => K, max_staleness => MaxStaleness, staleness_weighting => Weighting,
+    staleness_alpha => float(Alpha), staleness_hinge => Hinge}.
+
+%% round.mode buffered: federated collaborations with a linear strategy (the
+%% staleness weighted mean of the buffered deltas defines the server step;
+%% robust strategies need every update of one base model). FedAvg / FedProx
+%% take a server learning rate in buffered mode (strategy.params.server_lr,
+%% default 1.0, checked here). Returns the collaboration with checked params.
+validate_round_mode(Collab = #{name := Name, paradigm := Paradigm, round := Round,
+                               strategy := Strategy = #{name := S, params := Params}}) ->
+  case maps:get(mode, Round, ?FL_DEFAULT_ROUND_MODE) of
+    buffered ->
+      Paradigm =:= federated orelse
+        config_error("collaboration ~s: round.mode buffered is supported by the federated paradigm only (paradigm is ~p)", [Name, Paradigm]),
+      Linear = buffered_strategies(),
+      lists:member(S, Linear) orelse
+        config_error("collaboration ~s: round.mode buffered needs a linear strategy (~s), got ~p",
+                     [Name, lists:join(", ", [atom_to_list(L) || L <- Linear]), S]),
+      Specs = buffered_param_specs(Collab),
+      Checked = maps:map(fun(Key, Value) ->
+                           case maps:find(Key, Specs) of
+                             {ok, {Kind, Bound}} -> checked_value(Value, Kind, Bound, Name, "strategy.params." ++ atom_to_list(Key));
+                             error -> Value
+                           end
+                         end, Params),
+      Collab#{strategy => Strategy#{params => Checked}};
+    _Sync -> Collab
+  end;
+validate_round_mode(Collab) -> Collab.
+
+%% strategies whose new model only depends on the weighted mean of the updates
+%% (nerlFedStrategy aggregate_mean/4): the ones buffered aggregation supports
+buffered_strategies() ->
+  [S || S <- ?FL_STRATEGIES,
+        begin
+          Mod = nerlFedStrategy:module_for(S),
+          _ = code:ensure_loaded(Mod),
+          erlang:function_exported(Mod, aggregate_mean, 4)
+        end].
+
+%% strategy parameters only buffered mode reads: the server learning rate of
+%% FedAvg / FedProx (applied to the staleness weighted mean of the buffered deltas)
+buffered_param_specs(#{round := #{mode := buffered}, strategy := #{name := S}}) when S =:= fedavg; S =:= fedprox ->
+  #{server_lr => {number, {gt, 0}}};
+buffered_param_specs(_Collab) -> #{}.
 
 parse_participation(P, Name) ->
   Fraction = num(maps:get(<<"fraction">>, P, ?FL_DEFAULT_FRACTION), Name, "participation.fraction"),
@@ -478,7 +559,21 @@ parse_topology(T, Name) ->
   #{graph => enum(maps:get(<<"graph">>, T, atom_to_binary(?FL_DEFAULT_TOPOLOGY)), ?FL_TOPOLOGIES, Name, "topology.graph"),
     degree => int(maps:get(<<"degree">>, T, ?FL_DEFAULT_DEGREE), 1, Name, "topology.degree"),
     mix_every_steps => int(maps:get(<<"mix_every_steps">>, T, ?FL_DEFAULT_MIX_EVERY_STEPS), 1, Name, "topology.mix_every_steps"),
-    connections => Connections}.
+    connections => Connections,
+    final_consensus => enum(maps:get(<<"final_consensus">>, T, atom_to_binary(?FL_DEFAULT_FINAL_CONSENSUS)),
+                            ?FL_FINAL_CONSENSUS_MODES, Name, "topology.final_consensus"),
+    consensus_tol => consensus_tol(maps:get(<<"consensus_tol">>, T, ?FL_DEFAULT_CONSENSUS_TOL), Name),
+    consensus_max_rounds => int(maps:get(<<"consensus_max_rounds">>, T, ?FL_DEFAULT_CONSENSUS_MAX_ROUNDS), 1, Name,
+                                "topology.consensus_max_rounds"),
+    consensus_timeout_ms => int(maps:get(<<"consensus_timeout_ms">>, T, ?FL_DEFAULT_CONSENSUS_TIMEOUT_MS),
+                                ?FL_MIN_CONSENSUS_TIMEOUT_MS, Name, "topology.consensus_timeout_ms")}.
+
+%% topology.consensus_tol: the relative contraction of the peers' disagreement the final
+%% consensus reaches, in (0, 1)
+consensus_tol(V, Name) ->
+  Tol = num(V, Name, "topology.consensus_tol"),
+  (Tol > 0 andalso Tol < 1) orelse config_error("collaboration ~s: topology.consensus_tol must be in (0, 1), got ~p", [Name, Tol]),
+  float(Tol).
 
 parse_evaluation(E, Name) ->
   #{eval_model => enum(maps:get(<<"eval_model">>, E, atom_to_binary(?FL_DEFAULT_EVAL_MODEL)), ?FL_EVAL_MODELS, Name, "evaluation.eval_model")}.
@@ -619,8 +714,8 @@ warn_fedprox(_C, _WorkerInfo) -> [].
 
 %% strategy parameters the strategy does not use (kept, e.g. a typo or a left over)
 warn_strategy_params(#{paradigm := fusion}) -> [];
-warn_strategy_params(#{strategy := #{name := Strategy, params := Params}}) ->
-  Known = strategy_param_specs(Strategy),
+warn_strategy_params(C = #{strategy := #{name := Strategy, params := Params}}) ->
+  Known = maps:merge(strategy_param_specs(Strategy), buffered_param_specs(C)),
   [lists:flatten(io_lib:format("strategy.params ~s is not used by ~s", [K, Strategy]))
    || K <- lists:sort(maps:keys(Params)), not maps:is_key(K, Known)];
 warn_strategy_params(_C) -> [].
@@ -630,6 +725,16 @@ warn_central_dp(#{privacy := #{mode := central}, round := #{weighting := Wt}}) w
 warn_central_dp(_C) -> [].
 
 warn_participation(C) -> warn_min_clients(C) ++ warn_unselected(C).
+
+%% round.mode buffered: client sampling does not apply, and a buffer larger than
+%% the number of clients aggregates once every active client sent an update
+warn_round_mode(C = #{round := #{mode := buffered, buffer_size := K}, participation := #{fraction := F}, roles := Roles}) ->
+  N = length(trainers(C, Roles)),
+  [W || W <- [F < 1.0 andalso "participation.fraction is ignored with round.mode buffered (every active client trains and sends updates)",
+              K > N andalso lists:flatten(io_lib:format("round.buffer_size (~p) is larger than the number of clients (~p): "
+                                                        "the buffer aggregates once every active client sent an update", [K, N]))],
+        W =/= false];
+warn_round_mode(_C) -> [].
 
 warn_min_clients(#{participation := #{min_clients := Min}, paradigm := federated, roles := #{clients := Cs}}) when Min > length(Cs) ->
   [lists:flatten(io_lib:format("participation.min_clients (~p) is larger than the number of clients (~p): rounds that reach the deadline are skipped", [Min, length(Cs)]))];
@@ -662,7 +767,7 @@ enum(Value, Allowed, Name, Field) ->
   Str = string:lowercase(string:trim(to_string(Value))),
   case [A || A <- Allowed, atom_to_list(A) =:= Str] of
     [A] -> A;
-    [] -> config_error("collaboration ~s: ~s ~p is not one of ~p", [Name, Field, Str, Allowed])
+    [] -> config_error("collaboration ~s: ~s ~0p is not one of ~0p", [Name, Field, Str, Allowed])
   end.
 
 int(V, Min, Name, Field) ->

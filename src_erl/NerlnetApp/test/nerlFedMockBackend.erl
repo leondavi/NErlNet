@@ -14,7 +14,7 @@
 
 -export([new_nerlworker_nif/4, start_train_negotiator/2, start_predict_negotiator/2,
          stop_train_negotiator/0, stop_predict_negotiator/0, call_to_train/4, call_to_predict/4,
-         get_weights_nif/1, set_weights_nif/3]).
+         get_weights_nif/1, set_weights_nif/3, train_accuracy_nif/1]).
 
 -define(LR, 0.5).
 
@@ -23,6 +23,7 @@ new_nerlworker_nif(ModelId, _DistributedSystemType, _DistributedSystemArgs, Trai
   Init = maps:get("init", TrainParams, [0.0, 0.0]),
   nerlFedMockNif:new_model(ModelId, Init),
   put({mock_target, ModelId}, maps:get("target", TrainParams, [0.0, 0.0])),
+  put({mock_accuracy, ModelId}, maps:get("accuracy", TrainParams, undefined)),
   ok.
 
 start_train_negotiator(_ModelId, _WorkerPid) -> ok.
@@ -45,3 +46,9 @@ call_to_predict(ModelId, {_Bin, _Type}, BatchID, SourceName) ->
 
 get_weights_nif(ModelId) -> nerlFedMockNif:get_weights_nif(ModelId).
 set_weights_nif(ModelId, Bin, Type) -> nerlFedMockNif:set_weights_nif(ModelId, Bin, Type).
+
+%% accuracy of the last trained batch: the train param "accuracy" (undefined without it,
+%% like a regression model); every call is counted in the mock table ({accuracy_calls, ModelId})
+train_accuracy_nif(ModelId) ->
+  nerlFedMockNif:count(accuracy_calls, ModelId),
+  get({mock_accuracy, ModelId}).

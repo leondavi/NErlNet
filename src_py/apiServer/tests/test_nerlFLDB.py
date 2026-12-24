@@ -239,6 +239,33 @@ def test_loss_metrics_kept():
     assert row["global_loss"] is None and row["client_loss"] == {}
 
 
+def test_global_accuracy_kept():
+    """global_accuracy (classification rounds) reaches the rows and the raw record; absent -> None"""
+    record = parse_fl_round_payload(json.dumps(dict(FULL_RECORD, global_loss=0.5, global_accuracy=0.875)))[0]
+    assert record.to_row()["global_accuracy"] == pytest.approx(0.875)
+    assert record.to_dict()["global_accuracy"] == pytest.approx(0.875)
+    assert "global_accuracy" in FL_ROUNDS_DF_COLUMNS
+    # regression rounds carry no accuracy (the key is absent), a non numeric value is dropped
+    assert parse_fl_round_payload(json.dumps(FULL_RECORD))[0].to_row()["global_accuracy"] is None
+    assert parse_fl_round_payload(json.dumps(dict(FULL_RECORD, global_accuracy="x")))[0].to_row()["global_accuracy"] is None
+
+
+def test_buffered_aggregation_fields_kept():
+    """round.mode buffered: every buffer aggregation is a round record with its staleness fields"""
+    buffered = dict(FULL_RECORD, mode="buffered", buffer_size=2, buffered_updates=3, staleness_mean=0.5,
+                    staleness_max=1, dropped_stale=1, closed_by="buffer_full")
+    record = parse_fl_round_payload(json.dumps(buffered))[0]
+    row = record.to_row()
+    assert (row["mode"], row["buffer_size"], row["buffered_updates"], row["staleness_max"], row["dropped_stale"]) == \
+        ("buffered", 2, 3, 1, 1)
+    assert row["staleness_mean"] == pytest.approx(0.5)
+    assert record.to_dict()["dropped_stale"] == 1
+    assert {"mode", "buffer_size", "buffered_updates", "staleness_mean", "staleness_max", "dropped_stale"} <= set(FL_ROUNDS_DF_COLUMNS)
+    # synchronous rounds carry none of them
+    sync_row = parse_fl_round_payload(json.dumps(FULL_RECORD))[0].to_row()
+    assert sync_row["mode"] is None and sync_row["staleness_mean"] is None
+
+
 def test_hierarchical_aggregator_records_do_not_replace_the_root_rounds():
     """A hierarchical aggregator numbers its own rounds under the collaboration's name and
     reports after the root (it adopts the root's model): its record of round r must not

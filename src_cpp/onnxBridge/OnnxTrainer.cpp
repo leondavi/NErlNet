@@ -117,7 +117,8 @@ const OnnxValueInfo &OnnxTrainer::features_input() const { return _impl->feature
 const OnnxValueInfo &OnnxTrainer::labels_input() const { return _impl->labels; }
 const std::string &OnnxTrainer::execution_provider() const { return _impl->execution_provider; }
 
-float OnnxTrainer::train_step(const void *features, const Shape &features_shape, const void *labels, const Shape &labels_shape, bool &finite)
+float OnnxTrainer::train_step(const void *features, const Shape &features_shape, const void *labels, const Shape &labels_shape, bool &finite,
+                              std::vector<float> *predictions, Shape *predictions_shape)
 {
     auto make = [&](const void *data, const Shape &shape, int32_t type) {
         size_t n = 1;
@@ -146,6 +147,13 @@ float OnnxTrainer::train_step(const void *features, const Shape &features_shape,
         const std::vector<float> loss = tensor_to_floats(outputs.at(0), loss_shape);
         const float value = loss.empty() ? NAN : loss[0];
         finite = std::isfinite(value);
+        if (predictions != nullptr)
+        {
+            predictions->clear();
+            Shape shape;
+            if (finite && outputs.size() >= 2) *predictions = tensor_to_floats(outputs[1], shape); // before the optimizer step
+            if (predictions_shape != nullptr) *predictions_shape = shape;
+        }
         if (finite) _impl->session->OptimizerStep();
         _impl->session->LazyResetGrad();
         return value;
@@ -244,7 +252,7 @@ const OnnxValueInfo &no_info()
 const OnnxValueInfo &OnnxTrainer::features_input() const { return no_info(); }
 const OnnxValueInfo &OnnxTrainer::labels_input() const { return no_info(); }
 const std::string &OnnxTrainer::execution_provider() const { no_training(); }
-float OnnxTrainer::train_step(const void *, const Shape &, const void *, const Shape &, bool &) { no_training(); }
+float OnnxTrainer::train_step(const void *, const Shape &, const void *, const Shape &, bool &, std::vector<float> *, Shape *) { no_training(); }
 void OnnxTrainer::set_learning_rate(double) { no_training(); }
 double OnnxTrainer::learning_rate() const { no_training(); }
 std::vector<float> OnnxTrainer::get_weights() { no_training(); }

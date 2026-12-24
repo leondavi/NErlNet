@@ -73,6 +73,9 @@ pub struct PhaseResults {
     /// Federated round records (raw; see `results::fl`).
     #[serde(default)]
     pub fl_rounds: Vec<Value>,
+    /// Gossip mix records (raw; see `results::gossip`).
+    #[serde(default)]
+    pub gossip_mixes: Vec<Value>,
     #[serde(default)]
     pub warnings: Vec<String>,
     /// A results chunk of this phase never reached the API server: the

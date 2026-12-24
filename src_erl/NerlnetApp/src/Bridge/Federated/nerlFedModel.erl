@@ -7,6 +7,7 @@
 %%% or a test mock) is the worker's nif_module:
 %%%   get_weights_nif(ModelId) -> {Binary, Type} | {error, Reason}
 %%%   set_weights_nif(ModelId, Binary, Type) -> ok | {error, Reason}
+%%%   train_accuracy_nif(ModelId) -> float() | undefined | {error, Reason}   (optional)
 %%% @end
 %%%-------------------------------------------------------------------
 -module(nerlFedModel).
@@ -14,7 +15,7 @@
 
 -include("nerlFed.hrl").
 
--export([get_weights/2, set_weights/3, labels_count/2]).
+-export([get_weights/2, set_weights/3, labels_count/2, train_accuracy/2]).
 
 %% @doc Current weights of a model as a NerlTensor.
 -spec get_weights(module(), term()) -> nerlFedTensor:nerltensor().
@@ -42,6 +43,22 @@ labels_count(Module, ModelId) ->
       try Module:get_distributed_system_train_labels_count_nif(ModelId) of
         Counts when is_list(Counts) -> [round(C) || C <- Counts, is_number(C)];
         {Bin, Type} when is_binary(Bin), is_atom(Type) -> [round(C) || C <- nerlFedTensor:to_list({Bin, Type})];
+        _ -> undefined
+      catch _:_ -> undefined
+      end
+  end.
+
+%% @doc Accuracy of the forward pass of the last trained batch, in [0, 1], when the
+%% backend reports it (classification), else undefined: a backend without the NIF,
+%% a native library built before it (nif_library_not_loaded), an error or a value
+%% out of range.
+-spec train_accuracy(module(), term()) -> float() | undefined.
+train_accuracy(Module, ModelId) ->
+  case erlang:function_exported(Module, train_accuracy_nif, 1) of
+    false -> undefined;
+    true ->
+      try Module:train_accuracy_nif(ModelId) of
+        A when is_number(A), A >= 0, A =< 1 -> float(A);
         _ -> undefined
       catch _:_ -> undefined
       end

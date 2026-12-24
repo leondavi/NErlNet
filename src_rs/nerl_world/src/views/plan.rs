@@ -6,7 +6,8 @@ use super::hud::{CYAN, VIOLET};
 use super::widgets::{c, empty_state, note, pill};
 use crate::app::NerlWorldApp;
 use crate::config::federated::{
-    collaborations, strategy_help, COMPRESSIONS, PARTITION_METHODS, PRIVACY_MODES, STRATEGIES,
+    collaborations, strategy_help, DOWNLINK_COMPRESSIONS, PARTITION_METHODS, PRIVACY_MODES,
+    STRATEGIES, UPLINK_COMPRESSIONS,
 };
 use crate::config::precision::{
     apply, estimate_wire, human_bytes, model_dtypes, piece_key, wire_label, wire_types,
@@ -456,14 +457,14 @@ fn federated_card(app: &mut NerlWorldApp, ui: &mut Ui) -> bool {
                     "fl_up",
                     "Uplink compression",
                     &mut fl.compression_uplink,
-                    COMPRESSIONS,
+                    UPLINK_COMPRESSIONS,
                 );
                 changed |= opt_choice(
                     ui,
                     "fl_down",
                     "Downlink compression",
                     &mut fl.compression_downlink,
-                    COMPRESSIONS,
+                    DOWNLINK_COMPRESSIONS,
                 );
                 ui.end_row();
                 changed |= opt_choice(

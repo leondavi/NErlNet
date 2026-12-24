@@ -26,6 +26,17 @@
 %%% delta_int8 / topk / randk always send a delta and fall back to int8 / none
 %%% when there is no base model. Decoders only look at the payload, so every
 %%% receiver decodes every codec (older payloads keep their format).
+%%%
+%%% Downlink delta (compression.downlink = delta_int8):
+%%%   {based, BaseVersion, {quant, int8, {delta, Q}}}
+%%% the int8 change of the global model since version BaseVersion. The server
+%%% keeps a downlink reference R (the model every in-sync receiver holds) and
+%%% an error feedback residual E: downlink_delta/3 sends Q = int8(G + E - R),
+%%% sets R := R + dequant(Q) with the decoder every receiver runs (unpack/3,
+%%% so sender and receivers hold the same bits) and E := G + E - R. Only a
+%%% receiver that holds version BaseVersion may apply it (base_version/1);
+%%% the others get a full model. The full fallback of delta_int8 is none
+%%% (float32): a lossy full model would leave a receiver off R for good.
 %%% @end
 %%%-------------------------------------------------------------------
 -module(nerlFedPayload).
@@ -34,6 +45,7 @@
 -include("nerlFed.hrl").
 
 -export([pack/4, pack/5, opts/3, unpack/3, unpack/4, accumulate/3, bytes/1, kind/1]).
+-export([downlink_delta/3, based/2, base_version/1, downlink_full_codec/1]).
 
 -type pack_opts() :: #{ratio => float(), error_feedback => boolean(), seed => integer(),
                        residual => nerlFedTensor:nerltensor() | undefined}.
@@ -77,8 +89,44 @@ opts(Cfg, Seed, Residual) ->
     seed => Seed,
     residual => Residual}.
 
+%% @doc One downlink delta step of the server (compression.downlink delta_int8).
+%% Global = the new global model, Ref = the downlink reference (the model the
+%% in-sync receivers hold), Residual = the error feedback residual (undefined:
+%% none). Returns {Payload, NewRef, NewResidual}: Payload = int8 of
+%% (Global + Residual - Ref) (wrap it with based/2), NewRef = what every receiver
+%% decodes from it (unpack/3 on Ref, bit for bit), NewResidual = what the int8
+%% step did not deliver (sent with the next change, so NewRef never drifts from
+%% the server's model by more than one quantization step).
+-spec downlink_delta(nerlFedTensor:nerltensor(), nerlFedTensor:nerltensor(), nerlFedTensor:nerltensor() | undefined) ->
+        {tuple(), nerlFedTensor:nerltensor(), nerlFedTensor:nerltensor()}.
+downlink_delta(Global0, Ref = {_, Type}, Residual) ->
+  Global = nerlFedTensor:convert(Global0, Type),
+  Target = case compatible_residual(Residual, Global) of
+             undefined -> Global;
+             R -> nerlFedTensor:add(Global, R)
+           end,
+  Payload = pack(Target, Ref, delta_int8, true),
+  NewRef = unpack(Payload, Ref, Type),
+  {Payload, NewRef, nerlFedTensor:sub(Target, NewRef)}.
+
+%% @doc A downlink delta tagged with the version of the model it applies to.
+-spec based(integer(), tuple()) -> tuple().
+based(BaseVersion, Payload) -> {based, BaseVersion, Payload}.
+
+%% @doc The model version a payload must be applied to | none (self contained).
+-spec base_version(term()) -> term().
+base_version({based, BaseVersion, _Payload}) -> BaseVersion;
+base_version(_Payload) -> none.
+
+%% @doc Codec of a full model sent on the downlink (join acknowledgements and
+%% receivers without the base of a delta): exact float32 for delta_int8.
+-spec downlink_full_codec(atom()) -> atom().
+downlink_full_codec(delta_int8) -> none;
+downlink_full_codec(Codec) -> Codec.
+
 %% @doc Decode a payload into full weights of type Type.
-%% Base is required for delta payloads (the global model of the update's base version).
+%% Base is required for delta payloads (the global model of the update's base version);
+%% for a based payload the caller checks that Base is the model of its base version.
 -spec unpack(tuple(), nerlFedTensor:nerltensor() | undefined, atom()) -> nerlFedTensor:nerltensor().
 unpack(Payload, Base, Type) -> unpack(Payload, Base, Type, Base).
 
@@ -89,6 +137,7 @@ unpack(Payload, Base, Type) -> unpack(Payload, Base, Type, Base).
 %% error {nerlfed_payload, Reason}.
 -spec unpack(tuple(), nerlFedTensor:nerltensor() | undefined, atom(), nerlFedTensor:nerltensor() | undefined) ->
         nerlFedTensor:nerltensor().
+unpack({based, _BaseVersion, Payload}, Base, Type, Expected) -> unpack(Payload, Base, Type, Expected);
 unpack({quant, sparse, {_Kind, {_Idx, _Vals, Dims}}} = Payload, Base, Type, Expected) ->
   check_sparse_dims(Dims, Expected),
   unpack_checked(Payload, Base, Type);
@@ -100,6 +149,7 @@ check_sparse_dims(Dims, undefined) -> erlang:error({nerlfed_payload, {bad_sparse
 check_sparse_dims(Dims, Expected) ->
   Dims =:= nerlFedTensor:dims(Expected) orelse erlang:error({nerlfed_payload, {sparse_dims_mismatch, Dims}}).
 
+unpack_checked({based, _BaseVersion, Payload}, Base, Type) -> unpack_checked(Payload, Base, Type);
 unpack_checked({full, NT}, _Base, Type) -> nerlFedTensor:convert(NT, Type);
 unpack_checked({delta, _NT}, undefined, _Type) -> erlang:error({nerlfed_payload, delta_without_base});
 unpack_checked({delta, NT}, Base, Type) -> nerlFedTensor:add(nerlFedTensor:convert(Base, Type), NT);
@@ -130,6 +180,7 @@ accumulate({quant, _WireType, {Kind, NT}}, Acc, W) ->
 
 %% @doc Payload bytes on the wire (tensor data only).
 -spec bytes(tuple()) -> non_neg_integer().
+bytes({based, _BaseVersion, Payload}) -> bytes(Payload);
 bytes({full, NT}) -> nerlFedTensor:wire_bytes(NT);
 bytes({delta, NT}) -> nerlFedTensor:wire_bytes(NT);
 bytes({quant, int8, {_Kind, {Scales, Data, _Dims, _Chunk}}}) -> byte_size(Scales) + byte_size(Data);
@@ -138,6 +189,7 @@ bytes({quant, _WireType, {_Kind, NT}}) -> nerlFedTensor:wire_bytes(NT);
 bytes(Other) -> erlang:external_size(Other).
 
 %% @doc full | delta
+kind({based, _BaseVersion, Payload}) -> kind(Payload);
 kind({quant, _, {Kind, _}}) -> Kind;
 kind({Kind, _}) -> Kind.
 
