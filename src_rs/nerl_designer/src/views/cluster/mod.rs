@@ -86,15 +86,33 @@ impl ClusterView {
         if st.project.dc.is_none() {
             super::page(ui, "cluster-empty", |ui| {
                 tw::page_header(ui, "Cluster", "No distributed config in this project yet");
-                ui.horizontal(|ui| {
-                    if tw::primary_button(ui, "Create a single-machine cluster").clicked() {
+                // a centred empty state instead of two buttons on a blank page
+                ui.vertical_centered(|ui| {
+                    ui.add_space((ui.available_height() * 0.12).clamp(16.0, 90.0));
+                    ui.label(RichText::new("\u{EB58}").size(46.0).color(c.text_faint));
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("No cluster yet").size(19.0).strong().color(c.text));
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(
+                                "A cluster is the set of machines (devices) and the Nerlnet entities they run: the main server, routers, sources that stream the data and clients that host the workers.",
+                            )
+                            .color(c.text_weak),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(14.0);
+                    if tw::primary_button(ui, "\u{E3D4}  Create a single-machine cluster").on_hover_text("One device on 127.0.0.1 with a main server, a router, a source, a client and a worker").clicked() {
                         let dc = DistributedConfig::new_default();
                         st.project.conn = Some(nerl_model::ConnectionMap::star(&dc));
                         st.project.dc = Some(dc);
                     }
-                    if ui.button("\u{E582} Federated / collaborative wizard…").clicked() {
+                    ui.add_space(6.0);
+                    if ui.button("\u{E582}  Federated / collaborative wizard…").clicked() {
                         self.wizard = Some(wizard::Wizard::new(st));
                     }
+                    ui.add_space(10.0);
+                    ui.label(RichText::new("Or open one of the examples from the Overview.").small().color(c.text_weak));
                 });
             });
             self.show_wizard(ui, st);

@@ -47,11 +47,13 @@ impl HomeView {
         super::page(ui, "home", |ui| {
             // hero
             egui::Frame::new().fill(c.panel).stroke(egui::Stroke::new(1.0, c.border)).corner_radius(14).inner_margin(22).show(ui, |ui| {
+                // full width, like the cards below (one right edge for the whole page)
+                ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.add(nerl_theme::assets::logo(mode).fit_to_exact_size(egui::vec2(132.0, 120.0)));
                     ui.add_space(18.0);
                     ui.vertical(|ui| {
-                        ui.label(RichText::new("Welcome to NerlDesigner").size(26.0).strong().color(c.text));
+                        ui.label(RichText::new("Welcome to NerlDesigner").font(egui::FontId::new(26.0, nerl_theme::fonts::heading_family())).color(c.text));
                         ui.label(RichText::new("Design distributed machine-learning clusters for the edge: devices, the main server, routers, sources, clients, workers and experiments — then export the JSON files Nerlnet runs.").size(13.5).color(c.text_weak));
                         ui.add_space(10.0);
                         ui.horizontal_wrapped(|ui| {
@@ -91,22 +93,26 @@ impl HomeView {
             ui.add_space(16.0);
 
             ui.columns(2, |cols| {
-                tw::card(&mut cols[0], Some("Project files"), |ui| {
+                tw::card_full(&mut cols[0], Some("Project files"), |ui| {
                     let docs: [(DocKind, bool, String, View); 3] = [
                         (DocKind::Dc, st.project.dc.is_some(), st.project.dc_file.clone(), View::Config),
                         (DocKind::Conn, st.project.conn.is_some(), st.project.conn_file.clone(), View::Cluster),
                         (DocKind::Exp, st.project.exp.is_some(), st.project.exp_file.clone(), View::Experiment),
                     ];
+                    // a new project has not created its files yet: say so calmly (not "missing")
+                    let new_project = st.dir.is_none();
                     for (kind, present, file, view) in docs {
                         ui.horizontal(|ui| {
-                            tw::badge(
-                                ui,
-                                if present { "present" } else { "missing" },
-                                if present { palette::SUCCESS } else { palette::WARNING },
-                            );
+                            let (state, col) = match (present, new_project) {
+                                (true, _) => ("present", palette::SUCCESS),
+                                (false, true) => ("not created yet", palette::INFO),
+                                (false, false) => ("missing", palette::WARNING),
+                            };
+                            tw::badge(ui, state, col);
                             ui.label(RichText::new(kind.label()).strong());
-                            // the file name gets what the Open button leaves (full name on hover)
-                            let room = (ui.available_width() - 64.0).max(40.0);
+                            // the file name gets what the Open button leaves (full name on hover),
+                            // with a gap before the button
+                            let room = (ui.available_width() - 64.0 - 10.0).max(40.0);
                             nerl_theme::text::fitted_label(
                                 ui,
                                 if file.is_empty() { "—" } else { &file },
@@ -115,7 +121,8 @@ impl HomeView {
                                 room,
                             );
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.small_button("Open ›").clicked() {
+                                let label = if present { "Open ›" } else { "Set up ›" };
+                                if ui.small_button(label).clicked() {
                                     st.view = view;
                                 }
                             });
@@ -123,7 +130,7 @@ impl HomeView {
                     }
                     let nw = st.project.workers.len();
                     ui.horizontal(|ui| {
-                        tw::badge(ui, &format!("{nw}"), palette::role::WORKER);
+                        tw::badge(ui, &format!("{nw}"), if nw > 0 { palette::role::WORKER } else { palette::role::DEVICE });
                         ui.label(RichText::new("Standalone worker files").strong());
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.small_button("Open ›").clicked() {
@@ -146,7 +153,7 @@ impl HomeView {
                     }
                 });
                 let root = st.settings.nerlnet_root.clone();
-                tw::card(&mut cols[1], Some("Examples & recent"), |ui| {
+                tw::card_full(&mut cols[1], Some("Examples & recent"), |ui| {
                     let ex = examples(&root);
                     if ex.is_empty() {
                         ui.weak(super::run::examples_hint());
@@ -171,7 +178,7 @@ impl HomeView {
                 });
             });
             ui.add_space(16.0);
-            tw::card(ui, Some("How it fits together"), |ui| {
+            tw::card_full(ui, Some("How it fits together"), |ui| {
                 for (icon, title, text) in [
                     ("\u{EB58}", "Cluster", "Place the main server, routers, sources and clients on devices and draw router links. This writes the dc_ and conn_ files."),
                     ("\u{E74E}", "Workers", "Build libtorch models with the layer designer (shape inference, templates) or plug in ONNX models; legacy OpenNN workers convert in one click."),
@@ -181,7 +188,7 @@ impl HomeView {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(icon).size(18.0));
                         ui.label(RichText::new(title).strong());
-                        ui.label(RichText::new(text).color(c.text_weak));
+                        ui.add(egui::Label::new(RichText::new(text).color(c.text_weak)).wrap());
                     });
                 }
             });
