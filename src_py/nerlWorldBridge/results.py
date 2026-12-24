@@ -124,6 +124,7 @@ class PhaseResultsCollector():
                 comm[key] = to_jsonable(getter())
             except Exception as err:
                 self.record["warnings"].append(f"{key} communication statistics unavailable: {err}")
+        merge_routing_stats(comm, raw_entities_stats_of(self.stats))
         self.record["comm"] = comm
 
     def _collect_frequencies(self):
@@ -275,6 +276,47 @@ def _write_records_csv(path: str, records: list) -> list:
         for rec in records:
             writer.writerow(rec)
     return [path]
+
+
+# Keys of the router policies statistics (docs/Routing.md): the per-entity
+# communication records keep only the fixed counters, so these come from the
+# raw statistics the main server reported.
+ROUTING_STAT_PREFIXES = ("router.", "route.", "link.")
+
+
+def raw_entities_stats_of(stats) -> dict:
+    """Decoded per-entity statistics of the last update ({} when unavailable)."""
+    db = getattr(stats, "nerl_comm_db", None)
+    getter = getattr(db, "get_raw_entities_stats", None)
+    try:
+        raw = getter() if getter is not None else getattr(db, "raw_entities_stats", {})
+    except Exception:
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def merge_routing_stats(comm: dict, raw: dict) -> dict:
+    """Add router.*, route.* and link.* keys of each entity to its record in comm
+    ({group: {entity: {stat: value}}}, main_server flat), so NerlWorld can show
+    router policies, routes and link health. Existing keys are kept."""
+    for entity, stats in (raw or {}).items():
+        if not isinstance(stats, dict):
+            continue
+        extra = {k: v for k, v in stats.items()
+                 if isinstance(k, str) and k.startswith(ROUTING_STAT_PREFIXES) and not isinstance(v, dict)}
+        if not extra:
+            continue
+        if entity == "mainServer" and isinstance(comm.get("main_server"), dict):
+            target = comm["main_server"]
+        else:
+            target = next((group[entity] for name, group in comm.items()
+                           if name != "main_server" and isinstance(group, dict)
+                           and isinstance(group.get(entity), dict)), None)
+        if target is None:
+            continue
+        for k, v in extra.items():
+            target.setdefault(k, to_jsonable(v))
+    return comm
 
 
 def _write_comm_csv(path: str, comm: dict) -> list:
