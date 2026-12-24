@@ -2,11 +2,12 @@
 # -----------------------------------------------------------------------------
 # nerlnet - the Nerlnet command line (dispatcher of the checkout's scripts).
 #
-#   nerlnet install|uninstall|doctor|status|upgrade|prune|env|migrate ...  -> NerlnetInstall.sh
-#   nerlnet run ...      -> NerlnetRun.sh             nerlnet build ...   -> NerlnetBuild.sh
+#   nerlnet install|build|uninstall|doctor|status|upgrade|prune|env|migrate ...  -> NerlnetInstall.sh
+#   nerlnet run ...      -> NerlnetRun.sh
 #   nerlnet test ...     -> tests/NerlnetAllTests.sh  nerlnet jupyter ... -> NerlnetJupyterLaunch.sh
 #   nerlnet designer ... -> NerlDesigner.sh           nerlnet world ...   -> NerlWorld.sh
 #   nerlnet planner ...  -> NerlnetPlanner.sh         nerlnet --version
+#   nerlnet discover ... -> src_py/apiServer/nerl_discovery.py (system python3, stdlib only)
 #
 # The checkout (NERLNET_HOME) is the directory this file lives in (bin/..),
 # found through any chain of symlinks. The P/bin/nerlnet wrapper written by the
@@ -35,6 +36,7 @@ NERLNET_PATH="$_home"
 export NERLNET_HOME NERLNET_PATH
 
 nerlnet_version() { head -n 1 "$NERLNET_HOME/VERSION" 2>/dev/null | tr -d '[:space:]'; }
+nerlnet_release_name() { head -n 1 "$NERLNET_HOME/RELEASE_NAME" 2>/dev/null | tr -d '[:space:]'; }
 
 usage()
 {
@@ -45,7 +47,7 @@ checkout: $NERLNET_HOME
 Usage: nerlnet <command> [options]      (nerlnet <command> --help for the options of a command)
 
 Setup and maintenance (no root needed):
-  install      Install or update Nerlnet for your user (idempotent)
+  install      Install or update Nerlnet for your user (guided; idempotent)
   uninstall    Remove what the installer created (keeps your data unless --purge)
   doctor       Check the installation and print a fix for every problem
   status       Show what is installed and where
@@ -55,8 +57,9 @@ Setup and maintenance (no root needed):
   migrate      Clean up the pre-1.7 /usr/local/lib/nerlnet-lib link
 
 Daily use:
-  build        Build the native libraries (NerlnetBuild.sh)
+  build        Build the native libraries (NerlnetInstall.sh build)
   run          Run Nerlnet on this device (NerlnetRun.sh; 'nerlnet run daemon start')
+  discover     Find the Nerlnet devices of the LAN (UDP broadcast, --sweep [CIDR] for a TCP sweep, --json)
   test         Run the test suite (tests/NerlnetAllTests.sh)
   jupyter      Launch JupyterLab with the Nerlnet API (NerlnetJupyterLaunch.sh)
   designer     Open NerlDesigner          world      Open NerlWorld
@@ -64,6 +67,19 @@ Daily use:
 
   --version    Print the Nerlnet version     -h, --help   Show this help
 EOF
+}
+
+run_discover()
+{
+    # stdlib only: any python3 works (the Nerlnet venv is not needed); -I keeps the user's
+    # site-packages and PYTHONPATH out of it
+    local py
+    py="$(command -v python3 2>/dev/null)"
+    if [ -z "$py" ]; then
+        echo "nerlnet: python3 is required for 'nerlnet discover'" >&2
+        exit 1
+    fi
+    exec "$py" -I "$NERLNET_HOME/src_py/apiServer/nerl_discovery.py" "$@"
 }
 
 run_script()
@@ -79,17 +95,17 @@ run_script()
 cmd="${1:-}"
 [ $# -gt 0 ] && shift
 case "$cmd" in
-    install|uninstall|doctor|status|upgrade|prune|env|migrate)
+    install|build|uninstall|doctor|status|upgrade|prune|env|migrate)
         run_script NerlnetInstall.sh "$cmd" "$@" ;;
     run)              run_script NerlnetRun.sh "$@" ;;
-    build)            run_script NerlnetBuild.sh "$@" ;;
     test|tests)       run_script tests/NerlnetAllTests.sh "$@" ;;
     designer)         run_script NerlDesigner.sh "$@" ;;
     world)            run_script NerlWorld.sh "$@" ;;
     jupyter)          run_script NerlnetJupyterLaunch.sh "$@" ;;
     planner)          run_script NerlnetPlanner.sh "$@" ;;
+    discover)         run_discover "$@" ;;
     --version|-V|version)
-        echo "nerlnet $(nerlnet_version)" ;;
+        NERLNET_RN="$(nerlnet_release_name)"; echo "nerlnet $(nerlnet_version)${NERLNET_RN:+ ($NERLNET_RN)}" ;;
     ""|-h|--help|help)
         usage ;;
     *)

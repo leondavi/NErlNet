@@ -1,7 +1,7 @@
 {
     "connectionsMap":
     {
-        "r1":["mainServer", "c1", "c2", "r1"],
-        "r2":["c3", "c4", "s1"]
+        "r1":["mainServer", "c1", "c2", "r2"],
+        "r2":["c3", "c4", "s1", "r1"]
     }
 }

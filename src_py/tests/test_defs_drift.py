@@ -113,7 +113,7 @@ def test_bare_sibling_imports_do_not_leak():
 
 
 def test_exporter_shim_runs_as_a_script(tmp_path):
-    """NerlnetBuild.sh style invocation through the nerlPlanner shim produces the autogen output"""
+    """Build-step style invocation (nerlnet build) through the nerlPlanner shim produces the autogen output"""
     outputs = []
     for directory in (NERLPLANNER_DIR, AUTOGEN_DIR):
         output = tmp_path / f"{os.path.basename(directory)}.hrl"

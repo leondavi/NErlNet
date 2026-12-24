@@ -6,7 +6,7 @@
 use egui::{Color32, CornerRadius, FontId, Frame, Margin, Response, RichText, Sense, Stroke, Ui, Vec2};
 use nerl_model::labels;
 use nerl_model::Severity;
-use nerl_theme::palette::{self, alpha, mix};
+use nerl_theme::palette::{self, alpha};
 use nerl_theme::{colors, icons, ThemeMode};
 
 /// Display title of a JSON key (shared labels; `piece.*` keys are the
@@ -112,11 +112,7 @@ pub fn source_color(index: usize, repeat: usize) -> Color32 {
 
 /// A readable text colour for an accent on the current background.
 pub fn ink(ui: &Ui, c: Color32) -> Color32 {
-    if ui.visuals().dark_mode {
-        c
-    } else {
-        mix(c, Color32::BLACK, 0.45)
-    }
+    nerl_theme::palette::ink(nerl_theme::ThemeMode::of_ui(ui), c)
 }
 
 pub fn training_color() -> Color32 {
@@ -201,7 +197,7 @@ pub fn field_label(ui: &mut Ui, key: &str) -> Response {
 pub fn section_heading(ui: &mut Ui, n: usize, text: &str, help: &str) {
     let c = colors(ThemeMode::of_ui(ui));
     ui.horizontal(|ui| {
-        step_circle(ui, n, c.glow, true, 22.0);
+        step_circle(ui, n, c.accent_ink, true, 22.0);
         ui.add_space(2.0);
         ui.label(RichText::new(text).font(FontId::new(17.0, nerl_theme::fonts::heading_family())).color(c.text));
         if !help.is_empty() {
@@ -245,6 +241,7 @@ pub fn chip(ui: &mut Ui, text: &str, color: Color32) -> bool {
     let (rect, _) = ui.allocate_exact_size(g.size() + Vec2::new(30.0, 6.0), Sense::hover());
     let x = egui::Rect::from_center_size(egui::pos2(rect.max.x - 11.0, rect.center().y), Vec2::splat(16.0));
     let xr = ui.interact(x, ui.scope_id().with(("chip-x", text, rect.min.x as i32)), Sense::click()).on_hover_text("Remove");
+    nerl_theme::widgets::focus_ring(ui, &xr, 8.0);
     let p = ui.painter();
     p.rect(rect, CornerRadius::same(10), alpha(color, 26), Stroke::new(1.0, alpha(color, 110)), egui::StrokeKind::Inside);
     p.galley(rect.min + Vec2::new(9.0, 3.0), g, ink);

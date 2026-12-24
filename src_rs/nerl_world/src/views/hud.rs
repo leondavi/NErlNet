@@ -5,7 +5,7 @@
 use egui::{
     Color32, CornerRadius, Frame, Margin, Painter, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2,
 };
-use nerl_theme::paint::{self, Capsule, Dash, Edge};
+use nerl_theme::paint::{self, LabelPlace, SphereNode, SphereStyle, TubeKind, TubeStyle};
 use nerl_theme::palette;
 use nerl_theme::{colors, ThemeMode};
 
@@ -59,13 +59,17 @@ pub fn hud_tile(ui: &mut Ui, label: &str, value: &str, unit: &str, accent: Color
     let p = ui.painter_at(rect.expand(8.0));
     paint::glass(&p, rect, 12.0, &c, m.is_dark());
     paint::hud_brackets(&p, rect.shrink(4.0), palette::alpha(accent, 170), 9.0);
-    p.text(
+    nerl_theme::text::fit_text(
+        &p,
         rect.left_top() + Vec2::new(14.0, 11.0),
         egui::Align2::LEFT_TOP,
-        nerl_theme::widgets::spaced(&label.to_uppercase()),
+        &nerl_theme::widgets::spaced(&label.to_uppercase()),
         egui::FontId::proportional(9.5),
         c.text_faint,
+        rect.width() - 28.0,
     );
+    // readable on light panels too
+    let ink = palette::ink(m, accent);
     // Fit the value (and unit) into the tile: shrink the font, move the unit
     // to a second line, and as a last resort elide; the tooltip has it all.
     let inner = rect.width() - 28.0;
@@ -81,30 +85,30 @@ pub fn hud_tile(ui: &mut Ui, label: &str, value: &str, unit: &str, accent: Color
         .x + 4.0
     };
     let mut size = 21.0;
-    let mut galley = p.layout_no_wrap(value.to_string(), egui::FontId::monospace(size), accent);
+    let mut galley = p.layout_no_wrap(value.to_string(), egui::FontId::monospace(size), ink);
     while galley.size().x + unit_w > inner && size > 13.0 {
         size -= 1.0;
-        galley = p.layout_no_wrap(value.to_string(), egui::FontId::monospace(size), accent);
+        galley = p.layout_no_wrap(value.to_string(), egui::FontId::monospace(size), ink);
     }
     let unit_below = galley.size().x + unit_w > inner;
     if galley.size().x > inner {
         let mut shown: String = value.to_string();
         while !shown.is_empty()
-            && p.layout_no_wrap(format!("{shown}…"), egui::FontId::monospace(size), accent)
+            && p.layout_no_wrap(format!("{shown}…"), egui::FontId::monospace(size), ink)
                 .size()
                 .x
                 > inner
         {
             shown.pop();
         }
-        galley = p.layout_no_wrap(format!("{shown}…"), egui::FontId::monospace(size), accent);
+        galley = p.layout_no_wrap(format!("{shown}…"), egui::FontId::monospace(size), ink);
     }
     let vw = galley.size().x;
     let vh = galley.size().y;
     p.galley(
         rect.left_top() + Vec2::new(14.0, 27.0 + (21.0 - size) * 0.5),
         galley,
-        accent,
+        ink,
     );
     let unit_pos = if unit_below {
         rect.left_top() + Vec2::new(14.0, 29.0 + vh)
@@ -156,7 +160,8 @@ pub fn radial_gauge(
         size / 2.0 - 10.0,
         fraction,
         color,
-        c.border,
+        // a visible track (about 3:1 against the page), so an empty gauge still reads as a gauge
+        nerl_theme::palette::alpha(c.text_faint, 170),
         center,
         c.text,
     );
@@ -178,6 +183,10 @@ pub struct NodeState {
     pub selected: bool,
     /// Optional progress arc (0..1).
     pub progress: Option<f32>,
+    /// Explicit status-light colour (health); wins over the derived one.
+    pub led: Option<Color32>,
+    /// Not answering outside a run: drawn offline (desaturated, no light).
+    pub offline: bool,
 }
 
 /// Role colour for an entity role label.
@@ -190,7 +199,15 @@ pub fn role_icon(role_label: &str) -> &'static str {
     nerl_theme::role_icon(role_label)
 }
 
-/// An ellipse "energy capsule" node (shared NerlDesigner style). Returns its rect.
+/// Sphere of a compact node drawn in `rect` (live maps, cards): a glass
+/// sphere at the left of the rect, the label right of it.
+pub fn node_sphere(rect: Rect) -> (Pos2, f32) {
+    let r = (rect.height() / 2.0 - 3.0).clamp(8.0, 18.0);
+    (Pos2::new(rect.min.x + r + 4.0, rect.center().y), r)
+}
+
+/// A compact entity node: a glass sphere with its name and a status line on
+/// the right (shared NerlDesigner look). Returns its rect.
 #[allow(clippy::too_many_arguments)]
 pub fn capsule(
     ui: &Ui,
@@ -203,60 +220,128 @@ pub fn capsule(
     color: Color32,
     st: NodeState,
 ) -> Rect {
+    capsule_scaled(ui, p, centre, size, icon, title, subtitle, color, st, 1.0)
+}
+
+/// [`capsule`] inside a transformed layer (an `egui::Scene` at `lod_scale`
+/// on-screen scale).
+#[allow(clippy::too_many_arguments)]
+pub fn capsule_scaled(
+    ui: &Ui,
+    p: &Painter,
+    centre: Pos2,
+    size: Vec2,
+    icon: &str,
+    title: &str,
+    subtitle: &str,
+    color: Color32,
+    st: NodeState,
+    lod_scale: f32,
+) -> Rect {
     let m = mode(ui);
     let rect = Rect::from_center_size(centre, size);
-    let status = if st.failed {
+    let (c, r) = node_sphere(rect);
+    let s = SphereStyle::for_theme(m.is_dark());
+    // colour means kind: a machine keeps the device colour and shows its
+    // health on the light instead of tinting the sphere
+    let device_health =
+        (icon == nerl_theme::icons::DESKTOP && color != palette::role::DEVICE).then_some(color);
+    let color = if device_health.is_some() {
+        palette::role::DEVICE
+    } else {
+        color
+    };
+    let led = if let Some(led) = st.led.or(device_health) {
+        Some(led)
+    } else if st.failed {
         Some(palette::ERROR)
     } else if st.active {
         Some(palette::SUCCESS)
     } else if st.done {
-        Some(palette::alpha(color, 140))
+        Some(s.text_faint)
     } else {
         None
     };
-    let pulse = st.active.then(|| nerl_theme::anim::pulse(ui.ctx(), 1.6));
-    paint::capsule(
-        p,
-        rect,
-        &colors(m),
-        m.is_dark(),
-        &Capsule {
-            role: color,
-            icon,
-            title,
-            subtitle,
-            hover: 0.0,
-            selected: st.selected,
-            pulse,
-            status,
-            progress: st.progress,
-            dashed: false,
-            zoom: 1.0,
-        },
-    );
+    let reduce = nerl_theme::anim::reduce_motion(ui.ctx());
+    // the sphere colour of the role (official crimson, deep client blue …)
+    let base = if color == palette::CRIMSON_GLOW {
+        palette::CRIMSON
+    } else {
+        nerl_theme::roles::sphere_color_of(color)
+    };
+    let fam = nerl_theme::fonts::heading_family();
+    let mut n = SphereNode::new(base, icon, "", "", 1.0, LabelPlace::Hidden);
+    n.lod_scale = lod_scale;
+    n.selected = st.selected;
+    n.led = led;
+    n.badge = (st.failed && !st.offline).then_some(paint::Badge::Error);
+    n.offline = st.offline;
+    n.activity = st
+        .active
+        .then(|| (!reduce).then(|| nerl_theme::anim::phase(ui.ctx(), 2.4)));
+    paint::sphere_node(p, c, r, &colors(m), m.is_dark(), &n);
+    if let Some(pr) = st.progress {
+        paint::arc(
+            p,
+            c,
+            r + 5.0,
+            r + 5.0,
+            -std::f32::consts::TAU / 4.0,
+            pr.clamp(0.0, 1.0) * std::f32::consts::TAU,
+            Stroke::new(2.0, base),
+        );
+    }
+    // name and status line right of the sphere, inside the rect
+    let x0 = c.x + r + 8.0;
+    let room = (rect.max.x - x0 - 2.0).max(0.0);
+    let ts = (12.0 * lod_scale).clamp(10.0, 15.0) / lod_scale.max(0.01);
+    let ss = (10.5 * lod_scale).clamp(9.5, 13.0) / lod_scale.max(0.01);
+    if 12.0 * lod_scale >= paint::MIN_CANVAS_FONT * 0.9 {
+        let (tg, _) = paint::fit_middle(p, title, egui::FontId::new(ts, fam), s.text, room);
+        let two = !subtitle.is_empty() && 10.5 * lod_scale >= paint::MIN_CANVAS_FONT;
+        let ty = if two { c.y - ts * 0.62 } else { c.y };
+        let tpos = Pos2::new(x0, ty - tg.size().y / 2.0);
+        let mut plate = Rect::from_min_size(tpos, tg.size());
+        let sub = two.then(|| {
+            let (sg, _) = paint::fit_middle(
+                p,
+                subtitle,
+                egui::FontId::proportional(ss),
+                s.text_weak,
+                room,
+            );
+            let spos = Pos2::new(x0, c.y + ss * 0.70 - sg.size().y / 2.0);
+            plate = plate.union(Rect::from_min_size(spos, sg.size()));
+            (spos, sg)
+        });
+        // a plate under the text: links never cross the labels
+        paint::label_plate(p, plate.expand2(Vec2::new(4.0, 1.0)), &s);
+        p.galley(tpos, tg, s.text);
+        if let Some((spos, sg)) = sub {
+            p.galley(spos, sg, s.text_weak);
+        }
+    }
     rect
 }
 
-/// A Bézier edge between two node rects (attached at the ellipse perimeter);
-/// particles flow while `active`.
-pub fn flow_edge(ui: &Ui, p: &Painter, from: Rect, to: Rect, color: Color32, active: bool) {
-    let a = paint::ellipse_boundary(from, to.center());
-    let b = paint::ellipse_boundary(to, from.center());
-    let flow = active.then(|| (nerl_theme::anim::phase(ui.ctx(), 1.8), 3usize));
-    let e = Edge {
-        color: if active {
-            color
-        } else {
-            palette::alpha(color, 90)
-        },
-        width: if active { 1.8 } else { 1.2 },
-        dash: Dash::Solid,
-        arrow: false,
-        flow,
-        bidirectional: false,
-        glow: active,
+/// A tube between two compact nodes (sphere to sphere); traffic dots run
+/// while `active`.
+pub fn flow_edge(ui: &Ui, p: &Painter, from: Rect, to: Rect, _color: Color32, active: bool) {
+    let dark = mode(ui).is_dark();
+    let t = TubeStyle::for_theme(dark);
+    let ((a, ra), (b, rb)) = (node_sphere(from), node_sphere(to));
+    let cp = paint::curve_with_bend(a, ra, b, rb, 0.0);
+    let body = if active {
+        None
+    } else {
+        Some((palette::alpha(t.conn, 153), false))
     };
-    paint::edge(p, paint::curve(a, b), &e);
+    paint::tube(p, cp, TubeKind::Conn, &t, 0.8, body);
+    if active {
+        let now =
+            (!nerl_theme::anim::reduce_motion(ui.ctx())).then(|| nerl_theme::anim::time(ui.ctx()));
+        paint::traffic_dots(p, &cp, ra, rb, 0.8, &t, now, None);
+    }
 }
 
 /// A horizontal strip of steps — the run timeline at a glance.

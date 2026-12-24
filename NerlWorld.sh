@@ -53,7 +53,7 @@ App options (passed to NerlWorld):
 
 ${C_BOLD}Requirements:${C_RESET} Rust (cargo, https://rustup.rs) to build; for running experiments the
 Nerlnet Python environment (./NerlnetInstall.sh creates it, per user, no sudo) and a built
-Nerlnet (./NerlnetBuild.sh). NerlWorld's Doctor page checks all of this and shows fix commands.
+Nerlnet (nerlnet build). NerlWorld's Doctor page checks all of this and shows fix commands.
 
 ${C_BOLD}Examples:${C_RESET}
   ./NerlWorld.sh                                         # build on first use, then launch

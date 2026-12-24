@@ -7,13 +7,12 @@ use egui::{RichText, Ui, Vec2};
 /// Full-window splash shown briefly at start-up.
 pub fn splash(app: &mut NerlWorldApp, ui: &mut Ui) {
     let col = c(ui);
-    let mode = app.mode;
     egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(col.bg))
         .show(ui, |ui| {
             ui.vertical_centered(|ui| {
                 ui.add_space((ui.available_height() / 2.0 - 190.0).max(20.0));
-                ui.add(nerl_theme::assets::logo(mode).fit_to_exact_size(Vec2::new(260.0, 235.0)));
+                nerl_theme::logo::logo(ui, Vec2::new(260.0, 235.0));
                 ui.add_space(16.0);
                 ui.label(
                     RichText::new("NerlWorld")
@@ -38,11 +37,10 @@ pub fn splash(app: &mut NerlWorldApp, ui: &mut Ui) {
 /// The About window.
 pub fn window(app: &mut NerlWorldApp, ctx: &egui::Context) {
     let mut open = app.show_about;
-    let mode = app.mode;
     egui::Window::new("About NerlWorld").open(&mut open).collapsible(false).resizable(false).default_width(420.0).show(ctx, |ui| {
         let col = c(ui);
         ui.vertical_centered(|ui| {
-            ui.add(nerl_theme::assets::logo(mode).fit_to_exact_size(Vec2::new(150.0, 136.0)));
+            nerl_theme::logo::logo(ui, Vec2::new(150.0, 136.0));
             ui.label(RichText::new("NerlWorld").size(22.0).strong().color(col.text));
             ui.label(RichText::new(format!("version {}", crate::buildinfo::NERLWORLD_VERSION)).color(col.text_weak));
         });

@@ -150,6 +150,39 @@ fn settings_card(app: &mut NerlWorldApp, ui: &mut Ui) {
                     }
                 });
                 ui.end_row();
+                ui.label("Cluster token");
+                ui.horizontal(|ui| {
+                    // where the token comes from; the secret itself is never shown
+                    let from_env = std::env::var_os("NERLNET_TOKEN").is_some_and(|v| !v.is_empty());
+                    let from_env_file = std::env::var_os("NERLNET_TOKEN_FILE").is_some_and(|v| !v.is_empty());
+                    let source = if from_env {
+                        "set by NERLNET_TOKEN".to_string()
+                    } else if from_env_file {
+                        "read from NERLNET_TOKEN_FILE".to_string()
+                    } else if let Some(f) = &app.settings.token_file {
+                        format!("read from {}", crate::paths::display(f))
+                    } else {
+                        "none (devices without access control)".to_string()
+                    };
+                    ui.label(RichText::new(source).color(col.text_weak));
+                    if !from_env && !from_env_file {
+                        if ui
+                            .button("Token file…")
+                            .on_hover_text("A file whose first line is the cluster token of devices started with NERLNET_TOKEN. Only the path is saved.")
+                            .clicked()
+                        {
+                            if let Some(p) = rfd::FileDialog::new().pick_file() {
+                                app.settings.token_file = Some(p);
+                                app.persist_settings();
+                            }
+                        }
+                        if app.settings.token_file.is_some() && ui.button("Clear").clicked() {
+                            app.settings.token_file = None;
+                            app.persist_settings();
+                        }
+                    }
+                });
+                ui.end_row();
                 ui.label("Motion");
                 if ui
                     .checkbox(

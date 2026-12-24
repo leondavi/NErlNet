@@ -15,6 +15,7 @@ This guide is both the user manual and the design reference.
 * [Privacy and compression](#privacy-and-compression)
 * [Data partitioning (non-IID experiments)](#data-partitioning-non-iid-experiments)
 * [Observability](#observability)
+* [FL traffic and routing](#fl-traffic-and-routing)
 * [Examples](#examples)
 * [Legacy configurations (migration)](#legacy-configurations-migration)
 * [Design](#design)
@@ -29,7 +30,7 @@ This guide is both the user manual and the design reference.
 | `federated` | `server`, `clients` | Clients train on their own data. Every `local_steps` batches each client sends its model; the server aggregates (FedAvg, FedAdam, median, …) and sends the new global model back. |
 | `hierarchical` | `server`, `aggregators: {agg: [clients]}` | Two tiers: clients report to an edge aggregator, the aggregator aggregates its children and reports the Σn‑weighted result to the global server, then forwards the global model down. |
 | `gossip` | `peers` | No server. Every `mix_every_steps` batches a peer sends its model to its neighbours and mixes with the latest neighbour models (Metropolis weights). Asynchronous decentralized SGD. |
-| `fusion` | `members`, `fuser` | Members train independently (a generalization of *tiles*). At prediction time the fuser combines the members' predictions of each batch online (soft voting or majority). |
+| `fusion` | `members`, `fuser` | Members train independently (a generalization of *tiles*). At prediction time the fuser combines the members' predictions of each batch online (soft voting or majority). With a `tiles` section every member learns from one tile of the image ([ImageTiles.md](ImageTiles.md)). |
 
 Any worker can take part in at most one collaboration. Workers that take part
 in collaborations may share one `model_sha` (with `distributedSystemType` `"0"`):
@@ -63,14 +64,19 @@ except `name` and `roles` is optional; the defaults are shown.
     "strategy": { "name": "fedavg", "params": {} },
     "round": { "local_steps": 50, "weighting": "num_samples", "final_sync": true,
                "on_wait": "buffer", "buffer_batches": 64 },
-    "participation": { "fraction": 1.0, "min_clients": 1, "deadline_ms": 30000, "seed": 7 },
+    "participation": { "fraction": 1.0, "min_clients": 1, "deadline_ms": 30000, "seed": 7,
+                       "unselected": "train" },
     "privacy": { "mode": "none", "clip_norm": 1.0, "noise_multiplier": 0.0 },
     "compression": { "uplink": "none", "downlink": "none", "delta": false },
     "topology": { "graph": "ring", "degree": 2, "mix_every_steps": 20 },
-    "evaluation": { "eval_model": "global" }
+    "evaluation": { "eval_model": "global" },
+    "tiles": { "image": "1x28x28", "grid": "2x2", "overlap": 0 }
   }
 ]
 ```
+
+`tiles` applies to the `fusion` paradigm only: the source sends every member its tile of each
+image (see [ImageTiles.md](ImageTiles.md)).
 
 Roles per paradigm:
 
@@ -93,11 +99,12 @@ strings.
 | `strategy.name` | `fedavg` `fedprox` `fedavgm` `fedadam` `fedyogi` `fedadagrad` `median` `trimmed_mean` `krum` `multi_krum` (fusion: `sum_prob` `majority`) | Server aggregation, see [strategies](#aggregation-strategies). |
 | `strategy.params` | object | Strategy parameters (`server_lr`, `momentum`, `beta1`, `beta2`, `tau`, `mu`, `beta`, `f`, `m`). |
 | `round.local_steps` | ≥ 1 | Local batches between two updates of a client. |
-| `round.weighting` | `num_samples` `uniform` `label_counts` | Weight of each client in averaging strategies: samples trained since the last global model (FedAvg), equal weights, or labelled samples reported by the backend (falls back to samples). |
+| `round.weighting` | `num_samples` `uniform` `label_counts` | Weight of each client in averaging strategies: samples trained since the last global model (FedAvg) or equal weights. `label_counts` is accepted as an alias of `num_samples` (the labelled samples of a round are its samples; logged at info level). |
 | `round.final_sync` | bool | When the last stream of a client ends it sends a final update and waits for the final global model, so every member ends the phase with the same model. `false`: the client just leaves. |
-| `round.on_wait` | `buffer` `block` `continue` | What a client does with batches that arrive while it waits for the global model: keep up to `buffer_batches` and train them afterwards (no data loss, default); drop them (original Nerlnet behaviour); never wait (keep training, apply the global model at the next batch boundary). |
+| `round.on_wait` | `buffer` `block` `continue` | What a client does with batches that arrive while it waits for the global model: keep up to `buffer_batches` and train them afterwards (no data loss, default); drop them (original Nerlnet behaviour); never wait (keep training; at the next batch boundary the client continues from the global model plus what it learned since its update, `w = global + (w_now − w_sent)`, and those batches count in its next update). |
 | `round.buffer_batches` | ≥ 0 | Buffer size for `buffer`. Batches beyond it are dropped and counted (`batches_dropped_train`). |
-| `participation.fraction` | (0, 1] | Fraction of the active clients sampled per round (deterministic per `seed` and round). Non-sampled clients keep training locally. |
+| `participation.fraction` | (0, 1] | Fraction of the active clients sampled per round (deterministic per `seed` and round). What the others do: `participation.unselected`. |
+| `participation.unselected` | `train` `idle` `rebase` `discard` | What a client that is not sampled for a round does with its batches. `train` (default): trains, and the next global model replaces that work. `idle`: waits and keeps up to `buffer_batches` batches, trained once it is sampled (the classical setting: data waits for its round, rounds take longer). `rebase`: trains and keeps the work, `w = global + (w_now − w_base)`, sent with its samples once sampled (stale work, more client drift on non-IID data). `discard`: waits and drops the batches. A client waiting longer than the sync timeout resumes training. No effect with `fraction` 1.0 (warning). |
 | `participation.min_clients` | ≥ 1 | Minimum number of updates to aggregate when the deadline fires. |
 | `participation.deadline_ms` | ≥ 0 | Round deadline. With ≥ `min_clients` updates the round aggregates without the stragglers; otherwise the round is skipped and the current model is re-sent so nobody blocks. `0` disables the deadline (rounds wait for every cohort member). |
 | `participation.seed` | int | Seed of client sampling (privacy noise is never derived from it, see [privacy](#privacy-and-compression)). |
@@ -148,7 +155,10 @@ voting); `majority` votes the per-sample argmax and reports one-hot rows (ties
 broken by the highest mean output). The fuser fuses the pending batches when
 every streaming member ended and every member was heard from in the phase; a
 member that sent nothing is waited for 30 s, then the batches are fused without
-it.
+it. The fuser's state is reset when a phase starts; a member prediction that
+arrives after the phase ended (while the fuser is idle) is dropped, so it never
+mixes with the next phase's batch of the same id. The fuser appears in the
+statistics as a regular worker (the fused prediction of every batch).
 
 ## Privacy and compression
 
@@ -210,7 +220,10 @@ metadata, so its memory is O(model) whatever the number of clients. int8 and
 sparse deltas are added without being expanded to dense tensors; the
 accumulator returns update norms for the round report. Central DP clips each
 delta before adding it. Robust strategies (`median`, `trimmed_mean`, `krum`,
-`multi_krum`) need every update and keep them until the round closes.
+`multi_krum`) need every update and keep them until the round closes; their
+native kernels also expand every update to double precision, so plan about
+12 bytes per weight per update (100 updates of a 1M weight model: 1.2 GB), and
+Krum costs O(N² · weights).
 
 Native kernels (`libnerltensor_nif`, dirty CPU NIFs, pure Erlang fallback with
 identical results): `quantize_int8_stochastic_nif`, `delta_int8_nif`,
@@ -255,19 +268,76 @@ Every round the server sends a record to the apiServer (`/flRound`):
  "t_start_us": 0, "t_end_us": 0, "participants": ["w1","w2"], "stragglers": ["w3"],
  "samples": 1200, "bytes_up": 123456, "bytes_down": 234567,
  "update_norms": {"w1": 0.12, "w2": 0.3}, "strategy": "fedavg",
- "mean_loss": 0.41, "skipped": false}
+ "mean_loss": 0.41, "global_loss": 0.52, "client_loss": {"w1": 0.38, "w2": 0.44},
+ "closed_by": "complete", "skipped": false}
 ```
+
+* `mean_loss`, `client_loss` — the last local training loss of each participant
+  (its own model after `local_steps` batches, on its own data).
+* `global_loss` — federated evaluation of the model the round started from:
+  every client reports the loss of the first batch it trains on a new global
+  model (computed before the optimizer step, on data that model never saw), and
+  the server averages them weighted by samples. No extra computation; exact
+  with one optimizer step per batch (`epochs` 1, `batch_size` = the Nerlnet
+  batch). Missing (`null`) for clients with `on_wait: continue` that keep
+  their local progress.
+* `closed_by` — `complete`, `deadline` or `phase_end`; skipped rounds carry
+  `skip_reason`. Strategy details when present: `pseudo_gradient_norm` (server
+  optimizers), `fallback` and `selected` (Krum), `trimmed_per_side`.
 
 In the apiServer `Stats`:
 
 * `get_fl_rounds_df()` — one row per round: duration, participants,
-  stragglers, participation rate, samples, bytes, update norms, skipped.
+  stragglers, participation rate, samples, bytes, update norms, skipped,
+  `mean_loss`, `global_loss`, `client_loss`, `closed_by`, `pseudo_gradient_norm`.
 * `get_fl_communication_cost()` — bytes up/down per round and cumulative.
 * `get_fl_participation()` — per round and worker: participated / straggler.
 * `get_partition_histograms_df()` — label histogram per source.
 
 Worker statistics add `fl_bytes_sent`, `fl_bytes_received`,
 `fl_messages_sent`, `fl_messages_received` and `batches_buffered`.
+
+## FL traffic and routing
+
+Collaboration messages travel in the transport class `fl`: their own queue on
+every link (weight 4 of 8/4/2/1 next to control, data and bulk), retried on
+failure and **never dropped** by queue limits. Emulated loss only applies to
+the classes listed in a link's `lossClasses` (default: `data`), so updates are
+lost only if you add `fl` there on purpose. Updates are
+unicast from a client worker's Nerlnet client to the server's client; the
+global model is one multicast frame that routers split per next hop. Routing
+follows the router policies of the cluster ([Routing.md](Routing.md)):
+
+* Every (router, destination) pair has one fixed next hop, so the updates of a
+  client and the global models reach their destination **in order**, with
+  every policy (shortest path, ECMP, static routes).
+* With ECMP (`"policy": "1"`), different destinations behind the same router
+  may leave through different neighbours: the global model to clients on the
+  far side of a ring is split over both halves. A multicast frame can then be
+  copied once per next hop instead of once per link of a single tree — compare
+  `link.<peer>.bytes_sent` (`Stats.get_link_stats()`) with
+  `get_fl_communication_cost()` when choosing a policy.
+* `routing.linkCosts` steers FL traffic away from slow links (costs are
+  directed, so the uplink and the downlink can differ), and a static route
+  pins the path of one destination, e.g. aggregator → global server.
+
+**Aggregator placement near edge routers** (hierarchical collaborations):
+
+1. Group the client workers by the edge router their Nerlnet clients are
+   attached to (the router that serves their site or rack).
+2. Put each aggregator worker on a Nerlnet client attached to **the same edge
+   router** as its children (or one hop away). Child updates then cross a
+   single router; only the aggregated, Σn-weighted update crosses the core.
+3. Put the global server on a client attached to the core router (next to the
+   main server when it is central).
+4. Check the paths before running:
+   `python3 src_py/apiServer/router_policies.py dc.json conn.json` prints, per
+   router, the next hop and the path cost of every destination — the
+   aggregator's client should be one hop from its children's router and the
+   server's client reachable from every aggregator on the intended path.
+5. After a run, `get_fl_communication_cost()` gives bytes per round and
+   `get_link_stats()` bytes per link: core links should carry about one update
+   per aggregator per round.
 
 ## Examples
 
@@ -330,7 +400,7 @@ Configurations without `collaborations` keep working: models with
 | 1 / 2 (FedClientAvg / FedServerAvg) | `fedavg`, `weighting: num_samples` |
 | 3 / 4 (weighted classification) | `fedavg`, `weighting: label_counts` |
 | 5 / 6 (autoencoder) | `fedavg`, `weighting: num_samples` (warning logged) |
-| 7 (tiles) | unchanged (no collaboration) — consider `fusion` |
+| 7 (tiles) | unchanged (no collaboration; offline voting with `generate_stats_tiles()`) — consider `fusion` with `tiles` ([ImageTiles.md](ImageTiles.md)) |
 | `SyncMaxCount=N` (or `local_steps=N`) | `round.local_steps` (default 100) |
 
 Changes compared to the original implementation: tokens may have any length;
@@ -424,7 +494,9 @@ Every batch handed to the backend arms a timeout (`nerlnetSettings`
 time the worker counts `nif_timeouts`, handles the stream ends that arrived
 meanwhile and continues in degraded mode: incoming batches are dropped
 (`batches_dropped_degraded`) while the backend is still busy. The late result
-is counted (`late_nif_results`), discarded, and ends degraded mode.
+is counted (`late_nif_results`), discarded, and ends degraded mode. The native call itself
+cannot be cancelled and keeps its dirty CPU scheduler until it returns (see
+[DataPath.md](DataPath.md#workers-and-native-code-limits-to-know)).
 
 ## Limitations and roadmap
 
@@ -438,7 +510,20 @@ is counted (`late_nif_results`), discarded, and ends degraded mode.
   push-sum for directed graphs.
 * Secure aggregation is not implemented; the transport is plain HTTP inside
   the Nerlnet network.
+* Gossip peers report no per-mix metrics and end a phase on their own models
+  (no final consensus step).
 
-Roadmap: split learning, federated distillation (logit sharing), asynchronous
-buffered aggregation (FedBuff), secure aggregation (SecAgg), privacy
-accounting.
+Roadmap:
+
+* `global_accuracy` per round: the accuracy of the same pre-step forward pass
+  whose loss gives `global_loss` (needs the backends to return it with the loss).
+* Downlink `delta_int8`: the server sends the quantized change of the global
+  model and applies the same reconstruction itself, so clients stay exact
+  (about 4x fewer downlink bytes than float32).
+* Column-blocked robust kernels (median, trimmed mean, Krum) so their memory
+  no longer grows as updates x weights x 8 bytes.
+* Gossip metrics (neighbours mixed, consensus distance) and an optional final
+  averaging step.
+* Asynchronous buffered aggregation (FedBuff), split learning, federated
+  distillation (logit sharing), secure aggregation (SecAgg), privacy
+  accounting.

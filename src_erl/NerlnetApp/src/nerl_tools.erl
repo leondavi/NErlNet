@@ -3,7 +3,7 @@
 -include("nerl_tools.hrl").
 -include_lib("kernel/include/file.hrl").
 
--export([setup_logger/1, string_format/2]).
+-export([setup_logger/1, string_format/2, configure_logging/0, log_level/0]).
 -export([http_request/4, sendHTTP/4, get_client_worker_pairs/3, getShortPath/3]).
 -export([string_to_list_int/1, deleteOldJson/1]).
 -export([multipart/2, read_all_data/2, read_full_body/1, safe_upload_path/1, upload_destination/1, symlink_free/1]).
@@ -11,12 +11,78 @@
 -export([device_ip/0, resolve_device_ip/4, getNerlSubnets/0, subnets_file/0]).
 -export([calculate_size/1]).
 -export([safe_binary_to_term/1, preload_protocol_modules/0]).
--export([make_routing_table/4]).
 -export([http_router_request/5]).
 
+%% Entities log their progress at info (the primary level is notice): kept
+%% unless NERLNET_LOG_LEVEL sets one level for every module.
 setup_logger(Module) ->
   logger:set_handler_config(default, formatter, {logger_formatter, #{}}),
-  logger:set_module_level(Module, all).
+  case log_level() of
+    undefined -> logger:set_module_level(Module, info);
+    _Level -> ok
+  end.
+
+%% @doc NERLNET_LOG_LEVEL (emergency .. debug, all, none) or undefined.
+-spec log_level() -> logger:level() | all | none | undefined.
+log_level() ->
+  Levels = [emergency, alert, critical, error, warning, notice, info, debug, all, none],
+  case os:getenv("NERLNET_LOG_LEVEL") of
+    V when is_list(V), V =/= "" ->
+      Name = string:lowercase(string:trim(V)),
+      case [L || L <- Levels, atom_to_list(L) =:= Name] of
+        [Level] -> Level;
+        [] -> undefined
+      end;
+    _ -> undefined
+  end.
+
+%% @doc Logging of the node (application start):
+%%   NERLNET_LOG_LEVEL  primary level (default: notice, the entities at info)
+%%   NERLNET_LOG_FILE   the log goes to this file instead of standard output,
+%%                      rotated at NERLNET_LOG_MAX_MB (default 10) MB, keeping
+%%                      NERLNET_LOG_FILES (default 5) older files (.0 newest)
+%% (NerlnetRun.sh daemon sets NERLNET_LOG_FILE to the daemon log).
+-spec configure_logging() -> ok.
+configure_logging() ->
+  case os:getenv("NERLNET_LOG_LEVEL") of
+    V when is_list(V), V =/= "" ->
+      case log_level() of
+        undefined -> io:format("NERLNET_LOG_LEVEL=~s is not a log level (emergency .. debug): ignored~n", [V]);
+        Level -> logger:set_primary_config(level, Level)
+      end;
+    _ -> ok
+  end,
+  case os:getenv("NERLNET_LOG_FILE") of
+    File when is_list(File), File =/= "" -> log_to_file(File);
+    _ -> ok
+  end.
+
+log_to_file(File) ->
+  HandlerConfig = #{type => file, file => File,
+                    max_no_bytes => env_pos_int("NERLNET_LOG_MAX_MB", 10) * 1024 * 1024,
+                    max_no_files => env_pos_int("NERLNET_LOG_FILES", 5)},
+  Config = #{config => HandlerConfig, level => all, formatter => {logger_formatter, #{}}},
+  case logger:get_handler_config(default) of
+    {ok, #{module := logger_std_h, config := #{type := file, file := File}}} -> ok; % already (application restart)
+    _ ->
+      _ = logger:remove_handler(default),
+      case logger:add_handler(default, logger_std_h, Config) of
+        ok -> ok;
+        {error, Reason} ->
+          _ = logger:add_handler(default, logger_std_h, #{config => #{type => standard_io}}),
+          io:format("Nerlnet log file ~ts cannot be used (~p): logging to standard output~n", [File, Reason])
+      end
+  end,
+  ok.
+
+env_pos_int(Var, Default) ->
+  case os:getenv(Var) of
+    false -> Default;
+    V -> case string:to_integer(string:trim(V)) of
+           {N, ""} when N > 0 -> N;
+           _ -> Default
+         end
+  end.
 
 
 %% @doc Sends Body to DestinationsList through the router at RouterHost:RouterPort.
@@ -110,9 +176,13 @@ multipart(Req0, Data) ->
       {ok, Headers, Req1} ->
           case cow_multipart:form_data(Headers) of
               %% The multipart message contains normal/basic data
-              {data, _FieldName} ->
-                {Req, BodyData} = read_all_parts(Req1, []),
-                multipart(Req, Data ++ BodyData);
+              {data, FieldName} ->
+                case read_all_parts(Req1, [], 0) of
+                  {Req, BodyData} -> multipart(Req, Data ++ BodyData);
+                  {error, Reason, Req} ->
+                    ?LOG_ERROR("Upload rejected: form field ~p is larger than ~p bytes", [FieldName, ?UPLOAD_MAX_FIELD_BYTES]),
+                    {error, Reason, Req}
+                end;
               %% The message contains a file, write it to "FieldName"
               {file, FieldName, _Filename, _CType} ->
                 %% the field name is the destination path requested by the sender:
@@ -147,7 +217,7 @@ stream_to_file(Req0, Path) ->
          end,
   case Open of
     {ok, File} ->
-      {Result, Req} = stream_file(Req0, File, ok),
+      {Result, Req} = stream_file(Req0, File, {ok, 0, upload_limit(Path)}),
       _ = file:close(File),
       case Result =:= ok andalso file:rename(Tmp, Path) of
         ok -> {ok, Req};
@@ -162,20 +232,50 @@ stream_to_file(Req0, Path) ->
       {error, {upload_write_failed, Path, Reason}, Req0}
   end.
 
-%% writes the part body to File; the whole part is read even after a write error
-stream_file(Req0, File, Result0) ->
+%% writes the part body to File; the whole part is read after a write error,
+%% the reading stops when the part is larger than its limit (the connection is
+%% closed after the reply)
+stream_file(Req0, File, Acc0) ->
     case cowboy_req:read_part_body(Req0) of
-        {ok, LastBodyChunk, Req} -> {write_chunk(File, LastBodyChunk, Result0), Req};
-        {more, BodyChunk, Req} -> stream_file(Req, File, write_chunk(File, BodyChunk, Result0))
+        {ok, LastBodyChunk, Req} -> {result(write_chunk(File, LastBodyChunk, Acc0)), Req};
+        {more, BodyChunk, Req} ->
+            case write_chunk(File, BodyChunk, Acc0) of
+                {error, {too_large, _}} = TooLarge -> {TooLarge, Req};
+                Acc -> stream_file(Req, File, Acc)
+            end
     end.
 
-write_chunk(File, Chunk, ok) -> file:write(File, Chunk);
+write_chunk(_File, Chunk, {ok, Size, Max}) when Size + byte_size(Chunk) > Max -> {error, {too_large, Max}};
+write_chunk(File, Chunk, {ok, Size, Max}) ->
+    case file:write(File, Chunk) of
+        ok -> {ok, Size + byte_size(Chunk), Max};
+        Error -> Error
+    end;
 write_chunk(_File, _Chunk, Error) -> Error.
 
-%% gets the data of a non-file multipart part (all chunks) -> {Req, [Binary]}
-read_all_parts(Req0, Got) ->
-  case cowboy_req:read_part_body(Req0) of
-      {more, Data, Req} -> read_all_parts(Req, [Got, Data]);
+result({ok, _Size, _Max}) -> ok;
+result(Error) -> Error.
+
+%% the dc/conn JSONs are parsed in memory; model files may be large
+upload_limit(Path) ->
+  case lists:member(filename:basename(Path), [?LOCAL_DC_FILE_NAME, ?LOCAL_COMM_FILE_NAME]) andalso
+       filename:dirname(Path) =:= nerl_paths:json_dir() of
+    true -> ?UPLOAD_MAX_JSON_BYTES;
+    false ->
+      MB = case os:getenv(?UPLOAD_MAX_FILE_MB_ENV) of
+             false -> ?UPLOAD_MAX_FILE_MB_DEFAULT;
+             V -> case string:to_integer(V) of {N, ""} when N > 0 -> N; _ -> ?UPLOAD_MAX_FILE_MB_DEFAULT end
+           end,
+      MB * 1024 * 1024
+  end.
+
+%% gets the data of a non-file multipart part (all chunks) -> {Req, [Binary]},
+%% {error, {too_large, Max}, Req} above ?UPLOAD_MAX_FIELD_BYTES
+read_all_parts(Req0, Got, Size0) ->
+  case cowboy_req:read_part_body(Req0, #{length => ?UPLOAD_MAX_FIELD_BYTES}) of
+      {_, Data, Req} when Size0 + byte_size(Data) > ?UPLOAD_MAX_FIELD_BYTES ->
+          {error, {too_large, ?UPLOAD_MAX_FIELD_BYTES}, Req};
+      {more, Data, Req} -> read_all_parts(Req, [Got, Data], Size0 + byte_size(Data));
       {ok, Data, Req} -> {Req, [iolist_to_binary([Got, Data])]}
   end.
 
@@ -485,18 +585,3 @@ preload_protocol_modules() ->
 
 %% TODO: create create_body func for standard message passing
 
-%% Entities List must not contain ThisRouter
-%% NextHop is the next router for all entities that are not connected with ThisRouter
-%% Otherwise , NextHop is an entity of ThisRouter
-make_routing_table(Ets,EntitiesList,ThisRouter,NerlnetGraph)->
-  GenerateTablesFunc = fun(Entity) -> 
-    case digraph:get_short_path(NerlnetGraph,ThisRouter,Entity) of
-      false -> ok;
-      ShortPath -> NextHop = lists:nth(2,ShortPath),
-                  {Name , {Host , Port , _DeviceName}} = digraph:vertex(NerlnetGraph,NextHop),
-                  ets:insert(Ets,{Entity,{Name,Host,Port}})
-    end % case end
-  end, % fun end
-  lists:foreach(GenerateTablesFunc, EntitiesList),
-  {ThisRouter , {RouterHost , RouterPort , _DeviceName}} = digraph:vertex(NerlnetGraph , ThisRouter),
-  ets:insert(Ets , {ThisRouter , {ThisRouter , RouterHost , RouterPort}}).

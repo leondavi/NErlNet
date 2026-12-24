@@ -82,21 +82,21 @@ html[data-theme="dark"], html:not([data-theme]) {
 
 html[data-theme="light"] {
   color-scheme: light;
-  --bg: #f5f5f8;
-  --bg-2: #efeff4;
+  --bg: #f7f6f3;
+  --bg-2: #f0eee9;
   --surface: #ffffff;
-  --surface-2: #f7f7fa;
-  --surface-3: #eeeef3;
+  --surface-2: #faf9f6;
+  --surface-3: #efede8;
   --glass: rgba(20, 24, 40, 0.025);
   --glass-2: rgba(20, 24, 40, 0.05);
   --line: rgba(20, 24, 40, 0.09);
   --line-2: rgba(20, 24, 40, 0.15);
   --line-3: rgba(20, 24, 40, 0.26);
 
-  --text: #12131a;
-  --text-2: #2f3240;
+  --text: #15141a;
+  --text-2: #302f3a;
   --muted: #4a4e5e;
-  --faint: #5f6375;
+  --faint: #585c6d;
 
   --accent: #a90533;
   --accent-soft: rgba(169, 5, 51, 0.07);
@@ -193,11 +193,6 @@ html[data-theme="dark"] body::after {
   view-transition-name: rail;
 }
 .rail__brand { display: flex; align-items: center; gap: 12px; padding: 4px 8px 18px; }
-.brand { display: inline-flex; align-items: center; gap: 11px; }
-.brand img { width: 34px; height: 34px; flex: none; }
-.brand__text { display: grid; line-height: 1.1; }
-.brand__word { font-weight: 600; letter-spacing: .18em; font-size: 15px; }
-.brand__word b { color: var(--accent); font-weight: 600; }
 .brand__sub { font-family: var(--font-mono); font-size: 10.5px; color: var(--faint); letter-spacing: .06em; margin-top: 3px; }
 
 .rail__scroll { flex: 1 1 auto; overflow-y: auto; overscroll-behavior: contain; margin-right: -8px; padding-right: 8px; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
@@ -281,7 +276,6 @@ html[data-theme="light"] .theme-btn .i-moon { display: none; }
     -webkit-backdrop-filter: saturate(150%) blur(16px); backdrop-filter: saturate(150%) blur(16px);
     border-bottom: 1px solid var(--line);
   }
-  .topbar .brand img { width: 30px; height: 30px; }
   .topbar__page { font-size: 13px; color: var(--muted); padding-left: 12px; border-left: 1px solid var(--line-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
   .topbar__spacer { flex: 1 1 auto; }
   .menu-btn { width: 40px; height: 40px; flex: none; border-radius: 12px; display: inline-grid; place-items: center; border: 1px solid var(--line-2); background: var(--glass); cursor: pointer; }
@@ -370,10 +364,12 @@ html[data-theme="light"] .grad { background-image: linear-gradient(100deg, #a905
 .tag--violet { border-color: rgba(167, 139, 250, .45); color: var(--violet); }
 html[data-theme="light"] .tag--violet { color: #6d28d9; }
 
-code.inline, .prose :not(pre) > code {
+code.inline, .prose :not(pre) > code, .why code {
   font-size: .86em; padding: .12em .42em; border-radius: 6px;
   background: var(--glass-2); border: 1px solid var(--line); color: var(--text);
-  overflow-wrap: anywhere; -webkit-box-decoration-break: clone; box-decoration-break: clone;
+  /* long paths wrap anywhere; padding is not cloned onto wrapped fragments,
+     so a broken token never pokes past its line */
+  overflow-wrap: anywhere;
 }
 kbd {
   display: inline-block; min-width: 1.7em; padding: .08em .45em; border-radius: 6px; text-align: center;
@@ -646,7 +642,7 @@ pre.hl code { font-family: inherit; }
 .hero__announce .tag { padding: 2px 8px; }
 .hero__announce span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hero__ctas { display: flex; flex-wrap: wrap; gap: 12px; }
-.hero__quick { display: flex; align-items: center; gap: 12px; padding: 0 6px 0 16px; height: 46px; border-radius: 12px; border: 1px solid var(--line-2); background: var(--surface); font-family: var(--font-mono); font-size: 13.5px; color: var(--text-2); max-width: 560px; }
+.hero__quick { display: flex; align-items: center; gap: 12px; padding: 0 6px 0 16px; height: 46px; border-radius: 12px; border: 1px solid var(--line-2); background: var(--surface); font-family: var(--font-mono); font-size: 13.5px; color: var(--text-2); max-width: 660px; }
 .hero__quick > span { color: var(--faint); user-select: none; }
 .hero__quick code { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1 1 auto; }
 .hero__quick .copy-btn { border-color: var(--line-2); background: var(--glass); color: var(--text-2); }
@@ -771,10 +767,11 @@ pre.hl code { font-family: inherit; }
 .arch__panel ul { list-style: none; display: grid; gap: 4px; }
 .arch__hint { font-size: 12.5px; color: var(--faint); font-family: var(--font-mono); }
 @media (max-width: 900px) { .arch__panel { grid-template-columns: 1fr; } }
+/* two layouts of the same diagram: wide on desktop, tall (stacked) on phones */
+.arch__svg--tall { display: none; }
 @media (max-width: 760px) {
-  .arch__diagram { overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: thin; }
-  .arch__diagram svg { min-width: 760px; }
-  .arch__diagram::after { content: "scroll →"; position: sticky; left: 0; display: block; margin-top: 6px; font: 11px var(--font-mono); color: var(--faint); }
+  .arch__svg--wide { display: none; }
+  .arch__svg--tall { display: block; max-width: 480px; margin-inline: auto; }
 }
 
 /* SVG diagram */
@@ -791,6 +788,7 @@ pre.hl code { font-family: inherit; }
 .ad-group { fill: var(--glass); stroke: var(--line-2); stroke-dasharray: 3 5; }
 .ad-group-t { fill: var(--faint); font: 10.5px var(--font-mono); letter-spacing: .12em; text-transform: uppercase; }
 .ad-edge { fill: none; stroke: var(--line-3); stroke-width: 1.3; }
+.ad-edge--dash { stroke-dasharray: 3 4; }
 .ad-arrow { fill: var(--line-3); }
 .ad-flow { fill: none; stroke-width: 2; stroke-linecap: round; stroke-dasharray: 2 14; animation: dash 1.6s linear infinite; opacity: .95; }
 .ad-flow--data { stroke: var(--teal); }
@@ -975,6 +973,33 @@ pre.hl code { font-family: inherit; }
 .group-head p { color: var(--muted); max-width: 70ch; }
 
 /* --------------------------------------------------------------------------
+   Get started page
+   -------------------------------------------------------------------------- */
+.gs-path { list-style: none; display: flex; flex-wrap: wrap; gap: 8px; }
+.gs-path a {
+  display: inline-flex; align-items: center; gap: 10px; padding: 6px 14px 6px 6px; border-radius: 999px;
+  border: 1px solid var(--line-2); background: var(--surface); font-size: 14px; color: var(--text-2);
+  transition: border-color .25s, color .25s;
+}
+.gs-path a:hover { border-color: var(--accent-line); color: var(--text); }
+.gs-path .n {
+  flex: none; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center;
+  background: var(--crimson); color: #fff; font: 600 12px var(--font-mono);
+}
+/* the one-line install command: large, and wraps instead of scrolling on narrow screens */
+.code--hero { border-color: var(--accent-line); box-shadow: var(--shadow-1), 0 0 0 4px var(--accent-soft); }
+.code--hero pre.hl { font-size: clamp(14px, 1.45vw, 17px); padding: 22px 24px 24px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.os-note {
+  display: flex; gap: 10px; align-items: baseline; font-size: 14.5px; color: var(--muted);
+  padding: 10px 14px; border-radius: var(--radius); border: 1px dashed var(--line-2);
+}
+.os-note::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--crimson-glow); transform: translateY(-1px); }
+.os-note[hidden] { display: none; }
+.os-panel { display: grid; gap: 14px; color: var(--text-2); font-size: 15.5px; }
+.os-panel b { color: var(--text); font-weight: 600; }
+code.nowrap { white-space: nowrap; overflow-wrap: normal; }
+
+/* --------------------------------------------------------------------------
    Footer
    -------------------------------------------------------------------------- */
 .site-footer { border-top: 1px solid var(--line); padding-block: 56px 40px; background: color-mix(in srgb, var(--bg-2) 70%, transparent); }
@@ -1018,3 +1043,281 @@ pre.hl code { font-family: inherit; }
 
 /* Status LED swatch (NerlWorld guide) */
 .led { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--c); box-shadow: 0 0 8px var(--c); margin-right: 10px; vertical-align: 1px; }
+
+/* --------------------------------------------------------------------------
+   Landing — routing_ring example (a cluster in three files)
+   -------------------------------------------------------------------------- */
+.ring-ex { margin-top: clamp(48px, 7vw, 80px); display: grid; gap: 22px; }
+.ring-ex__intro { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: clamp(24px, 4vw, 56px); align-items: center; }
+.ring-ex__copy { display: grid; gap: 12px; align-content: start; max-width: 62ch; }
+.ring-ex__fig { margin: 0; display: grid; gap: 10px; padding: clamp(14px, 2vw, 22px); border-radius: var(--radius-lg); border: 1px solid var(--line-2); background: radial-gradient(100% 80% at 50% 0%, var(--surface-2), var(--surface)); }
+.ring { width: 100%; max-width: 420px; margin-inline: auto; height: auto; }
+.ring__link { fill: none; stroke: var(--line-3); stroke-width: 1.4; }
+.ring__path { fill: none; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; opacity: .9; }
+.ring__path--a { stroke: var(--teal); }
+.ring__path--b { stroke: var(--violet); }
+@media (prefers-reduced-motion: no-preference) { .ring__path { stroke-dasharray: 2 10; animation: dash 1.6s linear infinite; } }
+.ring__box rect { fill: var(--surface-2); stroke: var(--line-3); stroke-width: 1.2; }
+.ring__box text, .ring__router text { fill: var(--text); font: 600 13px var(--font-mono); }
+.ring__box .ring__sub { fill: var(--muted); font: 400 10.5px var(--font-mono); }
+.ring__box--src rect { stroke: var(--amber); }
+.ring__box--a rect { stroke: var(--teal); }
+.ring__box--b rect { stroke: var(--violet); }
+.ring__router path { fill: var(--surface); stroke: var(--text-2); stroke-width: 1.3; }
+.ring__router text { font-size: 10.5px; }
+.ring-key { font-family: var(--font-mono); font-size: .9em; padding: 0 .35em; border-radius: 6px; color: var(--text); }
+.ring-key--a { box-shadow: inset 0 -2px 0 var(--teal); }
+.ring-key--b { box-shadow: inset 0 -2px 0 var(--violet); }
+@media (max-width: 900px) { .ring-ex__intro { grid-template-columns: 1fr; } }
+
+/* --------------------------------------------------------------------------
+   Brand: the logo keeps its original colours, so it always sits on white
+   -------------------------------------------------------------------------- */
+.brand { display: inline-flex; align-items: center; border-radius: 14px; }
+.brand__badge {
+  display: inline-flex; align-items: center; padding: 6px 12px 6px 6px; border-radius: 14px;
+  background: #ffffff; border: 1px solid rgba(20, 24, 40, .08);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, .7) inset, 0 8px 22px -12px rgba(0, 0, 0, .55);
+  transition: transform .4s var(--ease), box-shadow .3s;
+}
+.brand__badge img { height: 34px; width: auto; }
+.brand:hover .brand__badge { transform: translateY(-1px); box-shadow: 0 1px 0 rgba(255, 255, 255, .7) inset, 0 12px 26px -12px rgba(169, 5, 51, .45); }
+.rail__brand { flex-direction: column; align-items: flex-start; gap: 8px; padding: 4px 8px 16px; }
+.rail__brand .brand__sub { padding-left: 4px; }
+.topbar .brand__badge { padding: 4px 10px 4px 4px; border-radius: 12px; }
+.topbar .brand__badge img { height: 30px; }
+.footer__about .brand__badge img { height: 30px; }
+html[data-theme="light"] .brand__badge { box-shadow: 0 1px 2px rgba(20, 24, 40, .06), 0 6px 18px -10px rgba(20, 24, 40, .25); }
+
+/* --------------------------------------------------------------------------
+   Watermark: the Nerlnet mark, very faint, fixed behind every page.
+   A CSS background on a fixed pseudo-element: no JS, no layout, no events.
+   -------------------------------------------------------------------------- */
+html::before {
+  content: ""; position: fixed; z-index: -1; pointer-events: none;
+  width: min(92vmin, 980px); aspect-ratio: 1;
+  right: max(-14vmin, -150px); bottom: max(-18vmin, -190px);
+  background: url("../assets/nerlnet-mark.svg") center / contain no-repeat;
+  opacity: var(--wm-opacity, .05);
+}
+html[data-theme="dark"], html:not([data-theme]) { --wm-opacity: .055; }
+html[data-theme="light"] { --wm-opacity: .045; }
+/* the ambient gradient no longer paints the page colour, so the mark shows through */
+body::before {
+  background:
+    radial-gradient(1100px 680px at 82% -10%, var(--ambient-1), transparent 62%),
+    radial-gradient(900px 620px at 10% 18%, var(--ambient-2), transparent 62%);
+}
+@media (max-width: 760px) { html::before { width: 120vmin; right: -40vmin; bottom: -30vmin; } }
+@supports (animation-timeline: scroll()) {
+  @media (prefers-reduced-motion: no-preference) {
+    html::before { animation: wm-drift linear both; animation-timeline: scroll(root block); }
+  }
+}
+@keyframes wm-drift { from { transform: translateY(0) rotate(0deg); } to { transform: translateY(-6vh) rotate(-4deg); } }
+@media print { html::before { display: none; } }
+
+/* --------------------------------------------------------------------------
+   Landing — hero hint, in plain words, paths, first ten minutes, journey
+   -------------------------------------------------------------------------- */
+.hero__hint { font-size: 15px; color: var(--muted); margin-top: -8px; }
+.hero__hint a { color: var(--accent); text-decoration: underline; text-decoration-color: var(--accent-line); text-underline-offset: 3px; }
+
+.plain { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: clamp(28px, 5vw, 72px); align-items: center; }
+.plain__copy { display: grid; gap: 20px; align-content: start; }
+.plain__text { color: var(--text-2); font-size: 16.5px; line-height: 1.7; max-width: 64ch; }
+.plain__art { margin: 0; padding: clamp(14px, 2vw, 24px); border-radius: 28px; border: 1px solid var(--line); background: radial-gradient(90% 80% at 50% 45%, var(--accent-soft), transparent 70%), var(--surface); box-shadow: var(--shadow-1); }
+.plain__art svg { width: 100%; height: auto; }
+.pa-dev rect { fill: var(--surface-2); stroke: var(--line-3); stroke-width: 1.2; }
+.pa-dev text { fill: var(--muted); font: 11.5px var(--font-mono); }
+.pa-net circle { fill: var(--surface); stroke: var(--teal-text); stroke-width: 1.6; }
+.pa-net path { stroke: var(--line-3); stroke-width: 1.2; fill: none; }
+.pa-link { fill: none; stroke: var(--line-3); stroke-width: 1.3; }
+.pa-flow { fill: none; stroke: var(--violet); stroke-width: 2.2; stroke-linecap: round; stroke-dasharray: 2 12; }
+.pa-flow--back { stroke: var(--crimson-glow); }
+html[data-theme="light"] .pa-flow { stroke: #7c3aed; }
+html[data-theme="light"] .pa-flow--back { stroke: var(--crimson); }
+@media (prefers-reduced-motion: no-preference) { .pa-flow { animation: dash 2.2s linear infinite; } }
+.pa-hub circle { fill: var(--crimson); stroke: rgba(255, 255, 255, .5); stroke-width: 1.5; }
+.pa-hub path { stroke: #fff; stroke-width: 2.2; stroke-linecap: round; }
+.pa-cap { fill: var(--text-2); font: 600 12.5px var(--font-sans); }
+.pa-note { fill: var(--faint); font: 11px var(--font-mono); }
+.wiki-links { list-style: none; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 4px; }
+.wiki-links a { position: relative; display: grid; gap: 2px; padding: 12px 34px 12px 14px; border-radius: 14px; border: 1px solid var(--line); background: var(--surface); transition: border-color .25s, transform .4s var(--ease), background-color .25s; }
+.wiki-links a::after { content: "↗"; position: absolute; right: 12px; top: 11px; font-size: 13px; color: var(--faint); transition: color .2s, transform .3s var(--ease); }
+.wiki-links a:hover { border-color: var(--accent-line); transform: translateY(-2px); }
+.wiki-links a:hover::after { color: var(--accent); transform: translate(2px, -2px); }
+.wiki-links b { font-size: 14.5px; font-weight: 600; color: var(--text); }
+.wiki-links span { font-size: 13px; color: var(--muted); }
+@media (max-width: 960px) { .plain { grid-template-columns: 1fr; } .plain__art { max-width: 520px; } }
+@media (max-width: 520px) { .wiki-links { grid-template-columns: 1fr; } }
+
+.paths__title { margin: clamp(56px, 7vw, 88px) 0 18px; font-size: clamp(1.35rem, 2vw, 1.6rem); }
+.paths { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.path { display: grid; gap: 12px; align-content: start; padding: clamp(22px, 2.4vw, 28px); border-radius: var(--radius-lg); border: 1px solid var(--line); background: linear-gradient(180deg, var(--glass), transparent 120%), var(--surface); transition: border-color .3s, transform .5s var(--ease), box-shadow .4s; }
+.path:hover { border-color: var(--accent-line); transform: translateY(-3px); box-shadow: var(--shadow-1); }
+.path h4 { font-size: 1.15rem; font-weight: 600; letter-spacing: -0.015em; margin: 0; }
+.path .checks li { font-size: 14.5px; }
+.path__icon { width: 46px; height: 46px; border-radius: 14px; display: grid; place-items: center; background: var(--accent-soft); border: 1px solid var(--accent-line); color: var(--accent); }
+.path__icon svg { width: 22px; height: 22px; }
+.path__icon--teal { background: rgba(34, 211, 238, .08); border-color: rgba(34, 211, 238, .32); color: var(--teal-text); }
+.path__icon--amber { background: rgba(245, 158, 11, .08); border-color: rgba(245, 158, 11, .32); color: var(--amber-text); }
+.path__cta { margin-top: 6px; font-size: 14.5px; font-weight: 600; color: var(--accent); display: inline-flex; gap: 6px; }
+.path__cta span { transition: transform .3s var(--ease); }
+.path__cta:hover span { transform: translateX(3px); }
+@media (max-width: 960px) { .paths { grid-template-columns: 1fr; } }
+
+.ten { margin-top: 16px; display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 2fr) auto; gap: 18px 32px; align-items: center; padding: clamp(22px, 2.6vw, 30px); border-radius: var(--radius-lg); border: 1px dashed var(--line-3); background: var(--glass); }
+.ten__head { display: grid; gap: 6px; }
+.ten__list { list-style: none; counter-reset: ten; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 24px; }
+.ten__list li { counter-increment: ten; display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 0 10px; align-items: start; }
+.ten__list li::before { content: counter(ten); grid-row: span 2; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; font: 600 12px var(--font-mono); color: #fff; background: var(--crimson); }
+.ten__list b { font-size: 14.5px; font-weight: 600; }
+.ten__list span { font-size: 13.5px; color: var(--muted); }
+@media (max-width: 1100px) { .ten { grid-template-columns: 1fr; } .ten__cta { justify-self: start; } }
+@media (max-width: 560px) { .ten__list { grid-template-columns: 1fr; } }
+
+.journey { list-style: none; position: relative; display: grid; gap: 14px; max-width: 880px; }
+.journey::before { content: ""; position: absolute; left: 25px; top: 30px; bottom: 30px; width: 2px; border-radius: 2px; background: linear-gradient(180deg, var(--amber), var(--line-2) 30%, var(--crimson-glow) 62%, var(--violet) 80%, var(--mint)); opacity: .55; }
+.journey__step { position: relative; display: grid; grid-template-columns: 52px minmax(0, 1fr); gap: 20px; align-items: start; }
+.journey__icon { position: relative; z-index: 1; width: 52px; height: 52px; border-radius: 16px; display: grid; place-items: center; background: var(--surface); border: 1px solid var(--line-2); color: var(--text-2); box-shadow: 0 0 0 6px var(--bg); }
+.journey__icon svg { width: 24px; height: 24px; }
+.journey__icon--amber { color: var(--amber-text); border-color: rgba(245, 158, 11, .4); }
+.journey__icon--crimson { color: var(--accent); border-color: var(--accent-line); }
+.journey__icon--violet { color: var(--violet); border-color: rgba(167, 139, 250, .45); }
+html[data-theme="light"] .journey__icon--violet { color: #6d28d9; }
+.journey__icon--mint { color: var(--mint-text); border-color: rgba(52, 211, 153, .4); }
+.journey__body { display: grid; gap: 6px; padding: 16px 20px 18px; border-radius: var(--radius-lg); border: 1px solid var(--line); background: var(--surface); }
+.journey__where { font-family: var(--font-mono); font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: var(--faint); }
+.journey__body h3 { font-size: 1.12rem; letter-spacing: -0.012em; }
+.journey__body p { color: var(--text-2); font-size: 15px; }
+@media (max-width: 560px) { .journey__step { grid-template-columns: 40px minmax(0, 1fr); gap: 12px; } .journey__icon { width: 40px; height: 40px; border-radius: 12px; } .journey__icon svg { width: 20px; height: 20px; } .journey::before { left: 19px; } .journey__body { padding: 14px 16px; } }
+
+/* Page hero note (guides): a friendly sentence and a wiki link */
+.hero-note { display: grid; grid-template-columns: 40px minmax(0, 1fr); gap: 14px; align-items: start; max-width: 760px; padding: 14px 18px; border-radius: var(--radius-lg); border: 1px solid var(--line-2); background: var(--surface); box-shadow: var(--shadow-1); font-size: 15px; color: var(--text-2); }
+.hero-note__icon { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; background: var(--accent-soft); border: 1px solid var(--accent-line); color: var(--accent); }
+.hero-note__icon svg { width: 20px; height: 20px; }
+.hero-note b { color: var(--text); font-weight: 600; }
+.journey-wrap { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: clamp(24px, 4vw, 56px); align-items: start; }
+.journey__map { position: sticky; top: 96px; padding: 18px 12px 14px; border-radius: var(--radius-lg); border: 1px solid var(--line); background: radial-gradient(90% 60% at 50% 30%, var(--accent-soft), transparent 70%), var(--surface); }
+.journey__map svg { width: 100%; height: auto; }
+.jm-line { fill: none; stroke: var(--line-3); stroke-width: 2; stroke-linecap: round; }
+.jm-fed { fill: none; stroke: var(--violet); stroke-width: 1.6; stroke-dasharray: 3 5; }
+.jm-node circle, .jm-node path, .jm-node rect { fill: var(--surface-2); stroke: var(--text-2); stroke-width: 1.5; }
+.jm-node--amber circle { stroke: var(--amber); }
+.jm-node--crimson rect { stroke: var(--crimson-glow); }
+.jm-node--violet circle { stroke: var(--violet); }
+.jm-node--mint rect { stroke: var(--mint); }
+.jm-node text { fill: var(--text); font: 600 12px var(--font-mono); }
+.jm-node .jm-sub { fill: var(--muted); font-weight: 400; font-size: 11px; }
+.jm-dot { fill: var(--amber); offset-path: path("M120 40V112V196L120 280V364L120 448V520"); offset-rotate: 0deg; offset-distance: 66%; filter: drop-shadow(0 0 6px rgba(244, 178, 74, .8)); }
+@media (prefers-reduced-motion: no-preference) { .jm-dot { animation: jm-travel 7s var(--ease) infinite; } }
+@keyframes jm-travel { 0% { offset-distance: 0%; opacity: 0; } 6% { opacity: 1; } 90% { opacity: 1; } 100% { offset-distance: 100%; opacity: 0; } }
+.jm-cap { margin-top: 8px; text-align: center; font-size: 12.5px; color: var(--faint); }
+@media (max-width: 1000px) { .journey-wrap { grid-template-columns: 1fr; } .journey__map { display: none; } }
+.brand { flex: none; }
+.brand__badge img { max-width: none; flex: none; }
+/* tags keep their own opaque ground, so the watermark never sits behind their text */
+html[data-theme="light"] .tag { background: var(--surface); }
+html[data-theme="light"] .tag--new, html[data-theme="light"] .tag--crimson { background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--surface); }
+html[data-theme="light"] .vswitch__opt:not([aria-selected="true"]) { background: var(--surface); }
+
+/* --------------------------------------------------------------------------
+   Logo glow and depth (shared spec: website and apps only)
+   -------------------------------------------------------------------------- */
+/* Nerlnet logo: glow and depth (website). Values from the SPEC table in docs/tools/gen_logo_glow.py;
+   the bright layer uses a lighter tint of the brand crimson (oklch mix of #A90533 with 30% white). Author: David Leon.
+   Markup: <span class="nl-glow" style="--d: 160px"><img src="assets/nerlnet-mark.svg" alt="Nerlnet"></span>
+   --d is the mark's diameter (the outer black ring fills the image box). */
+.nl-glow { --d: 160px; position: relative; display: inline-grid; place-items: center; isolation: isolate; }
+.nl-glow > img { width: var(--d); height: var(--d); display: block; border-radius: 50%; box-shadow: var(--nl-depth); }
+/* halo: four offset radial gradients, painted on a pseudo-element 0.95R (= 0.475 d) larger on each side */
+.nl-glow::before {
+  content: ""; position: absolute; inset: calc(var(--d) * -0.475); z-index: -1;
+  border-radius: 50%; background: var(--nl-halo); pointer-events: none;
+}
+/* dark only: faint rim highlight just outside the black ring, lit from the top */
+html[data-theme="dark"] .nl-glow::after, html:not([data-theme]) .nl-glow::after {
+  content: ""; position: absolute; inset: calc(var(--d) * -0.009); border-radius: 50%; pointer-events: none;
+  border-top: max(1px, calc(var(--d) * 0.009)) solid rgb(255 255 255 / .3);
+}
+/* compact halo for marks under ~64 px (header, footer, chips): clear space 0.55R (= 0.275 d) */
+.nl-glow--compact::before { inset: calc(var(--d) * -0.275); }
+
+/* --- dark (default) --- */
+html[data-theme="dark"] .nl-glow, html:not([data-theme]) .nl-glow {
+  --nl-halo:
+    radial-gradient(circle calc(var(--d) * 0.725) at calc(50% + var(--d) * 0.03) calc(50% + var(--d) * 0.2), rgb(34 211 238 / 0.7) 0%, rgb(34 211 238 / 0.658) 20%, rgb(34 211 238 / 0.539) 40%, rgb(34 211 238 / 0.358) 60%, rgb(34 211 238 / 0.203) 75%, rgb(34 211 238 / 0.058) 90%, rgb(34 211 238 / 0) 100%),
+    radial-gradient(circle calc(var(--d) * 0.75) at calc(50% + var(--d) * 0.15) calc(50% - var(--d) * 0.02), rgb(167 139 250 / 0.7) 0%, rgb(167 139 250 / 0.658) 20%, rgb(167 139 250 / 0.539) 40%, rgb(167 139 250 / 0.358) 60%, rgb(167 139 250 / 0.203) 75%, rgb(167 139 250 / 0.058) 90%, rgb(167 139 250 / 0) 100%),
+    radial-gradient(circle calc(var(--d) * 0.8) at calc(50% - var(--d) * 0.11) calc(50% - var(--d) * 0.1), rgb(202 100 108 / 0.8) 0%, rgb(202 100 108 / 0.752) 20%, rgb(202 100 108 / 0.616) 40%, rgb(202 100 108 / 0.41) 60%, rgb(202 100 108 / 0.232) 75%, rgb(202 100 108 / 0.066) 90%, rgb(202 100 108 / 0) 100%),
+    radial-gradient(circle calc(var(--d) * 0.925) at 50% 50%, rgb(169 5 51 / 0.62) 0%, rgb(169 5 51 / 0.583) 20%, rgb(169 5 51 / 0.477) 40%, rgb(169 5 51 / 0.317) 60%, rgb(169 5 51 / 0.179) 75%, rgb(169 5 51 / 0.051) 90%, rgb(169 5 51 / 0) 100%);
+  --nl-depth:
+    0 0 calc(var(--d) * 0.1) rgb(202 100 108 / 0.55),
+    0 calc(var(--d) * 0.025) calc(var(--d) * 0.07) rgb(0 0 0 / 0.45);
+}
+html[data-theme="dark"] .nl-glow--compact, html:not([data-theme]) .nl-glow--compact {
+  --nl-halo:
+    radial-gradient(circle calc(var(--d) * 0.58) at calc(50% + var(--d) * 0.024) calc(50% + var(--d) * 0.16), rgb(34 211 238 / 0.7) 0%, rgb(34 211 238 / 0.658) 20%, rgb(34 211 238 / 0.539) 40%, rgb(34 211 238 / 0.358) 60%, rgb(34 211 238 / 0.203) 75%, rgb(34 211 238 / 0.058) 90%, rgb(34 211 238 / 0) 100%),
+    radial-gradient(circle calc(var(--d) * 0.6) at calc(50% + var(--d) * 0.12) calc(50% - var(--d) * 0.016), rgb(167 139 250 / 0.7) 0%, rgb(167 139 250 / 0.658) 20%, rgb(167 139 250 / 0.539) 40%, rgb(167 139 250 / 0.358) 60%, rgb(167 139 250 / 0.203) 75%, rgb(167 139 250 / 0.058) 90%, rgb(167 139 250 / 0) 100%),
+    radial-gradient(circle calc(var(--d) * 0.64) at calc(50% - var(--d) * 0.088) calc(50% - var(--d) * 0.08), rgb(202 100 108 / 0.8) 0%, rgb(202 100 108 / 0.752) 20%, rgb(202 100 108 / 0.616) 40%, rgb(202 100 108 / 0.41) 60%, rgb(202 100 108 / 0.232) 75%, rgb(202 100 108 / 0.066) 90%, rgb(202 100 108 / 0) 100%),
+    radial-gradient(circle calc(var(--d) * 0.74) at 50% 50%, rgb(169 5 51 / 0.62) 0%, rgb(169 5 51 / 0.583) 20%, rgb(169 5 51 / 0.477) 40%, rgb(169 5 51 / 0.317) 60%, rgb(169 5 51 / 0.179) 75%, rgb(169 5 51 / 0.051) 90%, rgb(169 5 51 / 0) 100%);
+  --nl-depth:
+    0 0 calc(var(--d) * 0.1) rgb(202 100 108 / 0.55),
+    0 calc(var(--d) * 0.025) calc(var(--d) * 0.07) rgb(0 0 0 / 0.45);
+}
+/* --- light --- */
+html[data-theme="light"] .nl-glow {
+  --nl-halo:
+    radial-gradient(circle calc(var(--d) * 0.7) at calc(50% + var(--d) * 0.03) calc(50% + var(--d) * 0.2), rgb(8 145 178 / 0.4) 0%, rgb(8 145 178 / 0.376) 20%, rgb(8 145 178 / 0.308) 40%, rgb(8 145 178 / 0.205) 60%, rgb(8 145 178 / 0.116) 75%, rgb(8 145 178 / 0.033) 90%, rgb(8 145 178 / 0) 100%),
+    radial-gradient(circle calc(var(--d) * 0.725) at calc(50% + var(--d) * 0.15) calc(50% - var(--d) * 0.02), rgb(139 92 246 / 0.4) 0%, rgb(139 92 246 / 0.376) 20%, rgb(139 92 246 / 0.308) 40%, rgb(139 92 246 / 0.205) 60%, rgb(139 92 246 / 0.116) 75%, rgb(139 92 246 / 0.033) 90%, rgb(139 92 246 / 0) 100%),
+    radial-gradient(circle calc(var(--d) * 0.775) at calc(50% - var(--d) * 0.11) calc(50% - var(--d) * 0.1), rgb(214 34 79 / 0.44) 0%, rgb(214 34 79 / 0.414) 20%, rgb(214 34 79 / 0.339) 40%, rgb(214 34 79 / 0.225) 60%, rgb(214 34 79 / 0.127) 75%, rgb(214 34 79 / 0.036) 90%, rgb(214 34 79 / 0) 100%),
+    radial-gradient(circle calc(var(--d) * 0.9) at 50% 50%, rgb(169 5 51 / 0.22) 0%, rgb(169 5 51 / 0.207) 20%, rgb(169 5 51 / 0.169) 40%, rgb(169 5 51 / 0.113) 60%, rgb(169 5 51 / 0.064) 75%, rgb(169 5 51 / 0.018) 90%, rgb(169 5 51 / 0) 100%);
+  --nl-depth:
+    0 0 calc(var(--d) * 0.1) rgb(169 5 51 / 0.26),
+    0 calc(var(--d) * 0.02) calc(var(--d) * 0.035) rgb(20 24 40 / 0.3),
+    0 calc(var(--d) * 0.06) calc(var(--d) * 0.16) rgb(169 5 51 / 0.22);
+}
+html[data-theme="light"] .nl-glow--compact {
+  --nl-halo:
+    radial-gradient(circle calc(var(--d) * 0.56) at calc(50% + var(--d) * 0.024) calc(50% + var(--d) * 0.16), rgb(8 145 178 / 0.4) 0%, rgb(8 145 178 / 0.376) 20%, rgb(8 145 178 / 0.308) 40%, rgb(8 145 178 / 0.205) 60%, rgb(8 145 178 / 0.116) 75%, rgb(8 145 178 / 0.033) 90%, rgb(8 145 178 / 0) 100%),
+    radial-gradient(circle calc(var(--d) * 0.58) at calc(50% + var(--d) * 0.12) calc(50% - var(--d) * 0.016), rgb(139 92 246 / 0.4) 0%, rgb(139 92 246 / 0.376) 20%, rgb(139 92 246 / 0.308) 40%, rgb(139 92 246 / 0.205) 60%, rgb(139 92 246 / 0.116) 75%, rgb(139 92 246 / 0.033) 90%, rgb(139 92 246 / 0) 100%),
+    radial-gradient(circle calc(var(--d) * 0.62) at calc(50% - var(--d) * 0.088) calc(50% - var(--d) * 0.08), rgb(214 34 79 / 0.44) 0%, rgb(214 34 79 / 0.414) 20%, rgb(214 34 79 / 0.339) 40%, rgb(214 34 79 / 0.225) 60%, rgb(214 34 79 / 0.127) 75%, rgb(214 34 79 / 0.036) 90%, rgb(214 34 79 / 0) 100%),
+    radial-gradient(circle calc(var(--d) * 0.72) at 50% 50%, rgb(169 5 51 / 0.22) 0%, rgb(169 5 51 / 0.207) 20%, rgb(169 5 51 / 0.169) 40%, rgb(169 5 51 / 0.113) 60%, rgb(169 5 51 / 0.064) 75%, rgb(169 5 51 / 0.018) 90%, rgb(169 5 51 / 0) 100%);
+  --nl-depth:
+    0 0 calc(var(--d) * 0.1) rgb(169 5 51 / 0.26),
+    0 calc(var(--d) * 0.02) calc(var(--d) * 0.035) rgb(20 24 40 / 0.3),
+    0 calc(var(--d) * 0.06) calc(var(--d) * 0.16) rgb(169 5 51 / 0.22);
+}
+/* optional: the hero halo breathes like the easySSH hero (static everywhere else) */
+@media (prefers-reduced-motion: no-preference) {
+  .nl-glow--hero::before { animation: nl-breathe 5.5s ease-in-out infinite; }
+}
+@keyframes nl-breathe { 0%, 100% { transform: scale(1); opacity: .9; } 50% { transform: scale(1.06); opacity: 1; } }
+
+/* hero: the large glowing mark beside the headline */
+.hero__top { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: clamp(24px, 4vw, 64px); align-items: center; }
+.hero__mark { display: grid; place-items: center; padding: 48px; }
+.hero__mark .nl-glow { --d: clamp(150px, 15vw, 220px); }
+@media (max-width: 1100px) {
+  .hero__top { grid-template-columns: 1fr; }
+  .hero__mark { order: -1; justify-self: start; padding: 28px 28px 4px; margin: -12px 0 0 -20px; }
+  .hero__mark .nl-glow { --d: 96px; }
+}
+@media (max-width: 560px) { .hero__mark .nl-glow { --d: 76px; } }
+
+/* header, rail and footer badge: the logo stays on white; a soft brand-tinted shadow gives it depth */
+html[data-theme="dark"] .brand__badge, html:not([data-theme]) .brand__badge {
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, .06), 0 0 16px rgb(202 100 108 / .45), 0 8px 22px -8px rgb(169 5 51 / .6), 0 2px 6px rgb(0 0 0 / .45);
+}
+html[data-theme="light"] .brand__badge {
+  box-shadow: 0 0 12px rgb(169 5 51 / .16), 0 2px 4px rgb(20 24 40 / .14), 0 8px 22px -8px rgb(169 5 51 / .28);
+}
+.brand:hover .brand__badge { box-shadow: 0 0 22px rgb(202 100 108 / .55), 0 10px 26px -10px rgb(169 5 51 / .7), 0 2px 6px rgb(0 0 0 / .35); }
+html[data-theme="light"] .brand:hover .brand__badge { box-shadow: 0 0 18px rgb(169 5 51 / .24), 0 2px 4px rgb(20 24 40 / .14), 0 10px 26px -8px rgb(169 5 51 / .34); }
+
+/* Landing — questions and the maker note */
+.faq { display: grid; max-width: 880px; }
+.faq .acc > summary { font-size: 15.5px; }
+.faq .acc__body p { color: var(--text-2); }
+.maker { display: grid; gap: 8px; padding: 18px 20px; border-radius: var(--radius-lg); border: 1px solid var(--line-2); background: var(--surface); }
+.maker p { color: var(--text-2); font-size: 15px; }

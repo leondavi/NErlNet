@@ -9,9 +9,10 @@
 -ifdef(TEST).
 -export([onnx_artifact_params/2, prepare_onnx_train_params/3]). %% unit tests: test/onnxIntegration_tests.erl
 -export([resolve_torch_model_path/2]). %% unit tests: test/nerlDeployPaths_tests.erl
+-export([add_collaboration_train_params/2]). %% unit tests: test/nerlFedConfig_tests.erl
 -endif.
 -export([create_workers/4]).
--export([get_worker_pid/2 , get_worker_stats_ets/2 , get_workers_names/1]).
+-export([get_worker_pid/2 , get_workers_names/1]).
 
 %% Distributed behaviour (controller fun + its data) of a worker.
 %% Collaborations (federated / hierarchical / gossip / fusion, including legacy
@@ -193,11 +194,6 @@ declared_path(DeclaredPath) ->
     undefined -> DeclaredPath;
     Local -> Local
   end.
-
-get_worker_stats_ets(ClientEtsRef , WorkerName) ->
-  WorkersETS = ets:lookup_element(ClientEtsRef, workers_ets, ?DATA_IDX),
-  {WorkerStatsETS , _WorkerPid , _WorkerArgs} = ets:lookup_element(WorkersETS, WorkerName, ?DATA_IDX),
-  WorkerStatsETS.
 
 get_worker_pid(ClientEtsRef , WorkerName) ->
   WorkersETS = ets:lookup_element(ClientEtsRef, workers_ets, ?DATA_IDX),

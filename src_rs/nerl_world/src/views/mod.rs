@@ -9,6 +9,7 @@ pub mod doctor;
 pub mod export;
 pub mod federated;
 pub mod home;
+pub mod hosts;
 pub mod hud;
 pub mod led;
 pub mod machines;
@@ -35,5 +36,6 @@ pub struct UiState {
     pub preview_kind: Option<crate::config::Kind>,
     pub monitor: monitor::MonitorUi,
     pub machines_tab: machines::Tab,
+    pub hosts: hosts::HostsUi,
     pub network: network::NetworkUi,
 }

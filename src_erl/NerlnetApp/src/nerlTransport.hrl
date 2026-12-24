@@ -55,6 +55,9 @@
 -define(FRAME_FLAG_CHUNK, 16#02).
 -define(FRAME_FLAG_LAST, 16#04).
 -define(FRAME_FLAG_ZLIB, 16#08).
+%% the frame left its primary next hop for a loop-free alternate (failover,
+%% nerlDetour): it is never detoured again
+-define(FRAME_FLAG_REROUTED, 16#10).
 -define(FRAME_PATH, "nerlFrame").
 -define(FRAME_CONTENT_TYPE, "application/x-nerl-frame").
 -define(FRAME_CONTENT_TYPE_BIN, <<"application/x-nerl-frame">>).
@@ -80,6 +83,11 @@
                      dsts = [] :: [binary()],
                      payload = <<>> :: binary()}).
 
+%% Body of a message a router forwards without decoding it:
+%% {?ENCODED_BODY, BodyExt}, BodyExt = term_to_binary(Body) without its version
+%% byte (nerlTransport:decode_router_body/1, final_legacy_item/4, legacy_item/5)
+-define(ENCODED_BODY, '$nerl_encoded_body').
+
 %% ---------------------------------------------------------------------------
 %% Link sender items (one queued message)
 %%   kind frame:  frame (payload = whole message or one forwarded chunk),
@@ -96,7 +104,11 @@
                     path :: string() | undefined,
                     ctype :: string() | undefined,
                     body :: iodata() | undefined,
-                    retries = 0 :: non_neg_integer()}).
+                    retries = 0 :: non_neg_integer(),
+                    %% link sender marks (undefined unless used): {Seq, TEnq}, Seq the order of
+                    %% arrival on the link (failover hand-back), TEnq the queuing time in ms
+                    %% (qos.maxQueueDelayMs); either may be undefined
+                    mark :: {non_neg_integer() | undefined, integer() | undefined} | undefined}).
 
 %% ---------------------------------------------------------------------------
 %% Link senders
@@ -110,7 +122,10 @@
                    counters :: counters:counters_ref(),
                    limits :: {non_neg_integer(), non_neg_integer(), non_neg_integer(), non_neg_integer()},
                    stats_ets :: ets:tid() | atom() | undefined,
-                   dropped_key :: atom()}).
+                   dropped_key :: atom(),
+                   %% classes whose full queue drops its oldest item (router qos.dropPolicy head):
+                   %% the new item is always accepted, nobody waits for room
+                   head_drop = {false, false, false, false} :: {boolean(), boolean(), boolean(), boolean()}}).
 %% admission: how long a sender waits for room in a full queue
 -define(LINK_LOCAL_ADMISSION_MS, 60000).   % entity sending (send/4, send_via/5)
 -define(LINK_FORWARD_ADMISSION_MS, 5000).  % router forwarding from an HTTP handler
@@ -130,8 +145,11 @@
 -define(LINK_KEEP_ALIVE_TIMEOUT_MS, 4000).
 -define(LISTENER_IDLE_TIMEOUT_MS, 300000).
 -define(LINK_SOCKET_BUFFER_BYTES, 4 * 1024 * 1024). % large chunks in few syscalls
+-define(LINK_RECV_BUFFER_BYTES, 65536).            % driver buffer for responses (gen_tcp buffer option)
 -define(LINK_IDLE_EXPIRE_CHECK_MS, 50).    % expiry tick of parked senders
 -define(LINK_SHUTDOWN_MS, 2000).
+-define(LINK_MIN_HEAP_WORDS, 32768).       % min heap of a link sender: 32768 words round up to the 46422-word heap size step (372 KB)
+-define(LINK_HIBERNATE_AFTER_MS, 1000).    % an idle link sender hibernates (heap and binaries released)
 %% link emulation (K10)
 -define(LINK_EMU_MIN_BURST_BYTES, 65536).   % token bucket burst = max(message, 64 KB)
 -define(LINK_EMU_SEED_SALT, 16#4E524C).    % third word of the exsss seed
@@ -149,14 +167,26 @@
 
 %% origin of a message sent by a process that did not call set_origin/1
 -define(TRANSPORT_ANON_ORIGIN, local).
+%% persistent_term key of the transport atomics (created once per BEAM by
+%% nerlLinkRegistry): per-message counters kept off the shared transport table
+-define(TRANSPORT_ATOMICS_KEY, {nerlTransport, atomics}).
+-define(ATOMIC_MSG_ID, 1).         % frame message ids
+-define(ATOMIC_FAST_PATH, 2).      % fast_path_deliveries (reset by nerlTransport:reset/0)
+-define(TRANSPORT_ATOMICS, 2).
 -define(TRANSPORT_ORIGIN_PD_KEY, nerl_transport_origin).
 
 %% ---------------------------------------------------------------------------
 %% Per-link statistics in the stats ETS of the sending entity (K11):
 %%   'link.<peer>.<stat>'
 %% ---------------------------------------------------------------------------
+%%   dropped_head   oldest data/bulk item dropped for a new one (router qos.dropPolicy head)
+%%   dropped_stale  data/bulk item older than router qos.maxQueueDelayMs at the head of its queue
+%%   down           1 while the link is down (failThreshold consecutive hard failures), else 0
+%%   down_events    times the link went down
+%%   detoured       messages handed to loop-free alternates while the link is down (failover)
 -define(LINK_STATS, [msgs_sent, bytes_sent, dropped_loss, dropped_queue, failed, retries,
-                     queue_max, send_us_total, emu_delay_us_total]).
+                     queue_max, send_us_total, emu_delay_us_total,
+                     dropped_head, dropped_stale, down, down_events, detoured]).
 %% transport-wide counters (nerlTransport:counters/0) and entity stats keys
 -define(STAT_TTL_EXPIRED, ttl_expired).
 -define(STAT_REASSEMBLY_TIMEOUTS, reassembly_timeouts).

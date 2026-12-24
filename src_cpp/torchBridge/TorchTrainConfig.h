@@ -135,6 +135,7 @@ struct TorchTrainConfig
     std::optional<NerlTensorType> output_type; // predictions wire type (default float, double for double inputs)
     bool fl_include_buffers{true};   // weights exchange includes floating point buffers
     bool fl_reset_optimizer{false};  // reset the optimizer state on set_weights (lbfgs always resets)
+    double fedprox_mu{0.0};          // FedProx: + mu/2 ||w - w_global||^2 per local step, w_global = last set_weights (0 = off)
 };
 
 /// Parses and validates train_params. Throws TorchBridgeError naming the bad key.

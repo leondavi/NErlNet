@@ -285,12 +285,7 @@ training(cast, _In = {sample,[]}, State = #client_statem_state{etsRef = EtsRef})
   {next_state, training, State#client_statem_state{etsRef = EtsRef}};
 
 training(cast, In = {sample,Body}, State = #client_statem_state{etsRef = EtsRef}) ->
-  ClientStatsEts = get(client_stats_ets),
-  stats:increment_messages_received(ClientStatsEts),
-  stats:increment_bytes_received(ClientStatsEts , nerl_tools:calculate_size(In)),
-  {SourceName , ClientName, WorkerNameStr, BatchID, BatchOfSamples} = binary_to_term(Body, [safe]),
-  deliver_sample(EtsRef, SourceName, ClientName, WorkerNameStr, BatchID, BatchOfSamples),
-  batch_consumed(EtsRef, SourceName),
+  sample(EtsRef, In, Body),
   {next_state, training, State#client_statem_state{etsRef = EtsRef}};
 
 %% one batch of a source for several workers (casting policy, sent once per client: batchMulti)
@@ -306,24 +301,12 @@ training(cast, {start_stream , {worker, WorkerName, TargetPair}}, State = #clien
 
 % This action is used for start_stream triggered from a source per worker
 training(cast, In = {start_stream , Data}, State = #client_statem_state{etsRef = EtsRef}) ->
-  {SourceName, _ClientName, WorkerName} = binary_to_term(Data, [safe]),
-  ListOfActiveWorkersSources = ets:lookup_element(EtsRef, active_workers_streams, ?DATA_IDX),
-  ets:update_element(EtsRef, active_workers_streams, {?DATA_IDX, ListOfActiveWorkersSources ++ [{WorkerName, SourceName}]}),
-  ClientStatsEts = get(client_stats_ets),
-  stats:increment_messages_received(ClientStatsEts),
-  stats:increment_bytes_received(ClientStatsEts , nerl_tools:calculate_size(In)),
-  WorkerPid = clientWorkersFunctions:get_worker_pid(EtsRef , WorkerName),
-  gen_statem:cast(WorkerPid, {start_stream, SourceName}),
+  source_stream(start_stream, EtsRef, In, Data),
   {keep_state, State};
 
 
 training(cast, In = {end_stream , Data}, State = #client_statem_state{etsRef = EtsRef}) ->
-  {SourceName, _ClientName, WorkerName} = binary_to_term(Data, [safe]),
-  ClientStatsEts = get(client_stats_ets),
-  stats:increment_messages_received(ClientStatsEts),
-  stats:increment_bytes_received(ClientStatsEts , nerl_tools:calculate_size(In)),
-  WorkerPid = clientWorkersFunctions:get_worker_pid(EtsRef , WorkerName),
-  gen_statem:cast(WorkerPid, {end_stream, SourceName}),
+  source_stream(end_stream, EtsRef, In, Data),
   {keep_state, State};
 
 training(cast, In = {stream_ended , Pair}, State = #client_statem_state{etsRef = EtsRef}) ->
@@ -378,6 +361,7 @@ training(cast, In = {loss, WorkerName ,SourceName ,LossTensor ,TimeNIF , WorkerT
   stats:increment_time_train_active(ClientPerformanceEts, trunc(TimeNIF)), % in microseconds
   MessageBody = {WorkerName , SourceName , LossTensor , TimeNIF , WorkerToken, BatchID , BatchTS},
   buffer_loss(MessageBody), % sent to the main server as lossFunctionBatch
+  batch_consumed(EtsRef, SourceName), % flow control: the worker is done with this batch
   stats:increment_bytes_sent(ClientStatsEts , nerl_tools:calculate_size(MessageBody)),
   {next_state, training, State#client_statem_state{myName = MyName,etsRef = EtsRef}};
 
@@ -395,12 +379,7 @@ training(cast, EventContent, State = #client_statem_state{etsRef = EtsRef, myNam
 training(info, Info, State) -> handle_info_event(Info, training, State).
 
 predict(cast, In = {sample,Body}, State = #client_statem_state{etsRef = EtsRef}) ->
-  ClientStatsEts = get(client_stats_ets),
-  stats:increment_messages_received(ClientStatsEts),
-  stats:increment_bytes_received(ClientStatsEts , nerl_tools:calculate_size(In)),
-  {SourceName , ClientName, WorkerNameStr, BatchID, BatchOfSamples} = binary_to_term(Body, [safe]),
-  deliver_sample(EtsRef, SourceName, ClientName, WorkerNameStr, BatchID, BatchOfSamples),
-  batch_consumed(EtsRef, SourceName),
+  sample(EtsRef, In, Body),
   {next_state, predict, State#client_statem_state{etsRef = EtsRef}};
 
 predict(cast, In = {sample_multi, Body}, State = #client_statem_state{etsRef = EtsRef}) ->
@@ -415,23 +394,11 @@ predict(cast, {start_stream , {worker, WorkerName, TargetName}}, State = #client
 
 % This action is used for start_stream triggered from a source per worker
 predict(cast, In = {start_stream , Data}, State = #client_statem_state{etsRef = EtsRef}) ->
-  {SourceName, _ClientName, WorkerName} = binary_to_term(Data, [safe]),
-  ListOfActiveWorkersSources = ets:lookup_element(EtsRef, active_workers_streams, ?DATA_IDX),
-  ets:update_element(EtsRef, active_workers_streams, {?DATA_IDX, ListOfActiveWorkersSources ++ [{WorkerName, SourceName}]}),
-  ClientStatsEts = get(client_stats_ets),
-  stats:increment_messages_received(ClientStatsEts),
-  stats:increment_bytes_received(ClientStatsEts , nerl_tools:calculate_size(In)),
-  WorkerPid = clientWorkersFunctions:get_worker_pid(EtsRef , WorkerName),
-  gen_statem:cast(WorkerPid, {start_stream, SourceName}),
+  source_stream(start_stream, EtsRef, In, Data),
   {keep_state, State};
 
 predict(cast, In = {end_stream , Data}, State = #client_statem_state{etsRef = EtsRef}) ->
-  {SourceName, _ClientName, WorkerName} = binary_to_term(Data, [safe]),
-  ClientStatsEts = get(client_stats_ets),
-  stats:increment_messages_received(ClientStatsEts),
-  stats:increment_bytes_received(ClientStatsEts , nerl_tools:calculate_size(In)),
-  WorkerPid = clientWorkersFunctions:get_worker_pid(EtsRef , WorkerName),
-  gen_statem:cast(WorkerPid, {end_stream, SourceName}),
+  source_stream(end_stream, EtsRef, In, Data),
   {keep_state, State};
 
 predict(cast, In = {stream_ended , Pair}, State = #client_statem_state{etsRef = EtsRef}) ->
@@ -483,6 +450,7 @@ predict(cast, In = {predictRes,WorkerName, SourceName ,{PredictNerlTensor, NetlT
   stats:increment_messages_sent(ClientStatsEts),
   stats:increment_bytes_sent(ClientStatsEts , nerl_tools:calculate_size(MessageBody)),
   stats:increment_time_predict_active(ClientPerformanceEts, trunc(TimeTook)), % in microseconds
+  batch_consumed(EtsRef, SourceName), % flow control: the worker is done with this batch
   {next_state, predict, State#client_statem_state{etsRef = EtsRef}};
 
 % TODO from predict directly to training?!?!?
@@ -582,17 +550,25 @@ start_monitor_workers_done(EtsRef, ClientPid) ->
       spawn(fun() -> monitor_workers_done(EtsRef, ClientPid) end)
   end.
 
-%% Sends idle to all workers when all are done
+%% Sends idle to all workers when all are done. Ends with its client (the
+%% session ended, the client stopped): it never outlives it.
 monitor_workers_done(EtsRef, ClientPid) ->
-  WorkersDone = workers_done(EtsRef),
+  MonRef = erlang:monitor(process, ClientPid),
+  monitor_workers_done(EtsRef, ClientPid, MonRef).
+
+monitor_workers_done(EtsRef, ClientPid, MonRef) ->
+  WorkersDone = try workers_done(EtsRef) catch error:badarg -> client_gone end,
   case WorkersDone of
-    true -> 
+    true ->
+      erlang:demonitor(MonRef, [flush]),
       gen_statem:cast(ClientPid, {idle}),
       % Update ETS that monitor is not running
       ets:insert(EtsRef, {monitoring_workers_done_running, false});
-    false -> 
-      timer:sleep(10), 
-      monitor_workers_done(EtsRef, ClientPid)
+    client_gone -> ok;
+    false ->
+      receive {'DOWN', MonRef, process, ClientPid, _} -> ok
+      after 10 -> monitor_workers_done(EtsRef, ClientPid, MonRef)
+      end
   end.
 
 cast_message_to_workers(EtsRef, Msg) ->
@@ -708,6 +684,17 @@ common_event({stream_ended, Pair}, EtsRef) ->
   ListOfActiveWorkersSources = ets:lookup_element(EtsRef, active_workers_streams, ?DATA_IDX),
   ets:update_element(EtsRef, active_workers_streams, {?DATA_IDX, ListOfActiveWorkersSources -- [Pair]}),
   handled;
+%% saveModels / loadModels of the main server for the workers of this client
+common_event({models_checkpoint, Body}, EtsRef) ->
+  models_checkpoint(EtsRef, Body),
+  handled;
+common_event({checkpoint_done, ReqId, Worker, Op, Result}, EtsRef) ->
+  checkpoint_done(EtsRef, ReqId, Worker, Op, Result),
+  handled;
+%% a batch a worker dropped or could not process (flow control: its credit goes back)
+common_event({batch_done, SourceName}, EtsRef) ->
+  batch_consumed(EtsRef, SourceName),
+  handled;
 common_event(_EventContent, _EtsRef) -> not_handled.
 
 %% loss reports waiting longer than ?LOSS_BATCH_FLUSH_MS
@@ -715,28 +702,34 @@ handle_info_event(flush_loss, _StateName, State) ->
   put(loss_flush_timer, undefined),
   flush_loss(),
   {keep_state, State};
-%% memory usage is sampled on a timer during a phase (not per batch)
-handle_info_event({sample_memory, Phase}, StateName, State) when StateName =:= training; StateName =:= predict; StateName =:= waitforWorkers ->
-  case get(memory_sampling_phase) of
-    Phase ->
+%% memory usage is sampled on a timer during a phase (not per batch); every
+%% phase has its own sampling id, so the pending timer of a phase that ended
+%% (and started again within one interval) never starts a second loop
+handle_info_event({sample_memory, Phase, Id}, StateName, State) when StateName =:= training; StateName =:= predict; StateName =:= waitforWorkers ->
+  case get(memory_sampling) of
+    {Phase, Id} ->
       case Phase of
         train -> perf_stats_memory_usage_update_train();
         predict -> perf_stats_memory_usage_update_predict()
       end,
-      erlang:send_after(?MEMORY_SAMPLE_INTERVAL_MS, self(), {sample_memory, Phase});
+      erlang:send_after(?MEMORY_SAMPLE_INTERVAL_MS, self(), {sample_memory, Phase, Id});
     _ -> ok % sampling of an older phase
   end,
   {keep_state, State};
-handle_info_event({sample_memory, _Phase}, _StateName, State) ->
-  put(memory_sampling_phase, undefined), % phase ended: stop sampling
+handle_info_event({sample_memory, Phase, Id}, _StateName, State) ->
+  case get(memory_sampling) of
+    {Phase, Id} -> put(memory_sampling, undefined); % phase ended: stop sampling
+    _ -> ok
+  end,
   {keep_state, State};
 handle_info_event(Info, _StateName, State) ->
   ?LOG_WARNING("client ignored info message ~p", [Info]),
   {keep_state, State}.
 
 start_memory_sampling(Phase) ->
-  put(memory_sampling_phase, Phase),
-  self() ! {sample_memory, Phase}.
+  Id = make_ref(),
+  put(memory_sampling, {Phase, Id}),
+  self() ! {sample_memory, Phase, Id}.
 
 %% a batch for a worker of this client
 deliver_sample(EtsRef, SourceName, ClientName, WorkerNameStr, BatchID, BatchOfSamples) ->
@@ -751,6 +744,51 @@ deliver_sample(EtsRef, SourceName, ClientName, WorkerNameStr, BatchID, BatchOfSa
     false -> ?LOG_ERROR("Given worker ~p isn't found in client ~p",[WorkerName, ClientName])
   end.
 
+%% batch body of a source (remote input): {SourceName, ClientName, WorkerName,
+%% BatchID, Batch}; a body that does not decode to it is counted as a bad
+%% message and dropped (the client keeps running)
+sample(EtsRef, In, Body) ->
+  ClientStatsEts = get(client_stats_ets),
+  stats:increment_messages_received(ClientStatsEts),
+  stats:increment_bytes_received(ClientStatsEts , nerl_tools:calculate_size(In)),
+  case nerl_tools:safe_binary_to_term(Body) of
+    {ok, {SourceName, ClientName, WorkerNameStr, BatchID, BatchOfSamples}} ->
+      deliver_sample(EtsRef, SourceName, ClientName, WorkerNameStr, BatchID, BatchOfSamples);
+    Other ->
+      stats:increment_bad_messages(ClientStatsEts),
+      ?LOG_ERROR("client dropped a bad batch body: ~P", [Other, 10])
+  end.
+
+%% start_stream / end_stream of a source for one worker of this client:
+%% {SourceName, ClientName, WorkerName}. A body that does not decode or names
+%% a worker this client does not have is counted as a bad message and dropped
+%% (it never enters the active streams).
+source_stream(Action, EtsRef, In, Data) ->
+  ClientStatsEts = get(client_stats_ets),
+  stats:increment_messages_received(ClientStatsEts),
+  stats:increment_bytes_received(ClientStatsEts , nerl_tools:calculate_size(In)),
+  Worker = case nerl_tools:safe_binary_to_term(Data) of
+             {ok, {SourceName0, _ClientName, WorkerName0}} ->
+               WorkersEts = ets:lookup_element(EtsRef, workers_ets, ?DATA_IDX),
+               case ets:lookup(WorkersEts, WorkerName0) of
+                 [{_, {WorkerPid0, _WorkerArgs}}] -> {ok, SourceName0, WorkerName0, WorkerPid0};
+                 _ -> {error, {unknown_worker, WorkerName0}}
+               end;
+             Other -> {error, Other}
+           end,
+  case Worker of
+    {ok, SourceName, WorkerName, WorkerPid} ->
+      Action =:= start_stream andalso
+        begin
+          ListOfActiveWorkersSources = ets:lookup_element(EtsRef, active_workers_streams, ?DATA_IDX),
+          ets:update_element(EtsRef, active_workers_streams, {?DATA_IDX, ListOfActiveWorkersSources ++ [{WorkerName, SourceName}]})
+        end,
+      gen_statem:cast(WorkerPid, {Action, SourceName});
+    {error, Reason} ->
+      stats:increment_bad_messages(ClientStatsEts),
+      ?LOG_ERROR("client dropped a bad ~p body: ~P", [Action, Reason, 10])
+  end.
+
 %% batchMulti body: {SourceName, [{ClientName, WorkerName}], BatchID, Batch}; only
 %% the pairs of this client are delivered
 sample_multi(EtsRef, In, Body) ->
@@ -762,7 +800,6 @@ sample_multi(EtsRef, In, Body) ->
     {ok, {SourceName, Pairs, BatchID, Batch}} when is_list(Pairs) ->
       Mine = [W || {C, W} <- Pairs, C =:= MyName],
       [deliver_sample(EtsRef, SourceName, MyName, W, BatchID, Batch) || W <- Mine],
-      [batch_consumed(EtsRef, SourceName) || _ <- Mine],
       ok;
     Other ->
       stats:increment_bad_messages(ClientStatsEts),
@@ -770,7 +807,10 @@ sample_multi(EtsRef, In, Body) ->
   end.
 
 %% Flow control (K12, nerlnetSettings flowControl): after every creditBatch
-%% batches of a source, creditBatch credits go back to that source.
+%% batches of a source that the workers are done with (trained, predicted,
+%% dropped or failed - not merely received), creditBatch credits go back to
+%% that source, so a source never runs ahead of its workers by more than its
+%% credits.
 batch_consumed(EtsRef, SourceName) ->
   case get(flow_control) of
     undefined -> put(flow_control, nerlSettings:get(flowControl)), batch_consumed(EtsRef, SourceName);
@@ -788,6 +828,38 @@ batch_consumed(EtsRef, SourceName) ->
         false -> put(Key, Consumed)
       end
   end.
+
+%% Model checkpoints (nerlCheckpoint): body {Op, ReqId, Workers, Dir} from the
+%% main server; the directory is resolved and checked on this device, every
+%% worker of this client in Workers saves / loads its model at its next batch
+%% boundary and answers checkpoint_done, which goes back to the main server.
+models_checkpoint(EtsRef, Body) ->
+  ClientStatsEts = get(client_stats_ets),
+  stats:increment_messages_received(ClientStatsEts),
+  WorkersEts = ets:lookup_element(EtsRef, workers_ets, ?DATA_IDX),
+  case nerl_tools:safe_binary_to_term(Body) of
+    {ok, {Op, ReqId, Workers, Dir}} when (Op =:= save orelse Op =:= load), is_integer(ReqId), is_list(Workers) ->
+      Mine = [W || W <- Workers, is_atom(W), ets:member(WorkersEts, W)],
+      case nerlCheckpoint:resolve_dir(Dir) of
+        {ok, AbsDir} ->
+          [gen_statem:cast(clientWorkersFunctions:get_worker_pid(EtsRef, W), {checkpoint, Op, AbsDir, ReqId}) || W <- Mine];
+        {error, Reason} ->
+          ?LOG_WARNING("client: checkpoint directory ~p refused: ~p", [Dir, Reason]),
+          [checkpoint_done(EtsRef, ReqId, W, Op, {error, Reason}) || W <- Mine]
+      end;
+    Other ->
+      stats:increment_bad_messages(ClientStatsEts),
+      ?LOG_ERROR("client dropped a bad modelsCheckpoint body: ~P", [Other, 10])
+  end.
+
+checkpoint_done(EtsRef, ReqId, Worker, Op, Result) ->
+  Wire = case Result of
+           {ok, File} -> {ok, unicode:characters_to_binary(File)};
+           {error, Reason} -> {error, iolist_to_binary(io_lib:format("~0p", [Reason]))}
+         end,
+  {RouterHost, RouterPort} = ets:lookup_element(EtsRef, my_router, ?DATA_IDX),
+  nerl_tools:http_router_request(RouterHost, RouterPort, [?MAIN_SERVER_ATOM], "modelsCheckpointDone", {ReqId, Worker, Op, Wire}),
+  stats:increment_messages_sent(get(client_stats_ets)).
 
 %% loss reports of the workers: batched, flushed by count, time, phase end
 buffer_loss(MessageBody) ->

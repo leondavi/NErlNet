@@ -24,14 +24,43 @@ DEFAULT_LOSS_SMOOTHING_WINDOW = 5 # batches averaged by get_loss_ts(smoothing=Tr
 
 # Per-link statistics reported by the sending entity (transport): link.<peer>.<stat>
 LINK_STATS_PREFIX = "link."
+# down / down_events: link health (1 while the link is considered down, transitions to down);
+# dropped_head / dropped_stale: router QoS drops (dropPolicy "head", maxQueueDelayMs);
+# detoured: items handed to a loop-free alternate by router failover (docs/Routing.md)
 LINK_STATS_NAMES = ["msgs_sent", "bytes_sent", "dropped_loss", "dropped_queue", "failed", "retries",
-                    "queue_max", "send_us_total", "emu_delay_us_total"]
+                    "queue_max", "send_us_total", "emu_delay_us_total",
+                    "down", "down_events", "dropped_head", "dropped_stale", "detoured"]
 LINK_STATS_COLUMNS = ["entity", "peer"] + LINK_STATS_NAMES
+
+# Router statistics (router policies, docs/Routing.md): router.<stat> in the forwarding entity;
+# ttl_expired is reported without the prefix (frames dropped because their TTL ran out)
+ROUTER_STATS_PREFIX = "router."
+ROUTER_STATS_NAMES = ["policy", "forwarded", "no_route", "ttl_expired", "detours", "detour_dropped",
+                      "failover_coverage_pct"]
+ROUTER_STATS_UNPREFIXED = ["ttl_expired"]
+ROUTER_STATS_COLUMNS = ["entity"] + ROUTER_STATS_NAMES
+# Per-destination route statistics: route.<dest>.<hop> = messages forwarded to dest through hop
+ROUTE_STATS_PREFIX = "route."
+ROUTE_STATS_COLUMNS = ["entity", "dest", "hop", "messages"]
 
 
 def recieved_batches_key(phase_name, source_name, worker_name):
     """Key of get_recieved_batches / get_missed_batches dictionaries"""
     return f"phase:{phase_name},{source_name}->{worker_name}"
+
+
+def result_workers_names_of(source_piece_inst, workers_model_db_list) -> list:
+    """
+    Workers whose results of a source piece are evaluated: its target workers and every worker
+    that reported a result of the source in this phase without being a target - the fuser of a
+    fusion collaboration reports the fused prediction of the members' batches under their source.
+    """
+    targets = target_workers_names_of(source_piece_inst)
+    source_name = source_piece_inst.get_source_name()
+    reporters = [worker_db.get_worker_name() for worker_db in workers_model_db_list
+                 if worker_db.get_worker_name() not in targets
+                 and any(key[0] == source_name for key in getattr(worker_db, "batches_dict", {}))]
+    return targets + reporters
 
 
 def target_workers_names_of(source_piece_inst) -> list:
@@ -55,6 +84,78 @@ def _numeric_or_text(value):
 def _batch_order_key(batch_db):
     """Batches by timestamp (numerically: timestamps arrive as strings), then source and batch id"""
     return (_numeric_or_text(batch_db.batch_timestamp), str(batch_db.get_source_name()), _numeric_or_text(batch_db.get_batch_id()))
+
+
+def predicted_classes_mask(predict_values) -> np.ndarray:
+    """
+    (samples, classes) boolean mask of the predicted classes: the arg max of each row,
+    every tied class on a tie; a row whose predictions are all NaN predicts no class.
+    """
+    values = np.asarray(predict_values, dtype=float)
+    if values.ndim != 2 or values.shape[1] == 0:
+        return np.zeros(values.shape if values.ndim == 2 else (len(values), 0), dtype=bool)
+    finite = np.where(np.isnan(values), -np.inf, values)
+    row_max = finite.max(axis=1, keepdims=True)
+    return (finite == row_max) & ~np.isnan(values)
+
+
+def actual_class_indices(label_values) -> np.ndarray:
+    """
+    Class index of each sample of one-hot (single label) label rows: the arg max of the row,
+    -1 when the row has no class (all its values are equal, e.g. all zeros, or all NaN).
+    """
+    values = np.asarray(label_values, dtype=float)
+    if values.ndim != 2 or values.shape[1] == 0:
+        return np.full(len(values), -1, dtype=int)
+    finite = np.where(np.isnan(values), -np.inf, values)
+    indices = finite.argmax(axis=1)
+    has_class = finite.max(axis=1) > np.where(np.isnan(values), np.inf, values).min(axis=1)
+    if values.shape[1] == 1:
+        has_class = ~np.isnan(values[:, 0])
+    return np.where(has_class, indices, -1)
+
+
+def binary_rates(tn: int, fp: int, fn: int, tp: int) -> tuple:
+    """
+    (precision, recall, true negative rate, balanced accuracy) of a 2x2 matrix with
+    scikit-learn's conventions: a rate with a zero denominator is 0 (zero_division=0) and
+    the balanced accuracy averages the recall of the classes present in the labels only
+    (balanced_accuracy_score): a class absent from the labels and never predicted scores 1.
+    """
+    ppv = tp / (tp + fp) if (tp + fp) > 0 else 0
+    tpr = tp / (tp + fn) if (tp + fn) > 0 else 0
+    tnr = tn / (tn + fp) if (tn + fp) > 0 else 0
+    present_rates = [rate for rate, count in ((tpr, tp + fn), (tnr, tn + fp)) if count > 0]
+    bacc = sum(present_rates) / len(present_rates) if present_rates else 0
+    return ppv, tpr, tnr, bacc
+
+
+def accuracy_per_worker(confusion_matrix_worker_dict: dict) -> OrderedDict:
+    """
+    {worker: share of correctly classified samples} from the per-class matrices
+    {(worker, class): [[TN, FP], [FN, TP]]} of get_confusion_matrices().
+    One class (binary): (TP + TN) / N.  Several classes (single label): every sample with a
+    class is a positive of exactly one class, so the accuracy is sum(TP) / sum(TP + FN)
+    (a sample whose tied predictions include its class counts as correct).
+    The mean of the per-class "Accuracy" column is a one-vs-rest score: it overstates a
+    multi-class accuracy.  Workers without samples are NaN.
+    """
+    per_worker = OrderedDict()
+    for (worker_name, _class_name), matrix in confusion_matrix_worker_dict.items():
+        per_worker.setdefault(worker_name, []).append(np.asarray(matrix))
+    accuracy = OrderedDict()
+    for worker_name, matrices in per_worker.items():
+        if any(matrix.shape != (2, 2) for matrix in matrices):
+            accuracy[worker_name] = np.nan
+            continue
+        if len(matrices) == 1:
+            tn, fp, fn, tp = (int(value) for value in matrices[0].ravel())
+            correct, total = tp + tn, tn + fp + fn + tp
+        else:
+            correct = sum(int(matrix[1][1]) for matrix in matrices)
+            total = sum(int(matrix[1][1]) + int(matrix[1][0]) for matrix in matrices)
+        accuracy[worker_name] = correct / total if total > 0 else np.nan
+    return accuracy
 
 
 def _link_stat_value(value):
@@ -102,6 +203,76 @@ def parse_link_stats(entities_stats: dict) -> pd.DataFrame:
     stat_columns = columns[2:]
     df[stat_columns] = df[stat_columns].fillna(0)
     return df.sort_values(["entity", "peer"]).reset_index(drop=True)
+
+
+def parse_router_stats(entities_stats: dict) -> pd.DataFrame:
+    """
+    Router statistics from the statistics dictionaries of the entities
+    ({entity_name: {stat_key: value}}): router.<stat> keys (stat in
+    ROUTER_STATS_NAMES, plus the unprefixed ttl_expired counter).  One row per
+    entity that reports at least one router.* key, columns ROUTER_STATS_COLUMNS
+    (unknown router.* stats are added as extra columns, missing ones are 0).
+    """
+    rows = OrderedDict()
+    extra_stats = []
+    for entity_name, stats_dict in (entities_stats or {}).items():
+        if not isinstance(stats_dict, dict):
+            continue
+        row = OrderedDict(entity=str(entity_name))
+        has_router_stats = False
+        for key, value in stats_dict.items():
+            if not isinstance(key, str):
+                continue
+            if key.startswith(ROUTER_STATS_PREFIX):
+                stat_name = key[len(ROUTER_STATS_PREFIX):]
+                has_router_stats = True
+            elif key in ROUTER_STATS_UNPREFIXED:
+                stat_name = key
+            else:
+                continue
+            if not stat_name:
+                LOG_WARNING(f"Ignoring malformed router statistic {key} of {entity_name}")
+                continue
+            try:
+                row[stat_name] = _link_stat_value(value)
+            except ValueError:
+                LOG_WARNING(f"Ignoring non numeric router statistic {key}={value!r} of {entity_name}")
+                continue
+            if stat_name not in ROUTER_STATS_NAMES and stat_name not in extra_stats:
+                extra_stats.append(stat_name)
+        if has_router_stats:
+            rows[str(entity_name)] = row
+    columns = ROUTER_STATS_COLUMNS + extra_stats
+    df = pd.DataFrame(list(rows.values()), columns=columns)
+    df[columns[1:]] = df[columns[1:]].fillna(0)
+    return df.sort_values(["entity"]).reset_index(drop=True)
+
+
+def parse_route_stats(entities_stats: dict) -> pd.DataFrame:
+    """
+    Per-destination route statistics: route.<dest>.<hop> keys (messages the
+    entity forwarded towards dest through the next hop hop; kept when
+    nerlnetSettings.routing.routeStats is true or the router policy is not 0).
+    One row per (entity, dest, hop), columns ROUTE_STATS_COLUMNS, sorted.
+    With ECMP every destination of a router has one row (one fixed next hop).
+    """
+    rows = []
+    for entity_name, stats_dict in (entities_stats or {}).items():
+        if not isinstance(stats_dict, dict):
+            continue
+        for key, value in stats_dict.items():
+            if not isinstance(key, str) or not key.startswith(ROUTE_STATS_PREFIX):
+                continue
+            dest, sep, hop = key[len(ROUTE_STATS_PREFIX):].rpartition('.')
+            if not sep or not dest or not hop:
+                LOG_WARNING(f"Ignoring malformed route statistic {key} of {entity_name}")
+                continue
+            try:
+                rows.append([str(entity_name), dest, hop, _link_stat_value(value)])
+            except ValueError:
+                LOG_WARNING(f"Ignoring non numeric route statistic {key}={value!r} of {entity_name}")
+    df = pd.DataFrame(rows, columns=ROUTE_STATS_COLUMNS)
+    return df.sort_values(["entity", "dest", "hop"]).reset_index(drop=True)
 
 
 class Stats():
@@ -160,7 +331,6 @@ class Stats():
         smoothing=True returns (and plots) the rolling mean over smoothing_window batches;
         the raw values stay available in self.loss_ts_pd.
         """
-        assert self.experiment_flow_type == "classification", "This function is only available for classification experiments"
         assert self.phase == PHASE_TRAINING_STR, "This function is only available for training phase"
         loss_dict = {}
         workers_model_db_list = self.nerl_model_db.get_workers_model_db_list()
@@ -246,7 +416,6 @@ class Stats():
         Returns a dictionary of {worker : min loss} for each worker in the experiment.
         use plot=True to plot the min loss of each worker.
         """
-        assert self.experiment_flow_type == "classification", "This function is only available for classification experiments"
         min_loss_dict = OrderedDict()
         if self.loss_ts_pd is None:
             loss_ts_pd = self.get_loss_ts()
@@ -275,127 +444,62 @@ class Stats():
         assert df.shape[1] == 2 * num_of_labels, "Error in expend_labels_df function"
         return df
     
-    def get_confusion_matrices(self , normalize : bool = False ,plot : bool = False , saveToFile : bool = False): 
-        
-        def build_worker_label_df(original_df, batch_ids, batch_size):
-            rows_list = []
-
-            if not batch_ids:
-                return original_df.iloc[0:0].reset_index(drop=True)
-            for batch_id in batch_ids:
-                # Calculate the start and end indices for the rows to be copied
-                start_idx = batch_id * batch_size
-                end_idx = (batch_id + 1) * batch_size
-        
-                # Extract the rows and append to the list
-                batch_rows = original_df.iloc[start_idx:end_idx]
-                rows_list.append(batch_rows)
-    
-                # Concatenate all the extracted rows into a new DataFrame
-            df_worker_labels = pd.concat(rows_list, ignore_index=True)
-            return df_worker_labels
-        
+    def get_confusion_matrices(self , normalize : bool = False ,plot : bool = False , saveToFile : bool = False, threshold : float = 0.5):
+        """
+        Per-class (one-vs-rest) confusion matrices [[TN, FP], [FN, TP]] of the prediction phase.
+        Returns ({(source, worker, class): matrix}, {(worker, class): matrix summed over the sources}).
+        One label column and one model output (binary): a label is positive above 0.5, a prediction above
+        threshold (0.5 for sigmoid / probability outputs, 0.0 for models that output logits, e.g. trained
+        with bce_logits).
+        One label column and K > 1 model outputs: the label is the class index 0..K-1 (classes are named
+        "0".."K-1"); several label columns (one-hot, single label, one output per column): the class of a
+        sample is the arg max of its labels (no class when all its label values are equal, e.g. all zeros).
+        The predicted class is the arg max of the outputs (every tied class on a tie, no class when they
+        are all NaN).
+        """
         assert self.experiment_flow_type == "classification", "This function is only available for classification experiments" 
         assert self.phase == PHASE_PREDICTION_STR, "This function is only available for predict phase"   
-        sources_pieces_list = self.experiment_phase.get_sources_pieces()
-        workers_model_db_list = self.nerl_model_db.get_workers_model_db_list()
         confusion_matrix_source_dict = {}
         confusion_matrix_worker_dict = {}
-        recived_batches_dict = self.get_recieved_batches()
-        for source_piece_inst in sources_pieces_list:
-            nerltensorType = source_piece_inst.get_nerltensor_type()
-            source_name = source_piece_inst.get_source_name()
-            sourcePiece_csv_labels_path = source_piece_inst.get_pointer_to_sourcePiece_CsvDataSet_labels()
-            df_actual_labels = pd.read_csv(sourcePiece_csv_labels_path)
-            num_of_labels = df_actual_labels.shape[1]
 
-            # build confusion matrix for each worker
-            target_workers_names = target_workers_names_of(source_piece_inst)
-            batch_size = source_piece_inst.get_batch_size()
-            for worker_db in workers_model_db_list:
-                worker_name = worker_db.get_worker_name()
-                if worker_name not in target_workers_names:
-                    continue
-                worker_recived_batches_id = recived_batches_dict.get(recieved_batches_key(self.experiment_phase.get_name(), source_name, worker_name), [])   # get a list of recived batches id for the worker
-                if not worker_recived_batches_id:
-                    LOG_INFO(f"Worker {worker_name} received no batches of source {source_name} - skipped in the confusion matrices")
-                    continue
-                df_worker_labels = build_worker_label_df(df_actual_labels, worker_recived_batches_id, batch_size)
-                header_list = range(num_of_labels) 
-                df_worker_labels.columns = header_list
-                df_worker_labels = self.expend_labels_df(df_worker_labels)  #Now there is a csv file with the actual labels of the source piece and empty columns for the predict labels
-                
-                # Check if the actual labels are integers and the predict labels are floats, if so convert the actual labels to nerltensorType
-                if nerltensorType == 'float':
-                    if any(pd.api.types.is_integer_dtype(df_worker_labels[col]) for col in df_worker_labels.columns):
-                        df_worker_labels = df_worker_labels.astype(float)
-                        
-                
-                #build df_worker_labels with the actual labels and the predict labels
-                index = 0
-                for batch_id in worker_recived_batches_id:
-                    batch_db = worker_db.get_batch(source_name, str(batch_id))
-                    if not batch_db:             #It's not necessary to check if the batch is missing, because we already know wich batches are recieved
-                        LOG_INFO(f"Batch {batch_id} is missing for worker {worker_name}")
-                        continue
-                    tensor_data = batch_db.get_tensor_data() 
-                    tensor_data = tensor_data.reshape(batch_size, num_of_labels).copy()  # Make the tensor_data array writable
-                    start_index = index * batch_size
-                    end_index = (index + 1) * batch_size
-                    df_worker_labels.iloc[start_index:end_index, num_of_labels:] = tensor_data
-                    index += 1
-                    
-                if len(self.headers_list) == 1:   # One class
-                    class_name = self.headers_list[0]
-                    # Actual and predicted labels are binary, threshold 0.5: 1 if the value is greater than 0.5, 0 otherwise
-                    actual_labels = df_worker_labels.iloc[:, :num_of_labels].values.flatten().tolist()
-                    actual_labels = [1 if label > 0.5 else 0 for label in actual_labels]
-                    predict_labels = df_worker_labels.iloc[:, num_of_labels:].values.flatten().tolist()
-                    predict_labels = [1 if label > 0.5 else 0 for label in predict_labels]
-                    # labels=[0, 1] keeps the matrix 2x2 even when all samples belong to one class
-                    confusion_matrix = metrics.confusion_matrix(actual_labels, predict_labels, labels=[0, 1])
-                    confusion_matrix_source_dict[(source_name, worker_name, class_name)] = confusion_matrix
-                    if (worker_name, class_name) not in confusion_matrix_worker_dict:
-                        confusion_matrix_worker_dict[(worker_name, class_name)] = confusion_matrix.copy() # accumulated in place below
-                    else:
-                        confusion_matrix_worker_dict[(worker_name, class_name)] += confusion_matrix
-                    
-                else: # Multi-Class
-                    #check if there is a sample with more than one predicted label
-                    max_in_row = df_worker_labels.iloc[:, num_of_labels:].max(axis=1)
-                    is_max = df_worker_labels.iloc[:, num_of_labels:].eq(max_in_row, axis=0)  #Get a DataFrame of boolean values where True indicates the maximum value in that row
-                    max_counts = is_max.sum(axis=1)    #Get the number of maximum values in each row
-                    has_multiple_max = max_counts.gt(1).any()  #boolean value: checks if there is at least one row with multiple maximum values in the predict labels
+        def add_matrix(source_name, worker_name, class_name, class_actual_list, class_predict_list):
+            # labels=[0, 1] keeps the matrix 2x2 even when all samples belong to one class
+            confusion_matrix = metrics.confusion_matrix(class_actual_list, class_predict_list, labels=[0, 1])
+            confusion_matrix_source_dict[(source_name, worker_name, class_name)] = confusion_matrix
+            if (worker_name, class_name) not in confusion_matrix_worker_dict:
+                confusion_matrix_worker_dict[(worker_name, class_name)] = confusion_matrix.copy() # accumulated in place below
+            else:
+                confusion_matrix_worker_dict[(worker_name, class_name)] += confusion_matrix
 
-                    if has_multiple_max:
-                        LOG_INFO(f"Worker {worker_name} has at least one sample with multiple predicted labels")
-                        max_column_predict_index = is_max.apply(lambda row: list(row[row].index) if row.any() else [-1], axis=1).tolist()   # Generate a list of lists' each sublist has the index of the maximum value in the row
-                        max_column_predict_index =[[int(predict_label) - num_of_labels for predict_label in prdict_indexes_sublist] for prdict_indexes_sublist in max_column_predict_index]  # fix the index to original labels index
-                        max_column_labels_index = df_worker_labels.iloc[:, :num_of_labels].idxmax(axis=1).tolist()  # Get the index of the maximum actual value in each row
+        for source_name, worker_name, actual_values, predict_values in self.get_aligned_predictions():
+            num_of_labels, num_of_outputs = actual_values.shape[1], predict_values.shape[1]
+            if num_of_labels == 1 and num_of_outputs == 1:   # One class
+                class_name = self.headers_list[0]
+                # binary labels: 1 above 0.5; predictions: 1 above threshold (NaN is 0)
+                actual_labels = (actual_values[:, 0] > 0.5).astype(int)
+                predict_labels = (predict_values[:, 0] > threshold).astype(int)
+                add_matrix(source_name, worker_name, class_name, actual_labels, predict_labels)
+                continue
+            if num_of_labels == 1:   # class index labels, one output per class
+                class_names = [str(class_index) for class_index in range(num_of_outputs)]
+                labels = actual_values[:, 0]
+                valid = np.isfinite(labels) & (labels == np.round(labels)) & (labels >= 0) & (labels < num_of_outputs)
+                actual_classes = np.where(valid, np.nan_to_num(labels), -1).astype(int)
+            elif num_of_labels == num_of_outputs:   # Multi-Class, one-hot labels
+                class_names = list(self.headers_list) if len(self.headers_list) == num_of_labels else [str(i) for i in range(num_of_labels)]
+                actual_classes = actual_class_indices(actual_values)         # class index of each sample, -1 without a class
+            else:
+                raise ValueError(f"worker {worker_name} predicts {num_of_outputs} values per sample of source {source_name}, "
+                                 f"the labels have {num_of_labels} columns")
+            predicted_classes = predicted_classes_mask(predict_values)   # (samples, classes) True for the arg max (all of them on a tie)
+            if (predicted_classes.sum(axis=1) > 1).any():
+                LOG_INFO(f"Worker {worker_name} has at least one sample with multiple predicted labels")
+            # building confusion matrix for each class
+            for class_index, class_name in enumerate(class_names):
+                class_predict_list = predicted_classes[:, class_index].astype(int)   # 1 if the sample is predicted as the class, 0 otherwise
+                class_actual_list = (actual_classes == class_index).astype(int)      # 1 if the sample belongs to the class, 0 otherwise
+                add_matrix(source_name, worker_name, class_name, class_actual_list, class_predict_list)
 
-                    else:            # No sample with multiple predicted labels
-                        # Take 2 lists from the df, one for the actual labels and one for the predict labels to build the confusion matrix
-                        max_column_predict_index = df_worker_labels.iloc[:, num_of_labels:].idxmax(axis=1) 
-                        max_column_predict_index = max_column_predict_index.tolist() 
-                        max_column_predict_index = [int(predict_index) - num_of_labels for predict_index in max_column_predict_index] # fix the index to original labels index
-                        max_column_labels_index = df_worker_labels.iloc[:, :num_of_labels].idxmax(axis=1)
-                        max_column_labels_index = max_column_labels_index.tolist()
-                    
-                    # building confusion matrix for each class
-                    for class_index, class_name in enumerate(self.headers_list):
-                        if has_multiple_max:
-                            class_predict_list = [1 if class_index in row_max_list else 0 for row_max_list in max_column_predict_index]
-                        else:
-                            class_predict_list = [1 if label_num == class_index else 0 for label_num in max_column_predict_index]   # 1 if the label is belong to the class, 0 otherwise
-                        class_actual_list = [1 if label_num == class_index else 0 for label_num in max_column_labels_index]   # 1 if the label is belong to the class, 0 otherwise
-                        labels = [0, 1]
-                        confusion_matrix = metrics.confusion_matrix(class_actual_list, class_predict_list, labels=labels)  
-                        confusion_matrix_source_dict[(source_name, worker_name, class_name)] = confusion_matrix
-                        if (worker_name, class_name) not in confusion_matrix_worker_dict:
-                            confusion_matrix_worker_dict[(worker_name, class_name)] = confusion_matrix.copy() # accumulated in place below
-                        else:
-                            confusion_matrix_worker_dict[(worker_name, class_name)] += confusion_matrix
-        
         if plot:
             workers = sorted(list({tup[0] for tup in confusion_matrix_worker_dict.keys()}))
             classes = sorted(list({tup[1] for tup in confusion_matrix_worker_dict.keys()}))
@@ -492,7 +596,7 @@ class Stats():
         for source_piece_inst in sources_pieces_list:
             source_name = source_piece_inst.get_source_name()
             source_epoch = self.get_source_epochs(source_name)
-            target_workers_names = target_workers_names_of(source_piece_inst)
+            target_workers_names = result_workers_names_of(source_piece_inst, workers_model_db_list) # targets and fusers
             for worker_db in workers_model_db_list:
                 worker_name = worker_db.get_worker_name()
                 if worker_name not in target_workers_names: # Check if the worker is in the target workers list of this source
@@ -615,14 +719,35 @@ class Stats():
         """
         Per-link transport statistics: one row per (entity, peer) with the columns
         entity, peer, msgs_sent, bytes_sent, dropped_loss, dropped_queue, failed, retries,
-        queue_max, send_us_total, emu_delay_us_total.
+        queue_max, send_us_total, emu_delay_us_total, down, down_events, dropped_head, dropped_stale, detoured.
         entities_stats is {entity_name: stats dict} as decoded from the main server statistics;
         when omitted the raw statistics kept by the communication DB are used (if it keeps them).
         """
-        if entities_stats is None:
-            raw_stats_getter = getattr(self.nerl_comm_db, 'get_raw_entities_stats', None)
-            entities_stats = raw_stats_getter() if raw_stats_getter is not None else getattr(self.nerl_comm_db, 'raw_entities_stats', {})
-        return parse_link_stats(entities_stats)
+        return parse_link_stats(self._raw_entities_stats(entities_stats))
+
+    def get_router_stats(self, entities_stats : dict = None) -> pd.DataFrame:
+        """
+        Router statistics (router policies, docs/Routing.md): one row per forwarding entity with the
+        columns entity, policy, forwarded, no_route, ttl_expired, detours, detour_dropped,
+        failover_coverage_pct (missing statistics are 0, e.g. from a release that does not report them).
+        entities_stats as in get_link_stats().
+        """
+        return parse_router_stats(self._raw_entities_stats(entities_stats))
+
+    def get_route_stats(self, entities_stats : dict = None) -> pd.DataFrame:
+        """
+        Per-destination route statistics route.<dest>.<hop>: one row per (entity, dest, hop) with the
+        number of messages forwarded towards dest through hop (empty unless routeStats is on or a router
+        runs a policy other than 0). entities_stats as in get_link_stats().
+        """
+        return parse_route_stats(self._raw_entities_stats(entities_stats))
+
+    def _raw_entities_stats(self, entities_stats : dict = None) -> dict:
+        """The given statistics, else the raw statistics kept by the communication DB (if it keeps them)."""
+        if entities_stats is not None:
+            return entities_stats
+        raw_stats_getter = getattr(self.nerl_comm_db, 'get_raw_entities_stats', None)
+        return raw_stats_getter() if raw_stats_getter is not None else getattr(self.nerl_comm_db, 'raw_entities_stats', {})
 
     def get_communication_stats_main_server(self):
         # return dictionary of {main_server : {communication_stats}}
@@ -649,6 +774,8 @@ class Stats():
         """
         Returns a dictionary of {(worker, class): {Performence_Stat : VALUE}}} for each worker and class in the experiment.
         Performence Statistics Available are: TN, FP, FN, TP, Accuracy, Balanced Accuracy, Precision, Recall, True Negative Rate, Informedness, F1
+        The statistics of a class are one-vs-rest: with several classes "Accuracy" is not the share of
+        correctly classified samples (see get_accuracy_per_worker).
         """
         assert self.experiment_flow_type == "classification", "This function is only available for classification experiments"
         workers_performence = OrderedDict()
@@ -664,12 +791,10 @@ class Stats():
             fp = int(fp)
             fn = int(fn)
             tp = int(tp)
-            acc = (tp + tn) / (tp + tn + fp + fn)
-            ppv = tp / (tp + fp) if tp > 0 else 0 # Precision
-            tpr = tp / (tp + fn) if tp > 0 else 0 # Recall 
-            tnr = tn / (tn + fp) if tn > 0 else 0
-            bacc = (tpr + tnr) / 2
-            inf = tpr + tnr - 1
+            total = tp + tn + fp + fn
+            acc = (tp + tn) / total if total > 0 else 0 # one-vs-rest accuracy of the class
+            ppv, tpr, tnr, bacc = binary_rates(tn, fp, fn, tp) # Precision, Recall, TNR, Balanced Accuracy
+            inf = 2 * bacc - 1 # Informedness (TPR + TNR - 1 when both classes are present)
             f1 = 2 * (ppv * tpr) / (ppv + tpr) if (ppv + tpr) > 0 else 0 # F1-Score
 
             workers_performence[(worker_name, class_name)]['TN'] = tn
@@ -702,8 +827,88 @@ class Stats():
             
         return df
 
-    def get_predict_regression_stats(self , plot : bool = False , saveToFile : bool = False):
-        pass
+    def get_accuracy_per_worker(self, confusion_matrix_worker_dict : dict = None) -> OrderedDict:
+        """
+        {worker: share of correctly classified samples} of the prediction phase (see accuracy_per_worker).
+        confusion_matrix_worker_dict: the second value of get_confusion_matrices() (computed when omitted).
+        """
+        if confusion_matrix_worker_dict is None:
+            _, confusion_matrix_worker_dict = self.get_confusion_matrices()
+        return accuracy_per_worker(confusion_matrix_worker_dict)
+
+    def get_aligned_predictions(self):
+        """
+        Labels and predictions of the prediction phase, sample by sample:
+        [(source, worker, labels (samples, num_of_labels), predictions (samples, values per sample))]
+        for every (source piece, target worker) with received batches. Batch b of a source holds the
+        rows b * batch_size .. (b + 1) * batch_size - 1 of the piece (sources stream whole batches),
+        whatever order the batches arrived in.
+        """
+        assert self.phase == PHASE_PREDICTION_STR, "This function is only available for predict phase"
+        aligned = []
+        recived_batches_dict = self.get_recieved_batches()
+        workers_model_db_list = self.nerl_model_db.get_workers_model_db_list()
+        for source_piece_inst in self.experiment_phase.get_sources_pieces():
+            source_name = source_piece_inst.get_source_name()
+            labels = pd.read_csv(source_piece_inst.get_pointer_to_sourcePiece_CsvDataSet_labels()).to_numpy(dtype=float)
+            batch_size = int(source_piece_inst.get_batch_size())
+            target_workers_names = result_workers_names_of(source_piece_inst, workers_model_db_list) # targets and fusers
+            for worker_db in workers_model_db_list:
+                worker_name = worker_db.get_worker_name()
+                if worker_name not in target_workers_names:
+                    continue
+                batch_ids = recived_batches_dict.get(recieved_batches_key(self.experiment_phase.get_name(), source_name, worker_name), [])
+                if not batch_ids:
+                    continue
+                worker_labels, worker_predictions = [], []
+                for batch_id in batch_ids:
+                    tensor_data = np.asarray(worker_db.get_batch(source_name, str(batch_id)).get_tensor_data(), dtype=float)
+                    if tensor_data.size == 0 or tensor_data.size % batch_size != 0:
+                        raise ValueError(f"prediction of batch {batch_id} of {source_name} by {worker_name} has {tensor_data.size} values, "
+                                         f"not a whole number of values per sample for batch size {batch_size}")
+                    worker_labels.append(labels[batch_id * batch_size:(batch_id + 1) * batch_size])
+                    worker_predictions.append(tensor_data.reshape(batch_size, -1))
+                if len({predictions.shape[1] for predictions in worker_predictions}) > 1:
+                    raise ValueError(f"predictions of {source_name} by {worker_name} have different numbers of values per sample")
+                aligned.append((source_name, worker_name, np.vstack(worker_labels), np.vstack(worker_predictions)))
+        return aligned
+
+    def get_predict_regression_stats(self , plot : bool = False , saveToFile : bool = False) -> pd.DataFrame:
+        """
+        Regression metrics of the prediction phase, one row per worker (all its sources):
+        Worker, Samples, NaN Predictions, MSE, RMSE, MAE, R2 (scikit-learn; several label columns are
+        averaged uniformly). Samples whose prediction holds a NaN are counted in NaN Predictions and left out.
+        """
+        per_worker = OrderedDict()
+        for _source_name, worker_name, labels, predictions in self.get_aligned_predictions():
+            worker_labels, worker_predictions = per_worker.setdefault(worker_name, ([], []))
+            worker_labels.append(labels)
+            worker_predictions.append(predictions)
+        rows = []
+        for worker_name, (worker_labels, worker_predictions) in per_worker.items():
+            labels, predictions = np.vstack(worker_labels), np.vstack(worker_predictions)
+            if labels.shape != predictions.shape:
+                raise ValueError(f"worker {worker_name} predicts {predictions.shape[1]} values per sample, the labels have {labels.shape[1]} columns")
+            valid = ~np.isnan(predictions).any(axis=1)
+            labels, predictions = labels[valid], predictions[valid]
+            row = OrderedDict([('Worker', worker_name), ('Samples', int(valid.sum())), ('NaN Predictions', int((~valid).sum()))])
+            if len(labels) > 0:
+                mse = metrics.mean_squared_error(labels, predictions)
+                row['MSE'] = mse
+                row['RMSE'] = float(np.sqrt(mse))
+                row['MAE'] = metrics.mean_absolute_error(labels, predictions)
+                row['R2'] = metrics.r2_score(labels, predictions) if len(labels) > 1 else np.nan
+            else:
+                row.update(MSE=np.nan, RMSE=np.nan, MAE=np.nan, R2=np.nan)
+            rows.append(row)
+        df = pd.DataFrame(rows, columns=['Worker', 'Samples', 'NaN Predictions', 'MSE', 'RMSE', 'MAE', 'R2'])
+        if plot and not df.empty:
+            df.plot(x='Worker', y=['MSE', 'MAE'], kind='bar', figsize=(10, 6))
+            plt.title(f'Prediction Errors ({self.experiment_phase.get_name()})')
+            plt.show()
+        if saveToFile:
+            export_df_csv(f'{EXPERIMENT_RESULTS_PATH}/{self.exp_path}/regression_stats.csv', df)
+        return df
     
     def get_total_bytes(self):
         # Return the total bytes sent and received in the experiment

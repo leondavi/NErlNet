@@ -17,7 +17,7 @@ defaults_test() ->
   ?assertEqual(50, maps:get(batchSize, S)),
   ?assertEqual(60, maps:get(frequency, S)),
   ?assertEqual(120000, maps:get(workerBatchTimeoutMs, S)),
-  ?assertEqual(#{wire => legacy, localFastPath => false, maxChunkBytes => 1048576,
+  ?assertEqual(#{wire => frame, localFastPath => false, maxChunkBytes => 1048576,
                  queueLimits => #{control => 0, fl => 64, data => 256, bulk => 16},
                  pipelining => 2, seed => 0}, maps:get(transport, S)),
   ?assertEqual(#{enabled => false, initialCredits => 8, creditBatch => 4, creditWaitMs => 5000},
@@ -73,21 +73,45 @@ get_without_table_test() ->
   %% nerlnet_data does not exist in this test process
   ?assertEqual(undefined, ets:whereis(nerlnet_data)),
   ?assertEqual(120000, nerlSettings:get(workerBatchTimeoutMs)),
-  ?assertEqual(legacy, nerlSettings:get([transport, wire])),
+  ?assertEqual(frame, nerlSettings:get([transport, wire])), % frame is the default wire since 1.7.2
   ?assertEqual(my_default, nerlSettings:get(workerBatchTimeoutMs, my_default)),
   ?assertError({unknown_setting, batchSize}, nerlSettings:get(batchSize)).
 
 get_from_ets_test() ->
   nerlnet_data = ets:new(nerlnet_data, [named_table, set]),
   try
-    {ok, S} = nerlSettings:parse(maps:merge(?MIN, #{<<"transport">> => #{<<"wire">> => <<"frame">>}})),
+    {ok, S} = nerlSettings:parse(maps:merge(?MIN, #{<<"transport">> => #{<<"wire">> => <<"legacy">>}})),
     true = nerlSettings:store(S),
     ?assertEqual(50, nerlSettings:get(batchSize)),
-    ?assertEqual(frame, nerlSettings:get([transport, wire])),
+    ?assertEqual(legacy, nerlSettings:get([transport, wire])),
     ?assertEqual(64, nerlSettings:get([transport, queueLimits, fl])),
-    ?assertEqual(frame, nerlSettings:get([transport, wire], legacy)),
+    ?assertEqual(legacy, nerlSettings:get([transport, wire], frame)),
     ?assertEqual(none, nerlSettings:get(noSuchKey, none)),
     ?assertError({unknown_setting, noSuchKey}, nerlSettings:get(noSuchKey))
   after
     ets:delete(nerlnet_data)
   end.
+
+%% nerlnetSettings.routing (router policies): ttl 2..255 (initial TTL of the
+%% frames), routeStats, failover parameters
+routing_test_() ->
+  P = fun(Routing) -> nerlSettings:parse(maps:merge(?MIN, #{<<"routing">> => Routing})) end,
+  {ok, D} = nerlSettings:parse(?MIN),
+  [?_assertEqual(#{ttl => 16, routeStats => false,
+                   failover => #{failThreshold => 3, holdDownMs => 5000, revert => never, revertQuietMs => 1000}},
+                 maps:get(routing, D)),
+   ?_assertMatch({ok, #{routing := #{ttl := 32, routeStats := true,
+                                     failover := #{failThreshold := 2, revert := auto, holdDownMs := 0}}}},
+                 P(#{<<"ttl">> => <<" 32 ">>, <<"routeStats">> => <<"TRUE">>,
+                     <<"failover">> => #{<<"failThreshold">> => 2.0, <<"revert">> => <<"Auto">>,
+                                         <<"holdDownMs">> => "0"}})),
+   ?_assertMatch({ok, #{routing := #{ttl := 2}}}, P(#{<<"ttl">> => 2})),
+   ?_assertMatch({ok, #{routing := #{ttl := 255}}}, P(#{<<"ttl">> => 255})),
+   ?_assertEqual({error, {[routing, ttl], {out_of_range, 1, 2, 255}}}, P(#{<<"ttl">> => 1})),
+   ?_assertEqual({error, {[routing, ttl], {out_of_range, <<"256">>, 2, 255}}}, P(#{<<"ttl">> => <<"256">>})),
+   ?_assertEqual({error, {[routing, ttl], {not_an_integer, <<"x">>}}}, P(#{<<"ttl">> => <<"x">>})),
+   ?_assertEqual({error, {[routing, failover, revert], {not_one_of, [never, auto], <<"sometimes">>}}},
+                 P(#{<<"failover">> => #{<<"revert">> => <<"sometimes">>}})),
+   ?_assertEqual({error, {[routing, failover, failThreshold], {not_positive, 0}}},
+                 P(#{<<"failover">> => #{<<"failThreshold">> => 0}})),
+   ?_assertEqual({error, {routing, {not_an_object, 5}}}, P(5))].

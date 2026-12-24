@@ -31,6 +31,7 @@
 -export([chunk/2, chunk_count/2, is_chunk/1, is_last/1]).
 -export([compress/1, compress/2, maybe_inflate/2, maybe_inflate/3]).
 -export([legacy_unicast_body/3, legacy_broadcast_body/3]).
+-export([legacy_unicast_ext/3, legacy_broadcast_ext/3, split_legacy_router_body/1]).
 
 -type frame() :: #nerl_frame{}.
 -export_type([frame/0]).
@@ -299,28 +300,90 @@ maybe_inflate(_Flags, Payload, _MaxBytes) -> {ok, Payload}.
 %%% ------------------------------------------------------------------
 
 %% @doc term_to_binary({Dest, {Action, Body}}) from Payload = term_to_binary(Body).
+%% The payload is remote input and is never decoded: a compressed term is
+%% inflated (bounded by its declared size) and spliced, so no atom of the
+%% payload is created and Dest need not be an existing atom. A payload that is
+%% not an external term raises error {bad_frame_payload, Reason}.
 -spec legacy_unicast_body(Dest :: binary() | atom(), Action :: binary() | string(), Payload :: binary()) -> iodata().
-legacy_unicast_body(Dest, Action, <<131, BodyExt/binary>> = Payload) ->
-  case BodyExt of
-    <<80, _/binary>> -> % compressed external term: rebuild through decode
-      term_to_binary({to_atom_safe(Dest), {to_list(Action), binary_to_term(Payload)}});
-    _ ->
-      [<<131, 104, 2>>, atom_ext(Dest), <<104, 2>>, string_ext(Action), BodyExt]
+legacy_unicast_body(Dest, Action, Payload) ->
+  legacy_unicast_ext(Dest, Action, payload_ext(Payload)).
+
+%% @doc term_to_binary({Dests, {Action, Body}}) from Payload = term_to_binary(Body)
+%% (see legacy_unicast_body/3).
+-spec legacy_broadcast_body([binary() | atom()], binary() | string(), binary()) -> iodata().
+legacy_broadcast_body(Dests, Action, Payload) ->
+  legacy_broadcast_ext(Dests, Action, payload_ext(Payload)).
+
+%% external format of the payload term without its version byte, uncompressed
+payload_ext(<<131, 80, Size:32, Z/binary>>) -> % COMPRESSED: <<131, 80, UncompressedSize:32, Zlib>>
+  case Size =< ?FRAME_MAX_INFLATED_BYTES andalso nerl_tools:bounded_inflate(Z, max(Size, 1)) of
+    {ok, Ext} when byte_size(Ext) =:= Size, Size > 0 -> Ext;
+    {ok, _} -> erlang:error({bad_frame_payload, compressed_size_mismatch});
+    false -> erlang:error({bad_frame_payload, {inflated_payload_too_large, Size}});
+    {error, Reason} -> erlang:error({bad_frame_payload, Reason})
+  end;
+payload_ext(<<131, BodyExt/binary>>) when BodyExt =/= <<>> -> BodyExt;
+payload_ext(_) -> erlang:error({bad_frame_payload, not_an_external_term}).
+
+%% @doc term_to_binary({Dest, {Action, Body}}) from BodyExt, the external
+%% format of Body without its version byte (uncompressed).
+-spec legacy_unicast_ext(binary() | atom(), binary() | string(), binary()) -> iodata().
+legacy_unicast_ext(Dest, Action, BodyExt) ->
+  [<<131, 104, 2>>, atom_ext(Dest), <<104, 2>>, string_ext(Action), BodyExt].
+
+%% @doc term_to_binary({Dests, {Action, Body}}) from BodyExt (see legacy_unicast_ext/3).
+-spec legacy_broadcast_ext([binary() | atom()], binary() | string(), binary()) -> iodata().
+legacy_broadcast_ext(Dests, Action, BodyExt) ->
+  DestsExt = case Dests of
+               [] -> <<106>>;
+               _ -> [<<108, (length(Dests)):32>>, [atom_ext(D) || D <- Dests], <<106>>]
+             end,
+  [<<131, 104, 2>>, DestsExt, <<104, 2>>, string_ext(Action), BodyExt].
+
+%% @doc Splits a legacy router body, term_to_binary({Dest, {Action, Body}}) or
+%% term_to_binary({Dests, {Action, Body}}), without decoding Body:
+%% {ok, Dest | Dests, Action, BodyExt}. Destinations are existing atoms, Action
+%% a string, BodyExt the external format of Body without the version byte (a
+%% sub-binary, see legacy_unicast_ext/3). not_plain for any other layout
+%% (compressed term, other types, an atom that does not exist): decode it.
+-spec split_legacy_router_body(binary()) -> {ok, atom() | [atom()], string(), binary()} | not_plain.
+split_legacy_router_body(<<131, 104, 2, Rest/binary>>) ->
+  case ext_dests(Rest) of
+    {ok, Dests, <<104, 2, AfterDests/binary>>} ->
+      case ext_string(AfterDests) of
+        {ok, Action, BodyExt} when BodyExt =/= <<>> -> {ok, Dests, Action, BodyExt};
+        _ -> not_plain
+      end;
+    _ -> not_plain
+  end;
+split_legacy_router_body(_) -> not_plain.
+
+ext_dests(<<106, Rest/binary>>) -> {ok, [], Rest};
+ext_dests(<<108, N:32, Rest/binary>>) -> ext_atoms(N, Rest, []);
+ext_dests(Bin) -> ext_atom(Bin).
+
+ext_atoms(0, <<106, Rest/binary>>, Acc) -> {ok, lists:reverse(Acc), Rest};
+ext_atoms(0, _Bin, _Acc) -> error; % improper list
+ext_atoms(N, Bin, Acc) ->
+  case ext_atom(Bin) of
+    {ok, A, Rest} -> ext_atoms(N - 1, Rest, [A | Acc]);
+    error -> error
   end.
 
-%% @doc term_to_binary({Dests, {Action, Body}}) from Payload = term_to_binary(Body).
--spec legacy_broadcast_body([binary() | atom()], binary() | string(), binary()) -> iodata().
-legacy_broadcast_body(Dests, Action, <<131, BodyExt/binary>> = Payload) ->
-  case BodyExt of
-    <<80, _/binary>> ->
-      term_to_binary({[to_atom_safe(D) || D <- Dests], {to_list(Action), binary_to_term(Payload)}});
-    _ ->
-      DestsExt = case Dests of
-                   [] -> <<106>>;
-                   _ -> [<<108, (length(Dests)):32>>, [atom_ext(D) || D <- Dests], <<106>>]
-                 end,
-      [<<131, 104, 2>>, DestsExt, <<104, 2>>, string_ext(Action), BodyExt]
+ext_atom(<<119, L:8, Name:L/binary, Rest/binary>>) -> existing_atom(Name, utf8, Rest);
+ext_atom(<<118, L:16, Name:L/binary, Rest/binary>>) -> existing_atom(Name, utf8, Rest);
+ext_atom(<<115, L:8, Name:L/binary, Rest/binary>>) -> existing_atom(Name, latin1, Rest);
+ext_atom(<<100, L:16, Name:L/binary, Rest/binary>>) -> existing_atom(Name, latin1, Rest);
+ext_atom(_) -> error.
+
+existing_atom(Name, Encoding, Rest) ->
+  try {ok, binary_to_existing_atom(Name, Encoding), Rest}
+  catch error:badarg -> error
   end.
+
+ext_string(<<107, L:16, S:L/binary, Rest/binary>>) -> {ok, binary_to_list(S), Rest};
+ext_string(<<106, Rest/binary>>) -> {ok, "", Rest};
+ext_string(_) -> error.
 
 %% SMALL_ATOM_UTF8_EXT / ATOM_UTF8_EXT
 atom_ext(Name) ->
@@ -349,9 +412,3 @@ ceil_div(A, B) -> (A + B - 1) div B.
 to_bin(B) when is_binary(B) -> B;
 to_bin(A) when is_atom(A) -> atom_to_binary(A);
 to_bin(L) when is_list(L) -> unicode:characters_to_binary(L).
-
-to_list(B) when is_binary(B) -> binary_to_list(B);
-to_list(L) when is_list(L) -> L.
-
-to_atom_safe(A) when is_atom(A) -> A;
-to_atom_safe(B) when is_binary(B) -> binary_to_existing_atom(B).

@@ -95,10 +95,7 @@ pub fn machine_rows(m: &MonitorState) -> Vec<MachineRow> {
         .iter()
         .map(|d| {
             let ents: Vec<_> = m.entities.iter().filter(|e| e.device == d.name).collect();
-            let ported: Vec<_> = ents
-                .iter()
-                .filter(|e| e.port.is_some() && e.role != "apiServer")
-                .collect();
+            let ported: Vec<_> = ents.iter().filter(|e| e.port.is_some()).collect();
             let open = ported.iter().filter(|e| e.latency_ms.is_some()).count();
             let latency: Vec<f64> = m
                 .series_of(&d.name, "init_latency_ms")

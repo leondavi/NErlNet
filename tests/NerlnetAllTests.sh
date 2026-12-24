@@ -18,7 +18,7 @@ NERLNET_COMPONENT="NERLNET-ALL-TESTS"
 
 TESTS_DIR="$NERLNET_REPO/tests"
 BUILD_DIR="${NERLNET_BUILD_DIR:-$NERLNET_REPO/build/release}"
-ALL_SUITES="runargs planner source legacy torchnif onnxnif fullflow torchfullflow"
+ALL_SUITES="install runargs planner source legacy torchnif onnxnif fullflow torchfullflow"
 Only=""
 Skip=""
 FullFlow=0
@@ -36,6 +36,8 @@ ${C_BOLD}NerlnetAllTests.sh${C_RESET} - run all applicable Nerlnet test suites w
 ${C_BOLD}Usage:${C_RESET} ./tests/NerlnetAllTests.sh [options]
 
 Suites:
+  install         installer: build command, hardware detection, recommendations, sudo consent,
+                  dry-run, one-line install.sh (NerlnetInstallTest.sh, offline)
   runargs         NerlnetRun.sh argument handling: --device-ip, --build-dir, daemon units
                   (NerlnetRunArgsTest.sh, starts no node)
   planner         NerlnetPlanner.sh deprecation launcher (NerlnetPlannerLauncherTest.sh)
@@ -116,6 +118,7 @@ skip_reason()
 run_suite()
 {
     case "$1" in
+        install) /bin/bash "$TESTS_DIR/NerlnetInstallTest.sh" ;;
         runargs) /bin/bash "$TESTS_DIR/NerlnetRunArgsTest.sh" --build-dir "$BUILD_DIR" ;;
         planner) /bin/bash "$TESTS_DIR/NerlnetPlannerLauncherTest.sh" ;;
         source) /bin/bash "$TESTS_DIR/NerlnetSourceNifTest.sh" --build-dir "$BUILD_DIR" ;;

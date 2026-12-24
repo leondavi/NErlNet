@@ -119,6 +119,7 @@ impl ConnectionMap {
             l.retain(|x| x != a);
         }
         crate::links::remove_link(self, a, b);
+        crate::routing::remove_link_from_routing(self, a, b);
     }
 
     pub fn rename(&mut self, old: &str, new: &str) {
@@ -129,6 +130,7 @@ impl ConnectionMap {
             self.routers.insert(r, list);
         }
         crate::links::rename(self, old, new);
+        crate::routing::rename_in_routing(self, old, new);
     }
 
     pub fn remove_entity(&mut self, name: &str) {
@@ -145,6 +147,7 @@ impl ConnectionMap {
         for k in stale {
             crate::links::remove_entry(self, &k);
         }
+        crate::routing::remove_from_routing(self, name);
     }
 
     /// Entities of the DC that cannot reach `mainServer` (apiServer excluded:
@@ -223,11 +226,11 @@ mod tests {
         let dc = DistributedConfig::new_default();
         let mut cm = ConnectionMap::star(&dc);
         assert!(cm.unreachable_from_main(&dc).is_empty());
-        cm.disconnect("r1", "s1");
-        assert_eq!(cm.unreachable_from_main(&dc), vec!["s1".to_string()]);
+        cm.disconnect("router_1", "source_1");
+        assert_eq!(cm.unreachable_from_main(&dc), vec!["source_1".to_string()]);
         let is_router = |n: &str| n.starts_with('r');
-        assert!(cm.connect("c1", "s1", is_router).is_err());
-        cm.connect("s1", "r1", is_router).unwrap();
+        assert!(cm.connect("client_1", "source_1", is_router).is_err());
+        cm.connect("source_1", "router_1", is_router).unwrap();
         assert!(cm.unreachable_from_main(&dc).is_empty());
     }
 

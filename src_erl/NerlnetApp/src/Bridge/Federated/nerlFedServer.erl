@@ -88,7 +88,10 @@
   acc_base_w = 0.0,        % total weight of the delta updates in acc (W * global added at the end)
   acc_total_w = 0.0,       % total weight of the updates in acc
   round_base,              % global model the open round started from (base of the streamed deltas)
-  parent_residual          % aggregator: error feedback residual of the uplink to the parent
+  round_base_version,      % its version (an aggregator may adopt a parent model during the round)
+  parent_residual,         % aggregator: error feedback residual of the uplink to the parent
+  postponed_joins = [],    % clients whose fl_join is postponed (joining_parent / awaiting_parent)
+  downlink_cache           % {Version, Payload}: the global model encoded for the downlink
 }).
 
 %%%===================================================================
@@ -172,20 +175,29 @@ handle_event(state_timeout, retry_join, joining_parent, D) ->
   send_parent_join(D),
   {keep_state_and_data, [{state_timeout, ?FL_JOIN_RETRY_MS, retry_join}]};
 handle_event(cast, {fl, {?FL_JOIN_ACK, _Token, _Parent, PSid, PVersion, Payload, PCfg}}, joining_parent, D) ->
-  Global = nerlFedPayload:unpack(Payload, D#srv.global, element(2, D#srv.global)),
-  commit_model(D, Global),
   ?LOG_INFO("[nerlFedServer] aggregator ~p joined parent ~p (version ~p)", [D#srv.name, D#srv.parent, PVersion]),
-  {next_state, registering, D#srv{global = Global, version = D#srv.version + 1, parent_sid = PSid, parent_joined = true,
-                                  parent_round = maps:get(round, PCfg, 0), parent_version = PVersion, parent_cfg = PCfg}};
+  D1 = D#srv{parent_sid = PSid, parent_joined = true,
+             parent_round = maps:get(round, PCfg, 0), parent_version = PVersion, parent_cfg = PCfg},
+  case parent_model(Payload, D) of
+    {ok, Global} ->
+      commit_model(D, Global),
+      {next_state, registering, D1#srv{global = Global, version = D#srv.version + 1}};
+    error ->
+      %% the session is kept: the children are served with the current model
+      {next_state, registering, D1}
+  end;
 handle_event(cast, {fl, {?FL_GLOBAL, PSid, PRound, PVersion, Payload}}, awaiting_parent, D) ->
-  Global = nerlFedPayload:unpack(Payload, D#srv.global, element(2, D#srv.global)),
-  %% after a final update the parent retired this aggregator: join again when children come back
-  D1 = D#srv{parent_sid = PSid, parent_round = PRound + 1, parent_version = PVersion,
-             parent_joined = not D#srv.parent_final},
-  D2 = commit(D1, Global, #{strategy => parent}),
-  case D2#srv.closing of
-    true -> {next_state, registering, reset_phase(maybe_leave_parent(D2#srv{round = D2#srv.round + 1}))};
-    false -> next_round(D2)
+  case parent_model(Payload, D) of
+    error -> keep_state_and_data;   % keep waiting (at most the parent timeout)
+    {ok, Global} ->
+      %% after a final update the parent retired this aggregator: join again when children come back
+      D1 = D#srv{parent_sid = PSid, parent_round = PRound + 1, parent_version = PVersion,
+                 parent_joined = not D#srv.parent_final},
+      D2 = commit(D1, Global, #{strategy => parent}),
+      case D2#srv.closing of
+        true -> {next_state, registering, reset_phase(maybe_leave_parent(D2#srv{round = D2#srv.round + 1}))};
+        false -> next_round(D2)
+      end
   end;
 handle_event(state_timeout, parent_timeout, awaiting_parent, D) ->
   %% the parent global model never came (lost message, parent gone): skip the
@@ -201,12 +213,23 @@ handle_event(state_timeout, parent_timeout, awaiting_parent, D) ->
 handle_event(cast, {fl, {?FL_GLOBAL, PSid, PRound, PVersion, Payload}}, _State, D = #srv{parent = P})
   when P =/= undefined, PVersion > D#srv.parent_version ->
   %% the parent moved on without this aggregator (deadline): adopt its model
-  Global = nerlFedPayload:unpack(Payload, D#srv.global, element(2, D#srv.global)),
-  commit_model(D, Global),
-  {keep_state, D#srv{global = Global, version = D#srv.version + 1, parent_sid = PSid,
-                     parent_round = PRound + 1, parent_version = PVersion}};
+  case parent_model(Payload, D) of
+    error -> keep_state_and_data;
+    {ok, Global} ->
+      commit_model(D, Global),
+      {keep_state, D#srv{global = Global, version = D#srv.version + 1, parent_sid = PSid,
+                         parent_round = PRound + 1, parent_version = PVersion}}
+  end;
 handle_event(cast, {fl, {?FL_ROUND_START, _PSid, PRound, _PVersion, _Cfg}}, _State, D = #srv{parent = P}) when P =/= undefined ->
   {keep_state, D#srv{parent_round = PRound}};
+%% a child retries an unanswered fl_join every ?FL_JOIN_RETRY_MS: one postponed
+%% copy per child is answered later, the retries are dropped (each answer
+%% would carry the full model)
+handle_event(cast, {fl, {?FL_JOIN, _Token, Client, _Meta}}, State, D) when State =:= joining_parent; State =:= awaiting_parent ->
+  case lists:member(Client, D#srv.postponed_joins) of
+    true -> keep_state_and_data;
+    false -> {keep_state, D#srv{postponed_joins = [Client | D#srv.postponed_joins]}, [postpone]}
+  end;
 handle_event(cast, {fl, _Msg}, State, _D) when State =:= joining_parent; State =:= awaiting_parent ->
   {keep_state_and_data, [postpone]};
 
@@ -217,7 +240,8 @@ handle_event(cast, {fl, {?FL_JOIN, Token, Client, _Meta}}, registering, D = #srv
   case join_allowed(Token, Client, D) of
     false -> keep_state_and_data;
     true -> send_parent_join(D),
-            {next_state, joining_parent, D, [postpone, {state_timeout, ?FL_JOIN_RETRY_MS, retry_join}]}
+            %% (the postponed join is retried in joining_parent, which records it)
+            {next_state, joining_parent, D#srv{postponed_joins = []}, [postpone, {state_timeout, ?FL_JOIN_RETRY_MS, retry_join}]}
   end;
 handle_event(cast, {fl, {?FL_JOIN, Token, Client, Meta}}, State, D) ->
   case join_allowed(Token, Client, D) of
@@ -278,9 +302,14 @@ handle_update(collecting, Sid, Round, BaseVersion, Client, Payload, Meta,
                  keep_state_and_data;
     Duplicate -> keep_state_and_data;
     BaseVersion =/= Version ->
-      case nerlFedPayload:kind(Payload) of
+      case catch nerlFedPayload:kind(Payload) of
+        %% a delta of the model the round started from (an aggregator adopted a
+        %% newer parent model since): rebuilt on that model like earlier deltas
+        delta when BaseVersion =:= D#srv.round_base_version, D#srv.round_base =/= undefined ->
+          accept_update(Round, BaseVersion, Client, Payload, Meta, D);
         delta -> stale(Client, D);   % a delta of another base cannot be rebuilt
-        full -> accept_update(Round, BaseVersion, Client, Payload, Meta, D)
+        full -> accept_update(Round, BaseVersion, Client, Payload, Meta, D);
+        _ -> reject_update(Client, bad_payload, D)
       end;
     true -> accept_update(Round, BaseVersion, Client, Payload, Meta, D)
   end;
@@ -291,9 +320,9 @@ handle_update(State, Sid, Round, _BaseVersion, Client, _Payload, Meta, D) ->
     true -> ?LOG_WARNING("[nerlFedServer] update of future round ~p from ~p dropped", [Round, Client]),
             keep_state_and_data;
     false ->
-      D1 = case maps:get(final, Meta, false) of
+      D1 = case is_map(Meta) andalso maps:get(final, Meta, false) of
              true -> set_client(Client, #{active => false, final => true}, D);
-             false -> D
+             _ -> D % false, or meta from the network that is not valid
            end,
       Rejoin = State =:= registering andalso rejoins(Client, D1),
       case Rejoin andalso D1#srv.parent =/= undefined andalso not D1#srv.parent_joined of
@@ -301,7 +330,7 @@ handle_update(State, Sid, Round, _BaseVersion, Client, _Payload, Meta, D) ->
           %% aggregator outside the parent collaboration: join the parent first,
           %% the update is handled again (stale + new round) once it joined
           send_parent_join(D1),
-          {next_state, joining_parent, D1, [postpone, {state_timeout, ?FL_JOIN_RETRY_MS, retry_join}]};
+          {next_state, joining_parent, D1#srv{postponed_joins = []}, [postpone, {state_timeout, ?FL_JOIN_RETRY_MS, retry_join}]};
         false ->
           {keep_state, D2} = stale(Client, D1),
           %% a removed straggler (every client was removed, no round is open)
@@ -339,29 +368,48 @@ accept_update(Round, BaseVersion, Client, Payload, Meta, D0) ->
 decode_update(Round, BaseVersion, Client, Payload, Meta, D0 = #srv{global = Global = {_, Type}}) ->
   U0 = #fl_update{client = Client, round = Round, base_version = BaseVersion,
                   n = maps:get(n, Meta, 1), steps = maps:get(steps, Meta, 0), loss = maps:get(loss, Meta, undefined),
-                  final = maps:get(final, Meta, false),
+                  final = maps:get(final, Meta, false), global_loss = loss_meta(maps:get(global_loss, Meta, undefined)),
                   label_counts = maps:get(label_counts, Meta, undefined), bytes = nerlFedPayload:bytes(Payload)},
   case D0#srv.streaming of
     true ->
       {D1, Norm} = stream_update(U0, Payload, D0),
       {U0#fl_update{norm = Norm}, D1};
     false ->
-      Weights = nerlFedPayload:unpack(Payload, Global, Type),
+      Base = case BaseVersion =:= D0#srv.round_base_version andalso D0#srv.round_base =/= undefined of
+               true -> D0#srv.round_base;
+               false -> Global
+             end,
+      Weights = nerlFedPayload:unpack(Payload, Base, Type),
       case nerlFedTensor:dims(Weights) =:= nerlFedTensor:dims(Global) of
-        true -> {U0#fl_update{weights = Weights}, D0};
+        true ->
+          %% the update norm here, inside the caller's try: non-finite weights
+          %% (NaN / Inf) raise (native library) and the update is rejected,
+          %% instead of raising in the aggregation of the round
+          Norm = nerlFedTensor:distance(Weights, Global),
+          is_float(Norm) orelse erlang:error({bad_norm, Norm}),
+          {U0#fl_update{weights = Weights, norm = Norm}, D0};
         false -> erlang:error({dims_mismatch, nerlFedTensor:dims(Weights), nerlFedTensor:dims(Global)})
       end
   end.
 
-%% update meta from the network: numbers where the aggregation computes with them
+%% update meta from the network: numbers where the aggregation computes with
+%% them, non-negative and bounded (the coordinator sums them over rounds and
+%% clients: a huge value would overflow float arithmetic outside the guards)
 valid_meta(Meta) ->
-  is_number(maps:get(n, Meta, 1)) andalso is_number(maps:get(steps, Meta, 0)) andalso
+  meta_count(maps:get(n, Meta, 1)) andalso meta_count(maps:get(steps, Meta, 0)) andalso
     is_boolean(maps:get(final, Meta, false)) andalso
     case maps:get(label_counts, Meta, undefined) of
       undefined -> true;
-      Counts when is_list(Counts) -> lists:all(fun is_number/1, Counts);
+      Counts when is_list(Counts) -> lists:all(fun meta_count/1, Counts);
       _ -> false
     end.
+
+meta_count(X) -> is_number(X) andalso X >= 0 andalso X =< ?FL_META_MAX_COUNT.
+
+%% an optional loss reported by a client (observability only): a bounded number, else undefined
+loss_meta(L) when is_float(L), abs(L) =< ?FL_META_MAX_COUNT -> L;
+loss_meta(L) when is_integer(L), abs(L) =< ?FL_META_MAX_COUNT -> float(L);
+loss_meta(_) -> undefined.
 
 reject_update(Client, Reason, D) ->
   ?LOG_WARNING("[nerlFedServer] ~p: malformed update from ~p rejected: ~P", [D#srv.name, Client, Reason, 20]),
@@ -407,7 +455,7 @@ stream_update(U, Payload, D = #srv{global = Global = {_, Type}, collab = Collab}
       {false, full} ->
         Weights = nerlFedPayload:unpack(Payload, Global, Type),
         {A1, _} = nerlFedTensor:acc_add(Acc0, Weights, W),
-        {A1, 0.0, nerlFedTensor:l2_norm(nerlFedTensor:sub(Weights, Global))}
+        {A1, 0.0, nerlFedTensor:distance(Weights, Global)}
     end,
   {D#srv{acc = Acc, acc_base_w = D#srv.acc_base_w + BaseW, acc_total_w = D#srv.acc_total_w + W}, Norm}.
 
@@ -435,9 +483,11 @@ stream_mean(D = #srv{acc = Acc, acc_base_w = BaseW0, acc_total_w = TotalW0, coll
   nerlFedTensor:acc_result(Acc1, 1.0 / (TotalW0 * Factor)).
 
 %% empty accumulator for a new round (the native one keeps its memory)
-reset_stream(D = #srv{acc = undefined}) -> D#srv{acc_base_w = 0.0, acc_total_w = 0.0, round_base = D#srv.global};
+reset_stream(D = #srv{acc = undefined}) ->
+  D#srv{acc_base_w = 0.0, acc_total_w = 0.0, round_base = D#srv.global, round_base_version = D#srv.version};
 reset_stream(D = #srv{acc = Acc}) ->
-  D#srv{acc = nerlFedTensor:acc_reset(Acc), acc_base_w = 0.0, acc_total_w = 0.0, round_base = D#srv.global}.
+  D#srv{acc = nerlFedTensor:acc_reset(Acc), acc_base_w = 0.0, acc_total_w = 0.0, round_base = D#srv.global,
+        round_base_version = D#srv.version}.
 
 %% aggregate when every cohort member reported or left
 check_complete(D = #srv{cohort = Cohort, updates = Updates}) ->
@@ -471,8 +521,12 @@ close_round(D, Why) ->
       Seed = nerlFedPrivacy:seed(erlang:phash2(D#srv.token), D#srv.parent_round, D#srv.name) bxor ?FL_CODEC_SEED_SALT,
       {Payload, Residual} = nerlFedPayload:pack(ChildrenGlobal, D#srv.global, maps:get(uplink, Cfg, none), maps:get(delta, Cfg, false),
                                                 nerlFedPayload:opts(Cfg, Seed, D#srv.parent_residual)),
-      Meta = #{n => lists:sum([U#fl_update.n || U <- Updates]), steps => lists:sum([U#fl_update.steps || U <- Updates]),
-               loss => mean_loss(Updates), final => Final, aggregated => length(Updates), closed_by => Why},
+      Meta0 = #{n => lists:sum([U#fl_update.n || U <- Updates]), steps => lists:sum([U#fl_update.steps || U <- Updates]),
+                loss => mean_loss(Updates), final => Final, aggregated => length(Updates), closed_by => Why},
+      Meta = case global_loss(Updates) of
+               null -> Meta0;
+               GlobalLoss -> Meta0#{global_loss => GlobalLoss}
+             end,
       send(D#srv.parent, {?FL_UPDATE, D#srv.parent_sid, D#srv.parent_round, D#srv.parent_version, D#srv.name, Payload, Meta}, D1),
       {awaiting_parent, D1#srv{parent_final = Final, parent_residual = Residual}};
     {skip, Reason, D1} -> skip_commit(D1, Reason)
@@ -481,10 +535,28 @@ close_round(D, Why) ->
 after_close({awaiting_parent, D}) -> await_parent(D);
 after_close(D) -> next_round(D).
 
+%% aggregator: a model of the parent (remote input) decoded in the type of the
+%% current global model; one that does not decode or has other dims is
+%% ignored ({ok, Global} | error): committing it would fail in the backend
+%% and end the coordinator, its worker and the worker's client (linked)
+parent_model(Payload, D = #srv{global = Current = {_, Type}}) ->
+  try nerlFedPayload:unpack(Payload, Current, Type) of
+    Global ->
+      case nerlFedTensor:dims(Global) =:= nerlFedTensor:dims(Current) of
+        true -> {ok, Global};
+        false -> parent_model_ignored(D, {dims_mismatch, nerlFedTensor:dims(Global), nerlFedTensor:dims(Current)})
+      end
+  catch Class:Reason -> parent_model_ignored(D, {Class, Reason})
+  end.
+
+parent_model_ignored(D, Reason) ->
+  ?LOG_WARNING("[nerlFedServer] aggregator ~p ignored a model of parent ~p: ~P", [D#srv.name, D#srv.parent, Reason, 12]),
+  error.
+
 %% aggregator: wait for the parent global model, at most the client sync
 %% timeout of the parent collaboration (like any client of the parent)
 await_parent(D) ->
-  {next_state, awaiting_parent, D, [{state_timeout, parent_timeout_ms(D), parent_timeout}]}.
+  {next_state, awaiting_parent, D#srv{postponed_joins = []}, [{state_timeout, parent_timeout_ms(D), parent_timeout}]}.
 
 parent_timeout_ms(#srv{parent_cfg = Cfg}) ->
   maps:get(sync_timeout_ms, Cfg, ?FL_CLIENT_SYNC_TIMEOUT_MIN_MS).
@@ -512,15 +584,15 @@ commit(D = #srv{round = Round}, NewGlobal, Info) ->
   commit_model(D, NewGlobal),
   D1 = D#srv{global = NewGlobal, version = D#srv.version + 1,
              strategy = nerlFedStrategy:on_global(D#srv.strategy, NewGlobal, #{})},
-  BytesDown = broadcast_global(D1, Round),
-  report(D1, Info, BytesDown, false),
-  retire_finals(track_stragglers(D1)).
+  {BytesDown, D2} = broadcast_global(D1, Round),
+  report(D2, Info, BytesDown, false),
+  retire_finals(track_stragglers(D2)).
 
 %% the round produced no new model: re-send the current one so nobody blocks
 skip_commit(D = #srv{round = Round}, Reason) ->
-  BytesDown = broadcast_global(D, Round),
-  report(D, #{skip_reason => Reason}, BytesDown, true),
-  retire_finals(track_stragglers(D)).
+  {BytesDown, D1} = broadcast_global(D, Round),
+  report(D1, #{skip_reason => Reason}, BytesDown, true),
+  retire_finals(track_stragglers(D1)).
 
 skip_round(D, Why) ->
   ?LOG_WARNING("[nerlFedServer] ~p skips round ~p (~p, ~p/~p updates)",
@@ -618,8 +690,8 @@ is_active(C, D) ->
 
 active_clients(D) -> lists:sort([C || {C, #{active := true}} <- maps:to_list(D#srv.clients)]).
 
-send_join_ack(Client, D = #srv{collab = Collab}) ->
-  Payload = downlink_payload(D),
+send_join_ack(Client, D0 = #srv{collab = Collab}) ->
+  {Payload, D} = downlink_payload(D0),
   Cfg = maps:merge(nerlFedConfig:client_cfg(Collab), #{round => D#srv.round, version => D#srv.version}),
   send(Client, {?FL_JOIN_ACK, D#srv.token, D#srv.name, D#srv.sid, D#srv.version, Payload, Cfg}, D),
   add_bytes_down([Client], nerlFedPayload:bytes(Payload), D).
@@ -630,23 +702,27 @@ stale(Client, D0 = #srv{round = Round}) ->
         {ok, #{active := false, final := false}} -> set_client(Client, #{active => true, missed => 0, dropped => false}, D0);
         _ -> D0
       end,
-  Payload = downlink_payload(D),
-  send(Client, {?FL_GLOBAL, D#srv.sid, Round - 1, D#srv.version, Payload}, D),
-  {keep_state, add_bytes_down([Client], nerlFedPayload:bytes(Payload), D)}.
+  {Payload, D1} = downlink_payload(D),
+  send(Client, {?FL_GLOBAL, D1#srv.sid, Round - 1, D1#srv.version, Payload}, D1),
+  {keep_state, add_bytes_down([Client], nerlFedPayload:bytes(Payload), D1)}.
 
-%% fl_global to every active client and every reporter of the round; returns bytes
-broadcast_global(D, Round) ->
-  Targets = lists:usort(active_clients(D) ++ maps:keys(D#srv.updates)),
-  Payload = downlink_payload(D),
+%% fl_global to every active client and every reporter of the round; returns {Bytes, Data}
+broadcast_global(D0, Round) ->
+  Targets = lists:usort(active_clients(D0) ++ maps:keys(D0#srv.updates)),
   case Targets of
-    [] -> 0;
+    [] -> {0, D0};
     _ ->
+      {Payload, D} = downlink_payload(D0),
       multicast(Targets, {?FL_GLOBAL, D#srv.sid, Round, D#srv.version, Payload}, D),
-      nerlFedPayload:bytes(Payload) * length(Targets)
+      {nerlFedPayload:bytes(Payload) * length(Targets), D}
   end.
 
-downlink_payload(D = #srv{collab = Collab}) ->
-  nerlFedPayload:pack(D#srv.global, undefined, maps:get(downlink, maps:get(compression, Collab)), false).
+%% the global model encoded for the downlink, once per version (join acks and
+%% stale answers re-send it to one client at a time); returns {Payload, Data}
+downlink_payload(D = #srv{version = V, downlink_cache = {V, Payload}}) -> {Payload, D};
+downlink_payload(D = #srv{collab = Collab, version = V}) ->
+  Payload = nerlFedPayload:pack(D#srv.global, undefined, maps:get(downlink, maps:get(compression, Collab)), false),
+  {Payload, D#srv{downlink_cache = {V, Payload}}}.
 
 add_bytes_down(Clients, Bytes, D) ->
   lists:foldl(fun(C, Acc) ->
@@ -696,7 +772,7 @@ commit_model(#srv{env = Env}, Global) ->
 report(D = #srv{env = Env, collab = Collab, updates = UpdatesMap}, Info, BytesDown, Skipped) ->
   Updates = maps:values(UpdatesMap),
   Participants = lists:sort([U#fl_update.client || U <- Updates]),
-  Record = #{collaboration => list_to_binary(maps:get(name, Collab)),
+  Record0 = #{collaboration => list_to_binary(maps:get(name, Collab)),
              server => D#srv.name,
              round => D#srv.round,
              version => D#srv.version,
@@ -710,10 +786,33 @@ report(D = #srv{env = Env, collab = Collab, updates = UpdatesMap}, Info, BytesDo
              update_norms => maps:get(update_norms, Info, #{}),
              strategy => maps:get(strategy, Info, maps:get(name, maps:get(strategy, Collab))),
              mean_loss => mean_loss(Updates),
+             %% federated evaluation: sample weighted loss of the model this round
+             %% started from (version - 1 after a commit) on the clients' next fresh batch
+             global_loss => global_loss(Updates),
+             client_loss => maps:from_list([{C, L} || #fl_update{client = C, loss = L} <- Updates, is_number(L)]),
              skipped => Skipped},
+  %% strategy details (closed_by, skip_reason, pseudo_gradient_norm, fallback,
+  %% selected, trimmed_per_side) when the strategy / round produced them
+  Record = maps:merge(Record0, maps:map(fun(_K, V) -> json_value(V) end, maps:with(?FL_REPORT_INFO_KEYS, Info))),
   case maps:find(report, Env) of
     {ok, Report} -> Report(Record);
     error -> ok
+  end.
+
+%% a strategy detail as a json value (the record is encoded with jsx)
+json_value(V) when is_atom(V); is_number(V); is_binary(V) -> V;
+json_value(V) when is_list(V) -> [json_value(E) || E <- V];
+json_value(V) -> iolist_to_binary(io_lib:format("~0p", [V])).
+
+%% sample weighted mean of the reported global model losses (uniform when no samples) | null
+global_loss(Updates) ->
+  case [{float(max(N, 0)), L} || #fl_update{n = N, global_loss = L} <- Updates, is_number(L)] of
+    [] -> null;
+    Pairs ->
+      case lists:sum([N || {N, _} <- Pairs]) of
+        Total when Total > 0 -> lists:sum([N * L || {N, L} <- Pairs]) / Total;
+        _ -> lists:sum([L || {_, L} <- Pairs]) / length(Pairs)
+      end
   end.
 
 mean_loss(Updates) ->

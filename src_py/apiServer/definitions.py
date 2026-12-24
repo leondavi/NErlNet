@@ -41,6 +41,10 @@ def hf_repo_ids_path() -> str:
 NERLCONFIG_SUFFIX = ".nerlconfig"
 INPUT_DATA_DIR_CONF = "inputDataDir"
 JSONS_DIR = "jsonsDir"
+# Shared secret of the cluster (devices started with NERLNET_TOKEN refuse control requests without it)
+NERL_TOKEN_ENV = "NERLNET_TOKEN"
+NERL_TOKEN_HEADER = "x-nerl-token"
+
 # Multipart field names of /sendJsons and model paths written into the dc.json sent to the
 # devices: LOGICAL paths relative to the runtime root of each device (see nerl_paths.py);
 # the Erlang receivers map them to their own root (they also accept the legacy /tmp/nerlnet/ prefix)

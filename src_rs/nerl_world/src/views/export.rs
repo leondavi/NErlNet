@@ -59,6 +59,7 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
         "Export",
         "Figures, tables and manifests of the selected run – ready to share",
     );
+    super::results::ensure_selected(app);
     let Some(dir) = app.results.selected.clone() else {
         if empty_state(
             ui,
@@ -79,7 +80,7 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
                     match (&app.results.record, &app.results.manifest) {
                         (Some(rec), Some(man)) => match crate::results::export::write_derived(&dir, rec, man) {
                             Ok(files) => {
-                                app.toasts.ok(format!("{} file(s) written", files.len()));
+                                app.toasts.ok(format!("{} written", nerl_theme::text::plural(files.len(), "file")));
                                 app.last_export = Some(dir.join("figures"));
                             }
                             Err(e) => app.toasts.error(e),
@@ -102,7 +103,7 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
             for (kind, files) in inventory(&dir) {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(kind).strong());
-                    ui.label(RichText::new(format!("{} file(s)", files.len())).size(11.5).color(col.text_faint));
+                    ui.label(RichText::new(nerl_theme::text::plural(files.len(), "file")).size(11.5).color(col.text_faint));
                 });
                 for f in files.iter().take(12) {
                     ui.horizontal(|ui| {

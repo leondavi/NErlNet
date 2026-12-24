@@ -5,11 +5,11 @@ trains small libtorch models on a synthetic 3-class dataset. Use it to check an 
 to learn the experiment flow, and as a template for your own experiments.
 
 ```
-                 ┌──────────── this computer (device "local", 127.0.0.1) ────────────┐
- ApiServer ◄────►│ mainServer ── r1 ──┬── s1 (round robin) ──┐                        │
- (notebook /     │                    ├── s2 (broadcast) ────┼─► c1: w1, w2            │
-  NerlWorld)     │                    │                      └─► c2: w3, w4            │
-                 └───────────────────────────────────────────────────────────────────┘
+                 ┌───────────────────── this computer (device "local", 127.0.0.1) ──────────────────────┐
+ ApiServer ◄────►│ mainServer ── router_1 ─┬─ source_1 (round robin) ─┐                                 │
+ (notebook /     │                         └─ source_2 (broadcast) ───┼─► client_1: worker_1, worker_2  │
+  NerlWorld)     │                                                    └─► client_2: worker_3, worker_4  │
+                 └──────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ## What it demonstrates
@@ -20,19 +20,19 @@ to learn the experiment flow, and as a template for your own experiments.
   (`torch_model_spec`, see [src_cpp/torchBridge/Readme.md](../../src_cpp/torchBridge/Readme.md)):
   `linear(in=5,out=32); relu(); linear(in=32,out=16); relu(); linear(in=16,out=3); log_softmax(dim=1)`
   with the `nll` loss and the Adam optimizer (learning rate 0.01, mini-batches of 50 samples).
-* **Source policies** - `s1` deals its batches round robin (w1 and w2 train on different
-  batches), `s2` broadcasts (w3 and w4 receive identical batches).
+* **Source policies** - `source_1` deals its batches round robin (`worker_1` and `worker_2` train
+  on different batches), `source_2` broadcasts (`worker_3` and `worker_4` receive identical batches).
 * **Experiment flow** (`exp_local_1d_2s_2c_4w.json`) - a training phase (rows 0-8999) and a
   prediction phase on held-out rows (9000-11999); every range is a whole number of batches.
-* **Federated learning** (`fedavg/`) - FedAvg with 1 server worker (`ws`) and 3 client workers,
-  one source per client, label-skewed (Dirichlet, α = 1.0) data.
+* **Federated learning** (`fedavg/`) - FedAvg with 1 server worker (`fed_server`) and 3 client
+  workers, one source per client, label-skewed (Dirichlet, α = 1.0) data.
 
 | File | Purpose |
 |------|---------|
 | `dc_local_1d_2s_2c_4w.json` | distributed config (entities, ports, the torch model, training parameters) |
-| `conn_local_1d_2s_2c_4w.json` | connection map (everything behind router `r1`) |
+| `conn_local_1d_2s_2c_4w.json` | connection map (everything behind router `router_1`) |
 | `exp_local_1d_2s_2c_4w.json` | experiment flow (training + prediction phases) |
-| `fedavg/dc_local_fedavg_1d_3s_2c_4w.json` | the same cluster with a `collaborations` section: FedAvg, `ws` = server, `w1`-`w3` = clients |
+| `fedavg/dc_local_fedavg_1d_3s_2c_4w.json` | the same cluster with a `collaborations` section: FedAvg, `fed_server` = server, `worker_1`-`worker_3` = clients |
 | `fedavg/conn_…`, `fedavg/exp_…` | its connection map and experiment flow (Dirichlet partitioning) |
 | `data/local_blobs_5f_3c.csv` | the dataset (12,000 rows, ~0.5 MB) |
 | `generate_dataset.py` | re-creates the dataset (fixed seed; standard library only) |
@@ -48,9 +48,9 @@ little, so a good model reaches about 92-94 % accuracy - not a trivial 100 %.
 ### 1. Install and build (once, no sudo)
 
 ```bash
-./NerlnetInstall.sh          # per-user install: libtorch, Python venv, `nerlnet` command (see docs/Install.md)
-./NerlnetBuild.sh            # Erlang application + native workers
+./NerlnetInstall.sh          # guided per-user install, ends by building Nerlnet (see docs/Install.md)
 nerlnet doctor               # checks the installation
+# later, after pulling changes: nerlnet build
 ```
 
 ### 2. Start Nerlnet as device `127.0.0.1`
@@ -67,8 +67,9 @@ The example's only device is `127.0.0.1`, so tell Nerlnet that this machine is t
 "which device am I" lookup, which matches this machine's addresses against
 `config/subnets.nerlconfig` - no config file needs to be edited.
 
-Nerlnet runs one experiment per start: `./NerlnetRun.sh daemon restart --device-ip 127.0.0.1`
-before the next run.
+A running Nerlnet accepts several experiments in a row: sending new JSONs redeploys the
+cluster (and releases the previous experiment's models), so there is no need to restart the
+daemon between runs.
 
 ### 3. Run the experiment - pick one
 
@@ -86,7 +87,7 @@ before the next run.
 * **Jupyter**:
 
   ```bash
-  ./NerlnetJupyterLaunch.sh          # then open examples/local_single_machine/local_single_machine.ipynb
+  nerlnet jupyter -d examples/local_single_machine   # then open local_single_machine.ipynb
   ```
 
   Run all cells; set `VARIANT = "fedavg"` in the first cell for the federated variant.
@@ -119,13 +120,14 @@ accuracy on the 3,000 held-out samples:
 
 | Worker | Source | Batches | Loss: first → last | Accuracy |
 |--------|--------|---------|--------------------|----------|
-| w1 | s1, round robin | 60 | 0.92 → 0.24 | 91.5 % |
-| w2 | s1, round robin | 60 | 0.90 → 0.15 | 92.9 % |
-| w3 | s2, broadcast | 60 | 0.92 → 0.25 | 92.0 % |
-| w4 | s2, broadcast | 60 | 0.92 → 0.25 | 92.0 % |
+| worker_1 | source_1, round robin | 60 | 0.92 → 0.24 | 91.5 % |
+| worker_2 | source_1, round robin | 60 | 0.90 → 0.15 | 92.9 % |
+| worker_3 | source_2, broadcast | 60 | 0.92 → 0.25 | 92.0 % |
+| worker_4 | source_2, broadcast | 60 | 0.92 → 0.25 | 92.0 % |
 
-w3 and w4 start from the same weights (`seed`) and receive the same batches, so their curves and
-results are identical; w1 and w2 see different halves of `s1`'s rows.
+`worker_3` and `worker_4` start from the same weights (`seed`) and receive the same batches, so
+their curves and results are identical; `worker_1` and `worker_2` see different halves of
+`source_1`'s rows.
 
 **FedAvg** - 7 recorded rounds (`train_stats.get_fl_rounds_df()`), 3 participants per round until
 the client with the least data runs out of batches. Label histogram per client
@@ -133,11 +135,11 @@ the client with the least data runs out of batches. Label histogram per client
 
 | Source → client | class_0 | class_1 | class_2 |
 |-----------------|---------|---------|---------|
-| s1 → w1 | 1279 | 389 | 432 |
-| s2 → w2 | 1239 | 1117 | 1094 |
-| s3 → w3 | 484 | 1476 | 1440 |
+| source_1 → worker_1 | 1279 | 389 | 432 |
+| source_2 → worker_2 | 1239 | 1117 | 1094 |
+| source_3 → worker_3 | 484 | 1476 | 1440 |
 
-The global model (prediction on the server worker `ws`) reaches 93.2 % accuracy, the clients
+The global model (prediction on the server worker `fed_server`) reaches 93.2 % accuracy, the clients
 92.8-93.2 %, although every client trained on a skewed label mix.
 
 Small differences between runs are normal (batch arrival order, thread timing).
@@ -149,6 +151,9 @@ Small differences between runs are normal (batch arrival order, thread timing).
   (`startingSample`, `numOfBatches`), and the model's `in=` / `out=` and `input_tensor_shape` /
   `labels_shape`. NerlDesigner (`./NerlDesigner.sh examples/local_single_machine`) edits all of
   it with validation.
+* **Names** - entity names are yours to choose (`router_1`, `source_1`, `client_1`, `worker_1`
+  here; `mainServer` and `apiServer` are fixed). A name starts with a lower-case letter, continues
+  with letters, digits or `_`, and is unique in the cluster.
 * **More workers** - add workers to a client's `workers` list (and to the `workers` table), then
   list them in a source piece of the experiment flow.
 * **Other optimizers / losses** - `train_params.optimizer` (`sgd`, `adam`, `adamw`, `rmsprop`,

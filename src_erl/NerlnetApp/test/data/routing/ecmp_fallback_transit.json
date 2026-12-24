@@ -1,0 +1,302 @@
+{
+  "name": "ecmp_fallback_transit",
+  "description": "conn_synt_dc_8d_8w_2c_4s_4r.json (two router halves joined only through mainServer/apiServer), policy 1: destinations unreachable through routers only fall back to unrestricted distances (transit warnings).",
+  "input": {
+    "conn": {
+      "connectionsMap": {
+        "r1": ["mainServer", "r3", "s1"],
+        "r2": ["mainServer", "r4", "s2"],
+        "r3": ["r1", "s3", "c1"],
+        "r4": ["r2", "s4", "c2"]
+      }
+    },
+    "dc": {
+      "routers": [
+        {"name": "r1", "policy": "1", "port": "8086"},
+        {"name": "r2", "policy": "1", "port": "8086"},
+        {"name": "r3", "policy": "1", "port": "8086"},
+        {"name": "r4", "policy": "1", "port": "8086"}
+      ]
+    },
+    "edges": [["r1", "apiServer"], ["apiServer", "r1"], ["r1", "mainServer"], ["mainServer", "r1"], ["r1", "r3"], ["r3", "r1"], ["r1", "s1"], ["s1", "r1"], ["r2", "apiServer"], ["apiServer", "r2"], ["r2", "mainServer"], ["mainServer", "r2"], ["r2", "r4"], ["r4", "r2"], ["r2", "s2"], ["s2", "r2"], ["r3", "s3"], ["s3", "r3"], ["r3", "c1"], ["c1", "r3"], ["r4", "s4"], ["s4", "r4"], ["r4", "c2"], ["c2", "r4"]],
+    "routers": ["r1", "r2", "r3", "r4"]
+  },
+  "expected": {
+    "alternates": {
+      "r1": {},
+      "r2": {},
+      "r3": {},
+      "r4": {}
+    },
+    "candidates": {
+      "r1": {
+        "apiServer": ["apiServer"],
+        "c1": ["r3"],
+        "c2": ["apiServer", "mainServer"],
+        "mainServer": ["mainServer"],
+        "r2": ["apiServer", "mainServer"],
+        "r3": ["r3"],
+        "r4": ["apiServer", "mainServer"],
+        "s1": ["s1"],
+        "s2": ["apiServer", "mainServer"],
+        "s3": ["r3"],
+        "s4": ["apiServer", "mainServer"]
+      },
+      "r2": {
+        "apiServer": ["apiServer"],
+        "c1": ["apiServer", "mainServer"],
+        "c2": ["r4"],
+        "mainServer": ["mainServer"],
+        "r1": ["apiServer", "mainServer"],
+        "r3": ["apiServer", "mainServer"],
+        "r4": ["r4"],
+        "s1": ["apiServer", "mainServer"],
+        "s2": ["s2"],
+        "s3": ["apiServer", "mainServer"],
+        "s4": ["r4"]
+      },
+      "r3": {
+        "apiServer": ["r1"],
+        "c1": ["c1"],
+        "c2": ["r1"],
+        "mainServer": ["r1"],
+        "r1": ["r1"],
+        "r2": ["r1"],
+        "r4": ["r1"],
+        "s1": ["r1"],
+        "s2": ["r1"],
+        "s3": ["s3"],
+        "s4": ["r1"]
+      },
+      "r4": {
+        "apiServer": ["r2"],
+        "c1": ["r2"],
+        "c2": ["c2"],
+        "mainServer": ["r2"],
+        "r1": ["r2"],
+        "r2": ["r2"],
+        "r3": ["r2"],
+        "s1": ["r2"],
+        "s2": ["r2"],
+        "s3": ["r2"],
+        "s4": ["s4"]
+      }
+    },
+    "costsPresent": false,
+    "coverage": {
+      "r1": {"covered": 0, "pct": 0, "total": 11},
+      "r2": {"covered": 0, "pct": 0, "total": 11},
+      "r3": {"covered": 0, "pct": 0, "total": 11},
+      "r4": {"covered": 0, "pct": 0, "total": 11}
+    },
+    "infos": ["router r3: ECMP has no effect (no destination has two equal-cost next hops)", "router r4: ECMP has no effect (no destination has two equal-cost next hops)"],
+    "linkCosts": {"default": 1},
+    "longestPath": {
+      "hops": 6,
+      "path": ["c1", "r3", "r1", "apiServer", "r2", "r4", "c2"]
+    },
+    "nextHopWeights": {},
+    "nextHops": {
+      "apiServer": {
+        "c1": "r1",
+        "c2": "r2",
+        "mainServer": "r1",
+        "r1": "r1",
+        "r2": "r2",
+        "r3": "r1",
+        "r4": "r2",
+        "s1": "r1",
+        "s2": "r2",
+        "s3": "r1",
+        "s4": "r2"
+      },
+      "c1": {
+        "apiServer": "r3",
+        "c2": "r3",
+        "mainServer": "r3",
+        "r1": "r3",
+        "r2": "r3",
+        "r3": "r3",
+        "r4": "r3",
+        "s1": "r3",
+        "s2": "r3",
+        "s3": "r3",
+        "s4": "r3"
+      },
+      "c2": {
+        "apiServer": "r4",
+        "c1": "r4",
+        "mainServer": "r4",
+        "r1": "r4",
+        "r2": "r4",
+        "r3": "r4",
+        "r4": "r4",
+        "s1": "r4",
+        "s2": "r4",
+        "s3": "r4",
+        "s4": "r4"
+      },
+      "mainServer": {
+        "apiServer": "r1",
+        "c1": "r1",
+        "c2": "r2",
+        "r1": "r1",
+        "r2": "r2",
+        "r3": "r1",
+        "r4": "r2",
+        "s1": "r1",
+        "s2": "r2",
+        "s3": "r1",
+        "s4": "r2"
+      },
+      "r1": {
+        "apiServer": "apiServer",
+        "c1": "r3",
+        "c2": "apiServer",
+        "mainServer": "mainServer",
+        "r2": "mainServer",
+        "r3": "r3",
+        "r4": "apiServer",
+        "s1": "s1",
+        "s2": "mainServer",
+        "s3": "r3",
+        "s4": "apiServer"
+      },
+      "r2": {
+        "apiServer": "apiServer",
+        "c1": "apiServer",
+        "c2": "r4",
+        "mainServer": "mainServer",
+        "r1": "mainServer",
+        "r3": "apiServer",
+        "r4": "r4",
+        "s1": "mainServer",
+        "s2": "s2",
+        "s3": "apiServer",
+        "s4": "r4"
+      },
+      "r3": {
+        "apiServer": "r1",
+        "c1": "c1",
+        "c2": "r1",
+        "mainServer": "r1",
+        "r1": "r1",
+        "r2": "r1",
+        "r4": "r1",
+        "s1": "r1",
+        "s2": "r1",
+        "s3": "s3",
+        "s4": "r1"
+      },
+      "r4": {
+        "apiServer": "r2",
+        "c1": "r2",
+        "c2": "c2",
+        "mainServer": "r2",
+        "r1": "r2",
+        "r2": "r2",
+        "r3": "r2",
+        "s1": "r2",
+        "s2": "r2",
+        "s3": "r2",
+        "s4": "s4"
+      },
+      "s1": {
+        "apiServer": "r1",
+        "c1": "r1",
+        "c2": "r1",
+        "mainServer": "r1",
+        "r1": "r1",
+        "r2": "r1",
+        "r3": "r1",
+        "r4": "r1",
+        "s2": "r1",
+        "s3": "r1",
+        "s4": "r1"
+      },
+      "s2": {
+        "apiServer": "r2",
+        "c1": "r2",
+        "c2": "r2",
+        "mainServer": "r2",
+        "r1": "r2",
+        "r2": "r2",
+        "r3": "r2",
+        "r4": "r2",
+        "s1": "r2",
+        "s3": "r2",
+        "s4": "r2"
+      },
+      "s3": {
+        "apiServer": "r3",
+        "c1": "r3",
+        "c2": "r3",
+        "mainServer": "r3",
+        "r1": "r3",
+        "r2": "r3",
+        "r3": "r3",
+        "r4": "r3",
+        "s1": "r3",
+        "s2": "r3",
+        "s4": "r3"
+      },
+      "s4": {
+        "apiServer": "r4",
+        "c1": "r4",
+        "c2": "r4",
+        "mainServer": "r4",
+        "r1": "r4",
+        "r2": "r4",
+        "r3": "r4",
+        "r4": "r4",
+        "s1": "r4",
+        "s2": "r4",
+        "s3": "r4"
+      }
+    },
+    "policies": {"r1": 1, "r2": 1, "r3": 1, "r4": 1},
+    "result": "ok",
+    "routerOptions": {
+      "r1": {
+        "failover": false,
+        "qos": {
+          "classWeights": {"bulk": 1, "control": 8, "data": 2, "fl": 4},
+          "dropPolicy": {"bulk": "tail", "data": "tail"},
+          "maxQueueDelayMs": {"bulk": 0, "data": 0}
+        }
+      },
+      "r2": {
+        "failover": false,
+        "qos": {
+          "classWeights": {"bulk": 1, "control": 8, "data": 2, "fl": 4},
+          "dropPolicy": {"bulk": "tail", "data": "tail"},
+          "maxQueueDelayMs": {"bulk": 0, "data": 0}
+        }
+      },
+      "r3": {
+        "failover": false,
+        "qos": {
+          "classWeights": {"bulk": 1, "control": 8, "data": 2, "fl": 4},
+          "dropPolicy": {"bulk": "tail", "data": "tail"},
+          "maxQueueDelayMs": {"bulk": 0, "data": 0}
+        }
+      },
+      "r4": {
+        "failover": false,
+        "qos": {
+          "classWeights": {"bulk": 1, "control": 8, "data": 2, "fl": 4},
+          "dropPolicy": {"bulk": "tail", "data": "tail"},
+          "maxQueueDelayMs": {"bulk": 0, "data": 0}
+        }
+      }
+    },
+    "settings": {
+      "failover": {"failThreshold": 3, "holdDownMs": 5000, "revert": "never", "revertQuietMs": 1000},
+      "routeStats": false,
+      "ttl": 16,
+      "wire": "frame"
+    },
+    "static": {},
+    "warnings": ["route r1 → c2 passes through apiServer; only routers forward legacy messages", "route r1 → r2 passes through mainServer; only routers forward legacy messages", "route r1 → r4 passes through apiServer; only routers forward legacy messages", "route r1 → s2 passes through mainServer; only routers forward legacy messages", "route r1 → s4 passes through apiServer; only routers forward legacy messages", "route r2 → c1 passes through apiServer; only routers forward legacy messages", "route r2 → r1 passes through mainServer; only routers forward legacy messages", "route r2 → r3 passes through apiServer; only routers forward legacy messages", "route r2 → s1 passes through mainServer; only routers forward legacy messages", "route r2 → s3 passes through apiServer; only routers forward legacy messages", "route r3 → c2 passes through apiServer; only routers forward legacy messages", "route r3 → r2 passes through mainServer; only routers forward legacy messages", "route r3 → r4 passes through apiServer; only routers forward legacy messages", "route r3 → s2 passes through mainServer; only routers forward legacy messages", "route r3 → s4 passes through apiServer; only routers forward legacy messages", "route r4 → c1 passes through apiServer; only routers forward legacy messages", "route r4 → r1 passes through mainServer; only routers forward legacy messages", "route r4 → r3 passes through apiServer; only routers forward legacy messages", "route r4 → s1 passes through mainServer; only routers forward legacy messages", "route r4 → s3 passes through apiServer; only routers forward legacy messages"]
+  }
+}

@@ -8,7 +8,8 @@ no CDN and no analytics — the folder can be served as-is.
 
 | Page | What it shows |
 |---|---|
-| `index.html` | Overview: hero with the interactive cluster model, why Nerlnet, architecture explorer, workflow, capabilities, desktop apps, examples teaser, installation (sudo-free installer), citation and community |
+| `index.html` | Overview: hero with the interactive cluster model, a plain-language introduction to distributed learning (who it is for, paths for students, researchers and engineers, the first ten minutes), a batch's journey from a sensor to a result, why Nerlnet, the architecture explorer (NerlWorld and several routers included; a stacked layout on phones) with the routing_ring example as "a cluster in three files", workflow, capabilities, desktop apps, examples teaser, get started, citation and community |
+| `get-started.html` | From zero to a first result: the one-line installer (OS detected in the browser pre-selects the macOS / Ubuntu / Debian notes; what the guided installer asks; non-interactive and manual variants), starting Nerlnet, the first experiment in NerlWorld, what's next, uninstall and troubleshooting |
 | `examples.html` | Gallery of the repository's examples — what each shows, its files, how to run it (NerlWorld, Python/Jupyter, NerlDesigner) and documented results only |
 | `nerldesigner.html` | Step-by-step NerlDesigner guide with annotated screenshots |
 | `nerlworld.html` | Step-by-step NerlWorld guide with annotated screenshots |
@@ -36,7 +37,7 @@ starts paused).
 
 ```
 website/
-├── index.html · examples.html · nerldesigner.html · nerlworld.html
+├── index.html · get-started.html · examples.html · nerldesigner.html · nerlworld.html
 ├── css/styles.css        # design system: tokens (dark + light), rail, components, pages
 ├── js/
 │   ├── version.js        # THE version shown on the site (see below)
@@ -44,14 +45,24 @@ website/
 │   ├── site.js           # every page: rail/TOC/stepper, drawer, theme, vertical switchers,
 │   │                     #   copy buttons, screenshot lightbox, reveal, highlighting
 │   ├── main.js           # landing page: citation, policy matrix, architecture, cluster model
+│   ├── get-started.js    # Get started page: pre-selects the OS panel (loaded before site.js)
 │   ├── hero-sim.js       # interactive canvas model of a Nerlnet cluster (loaded when idle)
 │   ├── architecture.js   # interactive architecture explorer (SVG + details panel)
 │   ├── highlight.js      # tiny syntax highlighter (python, bash, json, yaml, bibtex)
 │   └── citation.js       # BibTeX / APA / CFF generated from CITATION.cff data
 ├── assets/
 │   ├── fonts/            # Inter + JetBrains Mono (Latin subset woff2, SIL OFL; from src_rs/assets/fonts)
-│   ├── shots/            # app screenshots (WebP, 1440×872, status bars cropped)
-│   ├── nerlnet-mark.svg · favicon.svg · nerlnet-splash.png (social preview)
+│   ├── shots/            # app screenshots (WebP; NerlDesigner 1440×872, NerlWorld 1440×854; status bar / footer cropped)
+│   │                     #   nd-*: NerlDesigner pages · nw-*: NerlWorld steps · ex-*: each example opened in NerlDesigner
+│   ├── nerlnet-mark.svg          # the mark, original colours, white gaps, thin black outer ring, transparent outside
+│   ├── nerlnet-mark-on-dark.svg  # the same ringed mark (kept for links; identical to nerlnet-mark.svg)
+│   ├── nerlnet-logo.svg          # mark + wordmark (NERL black, NET crimson), stacked like the raster logo
+│   ├── nerlnet-logo-on-dark.svg  # the whole logo on a white card, for dark backgrounds
+│   ├── nerlnet-lockup.svg        # mark + wordmark side by side (site header and footer, always on white)
+│   ├── nerlnet-mark-glow.svg · nerlnet-mark-glow-light.svg   # the mark with its halo and depth (website and apps only)
+│   ├── nerlnet-logo-glow.svg · nerlnet-logo-glow-light.svg   # the stacked logo with halo, dark and light grounds
+│   ├── favicon.svg · favicon-16.png · favicon-32.png · apple-touch-icon.png · icon-512.png
+│   └── og-image.png              # 1200×630 social preview
 └── .nojekyll
 ```
 
@@ -75,25 +86,29 @@ from the same values.
 
 The rail and footer markup is identical on every page (between the
 `<!-- RAIL:start -->` / `<!-- RAIL:end -->` and `<!-- FOOTER:start -->` /
-`<!-- FOOTER:end -->` markers). When you change it, change all four pages the same way.
+`<!-- FOOTER:end -->` markers). When you change it, change all five pages the same way (and keep the page order in
+`js/boot.js` in step with the rail).
 The current page and its table of contents are set by `site.js` from
 `<body data-page="…">` and the page's `data-toc` sections.
 
 ## Screenshots
 
-`assets/shots/` holds WebP captures of the release builds of the desktop apps, taken
-on a scratch copy of `examples/local_single_machine`:
+`assets/shots/` holds WebP captures of the release builds of the desktop apps, taken on
+scratch copies of the examples (`local_single_machine`, its `fedavg` variant, `routing_ring`,
+`torch/*`, `onnx/*`, `tiles_fusion_synthetic`, `tiles3_mnist_example`) with a scratch `HOME`:
 
 - NerlDesigner: `NERLDESIGNER_SIZE=1440x900 NERLDESIGNER_SNAPSHOT=<dir> nerldesigner <project>`
-  (optionally `NERLDESIGNER_SNAPSHOT_ONLY=02,07,…` to pick steps; see `src_rs/nerl_designer/src/snapshot.rs`).
-- NerlWorld: `nerlworld --size 1440x900 --page <step> [--card prepare] --screenshot <file.png> <workspace>`
-  (use a separate `XDG_CONFIG_HOME` to keep your recent-workspace list clean; `{"dark_mode": false}`
-  in its `nerlworld/settings.json` gives the light theme).
+  (`NERLDESIGNER_SNAPSHOT_ONLY=02,27,…` picks steps, `NERLDESIGNER_SNAPSHOT_THEME=light` forces a
+  theme; see `src_rs/nerl_designer/src/snapshot.rs` and `src_rs/tools/ui_snapshots.sh`).
+- NerlWorld: `nerlworld --size 1440x900 [--theme light] --page <step> [--tab <tab>] [--card prepare]
+  --screenshot <file.png> <workspace>`. The Network map, Monitor and Run shots are taken during real
+  runs of `routing_ring` (`--run --page <step> --screenshot-after <s>`); Runs, Results and Compare
+  come from real runs of the precision and federated variants of `local_single_machine`.
 
-Then crop the bottom status bar (it shows local paths and IP addresses), blur any LAN
-address, and encode with `cwebp -q 80 -m 6 -sharp_yuv`. Keep each image well under
-300 KB. The Runs / Results / Compare screenshots of the NerlWorld guide use
-demonstration run data and are labelled as such on the page.
+Then crop the NerlDesigner status bar (to 1440×872) or the NerlWorld footer (to 1440×854): they show
+local paths and addresses. Blur any host name, LAN address or path that remains, and encode with
+`cwebp -q 80 -m 6 -sharp_yuv`. Keep each image well under 300 KB. The Discover hosts window of
+NerlDesigner shows the demonstration hosts of its snapshot mode.
 
 Annotated screenshots place numbered `.pin` elements with `--x` / `--y` percentages over
 the image and explain them in a matching `.legend-list`.
@@ -130,10 +145,24 @@ under a project sub-path.
 ## Keeping content in sync
 
 - **Version / citation** — `js/version.js` and `js/citation.js` (mirrors `CITATION.cff`).
-- **Install commands** — from `README.md` and `docs/Install.md`.
+- **Install commands** — from `README.md`, `docs/Install.md`, `install.sh` and `NerlnetInstall.sh --help`
+  (the one-liner is `curl -fsSL https://leondavi.github.io/NErlNet/install.sh | bash`).
 - **Guides** — every statement is based on `src_rs/nerl_designer`, `src_rs/nerl_world`,
   `src_rs/nerl_model` and `src_rs/README.md`; re-check labels and shortcuts when the apps change.
 - **Examples** — from `examples/**` and their READMEs; show results only where a README
   documents measured numbers.
 - **Brand colours** — Nerlnet crimson `#A90533` (hover `#C4123F`, pressed `#8A0429`) and
   the role colours of `src_rs/nerl_theme/src/palette.rs`; tokens at the top of `css/styles.css`.
+
+## The logo
+
+The SVG mark is a vector re-drawing of `src_rs/assets/nerlnet_logo.png` in its original
+colours only: crimson `#A90533` N strokes, black triangles, white gaps. It was traced from
+the raster and checked against it (rendered at the PNG's size, per-colour intersection over
+union of at least 0.98 for the crimson and the black regions). Never recolour it. Every
+rendering of the mark carries the same thin black outer ring, 8% of the circle's radius (r 100
+to 108 in the SVG; at least one device pixel in the rasters), so it keeps its outline on light
+and dark backgrounds alike. The full logo with its black "NERL" still goes on a white card on
+dark backgrounds (the site header does that with `nerlnet-lockup.svg`). The faint mark behind
+every page is the same `nerlnet-mark.svg` at a few percent opacity (`html::before` in
+`css/styles.css`).

@@ -15,6 +15,6 @@
 | `conn_torch_spec_fp16_s1_w4.json` | connections map |
 | `exp_torch_spec_fp16_s1_w4.json` | experiment flow (training + prediction, float16 batches) |
 
-Requirements: `./NerlnetInstall.sh --torch` and `./NerlnetBuild.sh --infra torch` (or `all`).
+Requirements: `./NerlnetInstall.sh --torch` and `nerlnet build --infra torch` (or `all`).
 Set the device `ipv4` in the distributed config before running. See
 [src_cpp/torchBridge/Readme.md](../../../src_cpp/torchBridge/Readme.md) for every option.

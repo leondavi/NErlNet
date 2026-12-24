@@ -91,7 +91,11 @@ aggregate(Updates, Global = {_, Type}, S = #strategy{module = Mod, state = St}, 
                    end || U = #fl_update{client = Cl, weights = W} <- Typed],
         {[U || {U, _} <- Clipped], maps:from_list([N || {_, N} <- Clipped]), Ctx#{weighting => uniform}};
       _ ->
-        {Typed, maps:from_list([{Cl, nerlFedTensor:l2_norm(nerlFedTensor:sub(W, Global))} || #fl_update{client = Cl, weights = W} <- Typed]), Ctx}
+        %% the coordinator measured every update norm when it accepted it
+        {Typed, maps:from_list([{Cl, case N of
+                                       _ when is_float(N) -> N;
+                                       _ -> nerlFedTensor:distance(W, Global)
+                                     end} || #fl_update{client = Cl, weights = W, norm = N} <- Typed]), Ctx}
     end,
   Result = case maps:get(mode, Privacy, none) =:= central andalso streaming(S) of
              true ->

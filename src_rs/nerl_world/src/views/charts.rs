@@ -7,7 +7,7 @@ use super::widgets::c;
 use crate::chart_style::{on_sequential, sequential_color, series_color};
 use crate::results::model::PhaseResults;
 use egui::{CornerRadius, RichText, Sense, Ui, Vec2};
-use egui_plot::{Bar, BarChart, Legend, Line, Plot, PlotPoints};
+use egui_plot::{Bar, BarChart, Line, Plot, PlotPoints};
 
 /// Options of the loss chart.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -72,10 +72,26 @@ fn log_transform(points: Vec<[f64; 2]>, log: bool) -> Vec<[f64; 2]> {
 pub fn loss_plot(ui: &mut Ui, id: &str, phase: &PhaseResults, opts: &LossOptions, height: f32) {
     let dark = ui.visuals().dark_mode;
     let log = opts.log_y;
-    Plot::new(id)
-        .height(height)
-        .legend(Legend::default())
-        .x_axis_label("Batch")
+    let shown: Vec<(String, egui::Color32)> = if opts.mean_only {
+        vec![("mean of workers".to_string(), series_color(0, dark))]
+    } else {
+        phase
+            .loss
+            .keys()
+            .enumerate()
+            .map(|(i, w)| (w.clone(), series_color(i, dark)))
+            .collect()
+    };
+    let inline_legend = legend_fits(&shown);
+    let mut plot = Plot::new(id).height(if inline_legend {
+        height
+    } else {
+        (height - KEY_MAX_H - 8.0).max(140.0)
+    });
+    if inline_legend {
+        plot = plot.legend(crate::chart_style::legend());
+    }
+    plot.x_axis_label("Batch")
         .y_axis_label(if log { "log₁₀ loss" } else { "Loss" })
         .allow_scroll(false)
         .show(ui, |plot| {
@@ -97,6 +113,91 @@ pub fn loss_plot(ui: &mut Ui, id: &str, phase: &PhaseResults, opts: &LossOptions
                 }
             }
         });
+    if !inline_legend {
+        series_key(ui, id, &shown);
+    }
+}
+
+/// Most entries the plot's own legend shows; past that (or with long
+/// names) the series are listed in a compact key under the plot instead, so
+/// the legend never covers the plot or spills out of its card.
+pub const LEGEND_MAX: usize = 8;
+/// Longest name the plot's own legend shows.
+pub const LEGEND_MAX_CHARS: usize = 28;
+/// Height of the key under a plot.
+pub const KEY_MAX_H: f32 = 58.0;
+
+/// Whether the plot's own legend fits (few, short names).
+pub fn legend_fits(series: &[(String, egui::Color32)]) -> bool {
+    series.len() <= LEGEND_MAX
+        && series
+            .iter()
+            .all(|(n, _)| n.chars().count() <= LEGEND_MAX_CHARS)
+}
+
+/// A compact, scrollable key of `series` (colour dot + elided name, full
+/// name on hover) under a plot.
+pub fn series_key(ui: &mut Ui, id: &str, series: &[(String, egui::Color32)]) {
+    let faint = nerl_theme::colors(nerl_theme::ThemeMode::of_ui(ui)).text_weak;
+    egui::ScrollArea::vertical()
+        .id_salt((id, "key"))
+        .max_height(KEY_MAX_H)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(12.0, 4.0);
+                for (name, color) in series {
+                    // one measured widget per entry (dot + elided name) so the row wraps
+                    let f = nerl_theme::text::fit_galley(
+                        ui.painter(),
+                        name,
+                        egui::FontId::proportional(11.0),
+                        faint,
+                        200.0,
+                    );
+                    let (r, resp) = ui.allocate_exact_size(
+                        egui::vec2(12.0 + f.width(), f.size().y.max(12.0)),
+                        egui::Sense::hover(),
+                    );
+                    ui.painter().circle_filled(
+                        egui::pos2(r.min.x + 4.0, r.center().y),
+                        3.5,
+                        *color,
+                    );
+                    let truncated = f.truncated;
+                    ui.painter().galley(
+                        egui::pos2(r.min.x + 12.0, r.center().y - f.size().y / 2.0),
+                        f.galley,
+                        faint,
+                    );
+                    if truncated {
+                        resp.on_hover_text(name);
+                    }
+                }
+            });
+        });
+}
+
+/// Category axis labels shortened to the slot each category gets on a plot
+/// as wide as `ui` (about 7 px per character of the tick font).
+fn category_labels(ui: &Ui, categories: &[String]) -> Vec<String> {
+    let slot = (ui.available_width() - 70.0).max(60.0) / categories.len().max(1) as f32;
+    let max_chars = ((slot - 12.0) / 7.0).floor().max(3.0) as usize;
+    categories
+        .iter()
+        .map(|c| elide_chars(c, max_chars))
+        .collect()
+}
+
+/// `text` cut to `max` characters with a trailing `…`.
+pub fn elide_chars(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        text.to_string()
+    } else {
+        let mut s: String = text.chars().take(max.saturating_sub(1)).collect();
+        s.push('…');
+        s
+    }
 }
 
 /// Grouped bars: one group per category, one bar per series (fixed colours).
@@ -113,13 +214,14 @@ pub fn grouped_bars(
     let width = 0.8 / n;
     Plot::new(id)
         .height(height)
-        .legend(Legend::default())
+        .legend(crate::chart_style::legend())
         .y_axis_label(y_label)
         .allow_scroll(false)
         .allow_zoom(false)
         .allow_drag(false)
         .x_axis_formatter({
-            let cats = categories.to_vec();
+            // each label gets its own slot (elided, full name on the bar's hover)
+            let cats = category_labels(ui, categories);
             move |m, _| {
                 let i = m.value.round();
                 if (m.value - i).abs() < 1e-6 && i >= 0.0 {
@@ -164,9 +266,12 @@ pub fn category_bars(
         .allow_scroll(false)
         .allow_zoom(false)
         .allow_drag(false)
+        .include_y(0.0)
+        .y_grid_spacer(bar_grid_spacer)
         .y_axis_formatter(move |m, _| fmt(m.value))
         .x_axis_formatter({
-            let cats = categories.to_vec();
+            // each label gets its own slot (elided, full name on the bar's hover)
+            let cats = category_labels(ui, categories);
             move |m, _| {
                 let i = m.value.round();
                 if (m.value - i).abs() < 1e-6 && i >= 0.0 {
@@ -187,6 +292,36 @@ pub fn category_bars(
                 );
             }
         });
+}
+
+/// Y grid of the bar charts: one "nice" step (1, 2, 2.5 or 5 × 10ⁿ) giving
+/// about five labelled lines. egui_plot's default spacer labels only steps
+/// that are far enough apart on screen, which on a short chart leaves a
+/// 0..1 accuracy axis with the single label "0.00".
+fn bar_grid_spacer(input: egui_plot::GridInput) -> Vec<egui_plot::GridMark> {
+    nice_marks(input.bounds.0, input.bounds.1, 5.0)
+}
+
+/// Grid marks between `lo` and `hi` at a nice step of about `(hi - lo) / target`.
+fn nice_marks(lo: f64, hi: f64, target: f64) -> Vec<egui_plot::GridMark> {
+    let span = hi - lo;
+    if !span.is_finite() || span <= 0.0 {
+        return Vec::new();
+    }
+    let raw = span / target.max(1.0);
+    let mag = 10f64.powf(raw.log10().floor());
+    let step = [1.0, 2.0, 2.5, 5.0, 10.0]
+        .iter()
+        .map(|m| m * mag)
+        .find(|s| *s >= raw)
+        .unwrap_or(10.0 * mag);
+    let (first, last) = ((lo / step).ceil() as i64, (hi / step).floor() as i64);
+    (first..=last)
+        .map(|i| egui_plot::GridMark {
+            value: i as f64 * step,
+            step_size: step,
+        })
+        .collect()
 }
 
 /// 2×2 confusion matrices, one small multiple per (worker, class).
@@ -241,6 +376,52 @@ pub fn confusion_grid(ui: &mut Ui, phase: &PhaseResults) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn series_key_wraps_inside_its_width() {
+        let names: Vec<(String, egui::Color32)> = (0..25)
+            .map(|i| {
+                (
+                    format!("worker_c{i}_convolutional_residual_network_v2"),
+                    egui::Color32::RED,
+                )
+            })
+            .collect();
+        let width = nerl_theme::text::headless(true, |ui| {
+            ui.allocate_ui(egui::vec2(600.0, 400.0), |ui| {
+                ui.set_width(600.0);
+                series_key(ui, "k", &names);
+                ui.min_rect().width()
+            })
+            .inner
+        });
+        assert!(width <= 601.0, "key is {width} wide");
+        assert!(!legend_fits(&names));
+    }
+
+    #[test]
+    fn long_category_labels_are_elided() {
+        assert_eq!(elide_chars("baseline", 10), "baseline");
+        assert_eq!(
+            elide_chars("fp16_wire_bf16_model_long_variant_label", 8),
+            "fp16_wi…"
+        );
+        let labels = nerl_theme::text::headless(true, |ui| {
+            category_labels(
+                ui,
+                &[
+                    "fp16_wire_bf16_model_long_variant_label".into(),
+                    "baseline".into(),
+                    "x".repeat(60),
+                ],
+            )
+        });
+        // three categories on a 1440 px wide ui: each label fits its slot
+        let slot = (1440.0 - 70.0) / 3.0;
+        for l in labels {
+            assert!(l.chars().count() as f32 * 7.0 <= slot, "{l}");
+        }
+    }
     use indexmap::IndexMap;
 
     #[test]
@@ -517,9 +698,16 @@ pub fn series_chart(
         y_label.to_string()
     };
     let log = opts.log_y;
+    let shown: Vec<(String, egui::Color32)> = series
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| !opts.hidden.contains(&s.name))
+        .map(|(i, s)| (s.name.clone(), crate::chart_style::series_color(i, dark)))
+        .collect();
+    let inline_legend = legend_fits(&shown);
+    let key_h = if inline_legend { 0.0 } else { KEY_MAX_H + 8.0 };
     let mut plot = Plot::new(id)
-        .height(height.min(ui.available_height().max(160.0)))
-        .legend(Legend::default())
+        .height((height.min(ui.available_height().max(160.0)) - key_h).max(140.0))
         .x_axis_label(x_label)
         .y_axis_label(y_axis.clone())
         .show_crosshair(true)
@@ -539,6 +727,9 @@ pub fn series_chart(
                 _ => format!("x = {:.3}\ny = {:.5}", p.x, y),
             })
         });
+    if inline_legend {
+        plot = plot.legend(crate::chart_style::legend());
+    }
     if reset {
         plot = plot.reset();
     }
@@ -576,6 +767,9 @@ pub fn series_chart(
             );
         }
     });
+    if !inline_legend {
+        series_key(ui, id, &shown);
+    }
     if let Some(kind) = export {
         let stem: String = id
             .chars()
@@ -650,5 +844,21 @@ mod chart_tests {
             ],
         );
         assert_eq!(csv, "batch,w1,\"w,2\"\n0,1,\n1,2,3\n");
+    }
+
+    #[test]
+    fn bar_grid_has_a_few_nice_labelled_steps() {
+        let values = |m: Vec<egui_plot::GridMark>| m.iter().map(|g| g.value).collect::<Vec<_>>();
+        // accuracy axis 0..~1: 0, 0.25, 0.5, 0.75, 1
+        let acc = nice_marks(-0.05, 1.0, 5.0);
+        assert_eq!(values(acc.clone()), vec![0.0, 0.25, 0.5, 0.75, 1.0]);
+        assert!(acc.iter().all(|g| g.step_size == 0.25));
+        // bytes 0..1.7 MB: steps of 0.5 MB
+        assert_eq!(
+            values(nice_marks(0.0, 1.7e6, 5.0)),
+            vec![0.0, 5e5, 1e6, 1.5e6]
+        );
+        assert!(nice_marks(1.0, 1.0, 4.0).is_empty());
+        assert!(nice_marks(0.0, f64::NAN, 4.0).is_empty());
     }
 }

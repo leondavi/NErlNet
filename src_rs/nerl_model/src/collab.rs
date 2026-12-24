@@ -167,8 +167,22 @@ pub fn section_fields(section: &str) -> &'static [Field] {
 pub fn sections_for(paradigm: &str) -> Vec<&'static str> {
     match paradigm {
         "gossip" => vec!["round", "topology", "privacy", "compression", "evaluation"],
-        "fusion" => vec!["round", "evaluation"],
+        "fusion" => vec!["round", "evaluation", "tiles"],
         _ => vec!["round", "participation", "privacy", "compression", "evaluation"],
+    }
+}
+
+/// Plain title of a policy section (`round` → "Rounds").
+pub fn section_title(name: &str) -> &str {
+    match name {
+        "round" => "Rounds",
+        "participation" => "Participation",
+        "privacy" => "Privacy",
+        "compression" => "Compression",
+        "evaluation" => "Evaluation",
+        "topology" => "Gossip topology",
+        "tiles" => "Image tiles",
+        other => other,
     }
 }
 
@@ -217,7 +231,7 @@ fn list_value(v: &[String]) -> Value {
     Value::Array(v.iter().map(|s| Value::String(s.clone())).collect())
 }
 
-const SECTION_KEYS: &[&str] = &["round", "participation", "privacy", "compression", "topology", "evaluation"];
+const SECTION_KEYS: &[&str] = &["round", "participation", "privacy", "compression", "topology", "evaluation", "tiles"];
 
 /// First 5 hex chars of sha256(name): the default collaboration token.
 pub fn default_token(name: &str) -> String {
@@ -357,6 +371,20 @@ impl Collaboration {
             o.insert(k.clone(), v.clone());
         }
         Value::Object(o)
+    }
+
+    /// The `tiles` section as written (`docs/ImageTiles.md`), if any.
+    pub fn tiles(&self) -> Option<Value> {
+        self.sections
+            .get(crate::tiles::KEY)
+            .map(|m| Value::Object(m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()))
+            .or_else(|| self.extras.get(crate::tiles::KEY).cloned())
+    }
+
+    /// The parsed `tiles` section: `None` without one, `Some(Err)` when invalid.
+    pub fn tiles_spec(&self) -> Option<Result<crate::tiles::TilesSpec, String>> {
+        let t = self.tiles()?;
+        Some(crate::tiles::parse(&t, self.roles.members.as_deref().unwrap_or_default(), &self.name))
     }
 
     pub fn effective_token(&self) -> String {
@@ -577,6 +605,87 @@ pub fn convert_legacy(dc: &mut DistributedConfig) -> usize {
     created
 }
 
+/// Tile shape `[C, H, W]` of a legacy tile model: its `reshape(shape=CxHxW)`
+/// layer, else a 4-dimensional `input_tensor_shape`.
+fn legacy_tile_shape(w: &crate::worker::Worker) -> Option<[u32; 3]> {
+    let spec = &w.torch_model_spec;
+    if let Some(i) = spec.find("reshape(shape=") {
+        let rest = &spec[i + "reshape(shape=".len()..];
+        let dims = crate::tiles::parse_dims_text(&rest[..rest.find(')')?])?;
+        return match dims.as_slice() {
+            [c, h, w] => Some([*c, *h, *w]),
+            [h, w] => Some([1, *h, *w]),
+            _ => None,
+        };
+    }
+    let shape = w.train_params.get("input_tensor_shape").and_then(crate::tiles::shape_list)?;
+    match shape.as_slice() {
+        [_, c, h, w] => Some([*c as u32, *h as u32, *w as u32]),
+        _ => None,
+    }
+}
+
+/// Convert legacy tile groups (`distributedSystemType` 7, one token per
+/// group of workers that share an image) into fusion collaborations that vote
+/// (majority, like the offline hard vote), each with a generated fuser worker
+/// on the client of its first member. When the members' tile shape is known
+/// (`reshape(shape=CxHxW)`), a `tiles` section stacks the tiles as rows of
+/// one image. Returns one note per collaboration (what changed, what to do).
+pub fn convert_legacy_tiles(dc: &mut DistributedConfig) -> Vec<String> {
+    let mut groups: IndexMap<String, Vec<String>> = IndexMap::new();
+    for w in dc.workers.iter().filter(|w| w.model.distributed_system_type.trim() == "7") {
+        groups.entry(w.model.distributed_system_token.trim().to_string()).or_default().push(w.name.clone());
+    }
+    let mut notes = Vec::new();
+    for (token, mut members) in groups {
+        members.sort();
+        let first = members[0].clone();
+        let fuser = if dc.worker_index("fuser").is_none() { "fuser".to_string() } else { dc.next_free_name("fuser_") };
+        let Some(model) = dc.workers.iter().find(|w| w.name == first).map(|w| w.model.clone()) else { continue };
+        let shape = legacy_tile_shape(&model);
+        let mut fuser_model = model.clone();
+        fuser_model.distributed_system_type = "0".into();
+        fuser_model.distributed_system_token = "none".into();
+        fuser_model.distributed_system_args = String::new();
+        dc.workers.push(crate::dc::DcWorker { name: fuser.clone(), model: fuser_model, ..Default::default() });
+        if let Some(client) = dc.clients.iter_mut().find(|c| c.workers.contains(&first)) {
+            client.workers.push(fuser.clone());
+        }
+        for w in dc.workers.iter_mut().filter(|w| members.contains(&w.name)) {
+            w.model.distributed_system_type = "0".into();
+            w.model.distributed_system_token = "none".into();
+            w.model.distributed_system_args = String::new();
+        }
+        let name = format!("tiles_{token}");
+        let mut c = Collaboration::new(&name, "fusion");
+        c.roles.members = Some(members.clone());
+        c.roles.fuser = Some(vec![fuser.clone()]);
+        c.strategy = Some(Strategy { name: "majority".into(), ..Default::default() });
+        let mut note = format!("{name}: {} vote, fused by {fuser}", members.join(", "));
+        if let Some([ch, th, tw]) = shape {
+            let rows = members.len() as u32;
+            c.sections.insert(
+                crate::tiles::KEY.into(),
+                IndexMap::from([
+                    ("image".to_string(), Value::from(format!("{ch}x{}x{tw}", th * rows))),
+                    ("grid".to_string(), Value::from(format!("{rows}x1"))),
+                    ("overlap".to_string(), Value::from(0)),
+                ]),
+            );
+            note.push_str(&format!(
+                "; tiles {ch}x{th}x{tw} stacked as rows of a {ch}x{}x{tw} image: stream whole images ({} values per sample) from one source to all members",
+                th * rows,
+                ch * th * rows * tw
+            ));
+        } else {
+            note.push_str("; no tile shape found: the members keep receiving their own sources' rows");
+        }
+        dc.collaborations.push(c);
+        notes.push(note);
+    }
+    notes
+}
+
 /// Whether a gossip edge set is connected over `nodes`.
 pub fn connected(nodes: &[String], edges: &[(String, String)]) -> bool {
     if nodes.len() <= 1 {
@@ -602,6 +711,37 @@ pub fn connected(nodes: &[String], edges: &[(String, String)]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Legacy type-7 tile groups become voting fusion collaborations with a fuser.
+    #[test]
+    fn legacy_tile_groups_become_fusion_with_tiles() {
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiles3_mnist_example/dc_12w_12c_13d_4s_4r_tiles_rr.json");
+        let (mut dc, _) = DistributedConfig::from_json_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let before = dc.workers.len();
+        let notes = convert_legacy_tiles(&mut dc);
+        assert_eq!(notes.len(), 4, "{notes:?}");
+        assert_eq!(dc.workers.len(), before + 4);
+        assert!(dc.workers.iter().all(|w| w.model.distributed_system_type != "7"));
+        let c = dc.collaborations.iter().find(|c| c.name == "tiles_t_cl0").unwrap();
+        assert_eq!(c.paradigm, "fusion");
+        assert_eq!(c.roles.fuser.as_deref(), Some(&["fuser".to_string()][..]));
+        assert_eq!(c.strategy.as_ref().unwrap().name, "majority");
+        let spec = c.tiles_spec().unwrap().unwrap();
+        assert_eq!((spec.image, spec.grid, spec.tile()), ([1, 27, 28], [3, 1], (9, 28)));
+        // the fuser sits with the first member and the result validates
+        let fuser_client = dc.clients.iter().find(|cl| cl.workers.contains(&"fuser".to_string())).unwrap();
+        assert!(fuser_client.workers.contains(&c.roles.members.as_ref().unwrap()[0]));
+        let errors: Vec<_> = crate::validate::validate_collaborations(&dc, None)
+            .into_iter()
+            .filter(|i| i.severity == crate::validate::Severity::Error)
+            .collect();
+        assert!(errors.is_empty(), "{errors:#?}");
+        // and the converted file loads again
+        let text = dc.to_json_string(true);
+        let (again, _) = DistributedConfig::from_json_str(&text).unwrap();
+        assert_eq!(again.collaborations.len(), dc.collaborations.len());
+    }
 
     #[test]
     fn non_object_roles_and_strategy_roundtrip() {

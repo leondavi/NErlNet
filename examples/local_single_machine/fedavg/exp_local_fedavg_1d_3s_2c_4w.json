@@ -18,24 +18,24 @@
             "phaseType": "training",
             "sourcePieces": [
                 {
-                    "sourceName": "s1",
+                    "sourceName": "source_1",
                     "startingSample": "0",
                     "numOfBatches": "60",
-                    "workers": "w1",
+                    "workers": "worker_1",
                     "nerltensorType": "float"
                 },
                 {
-                    "sourceName": "s2",
+                    "sourceName": "source_2",
                     "startingSample": "3000",
                     "numOfBatches": "60",
-                    "workers": "w2",
+                    "workers": "worker_2",
                     "nerltensorType": "float"
                 },
                 {
-                    "sourceName": "s3",
+                    "sourceName": "source_3",
                     "startingSample": "6000",
                     "numOfBatches": "60",
-                    "workers": "w3",
+                    "workers": "worker_3",
                     "nerltensorType": "float"
                 }
             ]
@@ -45,10 +45,10 @@
             "phaseType": "prediction",
             "sourcePieces": [
                 {
-                    "sourceName": "s1",
+                    "sourceName": "source_1",
                     "startingSample": "9000",
                     "numOfBatches": "60",
-                    "workers": "w1,w2,w3,ws",
+                    "workers": "worker_1,worker_2,worker_3,fed_server",
                     "nerltensorType": "float"
                 }
             ]

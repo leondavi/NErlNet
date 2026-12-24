@@ -8,11 +8,17 @@
   <meta name="theme-color" content="#07070a">
   <meta name="color-scheme" content="dark light">
   <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
-  <link rel="apple-touch-icon" href="assets/nerlnet-splash.png">
+  <link rel="icon" href="assets/favicon-32.png" sizes="32x32" type="image/png">
+  <link rel="icon" href="assets/favicon-16.png" sizes="16x16" type="image/png">
+  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
   <meta property="og:type" content="website">
   <meta property="og:title" content="Nerlnet examples">
   <meta property="og:description" content="Ready-to-run distributed and federated ML experiments for Nerlnet.">
-  <meta property="og:image" content="assets/nerlnet-splash.png">
+  <meta property="og:image" content="https://leondavi.github.io/NErlNet/assets/og-image.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta property="og:image:alt" content="The Nerlnet logo next to the words: Distributed machine learning, on real devices.">
   <link rel="preload" href="assets/fonts/Inter-Regular.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="assets/fonts/Inter-SemiBold.woff2" as="font" type="font/woff2" crossorigin>
   <script src="js/boot.js"></script>
@@ -25,8 +31,7 @@
 <!-- RAIL:start (generated from one template; keep identical across pages) -->
   <header class="topbar">
     <a class="brand" href="index.html" aria-label="Nerlnet home">
-      <img src="assets/nerlnet-mark.svg" alt="" width="30" height="30">
-      <span class="brand__text"><span class="brand__word">NERL<b>NET</b></span></span>
+      <span class="brand__badge"><img src="assets/nerlnet-lockup.svg" alt="" width="100" height="30"></span>
     </a>
     <span class="topbar__page">Examples</span>
     <span class="topbar__spacer"></span>
@@ -40,9 +45,9 @@
   <aside class="rail" id="rail" aria-label="Site">
     <div class="rail__brand">
       <a class="brand" href="index.html" aria-label="Nerlnet home">
-        <img src="assets/nerlnet-mark.svg" alt="" width="34" height="34">
-        <span class="brand__text"><span class="brand__word">NERL<b>NET</b></span><span class="brand__sub">distributed ML on the edge</span></span>
+        <span class="brand__badge"><img src="assets/nerlnet-lockup.svg" alt="" width="113" height="34"></span>
       </a>
+      <span class="brand__sub">distributed ML on the edge</span>
     </div>
     <div class="rail__scroll">
       <p class="rail__label" id="rail-pages">Pages</p>
@@ -52,6 +57,12 @@
             <a class="page__link" href="index.html">
               <span class="page__icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M10 2.5l6.5 3.75v7.5L10 17.5l-6.5-3.75v-7.5z" stroke-linejoin="round"/><circle cx="10" cy="10" r="2.2"/></svg></span>
               <span class="page__text"><b>Overview</b><small>Platform, install &amp; citation</small></span>
+            </a>
+          </li>
+          <li class="page" data-page="get-started">
+            <a class="page__link" href="get-started.html">
+              <span class="page__icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="2.5" y="3.5" width="15" height="13" rx="2.2"/><path d="M6 8l2.5 2L6 12M10.5 12.5H14" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+              <span class="page__text"><b>Get started</b><small>Install &amp; first experiment</small></span>
             </a>
           </li>
           <li class="page" data-page="examples">
@@ -76,6 +87,9 @@
       </nav>
       <p class="rail__label" id="rail-res">Resources</p>
       <ul class="pages" aria-labelledby="rail-res">
+        <li class="page"><a class="page__link" href="https://github.com/leondavi/NErlNet/wiki" rel="noopener">
+          <span class="page__icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3.5 4.5A1.5 1.5 0 015 3h4.2c.5 0 .8.2.8.6v12.9c0-.6-.5-1-1.1-1H5a1.5 1.5 0 01-1.5-1.5zM16.5 4.5A1.5 1.5 0 0015 3h-4.2c-.5 0-.8.2-.8.6v12.9c0-.6.5-1 1.1-1H15a1.5 1.5 0 001.5-1.5z" stroke-linejoin="round"/></svg></span>
+          <span class="page__text"><b>Wiki</b><small>Guides &amp; plain-language explainers</small></span></a></li>
         <li class="page"><a class="page__link" href="https://github.com/leondavi/NErlNet/blob/master/docs/Install.md" rel="noopener">
           <span class="page__icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M10 3v9M6 8.5l4 4 4-4M3.5 15.5h13" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
           <span class="page__text"><b>Install guide</b><small>docs/Install.md</small></span></a></li>
@@ -112,7 +126,8 @@
         <div class="page-hero__grid">
           <nav class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">Nerlnet</a><span aria-hidden="true">/</span><span>Examples</span></nav>
           <h1>Experiments you can <span class="grad">run today.</span></h1>
-          <p class="lede">Every example is a folder of three JSON files — a distributed config (<code class="inline">dc_</code>), a connection map (<code class="inline">conn_</code>) and an experiment flow (<code class="inline">exp_</code>). Open one in NerlDesigner to explore it, run it in NerlWorld or from Python, then make it your own.</p>
+          <p class="lede">Every example is a folder with three JSON files: where things run (<code class="inline">dc_</code>), how they connect (<code class="inline">conn_</code>) and which data flows where (<code class="inline">exp_</code>). Open one in NerlDesigner to look around, run it in NerlWorld or from Python, then change it and make it your own.</p>
+          <div class="hero-note"><span class="hero-note__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5a2 2 0 012-2h12v16H6a2 2 0 00-2 2zM4 5v16M8 7h6"/></svg></span><p><b>Not sure where to begin?</b> Start with the single-machine example: everything runs on your own computer, the dataset is in the folder, and its README lists the results it should give, so you know when it worked. Then try the federated variant, or the four-router ring to see routing at work.</p></div>
           <div class="page-hero__meta">
             <span class="tag tag--mint">single machine</span><span class="tag tag--violet">federated</span><span class="tag tag--teal">libtorch · ONNX Runtime</span><span class="tag tag--amber">FP16 on the wire</span><span class="tag">multi-device</span>
           </div>
@@ -127,7 +142,7 @@
         <div class="gsec__head">
           <span class="gsec__num" aria-hidden="true">00</span>
           <h2>Running an example</h2>
-          <p>Install once (<a href="index.html#start">Get started</a>), then pick the route you prefer. Each card below lists the exact folder and files.</p>
+          <p>Install once (<a href="get-started.html">Get started</a>), then pick the route you prefer. Each card below lists the exact folder and files.</p>
         </div>
         <div class="vswitch" data-vswitch>
           <div class="vswitch__list" role="tablist" aria-orientation="vertical" aria-label="Ways to run an example">
@@ -141,7 +156,7 @@
                 <button class="copy-btn" type="button"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="2"/><path d="M11 5V3.5A1.5 1.5 0 009.5 2h-6A1.5 1.5 0 002 3.5v6A1.5 1.5 0 003.5 11H5"/></svg><span>Copy</span></button></div>
 <pre class="hl" data-lang="bash" tabindex="0"><code>nerlnet run daemon start --device-ip 127.0.0.1
 nerlnet world examples/local_single_machine     # press "Run experiment"</code></pre></div>
-              <p class="flow__note" style="margin-top:12px">NerlWorld opens the folder as a workspace, validates it, runs every phase with live progress and writes results under the workspace's <code class="inline">results/</code>. Nerlnet runs one experiment per start: restart it (<code class="inline">nerlnet run daemon restart</code>, or let NerlWorld manage the device) before the next run. <a class="link" href="nerlworld.html">NerlWorld guide →</a></p>
+              <p class="flow__note" style="margin-top:12px">NerlWorld opens the folder as a workspace, validates it, runs every phase with live progress and writes results under the workspace's <code class="inline">results/</code>. A running Nerlnet takes the next experiment directly: sending new configs redeploys the cluster, no restart needed. <a class="link" href="nerlworld.html">NerlWorld guide →</a></p>
             </div>
             <div class="vswitch__panel" role="tabpanel" id="rp-py" aria-labelledby="rt-py" hidden>
               <div class="code"><div class="code__head"><span class="file">From a script or notebook</span><span class="src">examples/local_single_machine/README.md</span>
@@ -154,7 +169,7 @@ api.initialization("local", f"{ex}/dc_local_1d_2s_2c_4w.json", f"{ex}/conn_local
                    f"{ex}/exp_local_1d_2s_2c_4w.json", f"{ex}/data/local_blobs_5f_3c.csv")
 api.send_jsons_to_devices()
 train_stats, prediction_stats = api.run_all_experiment_phases()</code></pre></div>
-              <p class="flow__note" style="margin-top:12px"><code class="inline">nerlnet jupyter</code> opens JupyterLab with the Nerlnet environment; the single-machine folder ships <code class="inline">local_single_machine.ipynb</code>. Datasets hosted on Hugging Face download with <code class="inline">api.download_dataset(i)</code> into <code class="inline">~/.cache/nerlnet/data</code>.</p>
+              <p class="flow__note" style="margin-top:12px"><code class="inline">nerlnet jupyter -d examples/local_single_machine</code> opens JupyterLab with the Nerlnet environment on the single-machine folder, which ships <code class="inline">local_single_machine.ipynb</code>. Datasets hosted on Hugging Face download with <code class="inline">api.download_dataset(i)</code> into <code class="inline">~/.cache/nerlnet/data</code>.</p>
             </div>
             <div class="vswitch__panel" role="tabpanel" id="rp-design" aria-labelledby="rt-design" hidden>
               <div class="code"><div class="code__head"><span class="file">Open any example folder as a project</span>
@@ -170,8 +185,8 @@ train_stats, prediction_stats = api.run_all_experiment_phases()</code></pre></di
       <section class="gsec" id="start-here" data-toc="Start here" data-toc-n="01">
         <div class="group-head" style="margin-top:0">
           <span class="eyebrow"><span class="num">01</span> Start here</span>
-          <h2>Single machine — the reference experiment</h2>
-          <p>The only examples that are complete out of the box: everything on <code class="inline">127.0.0.1</code>, a committed dataset, a NerlWorld workspace file and measured results.</p>
+          <h2>On one machine: three ready-to-run experiments</h2>
+          <p>The examples that are complete out of the box: everything on <code class="inline">127.0.0.1</code>, a committed dataset and documented results. Start with the baseline, then try federated averaging or the routing ring.</p>
         </div>
 
         <article class="ex" id="local" aria-labelledby="local-title">
@@ -182,7 +197,7 @@ train_stats, prediction_stats = api.run_all_experiment_phases()</code></pre></di
             </div>
             <div class="ex__tags"><span class="tag tag--mint">start here</span><span class="tag">libtorch</span><span class="tag">1 device</span><span class="tag">round-robin · broadcast</span></div>
           </div>
-          <p class="ex__lead">The smallest complete Nerlnet experiment: a router, two CSV sources and two clients hosting four libtorch workers that share one model written in the layer-spec DSL. <code class="inline">s1</code> deals its batches round-robin (w1 and w2 train on different batches) while <code class="inline">s2</code> broadcasts (w3 and w4 receive identical batches).</p>
+          <p class="ex__lead">The smallest complete Nerlnet experiment: a router, two CSV sources and two clients hosting four libtorch workers that share one model written in the layer-spec DSL. <code class="inline">source_1</code> deals its batches round-robin (worker_1 and worker_2 train on different batches) while <code class="inline">source_2</code> broadcasts (worker_3 and worker_4 receive identical batches).</p>
           <div class="ex__grid">
             <div class="ex__col">
               <dl class="facts">
@@ -205,27 +220,33 @@ train_stats, prediction_stats = api.run_all_experiment_phases()</code></pre></di
                 <button class="copy-btn" type="button"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="2"/><path d="M11 5V3.5A1.5 1.5 0 009.5 2h-6A1.5 1.5 0 002 3.5v6A1.5 1.5 0 003.5 11H5"/></svg><span>Copy</span></button></div>
 <pre class="hl" data-lang="bash" tabindex="0"><code>nerlnet run daemon start --device-ip 127.0.0.1
 nerlnet world examples/local_single_machine     # NerlWorld: press "Run experiment"
-# or: nerlnet jupyter → local_single_machine.ipynb → run all cells</code></pre></div>
+# or: nerlnet jupyter -d examples/local_single_machine → local_single_machine.ipynb → run all cells</code></pre></div>
               <h4 class="h3" style="font-size:1rem">Expected results <span class="faint" style="font-weight:400;font-size:.85rem">· as documented in the example README</span></h4>
               <div class="table-wrap">
                 <table class="table table--num">
                   <caption class="visually-hidden">Measured results of the single-machine example</caption>
                   <thead><tr><th scope="col">Worker</th><th scope="col">Source</th><th scope="col">Batches</th><th scope="col">Loss first → last</th><th scope="col">Accuracy</th></tr></thead>
                   <tbody>
-                    <tr><td>w1</td><td>s1 · round-robin</td><td>60</td><td>0.92 → 0.24</td><td>91.5 %</td></tr>
-                    <tr><td>w2</td><td>s1 · round-robin</td><td>60</td><td>0.90 → 0.15</td><td>92.9 %</td></tr>
-                    <tr><td>w3</td><td>s2 · broadcast</td><td>60</td><td>0.92 → 0.25</td><td>92.0 %</td></tr>
-                    <tr><td>w4</td><td>s2 · broadcast</td><td>60</td><td>0.92 → 0.25</td><td>92.0 %</td></tr>
+                    <tr><td>worker_1</td><td>source_1 · round-robin</td><td>60</td><td>0.92 → 0.24</td><td>91.5 %</td></tr>
+                    <tr><td>worker_2</td><td>source_1 · round-robin</td><td>60</td><td>0.90 → 0.15</td><td>92.9 %</td></tr>
+                    <tr><td>worker_3</td><td>source_2 · broadcast</td><td>60</td><td>0.92 → 0.25</td><td>92.0 %</td></tr>
+                    <tr><td>worker_4</td><td>source_2 · broadcast</td><td>60</td><td>0.92 → 0.25</td><td>92.0 %</td></tr>
                   </tbody>
                 </table>
               </div>
               <p class="muted small">Measured on an Apple Silicon laptop (CPU workers, one thread each); both phases take a few seconds. Loss is the mean of the first / last 10 % of each worker's batches; accuracy is on the 3,000 held-out samples. Small differences between runs are normal.</p>
             </div>
           </div>
-          <figure class="shot">
-            <button class="shot__frame" type="button"><img src="assets/shots/nw-setup.webp" width="1440" height="872" loading="lazy" decoding="async" alt="NerlWorld Setup step with the single-machine example loaded: the three experiment files, the dataset local_blobs_5f_3c.csv with 5 features and 3 labels, batch size 50, and a ready-to-run validation badge."><span class="visually-hidden"> (enlarge)</span></button>
+          <div class="split">
+            <figure class="shot">
+            <button class="shot__frame" type="button"><img src="assets/shots/ex-local-single-machine.webp" width="1440" height="872" loading="lazy" decoding="async" alt="examples/local_single_machine opened in NerlDesigner: one device on 127.0.0.1 with the main server and its API endpoint, router_1, source_1 and source_2, and client_1 and client_2 hosting worker_1 to worker_4."><span class="visually-hidden"> (enlarge)</span></button>
+            <figcaption>Opened in NerlDesigner — the cluster on one device</figcaption>
+          </figure>
+            <figure class="shot">
+            <button class="shot__frame" type="button"><img src="assets/shots/nw-setup.webp" width="1440" height="854" loading="lazy" decoding="async" alt="NerlWorld Setup step with the single-machine example: the three experiment files loaded, the dataset data/local_blobs_5f_3c.csv with 5 features and 3 labels, batch settings, the Setup tabs, Open in NerlDesigner, and a ready-to-run validation of 12,000 rows by 8 columns."><span class="visually-hidden"> (enlarge)</span></button>
             <figcaption>The example opened in NerlWorld — files loaded, dataset scanned, ready to run</figcaption>
           </figure>
+          </div>
         </article>
 
         <article class="ex" id="fedavg" aria-labelledby="fedavg-title">
@@ -236,14 +257,14 @@ nerlnet world examples/local_single_machine     # NerlWorld: press "Run experime
             </div>
             <div class="ex__tags"><span class="tag tag--violet">FedAvg</span><span class="tag">non-IID (Dirichlet α = 1.0)</span><span class="tag">1 device</span></div>
           </div>
-          <p class="ex__lead">The same model as a federated <code class="inline">collaborations</code> entry: a server worker <code class="inline">ws</code> and three client workers, one source per client, with label-skewed data from Dirichlet partitioning. The global model is evaluated on the server worker.</p>
+          <p class="ex__lead">The same model as a federated <code class="inline">collaborations</code> entry: a server worker <code class="inline">fed_server</code> and three client workers, one source per client, with label-skewed data from Dirichlet partitioning. The global model is evaluated on the server worker.</p>
           <div class="ex__grid">
             <div class="ex__col">
               <dl class="facts">
-                <dt>Topology</dt><dd>1 device · 1 router · 3 sources · 2 clients · 4 workers (c1: w1, w2 · c2: w3, ws)</dd>
+                <dt>Topology</dt><dd>1 device · 1 router · 3 sources · 2 clients · 4 workers (client_1: worker_1, worker_2 · client_2: worker_3, fed_server)</dd>
                 <dt>Collaboration</dt><dd><code class="inline">fedLocal</code> · paradigm federated · strategy fedavg · 10 local steps · weighting by number of samples · min 3 clients</dd>
                 <dt>Data</dt><dd>the base example's CSV, partitioned per source with Dirichlet α = 1.0 (seed 2026)</dd>
-                <dt>Phases</dt><dd>training: s1 → w1, s2 → w2, s3 → w3 · prediction: s1 → w1, w2, w3, ws</dd>
+                <dt>Phases</dt><dd>training: source_1 → worker_1, source_2 → worker_2, source_3 → worker_3 · prediction: source_1 → all four workers</dd>
               </dl>
               <ul class="files" aria-label="Files">
                 <li><b>dc</b><code>dc_local_fedavg_1d_3s_2c_4w.json</code></li>
@@ -260,12 +281,74 @@ nerlnet world examples/local_single_machine/fedavg
 # Jupyter: local_single_machine.ipynb with VARIANT = "fedavg"</code></pre></div>
               <div class="results" aria-label="Documented results">
                 <div><b>7</b><span>recorded FL rounds</span></div>
-                <div><b>93.2 %</b><span>global model accuracy (ws)</span></div>
+                <div><b>93.2 %</b><span>global model accuracy (fed_server)</span></div>
                 <div><b>92.8–93.2 %</b><span>client accuracy</span></div>
               </div>
               <p class="muted small">From the example README: three participants per round until the client with the least data runs out of batches; every client trained on a skewed label mix. Inspect rounds with <code class="inline">train_stats.get_fl_rounds_df()</code> and the label mix with <code class="inline">get_partition_histograms_df()</code>.</p>
             </div>
           </div>
+          <figure class="shot">
+            <button class="shot__frame" type="button"><img src="assets/shots/ex-fedavg.webp" width="1440" height="872" loading="lazy" decoding="async" alt="examples/local_single_machine/fedavg opened in NerlDesigner: router_1, source_1 to source_3, client_1 and client_2 hosting worker_1 to worker_3 and fed_server, with the collaboration fedLocal (FedAvg) selected in the inspector."><span class="visually-hidden"> (enlarge)</span></button>
+            <figcaption>Opened in NerlDesigner — the FedAvg collaboration fedLocal selected</figcaption>
+          </figure>
+        </article>
+
+        <article class="ex" id="routing" aria-labelledby="routing-title">
+          <div class="ex__head">
+            <div>
+              <h3 id="routing-title">Four routers on a ring</h3>
+              <p class="ex__path">examples/routing_ring/</p>
+            </div>
+            <div class="ex__tags"><span class="tag tag--teal">routing</span><span class="tag">ECMP vs shortest path</span><span class="tag">1 device</span></div>
+          </div>
+          <p class="ex__lead">The single-machine model and dataset on a bigger network: four routers linked in a ring, <code class="inline">source_1</code> and the main server on router_1, both clients on router_3, on the far side. Every client is equally far away in both directions, so the example shows what router policy <code class="inline">"1"</code> (equal-cost multipath) does with the two paths, and how to read the <code class="inline">route.*</code> statistics.</p>
+          <div class="ex__grid">
+            <div class="ex__col">
+              <dl class="facts">
+                <dt>Topology</dt><dd>1 device · 4 routers on a ring · 1 source · 2 clients · 4 workers (client_1: worker_1, worker_2 · client_2: worker_3, worker_4)</dd>
+                <dt>Routing</dt><dd><code class="inline">dc_ring4_ecmp.json</code>: every router on policy "1" (ECMP) · <code class="inline">dc_ring4_policy0.json</code>: the same cluster on policy "0" (shortest path) · route statistics on</dd>
+                <dt>Phases</dt><dd>training: 120 batches · prediction: 60 batches · <code class="inline">source_1</code> round robin over worker_1 to worker_4</dd>
+                <dt>Needs</dt><dd>default install (libtorch); uses the single-machine example's dataset</dd>
+              </dl>
+              <ul class="files" aria-label="Files">
+                <li><b>dc</b><code>dc_ring4_ecmp.json</code></li>
+                <li><b>dc</b><code>dc_ring4_policy0.json</code></li>
+                <li><b>conn</b><code>conn_ring4.json</code></li>
+                <li><b>exp</b><code>exp_ring4.json</code></li>
+                <li><b>doc</b><code>README.md</code></li>
+              </ul>
+              <p class="muted small">Documented in the example README (1.7.2, one machine): with ECMP, router_1 sent client_1's traffic through router_2 and client_2's through router_4, with equal bytes on both links; with policy "0" all traffic went through router_2.</p>
+            </div>
+            <div class="ex__col">
+              <div class="code"><div class="code__head"><span class="file">See the routing tables, then run it</span>
+                <button class="copy-btn" type="button"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="2"/><path d="M11 5V3.5A1.5 1.5 0 009.5 2h-6A1.5 1.5 0 002 3.5v6A1.5 1.5 0 003.5 11H5"/></svg><span>Copy</span></button></div>
+<pre class="hl" data-lang="bash" tabindex="0"><code>python3 src_py/apiServer/router_policies.py examples/routing_ring/dc_ring4_ecmp.json examples/routing_ring/conn_ring4.json
+nerlnet run daemon start --device-ip 127.0.0.1
+# then run it from Python as in the README (ApiServer.initialization with the ring files)</code></pre></div>
+              <figure class="ring-ex__fig" style="margin:0">
+                <svg class="ring" viewBox="0 0 400 392" role="img" aria-labelledby="ring-title-ex ring-desc-ex">
+                <title id="ring-title-ex">The routing_ring example</title>
+                <desc id="ring-desc-ex">Four routers on a ring: router_1 at the top with the main server, its API endpoint and source_1; router_2 on the left; router_4 on the right; router_3 at the bottom with client_1 and client_2. With ECMP, batches for client_1 travel through router_2 and batches for client_2 through router_4.</desc>
+                <path class="ring__link" d="M200 104L110 196M200 104L290 196M110 196L200 288M290 196L200 288M200 74V52M174 90H122M200 288L132 334M200 288L268 334"/>
+                <path class="ring__path ring__path--a" d="M120 90H174M200 104L110 196L200 288L110 334"/>
+                <path class="ring__path ring__path--b" d="M200 104L290 196L200 288L290 334"/>
+                <g class="ring__box"><rect x="120" y="14" width="160" height="38" rx="10"/><text x="200" y="38" text-anchor="middle">mainServer · API</text></g>
+                <g class="ring__box ring__box--src"><rect x="14" y="72" width="108" height="36" rx="18"/><text x="68" y="95" text-anchor="middle">source_1</text></g>
+                <g class="ring__router"><path d="M227.7 106.0L200.0 122.0L172.3 106.0L172.3 74.0L200.0 58.0L227.7 74.0Z"/><text x="200" y="94" text-anchor="middle">router_1</text></g>
+                <g class="ring__router"><path d="M137.7 212.0L110.0 228.0L82.3 212.0L82.3 180.0L110.0 164.0L137.7 180.0Z"/><text x="110" y="200" text-anchor="middle">router_2</text></g>
+                <g class="ring__router"><path d="M317.7 212.0L290.0 228.0L262.3 212.0L262.3 180.0L290.0 164.0L317.7 180.0Z"/><text x="290" y="200" text-anchor="middle">router_4</text></g>
+                <g class="ring__router"><path d="M227.7 304.0L200.0 320.0L172.3 304.0L172.3 272.0L200.0 256.0L227.7 272.0Z"/><text x="200" y="292" text-anchor="middle">router_3</text></g>
+                <g class="ring__box ring__box--a"><rect x="30" y="334" width="160" height="46" rx="10"/><text x="110" y="353" text-anchor="middle">client_1</text><text class="ring__sub" x="110" y="370" text-anchor="middle">worker_1 · worker_2</text></g>
+                <g class="ring__box ring__box--b"><rect x="210" y="334" width="160" height="46" rx="10"/><text x="290" y="353" text-anchor="middle">client_2</text><text class="ring__sub" x="290" y="370" text-anchor="middle">worker_3 · worker_4</text></g>
+              </svg>
+                <figcaption class="faint small">Paths chosen by ECMP from router_1.</figcaption>
+              </figure>
+            </div>
+          </div>
+          <figure class="shot">
+            <button class="shot__frame" type="button"><img src="assets/shots/ex-routing-ring.webp" width="1440" height="872" loading="lazy" decoding="async" alt="examples/routing_ring opened in NerlDesigner with the Routes overlay: router_1 to router_4 on a ring, the main server and source_1 on router_1, client_1 and client_2 on router_3, and the equal-cost paths around the ring."><span class="visually-hidden"> (enlarge)</span></button>
+            <figcaption>Opened in NerlDesigner with the Routes overlay — two equal-cost ways round the ring</figcaption>
+          </figure>
         </article>
       </section>
 
@@ -301,6 +384,10 @@ nerlnet world examples/local_single_machine/fedavg
               <li><b>doc</b><code>README.md</code></li>
             </ul>
           </div>
+          <figure class="shot">
+            <button class="shot__frame" type="button"><img src="assets/shots/ex-torch-s1-w4-spec-fp16.webp" width="1440" height="872" loading="lazy" decoding="async" alt="examples/torch/s1_w4_spec_fp16 opened in NerlDesigner: device pc1 with the main server, router r1, source s1 and clients c1 and c2 hosting four libtorch workers; the inspector shows client c1."><span class="visually-hidden"> (enlarge)</span></button>
+            <figcaption>Opened in NerlDesigner</figcaption>
+          </figure>
         </article>
 
         <article class="ex" id="torchscript" aria-labelledby="ts-title">
@@ -322,6 +409,10 @@ nerlnet world examples/local_single_machine/fedavg
               <li><b>nb</b><code>TorchS1W4Synthetic.ipynb</code></li>
             </ul>
           </div>
+          <figure class="shot">
+            <button class="shot__frame" type="button"><img src="assets/shots/ex-torch-s1-w4-syntetic.webp" width="1440" height="872" loading="lazy" decoding="async" alt="examples/torch/s1_w4_syntetic opened in NerlDesigner: device pc1 with the main server, router r1, source s1 and clients c1 and c2 hosting four libtorch workers."><span class="visually-hidden"> (enlarge)</span></button>
+            <figcaption>Opened in NerlDesigner</figcaption>
+          </figure>
         </article>
 
         <article class="ex" id="onnx" aria-labelledby="onnx-title">
@@ -351,6 +442,10 @@ nerlnet world examples/local_single_machine/fedavg
               </div>
             </div>
           </div>
+          <figure class="shot">
+            <button class="shot__frame" type="button"><img src="assets/shots/ex-onnx-s1-w4-synthetic.webp" width="1440" height="872" loading="lazy" decoding="async" alt="examples/onnx/s1_w4_synthetic opened in NerlDesigner: device pc1 with the main server, router r1, source s1 and clients c1 and c2 hosting four ONNX Runtime workers."><span class="visually-hidden"> (enlarge)</span></button>
+            <figcaption>Opened in NerlDesigner</figcaption>
+          </figure>
         </article>
       </section>
 
@@ -377,8 +472,42 @@ nerlnet world examples/local_single_machine/fedavg
           <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M10 9v5M10 6.2v.1" stroke-linecap="round"/></svg>
           <p><b>Dataset path.</b> These files point at <code class="inline">/tmp/nerlnet/data/…/synthetic_norm/synthetic_full.csv</code>. Download the dataset (index 2) and choose the CSV in NerlWorld's Setup step (run-time override) or edit <code class="inline">csvFilePath</code>. Prefer building your own? NerlDesigner's FL wizard generates a complete federated cluster from a recipe.</p>
         </div>
+
+        <article class="ex" id="tiles-fusion" aria-labelledby="tilesf-title" style="margin-top:20px">
+          <div class="ex__head">
+            <div><h3 id="tilesf-title">Image tiles with prediction fusion</h3><p class="ex__path">examples/tiles_fusion_synthetic/</p></div>
+            <div class="ex__tags"><span class="tag tag--violet">fusion</span><span class="tag">image tiles</span><span class="tag">libtorch</span><span class="tag">1 device</span></div>
+          </div>
+          <p class="ex__lead">A small story about seeing only part of the picture. Every synthetic 16×16 image has a bright blob in one quadrant, and the quadrant is the class. The fusion collaboration <code class="inline">quadrantTiles</code> cuts each image into four 8×8 tiles and the source sends each member only its own tile. Alone, a member is right about half of the time; the fuser, which averages the members' predictions, sees the whole image.</p>
+          <div class="ex__grid">
+            <div class="ex__col">
+              <dl class="facts">
+                <dt>Topology</dt><dd>1 device · 1 source · 2 clients · 4 tile members (tile_0 to tile_3) and 1 fuser</dd>
+                <dt>Data</dt><dd>6,000 images written by <code class="inline">make_dataset.py</code>; 100 training and 20 prediction batches</dd>
+                <dt>Fusion</dt><dd><code class="inline">sum_prob</code>: the fuser averages the members' log probabilities per batch; it holds the same model and never trains</dd>
+                <dt>Needs</dt><dd>a libtorch build (<code class="inline">nerlnet build --infra torch</code> or <code class="inline">all</code>)</dd>
+              </dl>
+              <div class="results" aria-label="Documented results">
+                <div><b>0.48–0.51</b><span>accuracy of each tile member</span></div>
+                <div><b>1.00</b><span>accuracy of the fuser</span></div>
+              </div>
+              <p class="muted small">From the example README. More on tiles and geometry in <code class="inline">docs/ImageTiles.md</code>.</p>
+            </div>
+            <div class="ex__col">
+              <div class="code"><div class="code__head"><span class="file">Run it and check it</span>
+                <button class="copy-btn" type="button"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="2"/><path d="M11 5V3.5A1.5 1.5 0 009.5 2h-6A1.5 1.5 0 002 3.5v6A1.5 1.5 0 003.5 11H5"/></svg><span>Copy</span></button></div>
+<pre class="hl" data-lang="bash" tabindex="0"><code>./NerlnetRun.sh daemon start --device-ip 127.0.0.1
+python3 examples/tiles_fusion_synthetic/run_tiles_fusion.py --check
+./NerlnetRun.sh daemon stop</code></pre></div>
+            </div>
+          </div>
+          <figure class="shot">
+            <button class="shot__frame" type="button"><img src="assets/shots/ex-tiles-fusion-synthetic.webp" width="1440" height="872" loading="lazy" decoding="async" alt="examples/tiles_fusion_synthetic opened in NerlDesigner: the fusion collaboration quadrantTiles with workers tile_0 to tile_3 and the fuser."><span class="visually-hidden"> (enlarge)</span></button>
+            <figcaption>Opened in NerlDesigner — the fusion collaboration quadrantTiles with its tile members and the fuser</figcaption>
+          </figure>
+        </article>
         <figure class="shot" style="margin-top:20px">
-          <button class="shot__frame" type="button"><img src="assets/shots/nd-fl-cluster.webp" width="1440" height="872" loading="lazy" decoding="async" alt="NerlDesigner cluster canvas with a federated cluster generated by the FL wizard: a coordinator client cs hosting server worker ws, four clients and four sources, with the collaboration hull and its inspector showing the FedAvg strategy and round settings."><span class="visually-hidden"> (enlarge)</span></button>
+          <button class="shot__frame" type="button"><img src="assets/shots/nd-fl-cluster.webp" width="1440" height="872" loading="lazy" decoding="async" alt="The cluster created by the FedAvg recipe of the FL wizard: router_1, source_1 to source_4, server_client hosting fed_server, and client_1 to client_4 hosting worker_1 to worker_4, with the collaboration fedavg4 drawn as a shaded group; its inspector shows the paradigm, roles, the FedAvg strategy and the round settings."><span class="visually-hidden"> (enlarge)</span></button>
           <figcaption>A FedAvg cluster generated by NerlDesigner's FL wizard (recipe “FedAvg · 4 clients”)</figcaption>
         </figure>
       </section>
@@ -433,6 +562,10 @@ nerlnet world examples/local_single_machine/fedavg
               <li><b>nb</b><code>tiles_3_multiple_training.ipynb</code></li>
             </ul>
           </div>
+          <figure class="shot">
+            <button class="shot__frame" type="button"><img src="assets/shots/ex-tiles3-mnist.webp" width="1440" height="872" loading="lazy" decoding="async" alt="examples/tiles3_mnist_example opened in NerlDesigner: 13 devices, 4 routers, 4 sources and 12 clients, with the toolbar offering Convert legacy tiles to fusion with tiles."><span class="visually-hidden"> (enlarge)</span></button>
+            <figcaption>Opened in NerlDesigner — the toolbar offers to convert the legacy tiles to a fusion collaboration</figcaption>
+          </figure>
         </article>
       </section>
 
@@ -483,15 +616,14 @@ nerlnet world examples/local_single_machine/fedavg
         <div class="footer__grid">
           <div class="footer__about">
             <a class="brand" href="index.html" aria-label="Nerlnet home">
-              <img src="assets/nerlnet-mark.svg" alt="" width="30" height="30">
-              <span class="brand__text"><span class="brand__word">NERL<b>NET</b></span></span>
+              <span class="brand__badge"><img src="assets/nerlnet-lockup.svg" alt="" width="100" height="30"></span>
             </a>
             <p>An open-source framework for researching and deploying distributed machine learning on IoT and edge devices. Version <span data-version></span>.</p>
           </div>
           <div>
             <h2>Learn</h2>
             <ul>
-              <li><a href="index.html#start">Get started</a></li>
+              <li><a href="get-started.html">Get started</a></li>
               <li><a href="examples.html">Examples</a></li>
               <li><a href="nerldesigner.html">NerlDesigner guide</a></li>
               <li><a href="nerlworld.html">NerlWorld guide</a></li>
@@ -501,7 +633,9 @@ nerlnet world examples/local_single_machine/fedavg
             <h2>Docs</h2>
             <ul>
               <li><a href="https://github.com/leondavi/NErlNet/blob/master/docs/Install.md" rel="noopener">Install guide</a></li>
-              <li><a href="https://github.com/leondavi/NErlNet/blob/master/docs/DistributedLearning.md" rel="noopener">Distributed learning</a></li>
+              <li><a href="https://github.com/leondavi/NErlNet/wiki" rel="noopener">Wiki</a></li>
+              <li><a href="https://github.com/leondavi/NErlNet/wiki/Distributed-Machine-Learning-Explained" rel="noopener">Distributed ML, explained</a></li>
+              <li><a href="https://github.com/leondavi/NErlNet/blob/master/docs/DistributedLearning.md" rel="noopener">Distributed learning reference</a></li>
               <li><a href="https://github.com/leondavi/NErlNet/blob/master/docs/CHANGELOG.md" rel="noopener">Changelog</a></li>
               <li><a href="index.html#cite">Cite Nerlnet</a></li>
             </ul>

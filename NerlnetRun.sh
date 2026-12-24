@@ -3,7 +3,7 @@
 # NerlnetRun.sh - run NerlnetApp on this device (foreground, shell or daemon)
 # and manage its lifecycle as a background service (start/stop/status/logs,
 # start at boot/login with systemd or launchd).
-# NerlnetInstall.sh and NerlnetBuild.sh must have been run first. Nothing here
+# NerlnetInstall.sh (install, which also builds; or build) must have run first. Nothing here
 # needs root: Nerlnet runs from this checkout (no system-wide link).
 # Run ./NerlnetRun.sh --help for usage.
 # -----------------------------------------------------------------------------
@@ -37,9 +37,17 @@ START_LOG_DIR=""
 # Daemon state (per user, survives reboots for the log).
 NERLNET_STATE_DIR="$(nerl_state_dir)"
 DAEMON_PID_FILE="$NERLNET_STATE_DIR/nerlnet.pid"
+# The Erlang log goes to DAEMON_LOG_FILE (NERLNET_LOG_FILE: rotated by the node at
+# NERLNET_LOG_MAX_MB, NERLNET_LOG_FILES older files kept); standard output and error
+# (start banner, native libraries, a VM that fails to boot) go to the console log.
 DAEMON_LOG_FILE="$NERLNET_STATE_DIR/nerlnet.log"
+DAEMON_CONSOLE_FILE="$NERLNET_STATE_DIR/nerlnet.console.log"
+DAEMON_CONSOLE_MAX_BYTES=$(( ${NERLNET_LOG_MAX_MB:-10} * 1024 * 1024 ))
+DAEMON_TOKEN_FILE="$NERLNET_STATE_DIR/token"
 DAEMON_TIMEOUT="${NERLNET_DAEMON_TIMEOUT:-90}"
-STOP_TIMEOUT="${NERLNET_STOP_TIMEOUT:-20}"
+# The node may take up to 30 s to tear a deployment down on SIGTERM
+# (INITIATOR_SHUTDOWN_MS in nerlnetApp.hrl): wait longer than that before SIGKILL.
+STOP_TIMEOUT="${NERLNET_STOP_TIMEOUT:-35}"
 
 # Autostart units.
 SERVICE_NAME="nerlnet"
@@ -87,6 +95,7 @@ Daemon (background service) actions:
   daemon restart         stop + start
   daemon status          Running/stopped, PID, uptime, listening ports, log, autostart state
   daemon logs [-f] [-n N]   Show the last N log lines (default $OptLines); -f follows
+                         (standard output of the node: $DAEMON_CONSOLE_FILE)
   daemon enable [--now]  Start Nerlnet at login/boot: launchd LaunchAgent on macOS,
                          systemd user unit on Linux (--system: system unit; prints the root
                          commands to run unless already root)
@@ -95,7 +104,7 @@ Daemon (background service) actions:
 Options:
   -c, --clear            Remove the rebar3 artefacts (\$REBAR_BASE_DIR, default build/rebar) before running
   -k, --beam-kill        Kill this user's running beam.smp processes before starting
-  -b, --build            Run ./NerlnetBuild.sh (last backend choice) before starting
+  -b, --build            Run 'nerlnet build' (last backend choice) before starting
       --no-release-build Reuse the existing Erlang release instead of running 'rebar3 release'
   -f, --follow           daemon logs: follow the log
   -n, --lines <N>        daemon logs: number of lines (default $OptLines; -n alone = --dry-run)
@@ -197,7 +206,7 @@ parse_args()
         esac
     fi
     if [ -n "$OptBuildDir" ] && [ ! -d "$OptBuildDir" ] && [ "$NERLNET_DRY_RUN" != 1 ]; then
-        nerl_die "--build-dir '$OptBuildDir' does not exist" "Build first: ./NerlnetBuild.sh (or pass the CMake build directory)"
+        nerl_die "--build-dir '$OptBuildDir' does not exist" "Build first: nerlnet build (or pass the CMake build directory)"
     fi
 }
 
@@ -270,7 +279,7 @@ preflight()
         nerl_info "Building first (--build)"
         local bargs=()
         if [ "$NERLNET_ASSUME_YES" = 1 ]; then bargs[${#bargs[@]}]="--yes"; fi
-        nerl_run "$NERLNET_REPO/NerlnetBuild.sh" --build-dir "$NERLNET_BUILD_DIR" ${bargs[@]+"${bargs[@]}"}
+        nerl_run "$NERLNET_REPO/NerlnetInstall.sh" build --build-dir "$NERLNET_BUILD_DIR" ${bargs[@]+"${bargs[@]}"}
     fi
     if [ "$NERLNET_DRY_RUN" != 1 ]; then nerl_require_built_libs; fi
     nerl_info "Repository: $NERLNET_HOME"
@@ -500,19 +509,21 @@ daemon_start()
     build_release
     nerl_run mkdir -p "$NERLNET_STATE_DIR"
     if [ "$NERLNET_DRY_RUN" = 1 ]; then
-        nerl_run nohup "$NERLNET_APP_RELEASE_BIN" foreground ">>$DAEMON_LOG_FILE" "2>&1" "&"
+        nerl_run env "NERLNET_LOG_FILE=$DAEMON_LOG_FILE" nohup "$NERLNET_APP_RELEASE_BIN" foreground ">>$DAEMON_CONSOLE_FILE" "2>&1" "&"
         return 0
     fi
+    rotate_console_log
     printf '\n===== Nerlnet daemon start %s (repo %s, build %s%s) =====\n' "$(date '+%Y-%m-%d %H:%M:%S')" \
-        "$NERLNET_REPO" "$NERLNET_BUILD_DIR" "${NERLNET_DEVICE_IP:+, device ip $NERLNET_DEVICE_IP}" >> "$DAEMON_LOG_FILE"
+        "$NERLNET_REPO" "$NERLNET_BUILD_DIR" "${NERLNET_DEVICE_IP:+, device ip $NERLNET_DEVICE_IP}" | tee -a "$DAEMON_LOG_FILE" >> "$DAEMON_CONSOLE_FILE"
     (
         cd "$NERLNET_APP_DIR" || exit 1
+        export NERLNET_LOG_FILE="$DAEMON_LOG_FILE" # the node logs there and rotates it
         # setsid detaches from the terminal session where available (Linux);
         # on macOS nohup + background is enough (asynchronous jobs ignore SIGINT).
         if nerl_have setsid; then
-            exec setsid nohup "$NERLNET_APP_RELEASE_BIN" foreground >> "$DAEMON_LOG_FILE" 2>&1 < /dev/null
+            exec setsid nohup "$NERLNET_APP_RELEASE_BIN" foreground >> "$DAEMON_CONSOLE_FILE" 2>&1 < /dev/null
         else
-            exec nohup "$NERLNET_APP_RELEASE_BIN" foreground >> "$DAEMON_LOG_FILE" 2>&1 < /dev/null
+            exec nohup "$NERLNET_APP_RELEASE_BIN" foreground >> "$DAEMON_CONSOLE_FILE" 2>&1 < /dev/null
         fi
     ) &
     pid=$!
@@ -526,11 +537,24 @@ daemon_start()
            nerl_kv "Stop" "./NerlnetRun.sh daemon stop" ;;
         1) rm -f "$DAEMON_PID_FILE"
            nerl_error "Nerlnet exited during startup. Last log lines:"
-           tail -n 25 "$DAEMON_LOG_FILE" | sed 's/^/      /' >&2
-           nerl_die "daemon start failed" "Full log: $DAEMON_LOG_FILE" ;;
+           tail -n 15 "$DAEMON_LOG_FILE" 2>/dev/null | sed 's/^/      /' >&2
+           nerl_error "Last lines of its standard output:"
+           tail -n 15 "$DAEMON_CONSOLE_FILE" 2>/dev/null | sed 's/^/      /' >&2
+           nerl_die "daemon start failed" "Full logs: $DAEMON_LOG_FILE and $DAEMON_CONSOLE_FILE" ;;
         *) nerl_warn "Nerlnet (PID $pid) is running but port $NERLNET_INIT_PORT is not listening after ${DAEMON_TIMEOUT}s"
            nerl_hint "Inspect the log: ./NerlnetRun.sh daemon logs -f" ;;
     esac
+}
+
+# The console log is not rotated by the node: keep one older copy when it is too big.
+rotate_console_log()
+{
+    local size
+    [ -f "$DAEMON_CONSOLE_FILE" ] || return 0
+    size="$(wc -c < "$DAEMON_CONSOLE_FILE" | tr -d ' ')"
+    if nerl_is_uint "$size" && [ "$size" -gt "$DAEMON_CONSOLE_MAX_BYTES" ]; then
+        mv -f "$DAEMON_CONSOLE_FILE" "$DAEMON_CONSOLE_FILE.0"
+    fi
 }
 
 stop_pid()
@@ -630,7 +654,7 @@ daemon_logs()
         nerl_info "No log yet at $DAEMON_LOG_FILE (start Nerlnet with ./NerlnetRun.sh daemon start)"
         return 0
     fi
-    nerl_info "Log: $DAEMON_LOG_FILE"
+    nerl_info "Log: $DAEMON_LOG_FILE (standard output of the node: $DAEMON_CONSOLE_FILE)"
     if [ "$OptFollow" = 1 ]; then
         nerl_run tail -n "$OptLines" -f "$DAEMON_LOG_FILE"
     else
@@ -650,6 +674,27 @@ unit_env_lines()
     if [ -n "$OptBuildDir" ]; then printf 'NERLNET_BUILD_DIR=%s\n' "$NERLNET_BUILD_DIR"; fi
     if [ -n "$OptDeviceIp" ]; then printf 'NERLNET_DEVICE_IP=%s\n' "$OptDeviceIp"; fi
     if [ -n "${NERLNET_STATE_DIR:-}" ]; then printf 'NERLNET_STATE_DIR=%s\n' "$NERLNET_STATE_DIR"; fi
+    # access control of the control requests (docs/Discovery.md, "Securing a Nerlnet cluster"):
+    # the secret itself never goes into the unit file, only the path of a private file
+    if [ -n "${NERLNET_TOKEN_FILE:-}" ]; then printf 'NERLNET_TOKEN_FILE=%s\n' "$NERLNET_TOKEN_FILE"
+    elif [ -n "${NERLNET_TOKEN:-}" ]; then printf 'NERLNET_TOKEN_FILE=%s\n' "$DAEMON_TOKEN_FILE"; fi
+    if [ -n "${NERLNET_CONTROL_ALLOW:-}" ]; then printf 'NERLNET_CONTROL_ALLOW=%s\n' "$NERLNET_CONTROL_ALLOW"; fi
+    if [ -n "${NERLNET_LOG_LEVEL:-}" ]; then printf 'NERLNET_LOG_LEVEL=%s\n' "$NERLNET_LOG_LEVEL"; fi
+}
+
+# NERLNET_TOKEN given to 'daemon enable' without NERLNET_TOKEN_FILE: stored in a
+# private file of the state directory (mode 600) that the unit points to.
+store_unit_token()
+{
+    [ -z "${NERLNET_TOKEN_FILE:-}" ] && [ -n "${NERLNET_TOKEN:-}" ] || return 0
+    if [ "$NERLNET_DRY_RUN" = 1 ]; then
+        nerl_info "[dry-run] would store NERLNET_TOKEN in $DAEMON_TOKEN_FILE (mode 600)"
+        return 0
+    fi
+    mkdir -p "$NERLNET_STATE_DIR"
+    ( umask 077; printf '%s\n' "$NERLNET_TOKEN" > "$DAEMON_TOKEN_FILE" )
+    chmod 600 "$DAEMON_TOKEN_FILE"
+    nerl_info "NERLNET_TOKEN stored in $DAEMON_TOKEN_FILE (mode 600) for the autostart unit"
 }
 
 launchd_plist()
@@ -674,6 +719,7 @@ launchd_plist()
     <dict>
         <key>PATH</key><string>$(xml_escape "$PATH")</string>
         <key>NO_COLOR</key><string>1</string>
+        <key>NERLNET_LOG_FILE</key><string>$(xml_escape "$DAEMON_LOG_FILE")</string>
 EOF
     while IFS= read -r kv; do
         [ -n "$kv" ] || continue
@@ -687,8 +733,8 @@ EOF
     <key>RunAtLoad</key><true/>
     <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
     <key>ThrottleInterval</key><integer>15</integer>
-    <key>StandardOutPath</key><string>$(xml_escape "$DAEMON_LOG_FILE")</string>
-    <key>StandardErrorPath</key><string>$(xml_escape "$DAEMON_LOG_FILE")</string>
+    <key>StandardOutPath</key><string>$(xml_escape "$DAEMON_CONSOLE_FILE")</string>
+    <key>StandardErrorPath</key><string>$(xml_escape "$DAEMON_CONSOLE_FILE")</string>
 </dict>
 </plist>
 EOF
@@ -733,6 +779,7 @@ EOF
 
 daemon_enable()
 {
+    store_unit_token
     if nerl_is_macos; then
         nerl_info "Installing launchd agent $LAUNCHD_PLIST"
         if [ "$NERLNET_DRY_RUN" = 1 ]; then

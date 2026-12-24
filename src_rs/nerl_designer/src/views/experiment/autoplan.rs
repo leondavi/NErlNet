@@ -129,7 +129,7 @@ impl AutoPlan {
             let c = colors(ThemeMode::of_ui(ui));
             ui.set_width(640.0_f32.min(ctx.content_rect().width() - 80.0));
             ui.horizontal(|ui| {
-                ui.label(RichText::new(icons::MAGIC_WAND).size(20.0).color(c.glow));
+                ui.label(RichText::new(icons::MAGIC_WAND).size(20.0).color(c.accent_ink));
                 ui.label(RichText::new("Auto-plan the phases").size(18.0).strong());
             });
             ui.label(faint(ui, "Creates a training and a prediction phase over consecutive, non-overlapping rows made of whole batches. The current phases are replaced (undo with Ctrl/⌘+Z)."));
@@ -263,7 +263,7 @@ impl AutoPlan {
                     let who = if ws.is_empty() {
                         "no workers".to_string()
                     } else if ws.len() == env.workers.len() && ws.len() > 2 {
-                        format!("all {} workers", ws.len())
+                        format!("all {}", nerl_theme::text::plural(ws.len(), "worker"))
                     } else {
                         ws.join(", ")
                     };
@@ -314,18 +314,26 @@ impl AutoPlan {
 fn source_picker(ui: &mut Ui, id: &str, env: &Env, selected: &mut Vec<String>, mode: &mut Assign) {
     ui.vertical(|ui| {
         ui.horizontal_wrapped(|ui| {
+            let row_w = ui.max_rect().width();
             for (i, s) in env.sources.iter().enumerate() {
                 let on = selected.contains(&s.name);
                 let col = common::source_color(i, 0);
-                let b = egui::Button::new(RichText::new(format!("{} {}", common::source_type_icon(&s.type_code), s.name)).color(if on {
-                    egui::Color32::BLACK
-                } else {
-                    common::ink(ui, col)
-                }))
-                .fill(if on { col } else { egui::Color32::TRANSPARENT })
-                .stroke(Stroke::new(1.0, alpha(col, 160)))
-                .corner_radius(CornerRadius::same(10));
-                if ui.add(b).on_hover_text(s.info.policy.explain()).clicked() {
+                let label = format!("{} {}", common::source_type_icon(&s.type_code), s.name);
+                let text_col = if on { palette::on_accent(col) } else { common::ink(ui, col) };
+                // one line per chip: elided to the row, the full name on hover
+                let font = egui::TextStyle::Button.resolve(ui.style());
+                let need = ui.painter().layout_no_wrap(label.clone(), font, text_col).size().x + ui.spacing().button_padding.x * 2.0 + 2.0;
+                if need > ui.available_width() && ui.available_width() < row_w - 1.0 {
+                    ui.end_row();
+                }
+                let w = need.min(ui.available_width().max(40.0));
+                let b = egui::Button::new(RichText::new(label).color(text_col))
+                    .fill(if on { col } else { egui::Color32::TRANSPARENT })
+                    .stroke(Stroke::new(1.0, alpha(col, 160)))
+                    .corner_radius(CornerRadius::same(10))
+                    .truncate();
+                let r = ui.allocate_ui(egui::vec2(w, ui.spacing().interact_size.y), |ui| ui.add(b)).inner;
+                if r.on_hover_text(format!("{}\n{}", s.name, s.info.policy.explain())).clicked() {
                     if on {
                         selected.retain(|x| x != &s.name);
                     } else {

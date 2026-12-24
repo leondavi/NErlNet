@@ -58,8 +58,8 @@ what needs attention.
 | | 2 Setup | Choose the three files and edit what matters for execution: device IPs and entity placement, sources (type, policy, frequency, epochs, sensor driver args), which model each worker runs (libtorch / ONNX Runtime, execution provider, inference-only), batch size, dataset, phases and source pieces. Live validation (`nerl_model` + execution checks); atomic saves; “Open in NerlDesigner”. |
 | | 3 Variants | Optional: precision (wire type, `model_dtype`), federated knobs and data partitioning – applied to a **copy** of the configs per run – and the sweep builder. |
 | | 4 Doctor | The **ready-to-run checklist** (configs valid, cluster reachable, environment OK) with “Go to Execution”, plus every environment check with its fix command and the settings (repository, interpreter, motion, theme). |
-| **Execution** | 1 Cluster | Start Nerlnet on each device – on this machine (managed child, live log) or over SSH – and wait until port 8484 listens; stop / restart. |
-| | 2 Machines & network | **Machines**: every device with live reachability (concurrent TCP probes of 8484 and each entity port with backoff), p50 latency + sparkline, last seen, `/status` state, version and `lastError`, ports open vs expected, quick actions (probe, logs, start / stop / restart via daemon or SSH, reset). **Network map**: the connection map with device containers, router↔router and router↔entity links, live node and link health, per-link traffic when reported (`link.<peer>.*`), `linksProperties` emulation labels, route highlighting (click a source), drag, zoom/pan and a minimap. |
+| **Execution** | 1 Cluster | Start Nerlnet on each device – on this machine (managed child, live log) or over SSH – and wait until port 8484 listens; stop / restart. **Session** controls for the whole cluster: **New session** (send the configs and stop before the first phase), **End session** (`POST /session/end?id=` on every device; Nerlnet keeps running), **Reset** (`/reset`) and **Restart managed** as the recovery step, with the session of every device (ours, started elsewhere, none, or unsupported before 1.7.2). |
+| | 2 Machines & network | **Machines**: every device with live reachability (concurrent TCP probes of 8484 and each entity port with backoff), p50 latency + sparkline, last seen, `/status` state, version and `lastError`, ports open vs expected, quick actions (probe, logs, start / stop / restart via daemon or SSH, reset). **Network map**: the connection map with device containers, router↔router and router↔entity links, live node and link health, per-link traffic when reported (`link.<peer>.*`), `linksProperties` emulation labels, route highlighting (click a source), drag, zoom/pan and a minimap. **Discover & map**: the Nerlnet hosts of the LAN (UDP discovery protocol v1 on port 8484, TCP `/status` sweep of the local /24 when nothing answers or on request, other subnets by address or CIDR) with version/release, state, session, backends and OS; every DC device is matched to the host answering its address and can be pointed at another host or address – runs use that address in their **copy** of the DC (`host_map` in `nerlworld.json`, the DC file is not changed); reachability, version mismatches and sessions started elsewhere are flagged. |
 | | 3 Run | Mission-control dashboard: pre-flight, HUD tiles and gauges, step timeline, live cluster map, errors with suggested fixes, console, cancel and step mode. |
 | | 4 Monitor | Health map, inspector with metric charts (phase boundaries marked), events, alert rules, daemon logs, confirmed controls and recording. |
 | **Results** | 1 Runs | Every run with status, variant, duration and wire volume; open, add to comparison, open folder. |
@@ -81,8 +81,35 @@ failed, teal = finished. Results: green = results ready, amber = partial, grey
 ⌘↩ runs the experiment, F5 probes the machines (Machines & network).
 
 **Deep links.** `--page` accepts the step names (`workspace`, `setup`,
-`variants`, `doctor`, `cluster`, `machines`, `network`, `run`, `monitor`,
-`runs`, `results`, `compare`, `export`) and the older names (`home`, `plan`).
+`variants`, `doctor`, `cluster`, `machines`, `network`, `hosts` (Discover &
+map, starts a discovery), `run`, `monitor`,
+`runs`, `results`, `compare`, `export`) and the older names (`home`, `plan`);
+`--tab` picks the Results tab (`overview`, `training`, `prediction`,
+`communication`, `federated`, `reproducibility`). For screenshots, `--theme dark|light`
+sets the theme for that session only (not saved), `--dialog about` opens the
+About window and `--card prepare|execution|results` a section's status card.
+
+**Sessions between runs.** With a bridge 1.1 (`ready.commands` lists
+`end_session`) and Nerlnet 1.7.2 devices, every run asks the bridge to end the
+session on every device after its last phase (Run options › “End the session
+after each run”, `end_session_after_run`): the devices keep `NerlnetRun.sh`
+running and take the next run or sweep variant directly. Managed devices are
+restarted between sweep variants only as a recovery step – after a failed or
+cancelled run, or when the bridge or the devices have no sessions (Run options
+› “Restart managed devices when needed between sweep runs”). A run warns when a
+device runs a session started elsewhere (it replaces it).
+
+**Unattended runs.** `--run` starts one run of the workspace, `--sweep` the
+sweep saved on the Variants step (it starts the managed devices first; between
+runs the session is ended, or the devices restart as described above);
+`--quit-when-done` closes NerlWorld afterwards. With `--screenshot FILE`,
+`--screenshot-after SECS` takes the picture after that many seconds – e.g.
+the Monitor during a run:
+
+```bash
+nerlworld --sweep --quit-when-done examples/local_single_machine/fedavg
+nerlworld --sweep --page monitor --screenshot monitor.png --screenshot-after 12 my_workspace
+```
 
 ## A run folder
 
@@ -96,7 +123,7 @@ failed, teal = finished. Results: green = results ready, amber = partial, grey
 │                            communication, frequencies, batches, fl_rounds, warnings
 ├── phase*_*.csv             loss / performance / batches / communication / frequencies / fl rounds
 ├── fl_rounds_tidy.csv       run,collaboration,round,client,metric,value
-├── figures/*.svg            loss curves, confusion matrices, FL accuracy (+ “Save PNG” screenshots)
+├── figures/*.svg            loss curves, confusion matrices, FL accuracy when reported (+ “Save PNG” screenshots)
 ├── monitor/                 monitoring recordings made during the run
 └── nerlworld_console.log
 ```

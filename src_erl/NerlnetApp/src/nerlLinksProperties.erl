@@ -16,6 +16,13 @@
 %%% floats or numeric strings), lossPct <= 100, 0 means unlimited for
 %%% bandwidthKbps and queuePkts. lossClasses lists traffic classes
 %%% (control | fl | data | bulk) subject to emulated loss.
+%%% outages lists the windows during which the link is down, in milliseconds
+%%% from the moment the transport is configured ("r2->r1": {"outages":
+%%% [[20000, 35000]]}): [startMs, endMs] with 0 =< startMs < endMs (numbers or
+%%% numeric strings), any order (parsed: sorted by start), no overlap
+%%% (touching windows are allowed). While a window is open every request on
+%%% the link fails as connect_failed without being sent (the router failover
+%%% detects it). Older devices reject outages (unknown property).
 %%%
 %%% "default" overrides the built-in defaults; each link entry overrides the
 %%% resulting default. Only parsing/validation lives here; the transport
@@ -30,7 +37,8 @@
 -export([parse/2, lookup/3, builtin_defaults/0]).
 
 -type link_props() :: #{latencyMs := number(), jitterMs := number(), bandwidthKbps := number(),
-                        lossPct := number(), queuePkts := number(), lossClasses := [atom()]}.
+                        lossPct := number(), queuePkts := number(), lossClasses := [atom()],
+                        outages := [{number(), number()}]}.
 -type parsed() :: #{default := link_props(), {atom(), atom()} => link_props()}.
 -export_type([link_props/0, parsed/0]).
 
@@ -73,7 +81,8 @@ builtin_defaults() ->
     bandwidthKbps => ?LINK_DEFAULT_BANDWIDTH_KBPS,
     lossPct => ?LINK_DEFAULT_LOSS_PCT,
     queuePkts => ?LINK_DEFAULT_QUEUE_PKTS,
-    lossClasses => ?LINK_DEFAULT_LOSS_CLASSES}.
+    lossClasses => ?LINK_DEFAULT_LOSS_CLASSES,
+    outages => []}.
 
 %%% ------------------------------------------------------------------
 %%% Internal
@@ -140,7 +149,7 @@ parse_props(Key, Props, _Base) ->
   fail(Key, {not_an_object, Props}).
 
 prop_name(Key, PropBin) ->
-  Known = [latencyMs, jitterMs, bandwidthKbps, lossPct, queuePkts, lossClasses],
+  Known = [latencyMs, jitterMs, bandwidthKbps, lossPct, queuePkts, lossClasses, outages],
   case [P || P <- Known, atom_to_binary(P) =:= to_bin(PropBin)] of
     [Prop] -> Prop;
     [] -> fail(Key, {unknown_property, PropBin})
@@ -150,6 +159,14 @@ prop_value(Key, lossClasses, Classes) when is_list(Classes) ->
   [traffic_class(Key, C) || C <- Classes];
 prop_value(Key, lossClasses, Other) ->
   fail(Key, {lossClasses, {not_a_list, Other}});
+prop_value(Key, outages, Windows) when is_list(Windows) ->
+  Parsed = lists:sort([outage_window(Key, W) || W <- Windows]),
+  lists:foldl(fun({Start, _End} = W, {_, PrevEnd}) when Start < PrevEnd -> fail(Key, {outages, {overlap, Start}}), W;
+                 (W, _Prev) -> W
+              end, {0, 0}, Parsed),
+  Parsed;
+prop_value(Key, outages, Other) ->
+  fail(Key, {outages, {not_a_list, Other}});
 prop_value(Key, Prop, Value) ->
   {Prop, Max} = lists:keyfind(Prop, 1, ?NUMERIC_PROPS),
   case to_number(Value) of
@@ -158,6 +175,15 @@ prop_value(Key, Prop, Value) ->
     {ok, N} when Max =/= infinity, N > Max -> fail(Key, {Prop, {above_max, Value, Max}});
     {ok, N} -> N
   end.
+
+%% [startMs, endMs] -> {Start, End}, 0 =< Start < End
+outage_window(Key, [StartRaw, EndRaw] = W) ->
+  case {to_number(StartRaw), to_number(EndRaw)} of
+    {{ok, Start}, {ok, End}} when Start >= 0, End > Start -> {Start, End};
+    {{ok, _}, {ok, _}} -> fail(Key, {outages, {bad_bounds, W}});
+    _ -> fail(Key, {outages, {not_a_number, W}})
+  end;
+outage_window(Key, W) -> fail(Key, {outages, {bad_window, W}}).
 
 traffic_class(Key, Class) ->
   Normalized = string:lowercase(to_bin(Class)),

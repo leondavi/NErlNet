@@ -85,7 +85,7 @@ One command installs libtorch for the device and writes `build/torch_env.sh`
 
 ```bash
 ./NerlnetInstall.sh --torch                 # auto: CUDA build if an NVIDIA GPU is found, MPS on Apple silicon, else CPU
-./NerlnetBuild.sh --infra torch             # libtorch workers (--infra all builds every backend)
+nerlnet build --infra torch             # libtorch workers (--infra all builds every backend)
 ```
 
 | `NerlnetInstall.sh` flag | Meaning |
@@ -96,7 +96,7 @@ One command installs libtorch for the device and writes `build/torch_env.sh`
 | `--torch-from-pip` | reuse the `torch` installed in the active venv / `python3` |
 | `--torch-uninstall` | remove the libtorch installed by the script and `build/torch_env.sh` |
 
-`NerlnetBuild.sh` sources `build/torch_env.sh`. Manual CMake builds find libtorch in this order:
+`nerlnet build` sources `build/torch_env.sh`. Manual CMake builds find libtorch in this order:
 `-DTorch_DIR=<dir with TorchConfig.cmake>` / `-DTORCH_CMAKE_PREFIX`, `-DTORCH_ROOT` or `$TORCH_ROOT`,
 the `torch` package of the `python3` found by CMake, then common locations
 (`/usr/local/lib/libtorch`, `/opt/libtorch`, `~/libtorch`, Homebrew's `pytorch`):
@@ -123,11 +123,25 @@ driver, then use `"device": "cuda"`, `"cuda:1"` or `"auto"`. Inputs are copied t
 GPU with non-blocking copies; predictions are returned to the CPU contiguous.
 
 **Edge devices (Raspberry Pi / Jetson).** Use `--torch-from-pip` with a wheel built for
-the board, or a vendor libtorch with `--torch-dir`. Set `num_threads` per worker when
-several workers share a small CPU.
+the board, or a vendor libtorch with `--torch-dir`.
 
 `"device": "auto"` picks CUDA, then MPS, then CPU. The default is `cpu`: small edge models
 with several workers per device are usually fastest on the CPU.
+
+**Threads with several workers.** A worker without `num_threads` uses the libtorch default
+of the node divided by the number of torch workers on that node (at least 1;
+`NERLTORCH_NUM_THREADS` overrides the default), set on every train / predict call. Before
+1.7.2 each worker started the full libtorch default, and the OpenMP thread teams of workers
+training at the same time spun against each other: measured on a 10-core Mac with 4 / 8
+workers, 1.4x to 2.8x more samples per second with the split (up to 15x in the worst case).
+An explicit `num_threads` still wins for its worker.
+
+**MPS (Apple GPU) with several workers.** All workers of a node share one Metal device and
+queue, and every batch waits for the GPU twice (loss check, loss value). Measured on an M-series
+Mac: a small CNN (two conv layers, batch 64) trains at about 12 000 samples/s with one MPS
+worker, but 8 000 to 11 000 samples/s in total with 2 to 4 MPS workers in the same node; a
+784-256-128-10 MLP trains 12x faster on the CPU (one thread) than on MPS. Use one MPS worker
+per node for larger models and the CPU for small models.
 
 ## Model entry in the distributed config
 
@@ -308,7 +322,7 @@ are separated by `,`.
 | `class_weights` | uniform | cross_entropy / nll per class weights, e.g. `1.0x2.0x1.0` (one per model output) |
 | `grad_clip` (`max_grad_norm`) | `0` (off) | max global L2 norm of the gradients |
 | `grad_accum_steps` | `1` | micro-batches whose gradients are accumulated per optimizer update (also across received batches) |
-| `batch_size` | `0` (whole batch) | mini-batch size inside a received Nerlnet batch |
+| `batch_size` | `0` (whole batch) | mini-batch size inside a received Nerlnet batch. The loss reported for a received batch is the loss of its last mini-batch in the last local epoch (the batch mean loss with the defaults `batch_size` 0 and `epochs` 1) |
 | `shuffle` | `false` | shuffle samples before mini-batching |
 | `input_tensor_shape` | | `[batch, d1, ...]` - every sample is reshaped to `[d1, ...]` (train and predict). Enables the shape check |
 | `labels_shape` | model output | `[batch, l1, ...]`; when missing it is inferred from the model output (one value per output) |
@@ -317,12 +331,14 @@ are separated by `,`.
 | `w_init_rand` | `false` | re-initialize TorchScript parameters N(0, 0.02) (spec models are always freshly initialized) |
 | `seed` | | seeds the initialization: workers with the same seed start from identical weights (federated learning) |
 | `device` | `cpu` | `auto`, `cpu`, `cuda`, `cuda:N`, `mps` |
-| `num_threads` | libtorch default | intra-op threads used by this worker |
+| `num_threads` | libtorch default / torch workers of the node | intra-op threads used by this worker (see [Platform notes](#platform-notes)) |
 | `model_dtype` | `auto` | `auto`, `float32`, `float16`, `bfloat16`, `match_input` - see [Quantized inputs](#quantized-inputs) |
 | `input_scale` | `1` | multiplies integer inputs (uint8 / int8 / int16 / int32), e.g. `1/255` for pixels; labels are not scaled |
 | `output_type` | `float` (`double` for double inputs) | NerlTensor type of predictions, e.g. `float16` for quantized results |
 | `fl_include_buffers` | `true` | weights exchange includes floating point buffers (BatchNorm running statistics) |
+| `init_checkpoint` | | start from saved weights: a file written by `save_models()` (relative to `<runtime>/checkpoints`, e.g. `exp1/worker_1.pt`); read by the Erlang worker, see [docs/DataPath.md](../../docs/DataPath.md#model-checkpoints) |
 | `fl_reset_optimizer` | `false` | reset the optimizer state when federated weights are set (lbfgs always resets) |
+| `fedprox_mu` | `0` | FedProx proximal coefficient: every optimizer update adds the gradient of `mu/2 ‖w − w_global‖²`, `w_global` = the weights of the last `set_weights_nif` (the round's global model). Set by the client for `fedprox` collaborations (`strategy.params.mu`); `0` or no global model yet = plain training |
 
 ### Optimizers
 
@@ -350,6 +366,12 @@ PyTorch default of the optimizer (except `lr`, which is shared and defaults to `
 For float16 models every `eps` is raised to at least `1e-4`. The optimizer state is reset when the
 model dtype or device changes, on `load_model_nif`, and on `set_weights_nif` for `lbfgs` or with
 `fl_reset_optimizer`; `set_weights_nif` always drops accumulated gradients.
+
+**FedProx**: with `fedprox_mu > 0`, `set_weights_nif` also snapshots the trainable parameters (in
+the model dtype / device). The proximal gradient `mu (w − w_global)` is added once per optimizer
+update, before gradient clipping (after `grad_accum_steps` micro-batches); `lbfgs` minimizes the
+loss plus the proximal term. Reported losses are the task loss without the term. `load_model_nif`
+drops the snapshot.
 
 ### Learning rate schedules
 
@@ -455,7 +477,7 @@ values are folded into `[X, Y, 1]` so float headers stay exact.
 | `train_nif(ModelId, Binary, Type)` | `{nerlnif, LossBinary, float, TimeUs}` \| `{nerlnif, nan, TimeUs}` \| `{error, Msg}` |
 | `predict_nif(ModelId, Binary, Type)` | `{nerlnif, PredBinary, PredType, TimeUs}` \| `{error, Msg}` |
 | `save_model_nif(ModelId, Path)` / `load_model_nif(ModelId, Path)` | checkpoint: TorchScript archive (pt_path models) or `torch::save` archive (spec models) |
-| `get_model_info_nif(ModelId)` | `#{kind, device, dtype, model_dtype, optimizer, loss, lr, lr_scheduler, optimizer_steps, scheduler_steps, param_count, weights_count, layers, output_shape}` |
+| `get_model_info_nif(ModelId)` | `#{kind, device, dtype, model_dtype, optimizer, loss, lr, lr_scheduler, fedprox_mu, optimizer_steps, scheduler_steps, param_count, weights_count, layers, output_shape}` |
 | `get_torch_info_nif()` | `#{version, cuda, cuda_devices, mps, num_threads, num_interop_threads}` |
 | `encode_nif/2`, `decode_nif/2`, `nerltensor_sum_nif/3`, `nerltensor_scalar_multiplication_nif/3`, `printTensor/2` | NerlTensor helpers, every type |
 | `start_/stop_train_negotiator`, `start_/stop_predict_negotiator`, `call_to_train/4`, `call_to_predict/4` | used by `workerGeneric` |

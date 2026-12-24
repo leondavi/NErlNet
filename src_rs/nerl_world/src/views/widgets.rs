@@ -37,19 +37,27 @@ pub fn severity_label(s: nerl_model::Severity) -> &'static str {
 }
 
 /// A filled status dot; `pulse` animates it for active states.
+///
+/// The allocation holds the whole pulse ([`STATUS_DOT_EXTENT`] from the
+/// centre), so a dot at the edge of a clipped row keeps its full ring.
 pub fn status_dot(ui: &mut Ui, color: Color32, pulse: bool) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(2.0 * STATUS_DOT_EXTENT), Sense::hover());
     let center = rect.center();
     if pulse {
-        let t = ui.input(|i| i.time) as f32;
-        let r = 4.0 + 2.5 * (0.5 + 0.5 * (t * 4.0).sin());
+        let p = nerl_theme::anim::pulse(ui.ctx(), 1.6);
+        let r = STATUS_DOT_R + 2.5 * p;
         ui.painter()
             .circle_filled(center, r + 1.5, color.gamma_multiply(0.25));
-        ui.ctx().request_repaint_after(Duration::from_millis(50));
+        nerl_theme::anim::keep_alive(ui.ctx());
     }
-    ui.painter().circle_filled(center, 4.0, color);
+    ui.painter().circle_filled(center, STATUS_DOT_R, color);
     resp
 }
+
+/// Radius of a [`status_dot`].
+pub const STATUS_DOT_R: f32 = 4.0;
+/// How far a pulsing [`status_dot`] paints from its centre (+1 of margin).
+pub const STATUS_DOT_EXTENT: f32 = STATUS_DOT_R + 2.5 + 1.5 + 1.0;
 
 /// A small pill.
 pub fn pill(ui: &mut Ui, text: &str, color: Color32) -> Response {
@@ -107,7 +115,7 @@ pub fn error_card(ui: &mut Ui, title: &str, message: &str, hint: &str, details: 
                     ui.label(
                         RichText::new("Suggested fix:")
                             .strong()
-                            .color(palette::SUCCESS),
+                            .color(ink(ui, palette::SUCCESS)),
                     );
                     ui.label(RichText::new(hint).color(col.text));
                 });
@@ -157,14 +165,57 @@ pub fn kv_grid(ui: &mut Ui, id: &str, rows: &[(&str, String)]) {
 }
 
 /// A path shown compactly with the full path on hover.
+///
+/// Long paths keep their end (`…/scratch/my_workspace`) and leave room for
+/// a couple of buttons after them in the row.
 pub fn path_label(ui: &mut Ui, path: &Path) -> Response {
-    ui.label(
-        RichText::new(crate::paths::display(path))
-            .monospace()
-            .size(12.0),
+    let col = c(ui);
+    let w = (ui.available_width() - PATH_ROW_RESERVE).max(120.0);
+    nerl_theme::text::fitted_label_tail(
+        ui,
+        &crate::paths::display(path),
+        egui::FontId::monospace(12.0),
+        col.text,
+        w,
     )
     .on_hover_text(path.display().to_string())
 }
+
+/// A form label for a JSON field: plain title and unit, with the help text
+/// and the JSON key on hover (shared labels of `nerl_model::labels`).
+pub fn field_label(ui: &mut Ui, key: &str) -> Response {
+    let col = c(ui);
+    let l = nerl_model::labels::field(key);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.label(RichText::new(nerl_model::labels::title(key)).color(col.text));
+        if !l.unit.is_empty() {
+            ui.label(RichText::new(l.unit).size(11.0).color(col.text_weak));
+        }
+    })
+    .response
+    .on_hover_text(nerl_model::labels::tooltip(key))
+}
+
+/// Fusers of the workspace's fusion collaborations: their predictions are
+/// the fused ones (labelled "fused" on the maps and in the results).
+pub fn fusers(app: &crate::app::NerlWorldApp) -> std::collections::HashSet<String> {
+    app.configs
+        .dc
+        .as_ref()
+        .map(|d| {
+            d.value
+                .collaborations
+                .iter()
+                .filter(|c| c.paradigm == "fusion")
+                .flat_map(|c| c.roles.fuser.clone().unwrap_or_default())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Room kept after a [`path_label`] for the row's buttons.
+pub const PATH_ROW_RESERVE: f32 = 130.0;
 
 /// A copyable command line.
 pub fn command_line(ui: &mut Ui, cmd: &str) {
@@ -247,6 +298,11 @@ pub fn progress(ui: &mut Ui, fraction: f32, label: &str) {
     if !label.is_empty() {
         ui.label(RichText::new(label).size(11.5).color(col.text_weak));
     }
+}
+
+/// A readable text colour for an accent on the current theme's panels.
+pub fn ink(ui: &Ui, color: Color32) -> Color32 {
+    nerl_theme::palette::ink(nerl_theme::ThemeMode::of_ui(ui), color)
 }
 
 #[cfg(test)]

@@ -8,8 +8,8 @@ use crate::views::source_form;
 use crate::widgets::{self, checked_field, enum_combo, form_grid, row_label, text_field};
 use egui::{RichText, Ui};
 use nerl_model::validate::{valid_ipv4, valid_name, valid_port};
-use nerl_model::{defs, DcWorker, DistributedConfig, EntityKind, ServerCfg, Worker};
-use nerl_theme::{icons, palette, widgets as tw};
+use nerl_model::{defs, display_name, DcWorker, DistributedConfig, EntityKind, ServerCfg, Worker};
+use nerl_theme::{icons, palette, widgets as tw, Role};
 use std::net::Ipv4Addr;
 
 #[derive(Default)]
@@ -24,6 +24,7 @@ pub struct Inspector {
     local_ip: Option<Ipv4Addr>,
     new_link: String,
     links: super::link_props::LinkEditor,
+    router: super::router_panel::RouterPanel,
 }
 
 /// What a name field renames.
@@ -54,13 +55,56 @@ fn settings_basic(ui: &mut Ui, dc: &mut DistributedConfig) {
         ui.end_row();
     });
     ui.add_space(6.0);
-    for (title, cfg) in [
-        ("\u{E616} Main Server (cluster controller)", &mut dc.main_server),
-        ("\u{EB5A} API Server (experiment control)", &mut dc.api_server),
-    ] {
-        ui.label(RichText::new(title).strong());
-        server_editor(ui, title, cfg);
+    ui.label(RichText::new(format!("{} Main Server (cluster controller)", Role::MainServer.icon())).strong());
+    server_editor(ui, "main-server", &mut dc.main_server);
+    api_endpoint_editor(ui, "settings", dc);
+}
+
+/// The main server's API endpoint: explanation, port and extra arguments.
+pub fn api_endpoint_editor(ui: &mut Ui, id: &str, dc: &mut DistributedConfig) {
+    ui.add_space(4.0);
+    ui.label(RichText::new(format!("{} API endpoint", Role::ApiServer.icon())).strong().color(Role::ApiServer.color()));
+    ui.label(RichText::new(API_EXPLANATION).small().weak());
+    form_grid(ui, (id, "api"), |ui| {
+        crate::widgets::field_label(ui, "api.port");
+        checked_field(ui, &mut dc.api_endpoint_mut().port, 120.0, valid_port, "port");
+        ui.end_row();
+        crate::widgets::field_label(ui, "api.args");
+        ui.add(
+            egui::TextEdit::singleline(&mut dc.api_endpoint_mut().args).desired_width(ui.spacing().text_edit_width).hint_text("optional"),
+        );
+        ui.end_row();
+    });
+}
+
+/// One line on what the API endpoint is.
+pub const API_EXPLANATION: &str =
+    "The Python ApiServer talks to the main server through this endpoint (its own process and port, on the main server's device).";
+
+/// Warning and quick fix when a file put the API endpoint on another device
+/// than the main server (or on none). Returns `true` when the fix was applied.
+pub fn api_split_notice(ui: &mut Ui, dc: &mut DistributedConfig) -> bool {
+    if !dc.api_split() {
+        return false;
     }
+    let main = dc.main_server_device().map(|i| dc.devices[i].name.clone()).unwrap_or_default();
+    let text = match dc.api_device() {
+        Some(i) => format!(
+            "{} The API endpoint is on device {}, not with the main server on {main}. They are one unit.",
+            icons::WARNING,
+            dc.devices[i].name
+        ),
+        None => format!("{} The API endpoint is not placed on a device. It belongs with the main server on {main}.", icons::WARNING),
+    };
+    ui.label(RichText::new(text).small().color(palette::WARNING));
+    if ui
+        .button(format!("{} Move the API endpoint to {main}", icons::WRENCH))
+        .on_hover_text("Place the API endpoint on the main server's device")
+        .clicked()
+    {
+        return dc.colocate_api_with_main_server();
+    }
+    false
 }
 
 pub fn server_editor(ui: &mut Ui, id: &str, cfg: &mut ServerCfg) {
@@ -69,7 +113,7 @@ pub fn server_editor(ui: &mut Ui, id: &str, cfg: &mut ServerCfg) {
         checked_field(ui, &mut cfg.port, 120.0, valid_port, "port");
         ui.end_row();
         row_label(ui, "Args", "Extra arguments");
-        ui.add(egui::TextEdit::singleline(&mut cfg.args).desired_width(220.0));
+        ui.add(egui::TextEdit::singleline(&mut cfg.args).desired_width(ui.spacing().text_edit_width).hint_text("optional"));
         ui.end_row();
     });
 }
@@ -104,7 +148,7 @@ impl Inspector {
         tw::caption(ui, "Inspector");
         ui.label("Select a device, entity, worker chip, link or collaboration on the canvas to edit it.");
         ui.add_space(8.0);
-        if ui.button("\u{E270} Cluster settings & servers").clicked() {
+        if ui.button("\u{E270} Cluster settings & main server").clicked() {
             st.selection = Selection::Settings;
         }
         ui.add_space(8.0);
@@ -174,11 +218,12 @@ impl Inspector {
             self.name_row(ui, st, &d.name, NameTarget::Device(i));
             row_label(ui, "IPv4", "Address other devices reach this host at");
             let host = self.this_host();
-            ui.horizontal(|ui| {
+            // the "This host" button wraps under the field in a narrow inspector
+            ui.horizontal_wrapped(|ui| {
                 if let Some(dc) = dc_mut(st) {
                     let ip = &mut dc.devices[i].ipv4;
                     let ok = valid_ipv4(ip);
-                    text_field(ui, ip, 140.0, ok, "e.g. 192.168.1.10");
+                    text_field(ui, ip, ui.spacing().text_edit_width.min(140.0), ok, "e.g. 192.168.1.10");
                     let label = if host.is_loopback() { format!("This host ({host}, no network)") } else { format!("This host ({host})") };
                     if ui
                         .add_enabled(*ip != host.to_string(), egui::Button::new(format!("{} {label}", icons::DESKTOP)).small())
@@ -192,12 +237,30 @@ impl Inspector {
             ui.end_row();
         });
         self.device_port_conflicts(ui, st, i);
+        super::discover_panel::device_section(ui, st, i);
         self.scanner_ui(ui, st, i);
         ui.add_space(6.0);
         tw::caption(ui, "Hosted entities");
         let dc = st.project.dc.as_ref().expect("dc");
         let mut remove = None;
+        let mut colocate = false;
         for e in &d.entities {
+            if e == defs::API_SERVER {
+                // part of the main server: listed with it, or flagged when split
+                if dc.api_split() {
+                    ui.horizontal(|ui| {
+                        widgets::dot(ui, palette::WARNING);
+                        if ui.link(format!("{} API endpoint of the main server", Role::ApiServer.icon())).clicked() {
+                            st.selection = Selection::Entity(defs::MAIN_SERVER.to_string());
+                        }
+                        ui.weak(format!(":{}", dc.api_endpoint().port));
+                        if ui.small_button(format!("{} move to the main server", icons::WRENCH)).clicked() {
+                            colocate = true;
+                        }
+                    });
+                }
+                continue;
+            }
             ui.horizontal(|ui| {
                 let k = dc.entity_kind(e);
                 widgets::dot(ui, k.map(kind_color).unwrap_or(palette::ERROR));
@@ -207,12 +270,15 @@ impl Inspector {
                 if let Some(p) = dc.entity_port(e) {
                     ui.weak(format!(":{p}"));
                 }
+                if e == defs::MAIN_SERVER && dc.api_device() == Some(i) {
+                    ui.weak(format!("+ API :{}", dc.api_endpoint().port));
+                }
                 if ui.small_button("\u{E4F8}").on_hover_text("Remove from this device").clicked() {
                     remove = Some(e.clone());
                 }
             });
         }
-        let candidates: Vec<String> = dc.entity_names().into_iter().filter(|e| !d.entities.contains(e)).collect();
+        let candidates: Vec<String> = dc.node_names().into_iter().filter(|e| !d.entities.contains(e)).collect();
         let mut add = None;
         egui::ComboBox::from_id_salt(("dev-add", i)).selected_text("\u{E3D4} place entity…").show_ui(ui, |ui| {
             for e in &candidates {
@@ -223,6 +289,9 @@ impl Inspector {
             }
         });
         if let Some(dc) = dc_mut(st) {
+            if colocate {
+                dc.colocate_api_with_main_server();
+            }
             if let Some(e) = remove {
                 dc.unassign_entity(&e);
             }
@@ -286,7 +355,7 @@ impl Inspector {
                 }
             }
             if let Some(s) = &self.scanner {
-                ui.add(egui::ProgressBar::new(s.progress()).show_percentage().desired_width(220.0));
+                ui.add(egui::ProgressBar::new(s.progress()).show_percentage().desired_width(ui.available_width().min(220.0)));
                 if !s.finished() {
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
                 }
@@ -334,13 +403,18 @@ impl Inspector {
         let mut fix = None;
         for c in &conflicts {
             ui.label(
-                RichText::new(format!("{} Port {} is used by {}", icons::WARNING, c.port, c.entities.join(", ")))
-                    .small()
-                    .color(palette::ERROR),
+                RichText::new(format!(
+                    "{} Port {} is used by {}",
+                    icons::WARNING,
+                    c.port,
+                    c.entities.iter().map(|e| display_name(e)).collect::<Vec<_>>().join(", ")
+                ))
+                .small()
+                .color(palette::ERROR),
             );
             ui.horizontal_wrapped(|ui| {
                 for e in c.entities.iter().skip(1) {
-                    if ui.small_button(format!("{} Use free port for {e}", icons::WRENCH)).clicked() {
+                    if ui.small_button(format!("{} Use free port for {}", icons::WRENCH, display_name(e))).clicked() {
                         fix = Some(e.clone());
                     }
                 }
@@ -353,7 +427,7 @@ impl Inspector {
 
     fn apply_free_port(st: &mut State, entity: &str) {
         if let Some(p) = dc_mut(st).and_then(|dc| dc.use_free_port(entity)) {
-            st.toasts.info(format!("{entity} now listens on port {p}"));
+            st.toasts.info(format!("{} now listens on port {p}", display_name(entity)));
         }
     }
 
@@ -361,7 +435,7 @@ impl Inspector {
     fn entity_port_conflict(ui: &mut Ui, st: &mut State, name: &str) {
         let Some(dc) = st.project.dc.as_ref() else { return };
         let Some(c) = dc.port_conflict_of(name) else { return };
-        let others: Vec<&str> = c.entities.iter().map(String::as_str).filter(|e| *e != name).collect();
+        let others: Vec<String> = c.entities.iter().filter(|e| e.as_str() != name).map(|e| display_name(e)).collect();
         let device = dc.device_of(name).map(|i| dc.devices[i].name.clone()).unwrap_or_default();
         let next = dc.entity_port(name).and_then(|p| p.trim().parse::<u16>().ok()).and_then(|p| p.checked_add(1)).unwrap_or(8081);
         let free = dc.next_free_port(next);
@@ -371,8 +445,9 @@ impl Inspector {
                 .small()
                 .color(palette::ERROR),
         );
+        let what = if name == defs::API_SERVER { "API endpoint: use" } else { "Use" };
         if ui
-            .button(format!("{} Use free port ({free})", icons::WRENCH))
+            .button(format!("{} {what} free port ({free})", icons::WRENCH))
             .on_hover_text("Move this entity to the next port no other entity of the cluster uses")
             .clicked()
         {
@@ -381,6 +456,9 @@ impl Inspector {
     }
 
     pub fn entity_panel(&mut self, ui: &mut Ui, st: &mut State, name: &str) {
+        // the API endpoint is edited in the main server's panel
+        let api_focus = name == defs::API_SERVER;
+        let name = if api_focus { defs::MAIN_SERVER } else { name };
         let Some(dc) = st.project.dc.as_ref() else { return };
         let Some(kind) = dc.entity_kind(name) else {
             st.selection = Selection::None;
@@ -393,6 +471,11 @@ impl Inspector {
         });
         ui.add_space(4.0);
         let special = matches!(kind, EntityKind::MainServer | EntityKind::ApiServer);
+        if kind == EntityKind::MainServer {
+            ui.label(
+                RichText::new("The cluster controller. Its API endpoint is part of it and always runs on the same device.").small().weak(),
+            );
+        }
         form_grid(ui, ("ent", name), |ui| {
             if !special {
                 self.name_row(ui, st, name, NameTarget::Entity);
@@ -400,7 +483,7 @@ impl Inspector {
             let dc = st.project.dc.as_mut().expect("dc");
             match kind {
                 EntityKind::MainServer | EntityKind::ApiServer => {
-                    let cfg = if kind == EntityKind::MainServer { &mut dc.main_server } else { &mut dc.api_server };
+                    let cfg = &mut dc.main_server;
                     row_label(ui, "Port", "HTTP port");
                     checked_field(ui, &mut cfg.port, 120.0, valid_port, "port");
                     ui.end_row();
@@ -431,8 +514,12 @@ impl Inspector {
                     }
                 }
             }
-            // placement
-            row_label(ui, "Device", "The host this entity runs on");
+            // placement (the main server moves with its API endpoint)
+            if kind == EntityKind::MainServer {
+                row_label(ui, "Device", "The host the main server and its API endpoint run on");
+            } else {
+                row_label(ui, "Device", "The host this entity runs on");
+            }
             let cur = dc.device_of(name);
             let mut choice = cur;
             egui::ComboBox::from_id_salt(("place", name))
@@ -452,6 +539,28 @@ impl Inspector {
             ui.end_row();
         });
         Self::entity_port_conflict(ui, st, name);
+        if kind == EntityKind::Router {
+            self.router.ui(ui, st, name);
+        }
+        if kind == EntityKind::MainServer {
+            ui.add_space(6.0);
+            let frame = egui::Frame::new()
+                .fill(palette::alpha(Role::ApiServer.color(), if api_focus { 30 } else { 14 }))
+                .stroke(egui::Stroke::new(1.0, palette::alpha(Role::ApiServer.color(), if api_focus { 200 } else { 90 })))
+                .corner_radius(8)
+                .inner_margin(8);
+            frame.show(ui, |ui| {
+                if let Some(dc) = dc_mut(st) {
+                    api_endpoint_editor(ui, "inspector", dc);
+                    if api_split_notice(ui, dc) {
+                        st.toasts.success("The API endpoint now runs with the main server");
+                    }
+                }
+            });
+            if st.project.dc.as_ref().is_some_and(|d| d.port_conflict_of(defs::API_SERVER).is_some()) {
+                Self::entity_port_conflict(ui, st, defs::API_SERVER);
+            }
+        }
         if kind == EntityKind::Source {
             if let Some(dc) = dc_mut(st) {
                 if let Some(s) = dc.sources.iter_mut().find(|r| r.name == name) {
@@ -467,9 +576,7 @@ impl Inspector {
         if kind == EntityKind::Client {
             self.client_workers(ui, st, name);
         }
-        if kind != EntityKind::ApiServer {
-            self.links_ui(ui, st, name, kind);
-        }
+        self.links_ui(ui, st, name, kind);
         if !special {
             ui.add_space(10.0);
             if ui.button(RichText::new(format!("\u{E4A6} Delete {name}")).color(palette::ERROR)).clicked() {
@@ -519,7 +626,7 @@ impl Inspector {
             Some(("unhost", w)) => dc.clients[ci].workers.retain(|x| *x != w),
             Some(("host", w)) => dc.assign_worker(&w, ci),
             Some(("new", _)) => {
-                let name = dc.next_free_name("w");
+                let name = dc.next_free_name("worker_");
                 let model = hosted
                     .first()
                     .and_then(|h| dc.workers.iter().find(|w| &w.name == h))
@@ -556,9 +663,9 @@ impl Inspector {
         }
         let is_router = |n: &str| dc.entity_kind(n) == Some(EntityKind::Router);
         let candidates: Vec<String> = dc
-            .entity_names()
+            .node_names()
             .into_iter()
-            .filter(|n| n != name && n != defs::API_SERVER && !neigh.contains(n) && (kind == EntityKind::Router || is_router(n)))
+            .filter(|n| n != name && !neigh.contains(n) && (kind == EntityKind::Router || is_router(n)))
             .collect();
         let mut add = None;
         egui::ComboBox::from_id_salt(("link", name)).selected_text("\u{E3D4} link to…").show_ui(ui, |ui| {
@@ -588,6 +695,21 @@ impl Inspector {
             return;
         };
         let (role, col) = worker_role(dc, name);
+        // backends of each client's host (from the last discovery)
+        let backends_of: Vec<Option<String>> = dc
+            .clients
+            .iter()
+            .map(|c| {
+                let h = dc.device_of(&c.name).and_then(|d| st.discovery.host_for_ip(&dc.devices[d].ipv4))?;
+                Some(if h.legacy {
+                    "backends unknown".into()
+                } else if h.backends.is_empty() {
+                    "no backend".into()
+                } else {
+                    h.backends.join(", ")
+                })
+            })
+            .collect();
         ui.horizontal(|ui| {
             ui.label(RichText::new("\u{E74E}").size(18.0));
             ui.label(RichText::new(name).strong().size(16.0));
@@ -606,7 +728,11 @@ impl Inspector {
                 .selected_text(cur.map(|i| dc.clients[i].name.clone()).unwrap_or_else(|| "\u{E4E0} no client".into()))
                 .show_ui(ui, |ui| {
                     for (i, c) in dc.clients.iter().enumerate() {
-                        ui.selectable_value(&mut choice, Some(i), &c.name);
+                        let label = match backends_of.get(i).cloned().flatten() {
+                            Some(b) => format!("{} \u{00B7} {b}", c.name),
+                            None => c.name.clone(),
+                        };
+                        ui.selectable_value(&mut choice, Some(i), label);
                     }
                 });
             if choice != cur {
@@ -627,6 +753,7 @@ impl Inspector {
                 }
             }
         });
+        super::discover_panel::worker_backends(ui, st, name);
         if let Some(ci) = st.project.dc.as_ref().and_then(|d| d.collaboration_of(name)) {
             let cname = st.project.dc.as_ref().map(|d| d.collaborations[ci].name.clone()).unwrap_or_default();
             if ui.link(format!("\u{E582} member of collaboration {cname}")).clicked() {
@@ -641,7 +768,7 @@ impl Inspector {
             }
             if ui.button("Duplicate").clicked() {
                 if let Some(dc) = dc_mut(st) {
-                    let new = dc.next_free_name("w");
+                    let new = dc.next_free_name("worker_");
                     let mut w = dc.workers[wi].clone();
                     w.name = new.clone();
                     dc.workers.push(w);
@@ -705,10 +832,28 @@ pub fn source_fields(ui: &mut Ui, s: &mut nerl_model::Source) {
     ui.end_row();
 }
 
+/// A model id for display: a long hexadecimal hash becomes `7de4288c…d265`;
+/// a custom key (`local_mlp_torch`) is shown as written (labels elide it by
+/// width when they must).
 pub fn short(sha: &str) -> String {
-    if sha.len() > 14 {
-        format!("{}…{}", &sha[..8], &sha[sha.len() - 4..])
+    let chars: Vec<char> = sha.chars().collect();
+    if chars.len() > 14 && chars.iter().all(|c| c.is_ascii_hexdigit()) {
+        format!("{}…{}", chars[..8].iter().collect::<String>(), chars[chars.len() - 4..].iter().collect::<String>())
     } else {
         sha.to_string()
+    }
+}
+
+#[cfg(test)]
+mod short_tests {
+    use super::short;
+
+    /// A-10: only hashes are shortened; readable model keys stay readable.
+    #[test]
+    fn only_hashes_are_shortened() {
+        assert_eq!(short("7de4288c18d24f0a47bc0637cafa489e69b0fa0b6f3c03f27167ec28dc3ed265"), "7de4288c…d265");
+        assert_eq!(short("local_mlp_torch"), "local_mlp_torch");
+        assert_eq!(short("a_very_long_custom_model_key_name"), "a_very_long_custom_model_key_name");
+        assert_eq!(short("abc123"), "abc123");
     }
 }

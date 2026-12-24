@@ -1,0 +1,19 @@
+{
+  "name": "unreachable",
+  "description": "One-way link r2 -> c1 (c1 has no outgoing link): no route errors.",
+  "input": {
+    "conn": {},
+    "dc": {
+      "routers": [
+        {"name": "r1", "policy": "0", "port": "8086"},
+        {"name": "r2", "policy": "0", "port": "8086"}
+      ]
+    },
+    "edges": [["r1", "r2"], ["r2", "r1"], ["r2", "c1"]],
+    "routers": ["r1", "r2"]
+  },
+  "expected": {
+    "errors": ["no route from c1 to r1", "no route from c1 to r2"],
+    "result": "error"
+  }
+}

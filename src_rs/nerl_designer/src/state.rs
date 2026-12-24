@@ -3,6 +3,7 @@
 use crate::layout_store::LayoutStore;
 use crate::settings::Settings;
 use crate::toasts::Toasts;
+use nerl_model::routing::{self, Routing};
 use nerl_model::{Issue, Project, Severity};
 use std::path::{Path, PathBuf};
 
@@ -48,7 +49,7 @@ impl View {
     pub fn hint(self) -> &'static str {
         match self {
             View::Home => "Project overview and quick actions",
-            View::Cluster => "Visual cluster designer: devices, servers, routers, sources, clients and links",
+            View::Cluster => "Visual cluster designer: devices, the main server, routers, sources, clients and links",
             View::Config => "Every field of the distributed config, as a form",
             View::Workers => "Design worker models for OpenNN and libtorch",
             View::Experiment => "Phases and source pieces of the experiment flow",
@@ -94,6 +95,9 @@ pub struct State {
     pub saved: Project,
     issues: Vec<Issue>,
     issues_of: Option<Project>,
+    routing: Option<std::sync::Arc<Routing>>,
+    /// The routing inputs of `routing` (DC router entries and settings, conn).
+    routing_of: Option<(serde_json::Value, serde_json::Value)>,
     /// Experiment phase/piece to scroll to after navigation.
     pub focus_phase: Option<(usize, Option<usize>)>,
     /// Ask the worker designer to switch tab (1 = architecture, 2 = training, …).
@@ -105,6 +109,14 @@ pub struct State {
     pub experiment_request: Option<&'static str>,
     /// Ask the Configuration page to open and scroll to the advanced settings.
     pub reveal_advanced_settings: bool,
+    /// Ask the collaboration inspector to scroll to its "Image tiles" editor.
+    pub reveal_tiles: bool,
+    /// With `reveal_advanced_settings`: the settings group to scroll to (`routing`).
+    pub reveal_settings_group: Option<&'static str>,
+    /// Destination of the canvas "Routes" overlay (`None`: overlay off).
+    pub routes_to: Option<String>,
+    /// Nerlnet hosts found on the LAN (shared by the toolbar window and the inspectors).
+    pub discovery: crate::views::cluster::discover_panel::Discovery,
 }
 
 impl State {
@@ -122,11 +134,17 @@ impl State {
             toasts: Toasts::default(),
             issues: Vec::new(),
             issues_of: None,
+            routing: None,
+            routing_of: None,
             focus_phase: None,
             request_worker_tab: None,
             open_templates: false,
             experiment_request: None,
             reveal_advanced_settings: false,
+            reveal_tiles: false,
+            routes_to: None,
+            reveal_settings_group: None,
+            discovery: Default::default(),
         }
     }
 
@@ -141,6 +159,21 @@ impl State {
             self.issues_of = Some(self.project.clone());
         }
         &self.issues
+    }
+
+    /// Routing tables and messages of the cluster (`nerl_model::routing`),
+    /// recomputed only when the router entries, the settings or the
+    /// connection map changed. `None` without a DC.
+    pub fn routing(&mut self) -> Option<std::sync::Arc<Routing>> {
+        let dc = self.project.dc.as_ref()?;
+        let conn = self.project.conn.as_ref().map(|c| c.to_value()).unwrap_or_else(|| serde_json::json!({"connectionsMap": {}}));
+        let key = (routing::dc_routing_value(dc), conn);
+        if self.routing_of.as_ref() != Some(&key) || self.routing.is_none() {
+            let r = routing::compute(&routing::conn_edges(&key.1), &key.0, &key.1, None);
+            self.routing = Some(std::sync::Arc::new(r));
+            self.routing_of = Some(key);
+        }
+        self.routing.clone()
     }
 
     pub fn issue_counts(&mut self) -> (usize, usize) {
@@ -163,6 +196,7 @@ impl State {
         self.dir = dir;
         self.selection = Selection::None;
         self.model_target = None;
+        self.routes_to = None;
         if let Some(d) = &self.dir {
             self.settings.add_recent(d.clone());
         }

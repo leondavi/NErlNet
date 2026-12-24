@@ -45,6 +45,8 @@
 
 %% Per round observability record sent to the apiServer (route /flRound)
 -define(FL_ROUND_REPORT_ACTION, "flRound").
+%% Info keys of a round (strategy / coordinator) copied into the round record
+-define(FL_REPORT_INFO_KEYS, [closed_by, skip_reason, pseudo_gradient_norm, fallback, selected, trimmed_per_side]).
 
 %% ---------------------------------------------------------------------------
 %% DC json keys ("collaborations" section)
@@ -71,6 +73,7 @@
 -define(FL_STRATEGIES, ?COLLAB_STRATEGIES).
 -define(FL_WEIGHTINGS, ?COLLAB_WEIGHTINGS).
 -define(FL_ON_WAIT_POLICIES, ?COLLAB_ON_WAIT_POLICIES).
+-define(FL_UNSELECTED_POLICIES, ?COLLAB_UNSELECTED_POLICIES).
 -define(FL_PRIVACY_MODES, ?COLLAB_PRIVACY_MODES).
 -define(FL_UPLINK_CODECS, ?COLLAB_UPLINK_CODECS).
 -define(FL_DOWNLINK_CODECS, ?COLLAB_DOWNLINK_CODECS).
@@ -86,6 +89,8 @@
 -define(FL_DEFAULT_WEIGHTING, num_samples).
 -define(FL_DEFAULT_FINAL_SYNC, ?COLLAB_DEFAULT_FINAL_SYNC).
 -define(FL_DEFAULT_ON_WAIT, buffer).
+%% participation.unselected: what a client not sampled for a round does with its batches
+-define(FL_DEFAULT_UNSELECTED, train).
 -define(FL_DEFAULT_BUFFER_BATCHES, ?COLLAB_DEFAULT_BUFFER_BATCHES).
 -define(FL_DEFAULT_FRACTION, ?COLLAB_DEFAULT_FRACTION).
 -define(FL_DEFAULT_MIN_CLIENTS, ?COLLAB_DEFAULT_MIN_CLIENTS).
@@ -176,8 +181,9 @@
   weights,              % {Binary, Type} full local weights (reconstructed)
   label_counts,         % [integer] | undefined (label_counts weighting)
   bytes = 0,            % uplink payload bytes (statistics)
-  norm                  % L2 norm of the update (weights - global) | undefined;
+  norm,                 % L2 norm of the update (weights - global) | undefined;
                         % set when the server aggregates by streaming (weights = undefined)
+  global_loss           % loss of the base global model on the client's first fresh batch | undefined
 }).
 
 %% Client protocol state (owned by the worker process of an FL client)
@@ -201,7 +207,16 @@
   final_pending = false,% stream ended while an update was unanswered: send the final one next
   base,                 % {Binary, Type} global weights the client started from
   residual,             % error feedback residual (topk / randk uplink) | undefined
+  fresh = false,        % a global model was applied and no batch was trained on it yet
+  global_loss,          % loss of the first batch trained on the current global model | undefined
+  sent,                 % on_wait = continue: the weights of the unanswered update | undefined
   cfg = #{}             % client configuration received in fl_join_ack
 }).
+
+%% largest sample / step / label count an update may carry (nerlFedServer:valid_meta/1)
+-define(FL_META_MAX_COUNT, 1.0e12).
+%% largest model a sparse payload may densify to when the receiver has no model
+%% of reference (nerlFedPayload:unpack/4): 2^28 elements (1 GiB as float)
+-define(FL_MAX_SPARSE_DENSE_ELEMENTS, 268435456).
 
 -endif.

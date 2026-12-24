@@ -24,6 +24,14 @@
  * (lbfgs). set_weights / load_model drop accumulated gradients; the optimizer
  * state is reset on load_model, on set_weights for lbfgs or fl_reset_optimizer.
  *
+ * FedProx (fedprox_mu > 0): set_weights is how a federated client receives the
+ * global model of a round, so it snapshots the trainable parameters (model
+ * dtype / device). Every optimizer update then adds the gradient of
+ * mu/2 ||w - w_global||^2, mu (w - w_global), before clipping; closure
+ * optimizers also see the term in the loss they minimize. Reported losses are
+ * the task loss. Without a snapshot (no global model yet, or after
+ * load_model) training is plain.
+ *
  * Thread safety: every public operation locks the worker (NIFs of the same
  * worker may run concurrently on different dirty schedulers).
  *
@@ -63,6 +71,7 @@ public:
         std::string loss;
         double lr{0.0};               // learning rate of the next optimizer update
         std::string lr_scheduler;
+        double fedprox_mu{0.0};       // FedProx proximal coefficient (0 = off)
         int64_t optimizer_steps{0};   // optimizer updates since creation
         int64_t scheduler_steps{0};
         int64_t param_count{0};
@@ -130,6 +139,8 @@ private:
     std::vector<TorchTensor> weight_tensors() const;
     int64_t count_params() const;
     void record_label_counts(const TorchTensor &labels);
+    void snapshot_global();
+    double add_proximal_gradient(bool with_value = false);
     static std::vector<int64_t> with_batch(const std::vector<int64_t> &shape, int64_t batch);
 
     std::mutex _mutex;
@@ -146,6 +157,7 @@ private:
     BatchLayout _layout;
     std::vector<int64_t> _output_shape; // dry run output (batch dim included)
     std::vector<float> _label_counts;
+    std::vector<TorchTensor> _global_params; // FedProx: trainable parameters at the last set_weights
 };
 
 } // namespace nerlnet::torchbridge

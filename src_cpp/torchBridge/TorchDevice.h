@@ -37,4 +37,13 @@ std::string torch_version();
  */
 void configure_torch_runtime();
 
+/**
+ * Intra-op threads of a worker whose train params do not set num_threads:
+ * NERLTORCH_NUM_THREADS when set, otherwise the libtorch default of this
+ * process shared by the workers of this process (at least 1), so several
+ * workers training at once on the dirty CPU schedulers do not each start a
+ * full OpenMP team (oversubscription).
+ */
+int default_intra_op_threads(std::size_t workers_in_process);
+
 } // namespace nerlnet::torchbridge

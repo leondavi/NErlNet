@@ -2,9 +2,206 @@
 
 All notable changes to Nerlnet. Versions follow `VERSION` in the repository root.
 
-## 1.7.1 — unreleased
+## 1.7.2 — Serotonin — 2026-12-24
 
-Development continues on the 1.7.x line. Planned for this release:
+The 1.7 line is named **Serotonin**, following the release-name convention (Epinephrine,
+Oxytocin, Vasopressin, Endorphins, Neuropeptide, Dopamine). The release name is kept in
+`RELEASE_NAME`; `nerlnet --version` prints it.
+
+- **The frame wire is now the default** (`nerlnetSettings.transport.wire`, docs/Routing.md). A DC
+  file without a `transport.wire` setting now uses binary NerlFrames on `/nerlFrame`: small
+  messages are coalesced, large ones are chunked so control messages are not stuck behind them, and
+  any entity can forward. Measured with the transport benchmark: 9.6x more 1 KB messages per second
+  than the legacy wire, 4.2x for broadcasts, 3.7x through three routers, and in a cluster of 111
+  entities and 11 routers on one node, 15x more messages per second at 4.4x less CPU per message. Router failover (`"failover": "true"`) works without further settings, because it
+  needs frames. A casting source now sends one `batchMulti` message per batch for all of its clients.
+  Set `"transport": {"wire": "legacy"}` to keep the previous behaviour.
+  *Compatibility.* Every 1.7.x device accepts frames, whatever its own setting. Messages to the
+  apiServer always use the legacy wire. A peer that answers `404` on `/nerlFrame` is switched to the
+  legacy wire for that link automatically (transport counter `link_downgrades`). Devices older than
+  1.7 do not understand frames, and a 1.6 main server answers every unknown path with `200`, so
+  frames sent to it would be lost without that downgrade. In a cluster with devices older than 1.7,
+  set `"wire": "legacy"`.
+- **Sources keep their frequency** (docs/DataPath.md). A source paces its batches on a
+  microsecond schedule: 100 Hz is now 100.0 Hz (was 91 Hz), 1000 Hz is 1000 Hz (was 500 Hz), and
+  frequencies above 2000 Hz are paced (were unlimited).
+- **Flow control that follows the workers.** A client returns credits when its workers are done
+  with a batch (trained, predicted, dropped or failed), not when it receives the batch. With flow
+  control enabled a worker keeps up to `initialCredits` batches that arrive while it is busy, also
+  in prediction. With `flowControl.enabled`, no batch is dropped and a source slows down to what
+  its workers can do (measured: 0 dropped batches instead of 13-92 %). The default stays off;
+  docs/DataPath.md recommends enabling it for CSV sources.
+- **Several torch workers on one node share the CPU.** A worker without `num_threads` uses the
+  libtorch default of the node divided by its torch workers (at least 1), set on every call. One
+  worker's setting no longer changes the others. Measured with 4-8 workers on one node: 1.4x to
+  2.8x more samples per second.
+- **Model checkpoints.** `ApiServer.save_models()` / `load_models()` (main server `/saveModels`,
+  `/loadModels`) save every worker's model, or the listed workers' models, on its device and load
+  it back (libtorch). Files go under `<runtime>/checkpoints` or below a directory the device owner
+  allows (`NERLNET_CHECKPOINT_DIRS`). The train param `init_checkpoint` starts a worker from saved
+  weights.
+- **Shuffle each epoch.** `nerlnetSettings.shuffleEachEpoch` (`{"enabled": true, "seed": 42}`)
+  sends a CSV source's batches in a new, reproducible order every training epoch.
+- **Configuration errors you can act on.** The dc and conn files are checked before a deployment.
+  A mistake is reported with its JSON path, for example `dc.json: clients[0] (c1): worker "w9" is
+  not defined in "workers"`, `this device (10.0.0.7) is not listed`, `entities c1 and c2 both use
+  port 8083`, or `connectionsMap leaves c2 unreachable`. Before, these were crashes with stack
+  traces. `GET /status` `lastError` is now one line of text. Names in the conn map or device
+  entities that the DC does not define give a warning and are ignored, as before.
+- **Safer on a shared LAN** (docs/Discovery.md, "Securing a Nerlnet cluster on a shared LAN"). A DC
+  file can no longer exhaust the Erlang atom table and crash the node: at most 16384 names per
+  deployment (`NERLNET_DC_MAX_NAMES`), and a node close to its atom limit asks to be restarted.
+  `/sendJsons` limits uploads to 64 KiB per form field, 16 MiB per dc/conn JSON and 8 GiB per model
+  file (`NERLNET_UPLOAD_MAX_FILE_MB`), and answers `413` above that. Two optional settings, both
+  off by default, protect the control requests (`/sendJsons`, `/reset`, `/session/end`, the main
+  server's `/restart`): a shared token (`NERLNET_TOKEN` or `NERLNET_TOKEN_FILE`, header
+  `x-nerl-token`, sent by the ApiServer and passed on by the main server) and an allow-list
+  (`NERLNET_CONTROL_ALLOW`). `daemon enable` writes both into the autostart unit (the secret stays
+  in a private file).
+- **Deployment failures are reported at once.** If a device fails to deploy, or cannot be reached,
+  `send_jsons_to_devices()` raises `NerlnetMainServerError` naming the device and the reason. This
+  also covers the main server's own device. Before, the run waited for the 180 s timeout.
+- **Health in `GET /status`**: `health` (`ok` / `degraded`) and `entityFailures` show the entities
+  that stopped during a run. `clock` lets clients estimate each device's clock offset.
+- **Statistics without one slow entity.** A statistics request is answered after 15 s with the
+  entities that replied. Before, one entity that did not answer cost the whole report after the
+  120 s timeout.
+- **Logs**: `NERLNET_LOG_LEVEL` sets the log level of the node (default unchanged: notice, with
+  the entities at info; they used to allow debug). The daemon log `nerlnet.log` is now written and
+  rotated by the node: 10 MB per file, 5 older files kept (`NERLNET_LOG_MAX_MB`,
+  `NERLNET_LOG_FILES`). Standard output of the node goes to `nerlnet.console.log`.
+  `NerlnetRun.sh daemon stop` waits 35 s (was 20 s) before SIGKILL, longer than the node's 30 s
+  shutdown allowance (`NERLNET_STOP_TIMEOUT`).
+- NerlWorld verified on real sweeps (variants across wire precision and FL strategy / Dirichlet α);
+  sweeps no longer stall between runs, accuracy is the share of correctly classified samples,
+  the Federated tab shows the global model, and new `--sweep` / `--quit-when-done` flags.
+- Prediction statistics checked against scikit-learn: `Stats.get_accuracy_per_worker()` gives the
+  share of correctly classified samples (the experiment summary's Min. / Avg. Accuracy use it instead
+  of the mean of the one-vs-rest class accuracies); balanced accuracy of a class absent from the labels
+  follows scikit-learn; all-NaN predictions count as wrong instead of failing the confusion matrices;
+  label rows without a class (all zeros) are no longer counted as class 0; `get_confusion_matrices`
+  takes a `threshold` for single-output models (0.0 for logits, e.g. `bce_logits`). Regression
+  experiments report their training loss and `get_predict_regression_stats()` (MSE, RMSE, MAE, R2).
+  Workers report `acc_time_training` / `average_time_training` (and the prediction pair), which were always 0.
+- **Image tiles**: a fusion collaboration takes a `tiles` section (`image`, `grid`, `overlap`,
+  `assignment`); the source sends every member its tile of each image (CSV and live sources, every
+  policy) and the fuser fuses the members' predictions, reported as a regular worker in the
+  statistics. Validated by the main server and the apiServer (`tiles.py`); new example
+  `examples/tiles_fusion_synthetic` and guide `docs/ImageTiles.md`. The legacy offline tile statistics
+  (`StatsTiles`) no longer count samples twice when a token has several streams, no longer depend on the
+  `s<tile>_<stream>` source naming (descriptive names crashed or were mis-grouped), keep the batches
+  after a missing one, and plot a single token. Fusion: a member prediction that arrived after the phase
+  ended no longer leaks into the next prediction phase.
+- **FedProx now works with libtorch workers**: the proximal term μ·(w − w_global) is applied per
+  optimizer update (w_global = the model received at the start of the round). Before 1.7.2,
+  `fedprox_mu` was ignored by libtorch workers and FedProx behaved exactly like FedAvg.
+- **Federated learning, per round metrics**: every round record now carries `global_loss`, the
+  loss of the round's starting global model on each client's next fresh batch (computed before the
+  optimizer step, weighted by samples, no extra computation), `client_loss`, `closed_by`
+  (`complete` / `deadline` / `phase_end`) and the strategy details (`pseudo_gradient_norm`, Krum
+  `fallback` / `selected`, `skip_reason`). The apiServer keeps them, together with `mean_loss`,
+  which it used to drop, in `get_fl_rounds_df()`, so NerlWorld's global loss and client loss
+  charts are filled.
+- **Federated learning, `on_wait: continue`**: the batches a client trains while its update is
+  unanswered are kept (`w = global + (w_now − w_sent)`) and count in its next update. Before, the
+  global model overwrote them: `continue` ended with the same model as `block`.
+- **Federated learning, `participation.unselected`** (`train` default, `idle`, `rebase`, `discard`):
+  what a client that is not sampled for a round (`fraction` < 1) does with its batches. With the
+  default, as before, that work is replaced by the next global model.
+- **Federated learning, hierarchical**: after an aggregator adopts a newer parent model during a
+  round, its children's delta updates of that round (`delta`, int8, top-k) are rebuilt on the
+  round's starting model instead of being answered as stale and lost.
+- **Federated learning, server cost**: update norms are computed without a temporary tensor,
+  robust strategies no longer compute them twice, and the encoded global model is reused for every
+  join and stale answer of a version (rounds 23-47% faster, a join storm with a float16 downlink
+  about 14-30x faster). `round.weighting: label_counts` is now an alias of `num_samples` (it
+  gave the same weights, or the last batch only).
+- Communication statistics count bytes for sources, routers and the main server (they reported 0);
+  client performance statistics measure the Nerlnet VM instead of the whole machine.
+- Several experiments per start are supported (new JSONs redeploy the cluster); the previous
+  experiment's native models are now released on redeploy.
+- `NerlnetRun.sh` can start right after a previous node stopped (only a listening socket counts as
+  "port in use").
+- The API server is presented as part of the main server: NerlDesigner draws one Main Server
+  node with its API endpoint, and placing or moving either one moves both. The DC format and
+  the runtime are unchanged (`apiServer` keeps its section and port, and the Python ApiServer
+  still runs as its own process); a file that puts it on another device is kept as written and
+  validation offers to move it next to the main server.
+
+- **One-line install** on macOS, Debian and Ubuntu:
+  `curl -fsSL https://leondavi.github.io/NErlNet/install.sh | bash` (new `install.sh`, also served
+  by the website). It clones the latest release with its submodules into `~/NErlNet` (or updates
+  an existing clone without touching local changes), runs the guided installer reading answers
+  from the terminal even through the pipe, then `nerlnet doctor`. Options: `--dir`, `--version`,
+  `--branch`, `--repo`, `--no-doctor`, `--dry-run`; everything else goes to the installer
+  (`… | bash -s -- --yes --infra onnx`). No telemetry.
+- **Guided setup with hardware detection**: `./NerlnetInstall.sh` detects the OS and version, CPU,
+  memory, free disk, Apple Silicon vs Intel (and Rosetta terminals), NVIDIA GPUs with the CUDA
+  version their driver supports and the CUDA runtime / cuDNN libraries, Jetson and Raspberry Pi
+  boards, existing libtorch / ONNX Runtime installs (including a Python `torch` and Homebrew's
+  onnxruntime), Erlang, CMake, the compiler and Rust; it shows "Detected … / Recommended …" with
+  download and disk sizes and a menu (recommended, libtorch only, ONNX Runtime only, both,
+  customize), then asks for the extras (Python + JupyterLab, desktop apps, PATH). Recommendations:
+  MPS + CoreML on Apple Silicon, the newest pinned libtorch CUDA build the driver supports
+  (cu124 / cu121 / cu118) and ONNX Runtime CUDA 12 when the runtime is installed, ONNX Runtime on
+  aarch64 boards, ONNX Runtime only on low memory / disk. `--yes` accepts the recommendation;
+  `--print-detection` prints it. Numbered steps with elapsed time and a final summary with the
+  next commands.
+- **`NerlnetBuild.sh` is merged into the installer**: `nerlnet build` / `./NerlnetInstall.sh build`
+  with the same options (`--infra`, `-j`, `--build-dir`, `--rebuild`, `--clean`, `--build-type`,
+  `-g`, `-DVAR=VALUE`, …); `install` runs it as its last step (new `--build-dir`). Update scripts
+  that called `./NerlnetBuild.sh …` to `./NerlnetInstall.sh build …`.
+- **System packages**: on Debian/Ubuntu, in an interactive terminal, the installer shows the exact
+  `sudo apt-get` command and runs it only after you confirm (non-interactive or declined: printed,
+  exit code 2 as before); on macOS it offers `brew install` and prints Homebrew's official install
+  command when Homebrew is missing. On Ubuntu < 24.04 / Debian < 12, whose Erlang is too old, it
+  offers to build OTP from source or prints the RabbitMQ / Erlang Solutions repository commands.
+  `--system-deps install` without a terminal now fails before anything is written.
+- New `tests/NerlnetInstallTest.sh` (suite `install`, CI job "Installer tests" on Linux and
+  macOS): detection and recommendation table with fake inputs, sudo consent through a
+  pseudo-terminal, dry-run, and `install.sh` against a local repository.
+
+- **Router policies** ([Routing.md](Routing.md)): routers forward by policy tables — policy `"0"`
+  (shortest path, as before) or `"1"` (ECMP: destinations balanced deterministically over equal-cost
+  next hops, one fixed path per destination so per-destination order holds) — with conn
+  `routing.linkCosts` / `staticRoutes` and `nerlnetSettings.routing` (`ttl` applied to new frames,
+  `routeStats`, `failover`). Router `qos` (class weights, drop-oldest, staleness deadline) and
+  failover to loop-free alternates when a link goes down (revert `never` / `auto`);
+  `linksProperties.outages` emulates link failures. Deploy rejects an invalid routing configuration;
+  validation gives the same messages in Erlang and Python (`ApiServer.validate_jsons()`, CLI
+  `src_py/apiServer/router_policies.py`), with shared golden vectors. New statistics `router.*`,
+  `route.<dest>.<hop>` and `link.<peer>.down` / `dropped_head` / `dropped_stale` / `detoured`
+  (`Stats.get_router_stats()`, `get_route_stats()`, `get_link_stats()`). `nextHopWeights` is validated
+  but not applied yet. Examples: `examples/routing_ring/`, `conn_4Router4Client4S_routing.json`.
+  `conn_2R4C1S_health_david.json` fixed (r1 listed itself instead of r2; the cluster could not be
+  deployed).
+- **LAN discovery and sessions** ([Discovery.md](Discovery.md)): every node answers
+  `NERLNET-DISCOVER` on UDP 8484 (private networks only, rate limited) with its version, hostname,
+  addresses, state, session and backends; `nerlnet discover` and Python `nerl_discovery`, with a
+  `/status` sweep fallback. Every `/sendJsons` starts a session and `POST /session/end` tears the
+  experiment down while keeping the node ready for the next one (`ApiServer.end_session()`,
+  `auto_end_session`); NerlWorld sweeps end the session after each run instead of restarting the
+  daemons. NerlDesigner has a Discover hosts panel and NerlWorld a Discover & map step.
+- **Transport performance**: a held request is no longer re-examined on every enqueue (flood
+  throughput 66k → 287k messages/s, control p99 18 → 5 ms in the benchmark), responses are parsed
+  in-process, link sockets use a 64 KiB buffer, legacy routers forward bodies without re-encoding them.
+- **Reliability**: 36 validated defects fixed across the Erlang runtime, each with a regression test —
+  malformed or unexpected messages no longer crash sources, clients, workers, federated roles or the
+  main server; duplicate acks and retried messages are counted once; retries keep their order on
+  emulated links; failover keeps frames held in link emulation; federated join floods and non-finite
+  updates are handled; memory sampling and monitor processes no longer outlive their phase or client;
+  the node returns to the same process and table count after every session.
+- **Desktop apps**: entities drawn as half-transparent bubble spheres joined by tubes, live traffic
+  particles and route overlays (ECMP paths) in NerlWorld, live router statistics, router inspector,
+  the API endpoint drawn as part of the main server; UI polish (text fits its shapes, contrast, focus
+  rings, plain-language labels); NerlWorld binary accuracy fixed (it showed recall).
+- **Readable names**: the beginner examples and new NerlDesigner entities use `router_1`,
+  `source_1`, `client_1`, `worker_1`, `fed_server`; files with short names load unchanged.
+- **Website and documentation**: redrawn logo and website (plain-language tour, multi-router
+  examples), new architecture figure (NerlWorld, four routers, worker → NIF bridge → C++ engine),
+  refreshed wiki.
+
+## 1.7.1 — 2026-12-23
 
 - Transport: link senders close idle connections before the peer does, resend a request that
   hit a connection the peer had already closed, and keep per-destination order across retries;

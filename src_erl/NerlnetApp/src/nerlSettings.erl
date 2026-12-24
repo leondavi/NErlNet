@@ -14,7 +14,7 @@
 %%% Parsed map (atom keys):
 %%%   batchSize, frequency                      required positive integers
 %%%   workerBatchTimeoutMs                      120000 (0 disables)
-%%%   transport   #{wire legacy|frame, localFastPath, maxChunkBytes,
+%%%   transport   #{wire frame (default) | legacy, localFastPath, maxChunkBytes,
 %%%                 queueLimits #{control, fl, data, bulk}, pipelining, seed}
 %%%     pipelining  requests in flight on one link connection (default 2).
 %%%                 Only requests holding data/bulk messages are pipelined,
@@ -26,7 +26,16 @@
 %%%                 never lets a later message overtake it. 1 = one request at
 %%%                 a time. Links to the apiServer send one request at a time.
 %%%   flowControl #{enabled, initialCredits, creditBatch, creditWaitMs}
+%%%   shuffleEachEpoch #{enabled, seed}: CSV sources send their batches of a
+%%%                 training phase in a new order every epoch (deterministic:
+%%%                 seed, source name and epoch)
 %%%   results     #{format auto|json|nres1, chunkBytes, flushIntervalMs}
+%%%   routing     #{ttl 2..255 (initial TTL of the frames an entity sends,
+%%%                 default 16), routeStats (per-destination route.<dest>.<hop>
+%%%                 stats with policy 0 too), failover #{failThreshold,
+%%%                 holdDownMs, revert never|auto, revertQuietMs}}; the
+%%%                 deployment also checks them with nerlRouting (routing.ttl
+%%%                 against the longest forwarding path)
 %%%
 %%% Errors are {error, {Key, Why}}: Key is the top-level atom, or the path
 %%% list for nested keys (e.g. [transport, queueLimits, fl]).
@@ -45,7 +54,8 @@
 
 %%% ------------------------------------------------------------------
 %%% Schema: {Key, Type, Default}; Default = required for mandatory keys.
-%%% Types: pos_int | non_neg_int | bool | {enum, [atom()]} | {object, Schema}
+%%% Types: pos_int | non_neg_int | {int_range, Min, Max} | bool | {enum, [atom()]} |
+%%%        {object, Schema}
 %%% ------------------------------------------------------------------
 schema() ->
   [{batchSize, pos_int, required},
@@ -67,10 +77,21 @@ schema() ->
       {initialCredits, pos_int, ?NS_DEFAULT_FLOW_CONTROL_INITIAL_CREDITS},
       {creditBatch, pos_int, ?NS_DEFAULT_FLOW_CONTROL_CREDIT_BATCH},
       {creditWaitMs, non_neg_int, ?NS_DEFAULT_FLOW_CONTROL_CREDIT_WAIT_MS}]}, undefined},
+   {shuffleEachEpoch, {object,
+     [{enabled, bool, ?NS_DEFAULT_SHUFFLE_EACH_EPOCH_ENABLED},
+      {seed, non_neg_int, ?NS_DEFAULT_SHUFFLE_EACH_EPOCH_SEED}]}, undefined},
    {results, {object,
      [{format, {enum, ?NS_RESULTS_FORMATS}, ?NS_DEFAULT_RESULTS_FORMAT},
       {chunkBytes, pos_int, ?NS_DEFAULT_RESULTS_CHUNK_BYTES},
-      {flushIntervalMs, pos_int, ?NS_DEFAULT_RESULTS_FLUSH_INTERVAL_MS}]}, undefined}].
+      {flushIntervalMs, pos_int, ?NS_DEFAULT_RESULTS_FLUSH_INTERVAL_MS}]}, undefined},
+   {routing, {object,
+     [{ttl, {int_range, ?NS_MIN_ROUTING_TTL, ?NS_MAX_ROUTING_TTL}, ?NS_DEFAULT_ROUTING_TTL},
+      {routeStats, bool, ?NS_DEFAULT_ROUTING_ROUTE_STATS},
+      {failover, {object,
+        [{failThreshold, pos_int, ?NS_DEFAULT_FAILOVER_FAIL_THRESHOLD},
+         {holdDownMs, non_neg_int, ?NS_DEFAULT_FAILOVER_HOLD_DOWN_MS},
+         {revert, {enum, ?NS_FAILOVER_REVERTS}, ?NS_DEFAULT_FAILOVER_REVERT},
+         {revertQuietMs, non_neg_int, ?NS_DEFAULT_FAILOVER_REVERT_QUIET_MS}]}, undefined}]}, undefined}].
 
 %%% ------------------------------------------------------------------
 %%% API
@@ -190,6 +211,12 @@ convert(non_neg_int, Value, KeyPath) ->
   case to_integer(Value) of
     {ok, I} when I >= 0 -> I;
     {ok, _} -> fail(KeyPath, {negative, Value});
+    error -> fail(KeyPath, {not_an_integer, Value})
+  end;
+convert({int_range, Min, Max}, Value, KeyPath) ->
+  case to_integer(Value) of
+    {ok, I} when I >= Min, I =< Max -> I;
+    {ok, _} -> fail(KeyPath, {out_of_range, Value, Min, Max});
     error -> fail(KeyPath, {not_an_integer, Value})
   end;
 convert(bool, Value, KeyPath) ->

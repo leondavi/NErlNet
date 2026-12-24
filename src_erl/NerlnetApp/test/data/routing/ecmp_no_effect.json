@@ -1,0 +1,120 @@
+{
+  "name": "ecmp_no_effect",
+  "description": "Line r1 - r2 - r3, policy 1 on r2: no destination has two equal-cost next hops (info).",
+  "input": {
+    "conn": {
+      "connectionsMap": {
+        "r1": ["mainServer", "r2"],
+        "r2": ["r3", "s1"],
+        "r3": ["c1"]
+      }
+    },
+    "dc": {
+      "routers": [
+        {"name": "r1", "policy": "0", "port": "8086"},
+        {"name": "r2", "policy": "1", "port": "8086"},
+        {"name": "r3", "policy": "0", "port": "8086"}
+      ]
+    },
+    "edges": [["r1", "apiServer"], ["apiServer", "r1"], ["r1", "mainServer"], ["mainServer", "r1"], ["r1", "r2"], ["r2", "r1"], ["r2", "r3"], ["r3", "r2"], ["r2", "s1"], ["s1", "r2"], ["r3", "c1"], ["c1", "r3"]],
+    "routers": ["r1", "r2", "r3"]
+  },
+  "expected": {
+    "alternates": {
+      "r1": {},
+      "r2": {},
+      "r3": {}
+    },
+    "candidates": {
+      "r1": {
+        "apiServer": ["apiServer"],
+        "c1": ["r2"],
+        "mainServer": ["mainServer"],
+        "r2": ["r2"],
+        "r3": ["r2"],
+        "s1": ["r2"]
+      },
+      "r2": {
+        "apiServer": ["r1"],
+        "c1": ["r3"],
+        "mainServer": ["r1"],
+        "r1": ["r1"],
+        "r3": ["r3"],
+        "s1": ["s1"]
+      },
+      "r3": {
+        "apiServer": ["r2"],
+        "c1": ["c1"],
+        "mainServer": ["r2"],
+        "r1": ["r2"],
+        "r2": ["r2"],
+        "s1": ["r2"]
+      }
+    },
+    "costsPresent": false,
+    "coverage": {
+      "r1": {"covered": 0, "pct": 0, "total": 6},
+      "r2": {"covered": 0, "pct": 0, "total": 6},
+      "r3": {"covered": 0, "pct": 0, "total": 6}
+    },
+    "infos": ["router r2: ECMP has no effect (no destination has two equal-cost next hops)"],
+    "linkCosts": {"default": 1},
+    "longestPath": {
+      "hops": 4,
+      "path": ["apiServer", "r1", "r2", "r3", "c1"]
+    },
+    "nextHopWeights": {},
+    "nextHops": {
+      "apiServer": {"c1": "r1", "mainServer": "r1", "r1": "r1", "r2": "r1", "r3": "r1", "s1": "r1"},
+      "c1": {"apiServer": "r3", "mainServer": "r3", "r1": "r3", "r2": "r3", "r3": "r3", "s1": "r3"},
+      "mainServer": {"apiServer": "r1", "c1": "r1", "r1": "r1", "r2": "r1", "r3": "r1", "s1": "r1"},
+      "r1": {
+        "apiServer": "apiServer",
+        "c1": "r2",
+        "mainServer": "mainServer",
+        "r2": "r2",
+        "r3": "r2",
+        "s1": "r2"
+      },
+      "r2": {"apiServer": "r1", "c1": "r3", "mainServer": "r1", "r1": "r1", "r3": "r3", "s1": "s1"},
+      "r3": {"apiServer": "r2", "c1": "c1", "mainServer": "r2", "r1": "r2", "r2": "r2", "s1": "r2"},
+      "s1": {"apiServer": "r2", "c1": "r2", "mainServer": "r2", "r1": "r2", "r2": "r2", "r3": "r2"}
+    },
+    "policies": {"r1": 0, "r2": 1, "r3": 0},
+    "result": "ok",
+    "routerOptions": {
+      "r1": {
+        "failover": false,
+        "qos": {
+          "classWeights": {"bulk": 1, "control": 8, "data": 2, "fl": 4},
+          "dropPolicy": {"bulk": "tail", "data": "tail"},
+          "maxQueueDelayMs": {"bulk": 0, "data": 0}
+        }
+      },
+      "r2": {
+        "failover": false,
+        "qos": {
+          "classWeights": {"bulk": 1, "control": 8, "data": 2, "fl": 4},
+          "dropPolicy": {"bulk": "tail", "data": "tail"},
+          "maxQueueDelayMs": {"bulk": 0, "data": 0}
+        }
+      },
+      "r3": {
+        "failover": false,
+        "qos": {
+          "classWeights": {"bulk": 1, "control": 8, "data": 2, "fl": 4},
+          "dropPolicy": {"bulk": "tail", "data": "tail"},
+          "maxQueueDelayMs": {"bulk": 0, "data": 0}
+        }
+      }
+    },
+    "settings": {
+      "failover": {"failThreshold": 3, "holdDownMs": 5000, "revert": "never", "revertQuietMs": 1000},
+      "routeStats": false,
+      "ttl": 16,
+      "wire": "frame"
+    },
+    "static": {},
+    "warnings": []
+  }
+}

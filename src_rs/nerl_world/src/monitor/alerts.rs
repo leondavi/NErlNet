@@ -123,7 +123,7 @@ pub fn evaluate(rules: &AlertRules, obs: &Observation) -> Vec<(Rule, String, Str
             out.push((
                 Rule::Stragglers,
                 label.clone(),
-                format!("{n} straggler(s) in {label}"),
+                format!("{} in {label}", nerl_theme::text::plural(*n, "straggler")),
             ));
         }
     }

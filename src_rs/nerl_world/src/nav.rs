@@ -85,7 +85,9 @@ impl Page {
             "home" | "workspace" => Some(Page::Home),
             "plan" | "variants" => Some(Page::Plan),
             "ready" | "doctor" | "checklist" => Some(Page::Doctor),
-            "machines" | "network" | "connectivity" => Some(Page::Machines),
+            "machines" | "network" | "connectivity" | "hosts" | "discover" | "discovery" => {
+                Some(Page::Machines)
+            }
             "runs" | "history" => Some(Page::Runs),
             "export" | "exports" => Some(Page::Export),
             _ => None,
@@ -295,7 +297,7 @@ pub fn step_led(page: Page, f: &NavFacts) -> LedState {
                 led(
                     Led::Red,
                     format!(
-                        "{} in Setup — click to fix",
+                        "{} in Setup. Click to fix",
                         plural(f.config_errors, "validation error")
                     ),
                 )
@@ -327,7 +329,7 @@ pub fn step_led(page: Page, f: &NavFacts) -> LedState {
                 led(
                     Led::Red,
                     format!(
-                        "{} — see the fix commands",
+                        "{}. See the fix commands",
                         plural(f.doctor_fail, "environment problem")
                     ),
                 )
@@ -355,7 +357,7 @@ pub fn step_led(page: Page, f: &NavFacts) -> LedState {
                 led(
                     Led::Red,
                     format!(
-                        "Nerlnet failed on {} — open the log",
+                        "Nerlnet failed on {}. Open the log",
                         plural(f.devices_failed, "device")
                     ),
                 )
@@ -365,12 +367,12 @@ pub fn step_led(page: Page, f: &NavFacts) -> LedState {
                 led(
                     Led::Amber,
                     format!(
-                        "Nerlnet runs on {}/{} devices — launch the rest",
+                        "Nerlnet runs on {}/{} devices. Launch the rest",
                         f.devices_listening, f.devices
                     ),
                 )
             } else {
-                led(Led::Off, "Nerlnet is stopped — launch it or press Check")
+                led(Led::Off, "Nerlnet is stopped. Launch it or press Check")
             }
         }
         Page::Machines => {
@@ -389,17 +391,17 @@ pub fn step_led(page: Page, f: &NavFacts) -> LedState {
             } else {
                 led(
                     Led::Red,
-                    "No machine is reachable — check IPs and that Nerlnet runs",
+                    "No machine is reachable. Check the addresses and that Nerlnet runs",
                 )
             }
         }
         Page::Run => match f.run {
-            RunFact::None => led(Led::Off, "No run yet — press Run experiment"),
+            RunFact::None => led(Led::Off, "No run yet. Press Run experiment"),
             RunFact::Starting => led(Led::Blue, "Starting the run…"),
             RunFact::Running => led(Led::GreenPulse, "Running"),
             RunFact::Paused => led(Led::GreenPulse, "Paused between phases (step mode)"),
-            RunFact::Completed => led(Led::Teal, "Finished — open the results"),
-            RunFact::Failed => led(Led::Red, "The run failed — see the error and suggested fix"),
+            RunFact::Completed => led(Led::Teal, "Finished. Open the results"),
+            RunFact::Failed => led(Led::Red, "The run failed. See the error and suggested fix"),
             RunFact::Cancelled => led(Led::Off, "Stopped by the user"),
         },
         Page::Monitor => {
@@ -407,12 +409,14 @@ pub fn step_led(page: Page, f: &NavFacts) -> LedState {
                 led(
                     Led::Amber,
                     format!(
-                        "{} — open the Alerts tab",
+                        "{}. Open the Alerts tab",
                         plural(f.active_alerts, "active alert")
                     ),
                 )
-            } else if f.machines_probed {
+            } else if f.machines_probed && (f.machines_up > 0 || f.run == RunFact::Running) {
                 led(Led::Green, "No alerts")
+            } else if f.machines_probed {
+                led(Led::Off, "Nothing to monitor yet: start the cluster")
             } else {
                 led(Led::Off, "Monitoring starts once a DC is loaded")
             }
@@ -500,6 +504,14 @@ pub fn section_led(section: Section, f: &NavFacts) -> LedState {
                 led(Led::Green, "Results ready")
             } else if f.selected_partial {
                 led(Led::Amber, "Partial results only")
+            } else if f.runs_total > 0 {
+                led(
+                    Led::Off,
+                    format!(
+                        "{} – open one to see its results",
+                        plural(f.runs_total, "run")
+                    ),
+                )
             } else {
                 led(Led::Off, "No results yet")
             }
@@ -667,6 +679,35 @@ mod tests {
             .led,
             Led::Amber
         );
+    }
+
+    #[test]
+    fn monitor_is_not_done_while_no_machine_answers() {
+        let down = NavFacts {
+            machines_probed: true,
+            machines_up: 0,
+            ..ready()
+        };
+        let m = step_led(Page::Monitor, &down);
+        assert_eq!(m.led, Led::Off);
+        assert!(!m.led.is_done());
+        let up = NavFacts {
+            machines_probed: true,
+            machines_up: 1,
+            ..ready()
+        };
+        assert_eq!(step_led(Page::Monitor, &up).led, Led::Green);
+    }
+
+    #[test]
+    fn results_card_counts_the_runs_when_none_is_selected() {
+        let f = NavFacts {
+            runs_total: 3,
+            ..ready()
+        };
+        let s = section_led(Section::Results, &f);
+        assert!(s.tip.contains("3 runs"), "{}", s.tip);
+        assert!(!s.tip.contains("No results"), "{}", s.tip);
     }
 
     #[test]

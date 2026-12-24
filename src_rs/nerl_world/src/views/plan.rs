@@ -246,6 +246,9 @@ fn opt_f64(
         changed |= ui
             .add(egui::DragValue::new(v).range(range).speed(speed))
             .changed();
+    } else {
+        // keep the grid's columns aligned: the default, greyed out
+        ui.add_enabled(false, egui::DragValue::new(&mut default.clone()));
     }
     changed
 }
@@ -265,6 +268,9 @@ fn opt_u32(
     }
     if let Some(v) = value {
         changed |= ui.add(egui::DragValue::new(v).range(range)).changed();
+    } else {
+        // keep the grid's columns aligned: the default, greyed out
+        ui.add_enabled(false, egui::DragValue::new(&mut default.clone()));
     }
     changed
 }
@@ -414,7 +420,7 @@ fn federated_card(app: &mut NerlWorldApp, ui: &mut Ui) -> bool {
                 ui.end_row();
                 changed |= opt_u32(
                     ui,
-                    "round deadline [ms]",
+                    "Round deadline (ms)",
                     &mut fl.deadline_ms,
                     30_000,
                     100..=3_600_000,
@@ -612,8 +618,17 @@ fn sweep_card(app: &mut NerlWorldApp, ui: &mut Ui) -> bool {
                 RichText::new(format!("… and {} more", variants.len() - 24)).color(col.text_faint),
             );
         }
-        if variants.len() > 1 && !ws.file.run.restart_between_variants {
-            note(ui, palette::WARNING, "Nerlnet accepts one experiment per start: enable “Restart managed devices between sweep runs” (Run options) or restart devices yourself.");
+        if variants.len() > 1 {
+            note(
+                ui,
+                palette::INFO,
+                match (ws.file.run.end_session_after_run, ws.file.run.restart_between_variants) {
+                    (true, true) => "Each sweep run ends its session on the devices, which then take the next variant without a restart; managed devices restart only after a failed run or on devices without sessions (Run options).",
+                    (true, false) => "Each sweep run ends its session on the devices, which then take the next variant without a restart (Run options).",
+                    (false, true) => "Managed devices restart between sweep runs (Run options) – turn on “End the session after each run” to keep Nerlnet running between variants.",
+                    (false, false) => "Each sweep run redeploys the running cluster with its configs; “End the session after each run” (Run options) gives every run a clean start without a restart.",
+                },
+            );
         }
         ui.add_space(6.0);
         ui.add_enabled_ui(variants.len() > 1, |ui| {

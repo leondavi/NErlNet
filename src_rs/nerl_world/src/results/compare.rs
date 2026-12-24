@@ -26,7 +26,8 @@ pub struct CompareRow {
     pub bytes_measured: Option<f64>,
     pub bytes_estimated: f64,
     pub samples: f64,
-    /// Federated: final global accuracy (first collaboration).
+    /// Federated: final global accuracy (first collaboration) – from the
+    /// rounds when they carry it, else the server worker's prediction accuracy.
     pub fl_final_accuracy: Option<f64>,
     pub fl_rounds: Vec<FlRound>,
     /// Mean training loss per batch of the first training phase.
@@ -38,10 +39,7 @@ impl CompareRow {
         let m = &entry.manifest;
         let pred: Vec<_> = record.phases.iter().filter(|p| p.is_prediction()).collect();
         let train: Vec<_> = record.phases.iter().filter(|p| p.is_training()).collect();
-        let acc: Vec<f64> = pred
-            .iter()
-            .filter_map(|p| p.mean_metric("Accuracy"))
-            .collect();
+        let acc: Vec<f64> = pred.iter().filter_map(|p| p.accuracy()).collect();
         let f1: Vec<f64> = pred.iter().filter_map(|p| p.mean_metric("F1")).collect();
         let fl: Vec<f64> = train.iter().filter_map(|p| p.final_loss_mean()).collect();
         let ml: Vec<f64> = train.iter().filter_map(|p| p.min_loss_mean()).collect();
@@ -84,7 +82,11 @@ impl CompareRow {
             bytes_measured: (!measured.is_empty()).then(|| measured.iter().sum()),
             bytes_estimated: m.precision.wire_bytes_estimate,
             samples: m.precision.samples,
-            fl_final_accuracy: collab_stats(&first_collab).final_accuracy,
+            fl_final_accuracy: collab_stats(&first_collab).final_accuracy.or_else(|| {
+                first_collab
+                    .first()
+                    .and_then(|r| record.worker_prediction_accuracy(&r.server))
+            }),
             fl_rounds: first_collab,
             loss_curve: train
                 .first()
@@ -209,6 +211,21 @@ mod tests {
         };
         let row = CompareRow::build(&entry, &rec);
         assert_eq!(row.accuracy, Some(0.9));
+        // Rounds without a global accuracy: the server worker's prediction
+        // accuracy stands for the global model.
+        let mut fl_only = rec.clone();
+        fl_only.phases[0].fl_rounds =
+            vec![json!({"round": 0, "server": "ws", "participants": ["w1"]})];
+        let ws_row = |class: &str, tp: u64, fn_: u64| {
+            serde_json::from_value::<IndexMap<String, serde_json::Value>>(json!(
+                {"Worker": "ws", "Class": class, "TP": tp, "FN": fn_, "Accuracy": 0.99}
+            ))
+            .unwrap()
+        };
+        fl_only.phases[1].performance = vec![ws_row("a", 45, 5), ws_row("b", 48, 2)];
+        let fl_row = CompareRow::build(&entry, &fl_only);
+        assert_eq!(fl_row.fl_final_accuracy, Some(0.93));
+        assert_eq!(fl_row.accuracy, Some(0.93));
         assert_eq!(row.final_loss, Some(0.4));
         assert_eq!(row.duration_s, 5.0);
         assert_eq!(row.bytes(), (2000.0, false));

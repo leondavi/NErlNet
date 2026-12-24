@@ -6,6 +6,7 @@
 //! processes and report back through channels polled in [`NerlWorldApp::tick`].
 
 use crate::buildinfo::BuildInfo;
+use crate::cluster::hosts::{DeviceReport, SessionAction, SessionView};
 use crate::cluster::ClusterManager;
 use crate::config::csv_info::{self, CsvInfo};
 use crate::config::exec_checks::{self, effective_csv, ExecEnv};
@@ -38,16 +39,37 @@ pub struct LaunchOptions {
     pub screenshot: Option<PathBuf>,
     /// Start a run of the opened workspace immediately.
     pub start_run: bool,
+    /// `--sweep`: run the workspace's saved sweep (launching managed devices first).
+    pub start_sweep: bool,
+    /// `--quit-when-done`: close the window once the `--run` / `--sweep` finished.
+    pub quit_when_done: bool,
+    /// `--screenshot-after`: capture after this long instead of after the first frames.
+    pub screenshot_after: Option<Duration>,
+    /// `--tab`: Results tab to show.
+    pub results_tab: Option<views::results::Tab>,
     /// Requested window size (`--size`), re-applied after start-up because some
     /// window managers ignore the initial size.
     pub size: Option<[f32; 2]>,
     /// `--page network`: open the Network tab of Machines & network.
     pub network_tab: bool,
+    /// `--page hosts`: open (and run) Discover & map of Machines & network.
+    pub hosts_tab: bool,
     /// `--card <section>`: open that section's status card (docs / screenshots).
     pub card: Option<Section>,
     /// `--python <path>`: bridge interpreter for this session; wins over the
     /// saved pick and every detected virtualenv (not persisted).
     pub python: Option<PathBuf>,
+    /// `--theme dark|light`: theme for this session only (not saved).
+    pub theme: Option<ThemeMode>,
+    /// `--dialog about`: open the About window at start-up (docs / screenshots).
+    pub about: bool,
+}
+
+/// What `--run` / `--sweep` start once the start-up facts (build info) are known.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AutoStart {
+    Run,
+    Sweep,
 }
 
 /// A sweep being executed (one run per variant).
@@ -160,7 +182,17 @@ pub struct NerlWorldApp {
     pub ui: views::UiState,
     pub waker: Waker,
     theme_applied: Option<ThemeMode>,
-    autoshot: Option<(PathBuf, u32)>,
+    /// The theme came from `--theme` and is not saved until the user toggles it.
+    theme_from_cli: bool,
+    /// `--screenshot`: (file, frames rendered, capture after this long).
+    autoshot: Option<(PathBuf, u32, Option<Duration>)>,
+    started_at: Instant,
+    /// `--run` / `--sweep` waiting for the build info (it goes into the manifest).
+    autostart: Option<AutoStart>,
+    /// `--quit-when-done`: close once the automatic run / sweep has finished.
+    quit_when_done: bool,
+    /// The page asked for with `--page` together with `--run` / `--sweep` (kept while running).
+    pinned_page: Option<Page>,
     pending_size: Option<[f32; 2]>,
     frame_count: u64,
     /// When each status LED last changed colour (for "since 14:32 · 3 min").
@@ -169,6 +201,14 @@ pub struct NerlWorldApp {
     pub last_export: Option<PathBuf>,
     /// Section whose status card is opened at start-up (`--card`).
     pub demo_card: Option<Section>,
+    /// Discovered Nerlnet hosts of the LAN (Machines › Discover & map).
+    pub discovery: crate::cluster::hosts::DiscoveryState,
+    /// End session / Reset running in the background.
+    pub session_task: Option<Task<(SessionAction, Vec<DeviceReport>)>>,
+    /// Answers of the last End session / Reset, per device.
+    pub session_reports: Vec<DeviceReport>,
+    /// Session ids NerlWorld deployed (seen on the devices during its runs).
+    pub our_sessions: std::collections::HashSet<String>,
 }
 
 impl NerlWorldApp {
@@ -181,6 +221,7 @@ impl NerlWorldApp {
         let ctx = cc.egui_ctx.clone();
         let waker: Waker = Arc::new(move || ctx.request_repaint());
         let settings = AppSettings::load();
+        nerl_model::discovery::set_token_file(settings.token_file.clone());
         let repo = settings
             .repo_path
             .clone()
@@ -189,11 +230,11 @@ impl NerlWorldApp {
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
         let python =
             paths::startup_python(launch.python.as_deref(), settings.python.as_deref(), &repo);
-        let mode = if settings.dark_mode {
+        let mode = launch.theme.unwrap_or(if settings.dark_mode {
             ThemeMode::Dark
         } else {
             ThemeMode::Light
-        };
+        });
         let splash_until =
             (settings.show_splash && launch.screenshot.is_none() && launch.page.is_none())
                 .then(|| Instant::now() + Duration::from_millis(1600));
@@ -234,16 +275,36 @@ impl NerlWorldApp {
             toasts: Toasts::default(),
             app_log: LogBuffer::default(),
             splash_until,
-            show_about: false,
+            show_about: launch.about,
             ui: views::UiState::default(),
             waker,
             theme_applied: None,
-            autoshot: launch.screenshot.clone().map(|p| (p, 0)),
+            theme_from_cli: launch.theme.is_some(),
+            autoshot: launch
+                .screenshot
+                .clone()
+                .map(|p| (p, 0, launch.screenshot_after)),
+            started_at: Instant::now(),
+            autostart: if launch.start_sweep {
+                Some(AutoStart::Sweep)
+            } else if launch.start_run {
+                Some(AutoStart::Run)
+            } else {
+                None
+            },
+            quit_when_done: launch.quit_when_done && (launch.start_run || launch.start_sweep),
+            pinned_page: launch
+                .page
+                .filter(|_| launch.start_run || launch.start_sweep),
             pending_size: launch.size,
             frame_count: 0,
             led_since: std::collections::HashMap::new(),
             last_export: None,
             demo_card: launch.card,
+            discovery: Default::default(),
+            session_task: None,
+            session_reports: Vec::new(),
+            our_sessions: Default::default(),
             settings,
             repo,
             python,
@@ -273,9 +334,12 @@ impl NerlWorldApp {
         if launch.network_tab {
             app.ui.machines_tab = views::machines::Tab::Network;
         }
-        if launch.start_run {
-            let v = app.base_variant();
-            app.start_run(&v, "");
+        if launch.hosts_tab {
+            app.ui.machines_tab = views::machines::Tab::Hosts;
+            app.start_discovery();
+        }
+        if let Some(tab) = launch.results_tab {
+            app.results.tab = tab;
         }
         app
     }
@@ -290,8 +354,10 @@ impl NerlWorldApp {
             Ok(ws) => {
                 self.settings.remember_workspace(ws.dir.clone());
                 self.persist_settings();
-                self.app_log
-                    .info("workspace", format!("opened {}", ws.dir.display()));
+                self.app_log.info(
+                    "workspace",
+                    format!("opened {}", crate::paths::display(&ws.dir)),
+                );
                 self.toasts
                     .info(format!("Workspace “{}” opened", ws.name()));
                 self.monitor.rules = ws.file.alerts.clone();
@@ -324,9 +390,9 @@ impl NerlWorldApp {
     /// Call after any edit of the configs or the CSV override.
     pub fn configs_changed(&mut self) {
         self.findings_dirty = true;
-        if let Some(dc) = &self.configs.dc {
-            self.cluster.sync_from_dc(&dc.value, &self.local_ips);
-            self.monitor.sync_from_dc(&dc.value);
+        if let Some(dc) = self.effective_dc() {
+            self.cluster.sync_from_dc(&dc, &self.local_ips);
+            self.monitor.sync_from_dc(&dc);
         }
         let csv = effective_csv(
             &self.configs,
@@ -349,6 +415,140 @@ impl NerlWorldApp {
         }
     }
 
+    /// The DC with the device → host mapping applied (what runs use and what
+    /// the Cluster / Machines steps probe). The user's file is never changed.
+    pub fn effective_dc(&self) -> Option<nerl_model::DistributedConfig> {
+        let mut dc = self.configs.dc.as_ref()?.value.clone();
+        if let Some(ws) = &self.workspace {
+            crate::cluster::hosts::apply_host_map(&mut dc, &ws.file.host_map);
+        }
+        Some(dc)
+    }
+
+    /// Change the address a device uses for runs (empty or the DC's address
+    /// removes the mapping); saves the workspace and re-probes.
+    pub fn set_device_host(&mut self, device: &str, ip: &str) {
+        let dc_ip = self
+            .configs
+            .dc
+            .as_ref()
+            .and_then(|d| d.value.devices.iter().find(|x| x.name == device))
+            .map(|d| d.ipv4.trim().to_string())
+            .unwrap_or_default();
+        let Some(ws) = &mut self.workspace else {
+            return;
+        };
+        let ip = ip.trim();
+        let changed = if ip.is_empty() || ip == dc_ip {
+            ws.file.host_map.shift_remove(device).is_some()
+        } else if ws.file.host_map.get(device).map(String::as_str) != Some(ip) {
+            ws.file.host_map.insert(device.to_string(), ip.to_string());
+            true
+        } else {
+            false
+        };
+        if changed {
+            self.save_workspace();
+            self.configs_changed();
+            self.monitor.probe_now();
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Discovery & sessions
+    // ------------------------------------------------------------------
+
+    /// Look for Nerlnet hosts on the LAN (background).
+    pub fn start_discovery(&mut self) {
+        let waker = self.waker.clone();
+        self.discovery.start(move || waker());
+    }
+
+    /// Session state of every monitored device, in DC order.
+    pub fn session_views(&self) -> Vec<(String, String, SessionView)> {
+        self.monitor
+            .devices
+            .iter()
+            .map(|d| {
+                (
+                    d.name.clone(),
+                    d.ip.clone(),
+                    SessionView::of(d.init.as_ref(), &self.our_sessions),
+                )
+            })
+            .collect()
+    }
+
+    /// End the session on every device. Each device is guarded by the session
+    /// id it reports (`?id=`), so a session started meanwhile is left alone;
+    /// `only_ours` skips devices that run a session NerlWorld did not start.
+    pub fn end_sessions(&mut self, only_ours: bool) {
+        if self.session_task.is_some() {
+            return;
+        }
+        if self.runs.is_busy() {
+            self.toasts
+                .warn("A run is in progress – cancel it before ending the session");
+            return;
+        }
+        let targets: Vec<crate::cluster::hosts::Target> = self
+            .session_views()
+            .into_iter()
+            .filter(|(_, _, v)| {
+                !(only_ours && matches!(v, SessionView::Active { ours: false, .. }))
+            })
+            .map(|(name, ip, v)| (name, ip, v.id().map(str::to_string)))
+            .collect();
+        self.spawn_session_action(SessionAction::End, targets);
+    }
+
+    /// `POST /reset` on every device (the deployment is torn down, no id guard).
+    pub fn reset_sessions(&mut self) {
+        if self.session_task.is_some() {
+            return;
+        }
+        let targets = self
+            .session_views()
+            .into_iter()
+            .map(|(name, ip, _)| (name, ip, None))
+            .collect();
+        self.spawn_session_action(SessionAction::Reset, targets);
+    }
+
+    fn spawn_session_action(
+        &mut self,
+        action: SessionAction,
+        targets: Vec<crate::cluster::hosts::Target>,
+    ) {
+        if targets.is_empty() {
+            self.toasts.info("No device to act on");
+            return;
+        }
+        self.monitor.event(
+            "session",
+            "",
+            format!(
+                "{} requested on {} device(s)",
+                action.label(),
+                targets.len()
+            ),
+            crate::console::Level::Info,
+        );
+        self.session_task = Some(Task::spawn(self.waker.clone(), move || {
+            (
+                action,
+                crate::cluster::hosts::act(action, targets, paths::NERLNET_INIT_PORT),
+            )
+        }));
+    }
+
+    /// New session: deploy the configs and pause before the first phase
+    /// (a step-mode run; "Run next phase" continues on the Run step).
+    pub fn new_session(&mut self) -> bool {
+        let v = self.base_variant();
+        self.start_run_with(&v, "", Some(true))
+    }
+
     pub fn save_workspace(&mut self) {
         if let Some(ws) = &self.workspace {
             if let Err(e) = ws.save() {
@@ -358,7 +558,10 @@ impl NerlWorldApp {
     }
 
     pub fn persist_settings(&mut self) {
-        self.settings.dark_mode = self.mode.is_dark();
+        nerl_model::discovery::set_token_file(self.settings.token_file.clone());
+        if !self.theme_from_cli {
+            self.settings.dark_mode = self.mode.is_dark();
+        }
         if let Err(e) = self.settings.save() {
             self.app_log.warn("settings", e);
         }
@@ -464,6 +667,16 @@ impl NerlWorldApp {
 
     /// Prepare and start one run of `variant`.
     pub fn start_run(&mut self, variant: &Variant, sweep_id: &str) -> bool {
+        self.start_run_with(variant, sweep_id, None)
+    }
+
+    /// [`Self::start_run`] with an optional step-mode override.
+    fn start_run_with(
+        &mut self,
+        variant: &Variant,
+        sweep_id: &str,
+        step_mode: Option<bool>,
+    ) -> bool {
         if self.runs.is_busy() {
             self.toasts.warn("A run is already in progress");
             return false;
@@ -477,9 +690,49 @@ impl NerlWorldApp {
                 .info("Running with your unsaved edits (the originals are not modified)");
         }
         let results_root = ws.results_dir();
-        let options = ws.file.run.clone();
+        let mut options = ws.file.run.clone();
+        if let Some(step) = step_mode {
+            options.step_mode = step;
+        }
+        // The device → host mapping goes into the run's copy of the DC only.
+        let mut mapped = None;
+        if let Some(dc) = self
+            .configs
+            .dc
+            .as_ref()
+            .filter(|_| !ws.file.host_map.is_empty())
+        {
+            let mut set = self.configs.clone();
+            let mut value = dc.value.clone();
+            for note in crate::cluster::hosts::apply_host_map(&mut value, &ws.file.host_map) {
+                self.app_log.info("run", note);
+            }
+            if let Some(d) = set.dc.as_mut() {
+                d.value = value;
+            }
+            mapped = Some(set);
+        }
+        let foreign: Vec<String> = self
+            .session_views()
+            .into_iter()
+            .filter_map(|(name, _, v)| match v {
+                SessionView::Active { info, ours: false } => {
+                    Some(format!("{name} ({})", info.short()))
+                }
+                _ => None,
+            })
+            .collect();
+        if !foreign.is_empty() {
+            self.toasts.warn(format!(
+                "Another session runs on {} – this run replaces it",
+                foreign.join(", ")
+            ));
+        }
+        let Some(ws) = &self.workspace else {
+            return false;
+        };
         let input = PrepareInput {
-            set: &self.configs,
+            set: mapped.as_ref().unwrap_or(&self.configs),
             results_root: &results_root,
             experiment_name: &options.experiment_name,
             // the resolved dataset: the run's config copies live elsewhere, so a
@@ -505,8 +758,10 @@ impl NerlWorldApp {
                 } else {
                     Vec::new()
                 };
-                self.app_log
-                    .info("run", format!("prepared {}", prepared.dir.display()));
+                self.app_log.info(
+                    "run",
+                    format!("prepared {}", crate::paths::display(&prepared.dir)),
+                );
                 let spec = crate::bridge::BridgeSpec {
                     python: self.python.clone(),
                     repo: self.repo.clone(),
@@ -523,9 +778,58 @@ impl NerlWorldApp {
         }
     }
 
+    /// `--run` / `--sweep`: start once the build info (recorded in the manifest) is known.
+    fn autostart_step(&mut self) {
+        let Some(what) = self.autostart else { return };
+        if self.build_task.is_some() {
+            return;
+        }
+        self.autostart = None;
+        match what {
+            AutoStart::Run => {
+                let v = self.base_variant();
+                if !self.start_run(&v, "") {
+                    self.quit_when_done = false;
+                }
+            }
+            AutoStart::Sweep => {
+                let base = self.base_variant();
+                let variants = self
+                    .workspace
+                    .as_ref()
+                    .map(|w| w.file.sweep.variants(&base))
+                    .unwrap_or_default();
+                if self.workspace.is_none() {
+                    self.toasts.error("Open a workspace first");
+                    self.quit_when_done = false;
+                    return;
+                }
+                self.app_log.info(
+                    "sweep",
+                    format!(
+                        "--sweep: {}",
+                        nerl_theme::text::plural(variants.len(), "run")
+                    ),
+                );
+                self.start_sweep_with(variants, true);
+            }
+        }
+        if let Some(p) = self.pinned_page {
+            self.page = p;
+        }
+    }
+
     /// Start a sweep over `variants`.
     pub fn start_sweep(&mut self, variants: Vec<Variant>) {
+        self.start_sweep_with(variants, false);
+    }
+
+    /// Start a sweep; with `launch_first`, managed devices that are not
+    /// running yet are started and the first run waits until they are ready
+    /// (the same wait as between variants).
+    fn start_sweep_with(&mut self, variants: Vec<Variant>, launch_first: bool) {
         if variants.is_empty() || self.runs.is_busy() {
+            self.quit_when_done = false;
             return;
         }
         let id = format!("sweep-{}", chrono::Local::now().format("%Y%m%d-%H%M%S"));
@@ -539,7 +843,32 @@ impl NerlWorldApp {
             restarting_since: None,
             cancelled: false,
         });
+        if launch_first && self.launch_idle_managed_devices() > 0 {
+            if let Some(sw) = &mut self.sweep {
+                sw.restarting_since = Some(Instant::now());
+            }
+            self.toasts.info("Starting Nerlnet for the sweep…");
+            return;
+        }
         self.advance_sweep();
+    }
+
+    /// Launch every managed device that is neither running under NerlWorld nor ready.
+    fn launch_idle_managed_devices(&mut self) -> usize {
+        let Some(ws) = &self.workspace else { return 0 };
+        let todo: Vec<(String, crate::workspace::DeviceLaunch)> = self
+            .cluster
+            .devices
+            .iter()
+            .filter(|d| !d.is_managed_running() && !d.is_ready())
+            .map(|d| (d.name.clone(), ws.device_ref(&d.name)))
+            .filter(|(_, cfg)| cfg.mode != LaunchMode::Manual)
+            .collect();
+        for (name, cfg) in &todo {
+            self.cluster
+                .launch_when_port_free(name, cfg.clone(), &self.repo, true);
+        }
+        todo.len()
     }
 
     fn advance_sweep(&mut self) {
@@ -553,7 +882,7 @@ impl NerlWorldApp {
                 .info(format!("Sweep finished: {ok}/{n} runs completed"));
             self.compare.selected = dirs;
             self.compare.dirty = true;
-            self.page = Page::Compare;
+            self.page = self.pinned_page.unwrap_or(Page::Compare);
             return;
         }
         let variant = sw.variants[sw.next].clone();
@@ -565,6 +894,8 @@ impl NerlWorldApp {
                 sw.cancelled = true;
             }
             self.advance_sweep();
+        } else if let Some(p) = self.pinned_page {
+            self.page = p;
         }
     }
 
@@ -612,6 +943,10 @@ impl NerlWorldApp {
             .as_ref()
             .map(|w| w.file.run.restart_between_variants)
             .unwrap_or(true);
+        // A completed run that ended its session leaves the devices ready for
+        // the next one: the daemon restart is only a recovery step.
+        let session_ended = self.runs.run.as_ref().is_some_and(|r| r.ends_session);
+        let restart = restart && !(session_ended && outcome == Outcome::Completed);
         let Some(sw) = &mut self.sweep else { return };
         let label = self
             .runs
@@ -665,6 +1000,47 @@ impl NerlWorldApp {
         if let Some(h) = take_done(&mut self.history_task) {
             self.history = h;
         }
+        if self.discovery.poll() {
+            match &self.discovery.error {
+                Some(e) => self.toasts.error(format!("Discovery failed: {e}")),
+                None => self.app_log.info(
+                    "discovery",
+                    nerl_theme::text::plural(self.discovery.hosts.len(), "Nerlnet host"),
+                ),
+            }
+        }
+        if let Some((action, reports)) = take_done(&mut self.session_task) {
+            let text = crate::cluster::hosts::summary(action, &reports);
+            if reports.iter().all(|r| r.outcome.ok()) {
+                self.toasts.ok(text.clone());
+            } else {
+                self.toasts.warn(text.clone());
+            }
+            self.monitor
+                .event("session", "", text, crate::console::Level::Info);
+            self.session_reports = reports;
+            self.monitor.probe_now();
+        }
+        // Sessions deployed by our runs (after the configs were sent).
+        if self.runs.run.as_ref().is_some_and(|r| {
+            matches!(
+                r.state,
+                crate::run::RunState::Running
+                    | crate::run::RunState::Paused
+                    | crate::run::RunState::Finishing
+            )
+        }) {
+            for d in &self.monitor.devices {
+                if let Some(info) = d
+                    .init
+                    .as_ref()
+                    .and_then(|s| s.session_info())
+                    .filter(|i| i.active())
+                {
+                    self.our_sessions.insert(info.id);
+                }
+            }
+        }
         if let Some(c) = take_done(&mut self.doctor_task) {
             self.doctor_checks = c;
             self.doctor_ran_at = Some(Instant::now());
@@ -673,6 +1049,9 @@ impl NerlWorldApp {
             self.recompute_findings();
         }
         let ready = self.cluster.tick(&self.repo);
+        if !ready.is_empty() {
+            self.monitor.device_started();
+        }
         for name in ready {
             self.toasts.ok(format!("Nerlnet is ready on {name}"));
         }
@@ -688,6 +1067,19 @@ impl NerlWorldApp {
                     self.monitor.ingest_bridge_stats(&data);
                 }
             }
+            self.monitor.expected_down = self
+                .cluster
+                .devices
+                .iter()
+                .filter(|d| {
+                    matches!(
+                        d.status,
+                        crate::cluster::DeviceStatus::Starting
+                            | crate::cluster::DeviceStatus::Stopping
+                    )
+                })
+                .map(|d| d.name.clone())
+                .collect();
             for a in self.monitor.tick(self.runs.run.as_ref()) {
                 self.toasts.warn(format!("Alert · {}", a.message));
                 if self.monitor.rules.desktop_notifications {
@@ -729,24 +1121,68 @@ impl NerlWorldApp {
         // Sweep: wait for restarted devices, then continue.
         let waiting = self.sweep.as_ref().and_then(|s| s.restarting_since);
         if let Some(since) = waiting {
-            let managed_ready = self.workspace.as_ref().is_some_and(|ws| {
-                self.cluster
+            let managed: Vec<&crate::cluster::DeviceRuntime> = match self.workspace.as_ref() {
+                Some(ws) => self
+                    .cluster
                     .devices
                     .iter()
                     .filter(|d| ws.device_ref(&d.name).mode != LaunchMode::Manual)
-                    .all(|d| d.is_ready())
-            });
-            if managed_ready || since.elapsed() > Duration::from_secs(300) {
+                    .collect(),
+                None => Vec::new(),
+            };
+            let managed_ready = managed.iter().all(|d| d.is_ready());
+            let failed: Vec<String> = managed
+                .iter()
+                .filter(|d| matches!(d.status, crate::cluster::DeviceStatus::Failed(_)))
+                .map(|d| d.name.clone())
+                .collect();
+            if !failed.is_empty() {
+                // The next run cannot work: stop instead of waiting for the
+                // timeout and then stalling on the device check.
+                self.toasts.error(format!(
+                    "Nerlnet did not start on {} – sweep stopped (see the Cluster step's log)",
+                    failed.join(", ")
+                ));
+                if let Some(sw) = &mut self.sweep {
+                    sw.cancelled = true;
+                }
+                self.advance_sweep();
+            } else if managed_ready || since.elapsed() > Duration::from_secs(300) {
                 self.advance_sweep();
             }
         }
     }
 
+    /// `--quit-when-done`: close once the automatic run / sweep is over.
+    fn quit_step(&mut self, ctx: &egui::Context) {
+        if self.quit_when_done
+            && self.autostart.is_none()
+            && self.sweep.is_none()
+            && self.runs.run.is_some()
+            && !self.runs.is_busy()
+        {
+            self.quit_when_done = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
     /// `--screenshot`: let background jobs settle, capture, then close the window.
     fn autoshot_step(&mut self, ctx: &egui::Context) {
-        let Some((path, frames)) = &mut self.autoshot else {
+        let started = self.started_at;
+        let Some((path, frames, after)) = &mut self.autoshot else {
             return;
         };
+        if let Some(after) = after {
+            // Delayed capture: wait, then shoot within the next frames.
+            ctx.request_repaint_after(Duration::from_millis(100));
+            if started.elapsed() < *after {
+                return;
+            }
+            *after = Duration::ZERO;
+            if *frames < 50 {
+                *frames = 50;
+            }
+        }
         *frames += 1;
         ctx.request_repaint_after(Duration::from_millis(50));
         if *frames == 60 {
@@ -898,26 +1334,18 @@ impl NerlWorldApp {
 
     pub fn toggle_theme(&mut self) {
         self.mode = self.mode.toggled();
+        self.theme_from_cli = false;
         self.persist_settings();
     }
 }
 
-impl eframe::App for NerlWorldApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
-        self.apply_theme(&ctx);
-        nerl_theme::anim::set_reduce_motion(&ctx, self.settings.reduce_motion);
-        self.tick();
-        views::shell::show(self, ui);
-        self.frame_count += 1;
-        if self.frame_count == 2 {
-            if let Some([w, h]) = self.pending_size.take() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w, h)));
-            }
-        }
-        self.autoshot_step(&ctx);
-        // Keep animating while something is in flight (elapsed timers, spinners).
+impl NerlWorldApp {
+    /// Ask for the next logic tick while something is in flight (elapsed
+    /// timers, spinners, runs, monitoring); works with the window hidden too.
+    fn schedule_wakeups(&self, ctx: &egui::Context) {
         if self.runs.is_busy()
+            || self.sweep.is_some()
+            || self.autostart.is_some()
             || self.cluster.any_starting()
             || self.doctor_running()
             || self.splash_until.is_some()
@@ -934,6 +1362,39 @@ impl eframe::App for NerlWorldApp {
                     .max(Duration::from_millis(500)),
             );
         }
+    }
+}
+
+impl eframe::App for NerlWorldApp {
+    /// Everything that is not drawing: background jobs, the run and sweep
+    /// controllers, monitoring, unattended start / quit. eframe calls this
+    /// before every frame *and* while the window is hidden or covered (when a
+    /// repaint was requested), so runs and sweeps progress at full speed even
+    /// when nothing is painted (an unattended `--run` behind other windows
+    /// used to wait minutes between steps).
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.tick();
+        self.autostart_step();
+        self.quit_step(ctx);
+        if self.autoshot.is_some() {
+            // a pending `--screenshot` needs real frames, even behind other windows
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+        }
+        self.schedule_wakeups(ctx);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.apply_theme(&ctx);
+        nerl_theme::anim::set_reduce_motion(&ctx, self.settings.reduce_motion);
+        views::shell::show(self, ui);
+        self.frame_count += 1;
+        if self.frame_count == 2 {
+            if let Some([w, h]) = self.pending_size.take() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w, h)));
+            }
+        }
+        self.autoshot_step(&ctx);
     }
 
     fn on_exit(&mut self) {

@@ -27,7 +27,8 @@ def test_no_links_properties():
     parsed = lp.parse(conn())
     assert parsed == {"default": lp.builtin_defaults()}
     assert lp.lookup("r1", "c1", parsed) == {"latencyMs": 0, "jitterMs": 0, "bandwidthKbps": 0,
-                                             "lossPct": 0, "queuePkts": 0, "lossClasses": ["data"]}
+                                             "lossPct": 0, "queuePkts": 0, "lossClasses": ["data"],
+                                             "outages": []}
     assert lp.validate(conn()) == []
 
 
@@ -91,3 +92,29 @@ def test_dc_entities_are_known_but_must_be_adjacent():
     dc_json = {"devices": [{"name": "d1", "entities": "mainServer,apiServer,r1,r2,c1,c2,c3,s1"}]}
     errors = lp.validate(conn({"r1->c3": {}}), dc_json)
     assert len(errors) == 1 and "r1 and c3 are not adjacent" in errors[0]
+
+
+def test_outages_windows():
+    links = {"default": {"latencyMs": 1},
+             "r1->c1": {"outages": [[60000, "61000.5"], ["20000", 35000], [35000, 40000]]},
+             "r1<->r2": {"outages": []}}
+    parsed = lp.parse(conn(links))
+    assert parsed[("r1", "c1")]["outages"] == [[20000, 35000], [35000, 40000], [60000, 61000.5]]  # sorted
+    assert parsed[("r1", "c1")]["latencyMs"] == 1  # other properties inherit the default
+    assert parsed[("r2", "r1")]["outages"] == []
+    assert lp.lookup("c1", "r1", parsed)["outages"] == []
+
+
+@pytest.mark.parametrize("outages, fragment", [
+    ({"start": 1}, "outages must be a list"),
+    ([5], "a window must be [startMs, endMs]"),
+    ([[1, 2, 3]], "a window must be [startMs, endMs]"),
+    ([["a", 2]], "window bounds must be numbers"),
+    ([[True, 2]], "window bounds must be numbers"),
+    ([[-1, 2]], "0 <= startMs < endMs"),
+    ([[5, 5]], "0 <= startMs < endMs"),
+    ([[10, 20], [15, 30]], "windows overlap at 15 ms"),
+])
+def test_outages_errors(outages, fragment):
+    errors = lp.validate(conn({"r1->c1": {"outages": outages}}))
+    assert len(errors) == 1 and fragment in errors[0] and "'r1->c1'" in errors[0]

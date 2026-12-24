@@ -24,6 +24,7 @@
 -define(WORKER_ETS_BUFFER_LIMIT_KEY, buffer_limit).
 -define(WORKER_DEFAULT_ON_WAIT, block).
 -define(WORKER_DEFAULT_BUFFER_LIMIT, 0).
+-define(WORKER_TRAIN_PARAM_INIT_CHECKPOINT, "init_checkpoint"). % start the worker from saved weights (nerlCheckpoint)
 
 %% Distributed behaviour controller hooks added for collaborative learning:
 %%   fl         {GenWorkerEts, Msg}        -> ok | resume | fl_sync

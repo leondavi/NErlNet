@@ -35,8 +35,13 @@ fn typed(kind: FieldKind, text: &str) -> Value {
 pub fn section_editor(ui: &mut Ui, id: &str, name: &str, sections: &mut IndexMap<String, IndexMap<String, Value>>) {
     let fields = collab::section_fields(name);
     let present = sections.contains_key(name);
-    let title = format!("{} {}", if present { "●" } else { "○" }, name);
+    let title = if present {
+        format!("{}  ·  set", collab::section_title(name))
+    } else {
+        format!("{}  ·  runtime defaults", collab::section_title(name))
+    };
     egui::CollapsingHeader::new(RichText::new(title).strong()).id_salt((id, name)).default_open(present).show(ui, |ui| {
+        ui.label(RichText::new(format!("JSON section “{name}”")).small().weak());
         form_grid(ui, (id, name, "g"), |ui| {
             for f in fields {
                 crate::widgets::field_label(ui, f.key);
@@ -51,7 +56,8 @@ pub fn section_editor(ui: &mut Ui, id: &str, name: &str, sections: &mut IndexMap
                         }
                     }
                     FieldKind::Choice(opts) => {
-                        egui::ComboBox::from_id_salt((id, name, f.key)).selected_text(&shown).show_ui(ui, |ui| {
+                        let label = nerl_model::labels::value(f.key, &shown);
+                        egui::ComboBox::from_id_salt((id, name, f.key)).selected_text(label).truncate().show_ui(ui, |ui| {
                             for o in opts {
                                 if ui
                                     .selectable_label(shown == *o, nerl_model::labels::value(f.key, o))
@@ -85,7 +91,9 @@ pub fn section_editor(ui: &mut Ui, id: &str, name: &str, sections: &mut IndexMap
                 ui.end_row();
             }
         });
-        if present && ui.small_button("remove section (use runtime defaults)").clicked() {
+        if present
+            && ui.small_button("Use the runtime defaults").on_hover_text(format!("Remove the “{name}” section from the file")).clicked()
+        {
             sections.shift_remove(name);
         }
     });
@@ -97,9 +105,11 @@ pub fn strategy_editor(ui: &mut Ui, id: &str, paradigm: &str, strategy: &mut Opt
     let s = strategy.get_or_insert_with(|| Strategy { name: options[0].into(), ..Default::default() });
     form_grid(ui, (id, "strategy"), |ui| {
         row_label(ui, "Strategy", "How the server combines client updates");
-        egui::ComboBox::from_id_salt((id, "strat")).selected_text(nerl_model::labels::value("strategy", &s.name)).width(180.0).show_ui(
-            ui,
-            |ui| {
+        egui::ComboBox::from_id_salt((id, "strat"))
+            .selected_text(nerl_model::labels::value("strategy", &s.name))
+            .width(ui.available_width().min(180.0))
+            .truncate()
+            .show_ui(ui, |ui| {
                 for n in options {
                     if ui
                         .selectable_label(s.name == *n, nerl_model::labels::value("strategy", n))
@@ -109,8 +119,7 @@ pub fn strategy_editor(ui: &mut Ui, id: &str, paradigm: &str, strategy: &mut Opt
                         s.name = n.to_string();
                     }
                 }
-            },
-        );
+            });
         ui.end_row();
         for (k, d, h) in collab::strategy_params(&s.name) {
             let _ = h;
@@ -141,6 +150,7 @@ fn single_select(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, all: &
 }
 
 pub fn show(ui: &mut Ui, st: &mut State, idx: usize) {
+    let reveal_tiles = std::mem::take(&mut st.reveal_tiles);
     let Some(dc) = st.project.dc.as_mut() else { return };
     if idx >= dc.collaborations.len() {
         st.selection = Selection::None;
@@ -184,7 +194,11 @@ pub fn show(ui: &mut Ui, st: &mut State, idx: usize) {
             }
         }
         ui.end_row();
-        row_label(ui, "Token", "Groups messages of this collaboration. Default: first 5 hex chars of sha256(name)");
+        row_label(
+            ui,
+            "Group id",
+            "Tags the messages of this collaboration (JSON key token). Default: the first 5 hex characters of sha256(name)",
+        );
         let mut t = c.token.clone().unwrap_or_default();
         if ui.add(egui::TextEdit::singleline(&mut t).desired_width(110.0).hint_text(format!("{} (auto)", default_token(&c.name)))).changed()
         {
@@ -271,7 +285,14 @@ pub fn show(ui: &mut Ui, st: &mut State, idx: usize) {
     ui.add_space(6.0);
     tw::caption(ui, "Rounds & policies");
     for s in collab::sections_for(&c.paradigm) {
-        section_editor(ui, &format!("sec{idx}"), s, &mut c.sections);
+        if s == nerl_model::tiles::KEY {
+            if reveal_tiles {
+                ui.scroll_to_cursor(Some(egui::Align::TOP));
+            }
+            super::tiles_panel::editor(ui, idx, c);
+        } else {
+            section_editor(ui, &format!("sec{idx}"), s, &mut c.sections);
+        }
     }
     ui.add_space(10.0);
     if ui.button(RichText::new("\u{E4A6} Delete collaboration").color(palette::ERROR)).clicked() {

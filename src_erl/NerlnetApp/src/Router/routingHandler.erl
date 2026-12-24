@@ -31,7 +31,7 @@ init(Req0, [Action | HandlerState] = State) ->
 %% {Dest, {Action, Data}} or {Dests, {Action, Data}}) or a statistics request.
 -spec dispatch(atom(), binary(), list()) -> ok | {error, term()}.
 dispatch(Action, Body, [RouterPid | Rest]) ->
-  case nerl_tools:safe_binary_to_term(Body) of
+  case decode(Action, Body) of
     {ok, Term} when Action =:= unicast; Action =:= broadcast ->
       case Rest of
         [RouterName | _] when is_atom(RouterName) ->
@@ -49,3 +49,7 @@ dispatch(Action, Body, [RouterPid | Rest]) ->
       gen_server:cast(RouterPid, {bad_message, Action}),
       {error, Reason}
   end.
+
+%% the message body of /unicast and /broadcast stays encoded (forwarded as it is)
+decode(Action, Body) when Action =:= unicast; Action =:= broadcast -> nerlTransport:decode_router_body(Body);
+decode(_Action, Body) -> nerl_tools:safe_binary_to_term(Body).

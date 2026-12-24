@@ -111,12 +111,21 @@ pub struct ActiveRun {
     pub step_mode: bool,
     /// Latest `statistics` answer of the bridge and a counter bumped on each new one.
     pub live_stats: Option<(u64, Value)>,
+    /// The bridge supports sessions (bridge 1.1: `end_session`, run option
+    /// `end_session_after_run`); `None` until its `ready` event.
+    pub sessions_supported: Option<bool>,
+    /// `run_all` was asked to end the session on every device after the last phase.
+    pub ends_session: bool,
     bridge: Option<BridgeClient>,
     spec: BridgeSpec,
     options: RunOptions,
     pending: HashMap<u64, String>,
     cancel_at: Option<Instant>,
     preflight_rx: Option<Receiver<Vec<String>>>,
+    /// The bridge starts once the previous run's bridge has exited (its
+    /// ApiServer receiver holds the apiServer port), at the latest at this
+    /// instant (then the old bridge is killed).
+    spawn_at: Option<Instant>,
     waker: Waker,
 }
 
@@ -161,7 +170,10 @@ impl RunController {
             }
         }
         let mut console = LogBuffer::default();
-        console.info(SOURCE, format!("Run folder: {}", prepared.dir.display()));
+        console.info(
+            SOURCE,
+            format!("Run folder: {}", crate::paths::display(&prepared.dir)),
+        );
         console.info(SOURCE, format!("Variant: {}", prepared.variant.label));
         let timeline = Timeline::build(&prepared.exp);
         let entities = EntityBoard::build(&prepared.dc, &prepared.exp);
@@ -184,16 +196,19 @@ impl RunController {
             has_next_phase: true,
             step_mode: options.step_mode,
             live_stats: None,
+            sessions_supported: None,
+            ends_session: false,
             bridge: None,
             spec,
             options,
             pending: HashMap::new(),
             cancel_at: None,
             preflight_rx: None,
+            spawn_at: None,
             waker: waker.clone(),
         };
         if preflight.is_empty() {
-            spawn_bridge(&mut run);
+            request_spawn(&mut run);
         } else {
             let (tx, rx) = channel();
             run.console.info(
@@ -228,7 +243,7 @@ impl RunController {
     pub fn continue_anyway(&mut self) {
         if let Some(run) = &mut self.run {
             if matches!(run.state, RunState::PreflightFailed(_)) {
-                spawn_bridge(run);
+                request_spawn(run);
             }
         }
     }
@@ -297,13 +312,34 @@ impl RunController {
                 if unreachable.is_empty() {
                     run.console
                         .ok(SOURCE, "All devices answer on the Nerlnet init port");
-                    spawn_bridge(run);
+                    request_spawn(run);
                 } else {
                     run.console.warn(
                         SOURCE,
                         format!("Not answering on port 8484: {}", unreachable.join(", ")),
                     );
                     run.state = RunState::PreflightFailed(unreachable);
+                }
+            }
+        }
+
+        // start the bridge once the previous run's bridge (and its ApiServer receiver on
+        // the apiServer port) is gone: a sweep's next variant failed with "port already in use"
+        if let Some(deadline) = run.spawn_at {
+            match spawn_decision(self.retiring.len(), Instant::now(), deadline) {
+                SpawnDecision::Wait => {}
+                SpawnDecision::Spawn { kill_previous } => {
+                    if kill_previous {
+                        run.console.warn(
+                            SOURCE,
+                            "The previous run's bridge did not exit in time; stopping it",
+                        );
+                    }
+                    for mut b in self.retiring.drain(..) {
+                        b.kill();
+                    }
+                    run.spawn_at = None;
+                    spawn_bridge(run);
                 }
             }
         }
@@ -338,6 +374,38 @@ impl RunController {
         }
         notices
     }
+}
+
+/// How long a new run waits for the previous run's bridge to exit.
+pub const PREVIOUS_BRIDGE_GRACE: Duration = Duration::from_secs(8);
+
+/// What a run waiting for its bridge does now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpawnDecision {
+    /// The previous bridge is still exiting (it holds the apiServer port).
+    Wait,
+    /// Start the bridge (stopping the previous ones first when they overstayed).
+    Spawn { kill_previous: bool },
+}
+
+pub fn spawn_decision(previous_running: usize, now: Instant, deadline: Instant) -> SpawnDecision {
+    if previous_running == 0 {
+        SpawnDecision::Spawn {
+            kill_previous: false,
+        }
+    } else if now >= deadline {
+        SpawnDecision::Spawn {
+            kill_previous: true,
+        }
+    } else {
+        SpawnDecision::Wait
+    }
+}
+
+/// Start the bridge on the next tick, after the previous bridge has exited.
+fn request_spawn(run: &mut ActiveRun) {
+    run.state = RunState::Starting;
+    run.spawn_at = Some(Instant::now() + PREVIOUS_BRIDGE_GRACE);
 }
 
 fn spawn_bridge(run: &mut ActiveRun) {
@@ -405,6 +473,16 @@ fn init_args(run: &ActiveRun) -> Value {
     })
 }
 
+/// Arguments of `run_all`; `end_session` asks the bridge to end the session
+/// on every device after the last phase (bridge 1.1+ only).
+fn run_all_args(end_session: bool) -> Value {
+    if end_session {
+        json!({"send_jsons": true, "end_session_after_run": true})
+    } else {
+        json!({"send_jsons": true})
+    }
+}
+
 fn handle(
     run: &mut ActiveRun,
     msg: BridgeMsg,
@@ -453,8 +531,17 @@ fn handle_event(
             protocol,
             bridge_version,
             python,
+            commands,
             ..
         } => {
+            let sessions = crate::bridge::protocol::supports_sessions(&bridge_version, &commands);
+            run.sessions_supported = Some(sessions);
+            if !sessions {
+                run.console.info(
+                    SOURCE,
+                    "This bridge has no session commands (before 1.1.0): devices are restarted between runs when that option is on",
+                );
+            }
             if protocol != PROTOCOL_VERSION {
                 run.console.warn(SOURCE, format!("bridge protocol {protocol} differs from NerlWorld's {PROTOCOL_VERSION}; update the checkout"));
             }
@@ -472,7 +559,9 @@ fn handle_event(
                         send(run, "send_jsons", json!({}));
                         run.state = RunState::SendingJsons;
                     } else {
-                        send(run, "run_all", json!({"send_jsons": true}));
+                        let end = run.options.end_session_after_run && run.sessions_supported == Some(true);
+                        run.ends_session = end;
+                        send(run, "run_all", run_all_args(end));
                         run.state = RunState::Running;
                     }
                 }
@@ -527,6 +616,16 @@ fn handle_event(
             run.console.push(Level::parse(&level), &src, message);
         }
         BridgeEvent::Step { step, state, phase } => {
+            if step == "end_session" {
+                match state {
+                    crate::bridge::StepState::Started => run.console.info(SOURCE, "Ending the session on every device…"),
+                    crate::bridge::StepState::Done => run.console.ok(SOURCE, "Session ended: the devices wait for the next run"),
+                    crate::bridge::StepState::Failed => run.console.warn(
+                        SOURCE,
+                        "The session could not be ended on every device – see the log above (End session on the Cluster step retries)",
+                    ),
+                }
+            }
             run.timeline.on_step(&step, phase, state);
             run.entities.on_step(&step, phase, state);
         }
@@ -683,6 +782,10 @@ fn finalize(
         Outcome::Failed => run
             .console
             .error(SOURCE, "Run failed – see the errors above"),
+        Outcome::Cancelled if run.sessions_supported == Some(true) => run.console.warn(
+            SOURCE,
+            "Run cancelled – end the session (Cluster step) before the next run; restart Nerlnet if a device does not recover",
+        ),
         Outcome::Cancelled => run.console.warn(
             SOURCE,
             "Run cancelled – restart Nerlnet on the devices before the next run",
@@ -707,7 +810,35 @@ fn fl_round_to_value(r: &FlRound) -> Value {
 
 #[cfg(test)]
 mod tests {
+
+    /// A sweep's next variant waits for the previous bridge (and its ApiServer
+    /// receiver on the apiServer port) to exit, and stops it if it overstays.
+    #[test]
+    fn next_run_waits_for_the_previous_bridge() {
+        let now = Instant::now();
+        let deadline = now + PREVIOUS_BRIDGE_GRACE;
+        assert_eq!(
+            spawn_decision(0, now, deadline),
+            SpawnDecision::Spawn {
+                kill_previous: false
+            }
+        );
+        assert_eq!(spawn_decision(1, now, deadline), SpawnDecision::Wait);
+        assert_eq!(
+            spawn_decision(1, deadline, deadline),
+            SpawnDecision::Spawn {
+                kill_previous: true
+            }
+        );
+    }
+
     use super::*;
+
+    #[test]
+    fn run_all_asks_to_end_the_session_only_when_supported() {
+        assert_eq!(run_all_args(true)["end_session_after_run"], true);
+        assert!(run_all_args(false).get("end_session_after_run").is_none());
+    }
 
     #[test]
     fn non_utf8_paths_do_not_panic() {

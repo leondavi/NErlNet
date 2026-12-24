@@ -11,6 +11,9 @@ use nerl_model::{defs, Experiment, Phase, Severity, SourcePiece};
 use nerl_theme::palette::{self, alpha};
 use nerl_theme::{colors, icons, paint, widgets as tw, ThemeMode};
 
+/// Width the slices table needs with its full-size columns.
+const SLICES_FULL_W: f32 = 1000.0;
+
 const CARD_W: f32 = 228.0;
 const CARD_H: f32 = 92.0;
 
@@ -37,13 +40,14 @@ pub fn timeline(v: &mut ExperimentView, ui: &mut Ui, e: &mut Experiment, env: &E
             for pi in 0..e.phases.len() {
                 let p = &e.phases[pi];
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(CARD_W, CARD_H), Sense::click());
+                nerl_theme::widgets::focus_ring(ui, &resp, 12.0);
                 let selected = pi == v.selected_phase;
                 let pc = common::phase_color(&p.phase_type);
                 let painter = ui.painter();
                 paint::glass(painter, rect, 12.0, &c, ui.visuals().dark_mode);
                 if selected {
                     paint::glow_rect(painter, rect, 12.0, c.glow, 0.6);
-                    painter.rect_stroke(rect, CornerRadius::same(12), Stroke::new(1.6, c.glow), egui::StrokeKind::Inside);
+                    painter.rect_stroke(rect, CornerRadius::same(12), Stroke::new(1.6, c.accent_ink), egui::StrokeKind::Inside);
                 } else if resp.hovered() {
                     painter.rect_stroke(rect, CornerRadius::same(12), Stroke::new(1.0, c.border), egui::StrokeKind::Inside);
                 }
@@ -58,13 +62,19 @@ pub fn timeline(v: &mut ExperimentView, ui: &mut Ui, e: &mut Experiment, env: &E
                     FontId::proportional(11.0),
                     c.text_faint,
                 );
-                let name_clip = egui::Rect::from_min_max(egui::pos2(x + 14.0, rect.min.y), egui::pos2(rect.max.x - 10.0, rect.max.y));
-                let g = painter.layout_no_wrap(
-                    if p.name.is_empty() { "(unnamed)".into() } else { p.name.clone() },
+                let name = if p.name.is_empty() { "(unnamed)".to_string() } else { p.name.clone() };
+                let (_, cut) = nerl_theme::text::fit_text(
+                    painter,
+                    egui::pos2(x + 14.0, rect.min.y + 9.0),
+                    Align2::LEFT_TOP,
+                    &name,
                     FontId::new(14.0, nerl_theme::fonts::heading_family()),
                     c.text,
+                    rect.max.x - 10.0 - (x + 14.0),
                 );
-                painter.with_clip_rect(name_clip).galley(egui::pos2(x + 14.0, rect.min.y + 9.0), g, c.text);
+                if cut {
+                    resp.clone().on_hover_text(&name);
+                }
                 // type pill
                 let label = format!("{}  {}", common::phase_icon(&p.phase_type), common::value("phaseType", &p.phase_type));
                 let g = painter.layout_no_wrap(label, FontId::proportional(11.0), common::ink(ui, pc));
@@ -332,6 +342,8 @@ fn slices(v: &mut ExperimentView, ui: &mut Ui, e: &mut Experiment, env: &Env, pi
     let total = env.total_rows;
     let mut remove = None;
     let mut dup = None;
+    // narrow windows: smaller pickers and a one-line row range (the rest on hover)
+    let compact = ui.available_width() < SLICES_FULL_W;
     egui::Grid::new(("exp-slices", pi)).num_columns(8).spacing([12.0, 8.0]).min_row_height(30.0).show(ui, |ui| {
         for h in ["", "sourceName", "startingSample", "numOfBatches", "piece.rows", "nerltensorType", "piece.workers", ""] {
             if h.is_empty() {
@@ -347,6 +359,7 @@ fn slices(v: &mut ExperimentView, ui: &mut Ui, e: &mut Experiment, env: &Env, pi
             let selected = v.selected_pieces.contains(&si);
             // colour + index
             let (r, resp) = ui.allocate_exact_size(Vec2::new(26.0, 26.0), Sense::click());
+            nerl_theme::widgets::focus_ring(ui, &resp, 13.0);
             ui.painter().circle_filled(r.center(), if selected { 8.0 } else { 6.5 }, col);
             if selected {
                 ui.painter().circle_stroke(r.center(), 11.0, Stroke::new(1.4, alpha(col, 160)));
@@ -362,26 +375,35 @@ fn slices(v: &mut ExperimentView, ui: &mut Ui, e: &mut Experiment, env: &Env, pi
                 None if sp.source_name.is_empty() => "choose…".into(),
                 None => format!("{}  {} (not in cluster)", icons::WARNING, sp.source_name),
             };
-            egui::ComboBox::from_id_salt(("exp-src", pi, si)).selected_text(shown).width(130.0).show_ui(ui, |ui| {
-                for s in &env.sources {
-                    let label = format!(
-                        "{}  {}   ·  {}",
-                        common::source_type_icon(&s.type_code),
-                        s.name,
-                        common::value("source.type", &s.type_code)
-                    );
-                    if ui.selectable_label(sp.source_name == s.name, label).on_hover_text(s.info.policy.explain()).clicked() {
-                        sp.source_name = s.name.clone();
+            // a fixed-width picker: long source names are elided (full name on hover)
+            let src_name = sp.source_name.clone();
+            egui::ComboBox::from_id_salt(("exp-src", pi, si))
+                .selected_text(shown)
+                .width(if compact { 130.0 } else { 200.0 })
+                .truncate()
+                .show_ui(ui, |ui| {
+                    for s in &env.sources {
+                        let label = format!(
+                            "{}  {}   ·  {}",
+                            common::source_type_icon(&s.type_code),
+                            s.name,
+                            common::value("source.type", &s.type_code)
+                        );
+                        if ui.selectable_label(sp.source_name == s.name, label).on_hover_text(s.info.policy.explain()).clicked() {
+                            sp.source_name = s.name.clone();
+                        }
                     }
-                }
-                if env.sources.is_empty() {
-                    ui.label("The cluster has no sources yet");
-                }
-            });
+                    if env.sources.is_empty() {
+                        ui.label("The cluster has no sources yet");
+                    }
+                })
+                .response
+                .on_hover_text(src_name);
             let oor = notes.iter().find(|n| n.0 == Severity::Error).map(|n| n.1.clone());
-            common::int_field(ui, &mut sp.starting_sample, 0, 96.0, None).on_hover_text(common::tip("startingSample"));
+            common::int_field(ui, &mut sp.starting_sample, 0, if compact { 72.0 } else { 96.0 }, None)
+                .on_hover_text(common::tip("startingSample"));
             ui.horizontal(|ui| {
-                common::int_field(ui, &mut sp.num_of_batches, 1, 80.0, oor.as_deref());
+                common::int_field(ui, &mut sp.num_of_batches, 1, if compact { 60.0 } else { 80.0 }, oor.as_deref());
                 if let (Some(t), Some(r)) = (total, plan::piece_range(sp, bs)) {
                     if r.end > t && bs > 0 && t > r.start {
                         let fit = (t - r.start) / bs;
@@ -398,14 +420,20 @@ fn slices(v: &mut ExperimentView, ui: &mut Ui, e: &mut Experiment, env: &Env, pi
             });
             // rows streamed
             ui.horizontal(|ui| {
-                ui.set_min_width(210.0);
+                ui.set_min_width(if compact { 120.0 } else { 210.0 });
                 match plan::piece_range(sp, bs) {
                     Some(r) => {
+                        let share = total.map(|t| format!(" · {} of the dataset", pct(r.len(), t))).unwrap_or_default();
+                        let samples = format!("{} samples{share}", int(r.len()));
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
-                            ui.label(RichText::new(format!("rows {} – {}", int(r.start), int(r.last()))).size(12.5).color(c.text));
-                            let share = total.map(|t| format!(" · {} of the dataset", pct(r.len(), t))).unwrap_or_default();
-                            ui.label(faint(ui, format!("{} samples{share}", int(r.len()))));
+                            let rows =
+                                ui.label(RichText::new(format!("rows {} – {}", int(r.start), int(r.last()))).size(12.5).color(c.text));
+                            if compact {
+                                rows.on_hover_text(samples);
+                            } else {
+                                ui.label(faint(ui, samples));
+                            }
                         });
                     }
                     None => {
@@ -423,7 +451,8 @@ fn slices(v: &mut ExperimentView, ui: &mut Ui, e: &mut Experiment, env: &Env, pi
             let mut changed = false;
             egui::ComboBox::from_id_salt(("exp-nt", pi, si))
                 .selected_text(shown)
-                .width(150.0)
+                .width(if compact { 104.0 } else { 150.0 })
+                .truncate()
                 .show_ui(ui, |ui| {
                     for ty in defs::NERLTENSOR_TYPES {
                         let bytes = defs::nerltensor_bytes(ty).unwrap_or(0);
@@ -444,7 +473,7 @@ fn slices(v: &mut ExperimentView, ui: &mut Ui, e: &mut Experiment, env: &Env, pi
             let txt = match n {
                 0 => format!("{} none", icons::WARNING),
                 1 => format!("{} 1 worker", icons::BRAIN),
-                _ => format!("{} {n} workers", icons::BRAIN),
+                _ => format!("{} {}", icons::BRAIN, nerl_theme::text::plural(n, "worker")),
             };
             let col = if n == 0 { palette::ERROR } else { palette::role::WORKER };
             let b = egui::Button::new(RichText::new(txt).size(12.0).color(common::ink(ui, col)))
@@ -501,7 +530,10 @@ pub fn confirm_delete(v: &mut ExperimentView, ctx: &egui::Context, e: &mut Exper
         ui.set_width(380.0);
         ui.label(RichText::new(format!("{}  Delete phase “{name}”?", icons::TRASH)).size(16.0).strong());
         ui.add_space(4.0);
-        ui.label(format!("Its {slices} data slice(s) and their worker targets are removed. You can undo with Ctrl/⌘+Z."));
+        ui.label(format!(
+            "Its {} and their worker targets are removed. You can undo with Ctrl/⌘+Z.",
+            nerl_theme::text::plural(slices, "data slice")
+        ));
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             if tw::primary_button(ui, "Delete phase").clicked() {

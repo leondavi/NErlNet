@@ -10,11 +10,12 @@
 %%% Normalized collaboration (all keys atoms, worker names atoms):
 %%%   #{name, paradigm, token, legacy, roles, strategy => #{name, params},
 %%%     round => #{local_steps, weighting, final_sync, on_wait, buffer_batches},
-%%%     participation => #{fraction, min_clients, deadline_ms, seed},
+%%%     participation => #{fraction, min_clients, deadline_ms, seed, unselected},
 %%%     privacy => #{mode, clip_norm, noise_multiplier},
 %%%     compression => #{uplink, downlink, delta, ratio, error_feedback},
 %%%     topology => #{graph, degree, mix_every_steps, connections},
-%%%     evaluation => #{eval_model}, warnings => [string()]}
+%%%     evaluation => #{eval_model}, warnings => [string()],
+%%%     tiles => nerlTiles:spec()}     (fusion only, when the entry has "tiles")
 %%% roles per paradigm:
 %%%   federated    #{server => W, clients => [W]}
 %%%   hierarchical #{server => W, aggregators => #{Agg => [W]}}
@@ -101,11 +102,12 @@ parse_collaboration(Entry, WorkerInfo) when is_map(Entry) ->
             T -> non_empty_string(T, "token")
           end,
   Topology = parse_topology(sub(Entry, ?FL_KEY_TOPOLOGY), Name),
-  Collab = #{name => Name,
+  Roles = parse_roles(Paradigm, sub(Entry, ?FL_KEY_ROLES), Name),
+  Collab0 = #{name => Name,
              paradigm => Paradigm,
              token => Token,
              legacy => false,
-             roles => parse_roles(Paradigm, sub(Entry, ?FL_KEY_ROLES), Name),
+             roles => Roles,
              strategy => parse_strategy(Paradigm, sub(Entry, ?FL_KEY_STRATEGY), Name),
              round => parse_round(sub(Entry, ?FL_KEY_ROUND), Name),
              participation => parse_participation(sub(Entry, ?FL_KEY_PARTICIPATION), Name),
@@ -114,9 +116,20 @@ parse_collaboration(Entry, WorkerInfo) when is_map(Entry) ->
              topology => Topology,
              evaluation => parse_evaluation(sub(Entry, ?FL_KEY_EVALUATION), Name),
              warnings => []},
+  Collab = case parse_tiles(Paradigm, maps:get(?COLLAB_FIELD_TILES_BIN, Entry, undefined), Roles, Name) of
+             none -> Collab0;
+             Tiles -> Collab0#{tiles => Tiles}
+           end,
   validate(Collab, WorkerInfo);
 parse_collaboration(Entry, _WorkerInfo) ->
   config_error("a collaboration entry must be a json object, got ~p", [Entry]).
+
+%% image tiles of the members of a fusion collaboration (nerlTiles)
+parse_tiles(_Paradigm, undefined, _Roles, _Name) -> none;
+parse_tiles(_Paradigm, null, _Roles, _Name) -> none;
+parse_tiles(fusion, Json, #{members := Members}, Name) -> nerlTiles:parse(Json, Members, Name);
+parse_tiles(Paradigm, _Json, _Roles, Name) ->
+  config_error("collaboration ~s: tiles are supported by the fusion paradigm only (paradigm is ~p)", [Name, Paradigm]).
 
 %% @doc Parse legacy "distributedSystemArgs" (k=v,k=v). "none", "" and
 %% undefined mean defaults. Returns a map with string keys and values.
@@ -249,6 +262,7 @@ client_cfg(Collab = #{round := Round, compression := Comp, privacy := Priv, stra
     privacy => Priv,
     strategy => maps:get(name, Strat),
     sampling => maps:get(fraction, Part) < 1.0,
+    unselected => maps:get(unselected, Part, ?FL_DEFAULT_UNSELECTED),
     sync_timeout_ms => max(?FL_CLIENT_SYNC_TIMEOUT_MIN_MS, 3 * maps:get(deadline_ms, Part))}.
 
 %%%===================================================================
@@ -352,7 +366,7 @@ param_value(V) -> V.
 
 parse_round(R, Name) ->
   #{local_steps => int(maps:get(<<"local_steps">>, R, ?FL_DEFAULT_LOCAL_STEPS), 1, Name, "round.local_steps"),
-    weighting => enum(maps:get(<<"weighting">>, R, atom_to_binary(?FL_DEFAULT_WEIGHTING)), ?FL_WEIGHTINGS, Name, "round.weighting"),
+    weighting => weighting(enum(maps:get(<<"weighting">>, R, atom_to_binary(?FL_DEFAULT_WEIGHTING)), ?FL_WEIGHTINGS, Name, "round.weighting"), Name),
     final_sync => bool(maps:get(<<"final_sync">>, R, ?FL_DEFAULT_FINAL_SYNC), Name, "round.final_sync"),
     on_wait => enum(maps:get(<<"on_wait">>, R, atom_to_binary(?FL_DEFAULT_ON_WAIT)), ?FL_ON_WAIT_POLICIES, Name, "round.on_wait"),
     buffer_batches => int(maps:get(<<"buffer_batches">>, R, ?FL_DEFAULT_BUFFER_BATCHES), 0, Name, "round.buffer_batches")}.
@@ -363,7 +377,16 @@ parse_participation(P, Name) ->
   #{fraction => float(Fraction),
     min_clients => int(maps:get(<<"min_clients">>, P, ?FL_DEFAULT_MIN_CLIENTS), 1, Name, "participation.min_clients"),
     deadline_ms => int(maps:get(<<"deadline_ms">>, P, ?FL_DEFAULT_DEADLINE_MS), 0, Name, "participation.deadline_ms"),
-    seed => int(maps:get(<<"seed">>, P, ?FL_DEFAULT_SEED), 0, Name, "participation.seed")}.
+    seed => int(maps:get(<<"seed">>, P, ?FL_DEFAULT_SEED), 0, Name, "participation.seed"),
+    unselected => enum(maps:get(<<"unselected">>, P, atom_to_binary(?FL_DEFAULT_UNSELECTED)), ?FL_UNSELECTED_POLICIES,
+                       Name, "participation.unselected")}.
+
+%% "label_counts" is accepted as an alias of "num_samples": the labelled samples
+%% of a round are its samples (one-hot / class labels), so both give the same weights
+weighting(label_counts, Name) ->
+  ?LOG_INFO("collaboration ~s: round.weighting label_counts is an alias of num_samples (the labelled samples are the samples)", [Name]),
+  num_samples;
+weighting(Weighting, _Name) -> Weighting.
 
 parse_privacy(P, Name) ->
   Clip = num(maps:get(<<"clip_norm">>, P, ?FL_DEFAULT_CLIP_NORM), Name, "privacy.clip_norm"),
@@ -464,7 +487,7 @@ legacy_collaboration(Token, Members, AllWorkerInfo) ->
   Types = lists:usort([T || {_, #{type := T}} <- Members]),
   {Weighting, Warnings} =
     case {lists:member("3", Types) orelse lists:member("4", Types), lists:member("5", Types) orelse lists:member("6", Types)} of
-      {true, _} -> {label_counts, []};
+      {true, _} -> {num_samples, []};   % weighted classification: label counts sum to the samples
       {false, true} -> {num_samples, ["legacy autoencoder federated types (5/6) run as sample weighted FedAvg"]};
       {false, false} -> {num_samples, []}
     end,
@@ -476,7 +499,8 @@ legacy_collaboration(Token, Members, AllWorkerInfo) ->
              strategy => #{name => fedavg, params => #{}},
              round => #{local_steps => legacy_local_steps(ClientArgs, Token), weighting => Weighting, final_sync => true,
                         on_wait => ?FL_DEFAULT_ON_WAIT, buffer_batches => ?FL_DEFAULT_BUFFER_BATCHES},
-             participation => #{fraction => 1.0, min_clients => 1, deadline_ms => ?FL_DEFAULT_DEADLINE_MS, seed => ?FL_DEFAULT_SEED},
+             participation => #{fraction => 1.0, min_clients => 1, deadline_ms => ?FL_DEFAULT_DEADLINE_MS, seed => ?FL_DEFAULT_SEED,
+                                unselected => ?FL_DEFAULT_UNSELECTED},
              privacy => #{mode => none, clip_norm => ?FL_DEFAULT_CLIP_NORM, noise_multiplier => 0.0},
              compression => #{uplink => none, downlink => none, delta => false,
                               ratio => ?FL_DEFAULT_COMPRESSION_RATIO, error_feedback => false},
@@ -538,9 +562,17 @@ warn_central_dp(#{privacy := #{mode := central}, round := #{weighting := Wt}}) w
   ["central differential privacy averages clipped updates uniformly (fixed denominator); round.weighting is ignored"];
 warn_central_dp(_C) -> [].
 
-warn_participation(#{participation := #{min_clients := Min}, paradigm := federated, roles := #{clients := Cs}}) when Min > length(Cs) ->
+warn_participation(C) -> warn_min_clients(C) ++ warn_unselected(C).
+
+warn_min_clients(#{participation := #{min_clients := Min}, paradigm := federated, roles := #{clients := Cs}}) when Min > length(Cs) ->
   [lists:flatten(io_lib:format("participation.min_clients (~p) is larger than the number of clients (~p): rounds that reach the deadline are skipped", [Min, length(Cs)]))];
-warn_participation(_C) -> [].
+warn_min_clients(_C) -> [].
+
+%% every active client is selected with fraction 1.0
+warn_unselected(#{participation := #{fraction := F, unselected := U}, paradigm := P})
+  when F >= 1.0, U =/= ?FL_DEFAULT_UNSELECTED, (P =:= federated orelse P =:= hierarchical) ->
+  [lists:flatten(io_lib:format("participation.unselected ~p has no effect with participation.fraction 1.0", [U]))];
+warn_unselected(_C) -> [].
 
 trainers(#{paradigm := federated}, #{clients := Cs}) -> Cs;
 trainers(#{paradigm := hierarchical}, #{aggregators := Aggs}) -> lists:append(maps:values(Aggs));

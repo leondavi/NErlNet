@@ -27,8 +27,7 @@
 -export([send_fl/5, multicast_fl/5, set_fl_handler/2, set_stats_ets/2]).
 
 setup_logger(Module) ->
-    logger:set_handler_config(default, formatter, {logger_formatter, #{}}),
-    logger:set_module_level(Module, all).
+    nerl_tools:setup_logger(Module).
 
 %% @doc Spawns the server and registers the local name (unique)
 -spec(start_link(args) ->

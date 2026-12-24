@@ -2,8 +2,9 @@
 
 use crate::state::{ModelTarget, Selection, State, View};
 use egui::{RichText, Ui};
+use nerl_model::validate::quick_fix;
 use nerl_model::{Doc, Loc, Severity};
-use nerl_theme::{palette, widgets as tw};
+use nerl_theme::{icons, palette, widgets as tw};
 
 pub struct ValidationView {
     show_errors: bool,
@@ -85,18 +86,22 @@ impl ValidationView {
             let issues = st.issues().to_vec();
             let count = |s: Severity| issues.iter().filter(|i| i.severity == s).count();
             ui.horizontal(|ui| {
-                ui.toggle_value(
-                    &mut self.show_errors,
-                    RichText::new(format!("\u{E4F8} {} errors", count(Severity::Error))).color(palette::ERROR),
-                );
-                ui.toggle_value(
-                    &mut self.show_warnings,
-                    RichText::new(format!("\u{E4E0} {} warnings", count(Severity::Warning))).color(palette::WARNING),
-                );
-                ui.toggle_value(
-                    &mut self.show_info,
-                    RichText::new(format!("\u{E2CE} {} notes", count(Severity::Info))).color(palette::INFO),
-                );
+                // "1 note", "2 warnings"; a zero count is neutral, not red or amber
+                let mode = nerl_theme::ThemeMode::of_ui(ui);
+                let chip = |icon: &str, n: usize, word: &str, col: egui::Color32| {
+                    let text = format!("{icon} {}", nerl_theme::text::plural(n, word));
+                    if n == 0 {
+                        RichText::new(text).color(ui.visuals().weak_text_color())
+                    } else {
+                        RichText::new(text).color(palette::ink(mode, col))
+                    }
+                };
+                let errors = chip("\u{E4F8}", count(Severity::Error), "error", palette::ERROR);
+                let warnings = chip("\u{E4E0}", count(Severity::Warning), "warning", palette::WARNING);
+                let notes = chip("\u{E2CE}", count(Severity::Info), "note", palette::INFO);
+                ui.toggle_value(&mut self.show_errors, errors);
+                ui.toggle_value(&mut self.show_warnings, warnings);
+                ui.toggle_value(&mut self.show_info, notes);
                 ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("\u{E30C} filter…").desired_width(220.0));
             });
             ui.add_space(8.0);
@@ -110,6 +115,8 @@ impl ValidationView {
             }
             let f = self.filter.to_lowercase();
             let mut nav = None;
+            let mut fix = None;
+            let dc = st.project.dc.clone();
             tw::card(ui, None, |ui| {
                 egui::Grid::new("issues").num_columns(3).striped(true).spacing([14.0, 6.0]).show(ui, |ui| {
                     for i in issues.iter() {
@@ -128,15 +135,28 @@ impl ValidationView {
                         };
                         ui.label(RichText::new(icon).color(col));
                         tw::badge(ui, doc_label(&i.doc), col);
-                        if ui.link(&i.message).on_hover_text("Go to the element").clicked() {
-                            nav = Some((i.doc.clone(), i.loc.clone()));
-                        }
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.link(&i.message).on_hover_text("Go to the element").clicked() {
+                                nav = Some((i.doc.clone(), i.loc.clone()));
+                            }
+                            if let Some(q) = dc.as_ref().and_then(|d| quick_fix(d, i)) {
+                                if ui.small_button(format!("{} {}", icons::WRENCH, q.label())).clicked() {
+                                    fix = Some(q);
+                                }
+                            }
+                        });
                         ui.end_row();
                     }
                 });
             });
             if let Some((d, l)) = nav {
                 navigate(st, &d, &l);
+            }
+            if let Some(q) = fix {
+                let p = &mut st.project;
+                if p.dc.as_mut().is_some_and(|d| q.apply(d, p.conn.as_mut())) {
+                    st.toasts.success("Fixed");
+                }
             }
         });
     }

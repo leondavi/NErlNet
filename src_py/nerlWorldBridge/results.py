@@ -104,7 +104,7 @@ class PhaseResultsCollector():
 
     # ---- federated learning ---------------------------------------------
     def _collect_fl_rounds(self):
-        rounds = records_of(self.stats.get_fl_rounds_df())
+        rounds = rounds_of_phase(records_of(self.stats.get_fl_rounds_df()), self.record["name"])
         if hasattr(self.stats, "get_fl_participation"):
             attach_participation(rounds, records_of(self.stats.get_fl_participation()))
         self.record["fl_rounds"] = rounds
@@ -124,6 +124,7 @@ class PhaseResultsCollector():
                 comm[key] = to_jsonable(getter())
             except Exception as err:
                 self.record["warnings"].append(f"{key} communication statistics unavailable: {err}")
+        merge_routing_stats(comm, raw_entities_stats_of(self.stats))
         self.record["comm"] = comm
 
     def _collect_frequencies(self):
@@ -172,6 +173,17 @@ def attach_participation(rounds: list, participation: list):
             r.setdefault("participants", []).append(p["worker"])
         if p.get("straggler"):
             r.setdefault("stragglers", []).append(p["worker"])
+
+
+def rounds_of_phase(rounds: list, phase_name: str) -> list:
+    """
+    The FL round table is experiment-wide (each record names its "phase"):
+    keep the rounds of `phase_name`, so a later phase does not repeat the
+    rounds of the training phase. Records without a phase are kept.
+    """
+    if not phase_name:
+        return rounds
+    return [r for r in rounds if not r.get("phase") or str(r.get("phase")) == phase_name]
 
 
 def live_fl_rounds(phase, flow=None) -> list:
@@ -264,6 +276,47 @@ def _write_records_csv(path: str, records: list) -> list:
         for rec in records:
             writer.writerow(rec)
     return [path]
+
+
+# Keys of the router policies statistics (docs/Routing.md): the per-entity
+# communication records keep only the fixed counters, so these come from the
+# raw statistics the main server reported.
+ROUTING_STAT_PREFIXES = ("router.", "route.", "link.")
+
+
+def raw_entities_stats_of(stats) -> dict:
+    """Decoded per-entity statistics of the last update ({} when unavailable)."""
+    db = getattr(stats, "nerl_comm_db", None)
+    getter = getattr(db, "get_raw_entities_stats", None)
+    try:
+        raw = getter() if getter is not None else getattr(db, "raw_entities_stats", {})
+    except Exception:
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def merge_routing_stats(comm: dict, raw: dict) -> dict:
+    """Add router.*, route.* and link.* keys of each entity to its record in comm
+    ({group: {entity: {stat: value}}}, main_server flat), so NerlWorld can show
+    router policies, routes and link health. Existing keys are kept."""
+    for entity, stats in (raw or {}).items():
+        if not isinstance(stats, dict):
+            continue
+        extra = {k: v for k, v in stats.items()
+                 if isinstance(k, str) and k.startswith(ROUTING_STAT_PREFIXES) and not isinstance(v, dict)}
+        if not extra:
+            continue
+        if entity == "mainServer" and isinstance(comm.get("main_server"), dict):
+            target = comm["main_server"]
+        else:
+            target = next((group[entity] for name, group in comm.items()
+                           if name != "main_server" and isinstance(group, dict)
+                           and isinstance(group.get(entity), dict)), None)
+        if target is None:
+            continue
+        for k, v in extra.items():
+            target.setdefault(k, to_jsonable(v))
+    return comm
 
 
 def _write_comm_csv(path: str, comm: dict) -> list:

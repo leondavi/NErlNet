@@ -22,7 +22,7 @@ gossip_fusion_test_() ->
   {setup, fun() -> nerlFedTensor:set_backend(erlang) end, fun(_) -> nerlFedTensor:set_backend(auto) end,
    [fun mix_weights/0, fun mix_silent_neighbour/0, fun ring_consensus/0, fun fusion_sum_prob/0, fun fusion_majority/0,
     fun fuser_emits_each_batch_once/0, fun fuser_waits_for_members_not_started/0,
-    fun fuser_grace_for_member_without_stream/0]}.
+    fun fuser_grace_for_member_without_stream/0, fun fuser_late_prediction_does_not_leak_into_next_phase/0]}.
 
 mix_weights() ->
   W = nerlFedConfig:metropolis_weights(p1, ring([<<"p1">>, <<"p2">>, <<"p3">>, <<"p4">>])),
@@ -125,7 +125,7 @@ fuser_grace_for_member_without_stream() ->
   %% the grace timer arrives as an {fl, Msg} cast to the worker (this process)
   Timer = receive {'$gen_cast', {fl, Msg}} -> Msg after 1000 -> error(no_grace_timer) end,
   Fl(Timer),
-  ?assertMatch([{0, [1.0, 0.0]}], fused()),
+  ?assertMatch([{0, [1.0, +0.0]}], fused()),
   ?assert(stream_ended()),
   ets:delete(Ets),
   erase(nerl_fed_fusion).
@@ -142,3 +142,38 @@ stream_ended() ->
     {'$gen_cast', {start_stream, _}} -> stream_ended()
   after 0 -> false
   end.
+
+%% A member prediction that arrives after the fuser left the predict phase
+%% (pre_idle flushed it) belongs to the finished phase: it must neither open a
+%% virtual stream while idle nor be fused with the next phase's prediction of
+%% the same {source, batch} (batch ids restart every phase).
+fuser_late_prediction_does_not_leak_into_next_phase() ->
+  Ets = ets:new(fuser_test, [set]),
+  ets:insert(Ets, [{client_pid, self()}, {worker_name, fz}]),
+  Collab = #{token => "tok", name => "fz", strategy => #{name => sum_prob}},
+  Fl = fun(Msg) -> nerlFedFusion:controller(fl, {Ets, Msg}) end,
+  ok = nerlFedFusion:controller(init, {Ets, {fuser, #{members => [m1, m2]}, Collab, fz}}),
+  nerlFedFusion:controller(post_idle, {Ets, predict}),
+  %% phase 1: m1 predicts batch 0 and ends; m2 is slow
+  Fl({fl_fusion, "tok", m1, s1, 0, t([1.0, 0.0])}),
+  Fl({fl_fusion, "tok", m1, eos}),
+  nerlFedFusion:controller(pre_idle, {Ets, predict}),   % phase over: batch 0 fused with m1 only
+  ?assertMatch([{0, [1.0, +0.0]}], fused()),
+  flush_casts(),
+  %% m2's phase 1 prediction arrives late, while the fuser is idle
+  Fl({fl_fusion, "tok", m2, s1, 0, t([1.0, 0.0])}),
+  ?assertEqual([], casts()),                          % no virtual stream opened while idle
+  %% phase 2: both members predict batch 0 again (new data)
+  nerlFedFusion:controller(post_idle, {Ets, predict}),
+  Fl({fl_fusion, "tok", m1, s1, 0, t([0.0, 1.0])}),
+  Fl({fl_fusion, "tok", m2, s1, 0, t([0.0, 1.0])}),
+  ?assertEqual([{0, [0.0, 1.0]}], fused()),           % phase 2 predictions only
+  ets:delete(Ets),
+  erase(nerl_fed_fusion).
+
+casts() ->
+  receive {'$gen_cast', Msg} -> [Msg | casts()]
+  after 0 -> []
+  end.
+
+flush_casts() -> _ = casts(), ok.

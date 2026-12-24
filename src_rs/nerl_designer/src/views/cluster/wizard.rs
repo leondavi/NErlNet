@@ -55,6 +55,9 @@ impl Wizard {
         let mut close = false;
         egui::Window::new("\u{E582} Federated / collaborative cluster wizard")
             .open(&mut open)
+            // centred in the window, not over the app's header
+            .default_pos(ctx.content_rect().center())
+            .pivot(egui::Align2::CENTER_CENTER)
             .default_size([820.0, 620.0])
             .max_width(900.0)
             .max_height(ctx.content_rect().height() - 64.0)
@@ -143,9 +146,15 @@ impl Wizard {
             for (i, p) in COLLAB_PRESETS.iter().enumerate() {
                 let use_it = tw::card(ui, None, |ui| {
                     ui.set_width(232.0);
-                    ui.set_min_height(92.0);
+                    // equal-height cards (three description lines fit)
+                    ui.set_min_height(108.0);
                     ui.label(RichText::new(p.name).strong());
-                    ui.label(RichText::new(p.description).small().weak());
+                    // a fixed description block: the buttons line up across the cards
+                    let line = ui.text_style_height(&egui::TextStyle::Small);
+                    ui.allocate_ui_with_layout(egui::vec2(232.0, line * 3.0 + 6.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                        ui.set_min_height(line * 3.0 + 6.0);
+                        ui.label(RichText::new(p.description).small().weak());
+                    });
                     ui.button("Use recipe").clicked()
                 });
                 if use_it {
@@ -234,7 +243,11 @@ impl Wizard {
                 ui.add(egui::Slider::new(&mut aggs, 1..=clients.max(1)));
                 ui.end_row();
             }
-            row_label(ui, "Devices", "Hosts; device 1 runs the servers and coordinator, clients are spread over the others");
+            row_label(
+                ui,
+                "Devices",
+                "Hosts; device 1 runs the main server (with its API endpoint) and the coordinator, clients are spread over the others",
+            );
             ui.add(egui::Slider::new(&mut devs, 1..=32));
             ui.end_row();
             row_label(ui, "First device IP", "Following devices increment the last octet");
@@ -258,7 +271,16 @@ impl Wizard {
         let workers = clients * wpc
             + matches!(self.spec.paradigm.as_str(), "federated" | "hierarchical" | "fusion") as u32
             + if self.spec.paradigm == "hierarchical" { aggs } else { 0 };
-        ui.label(RichText::new(format!("→ {} devices · {} clients · {} sources · {} workers", devs, clients, clients, workers)).weak());
+        ui.label(
+            RichText::new(format!(
+                "→ {} · {} · {} · {}",
+                nerl_theme::text::plural(devs as usize, "device"),
+                nerl_theme::text::plural(clients as usize, "client"),
+                nerl_theme::text::plural(clients as usize, "source"),
+                nerl_theme::text::plural(workers as usize, "worker")
+            ))
+            .weak(),
+        );
     }
 
     fn step_data(&mut self, ui: &mut Ui) {
@@ -504,8 +526,8 @@ fn partition_preview(ui: &mut Ui, spec: &ClusterSpec) {
     let width = ui.available_width().min(560.0);
     for (s, row) in rows.iter().enumerate() {
         ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("s{:<2}", s + 1)).monospace().small());
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(width - 40.0, 14.0), egui::Sense::hover());
+            ui.label(RichText::new(format!("source_{:<2}", s + 1)).monospace().small());
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(width - 80.0, 14.0), egui::Sense::hover());
             let mut x = rect.min.x;
             for (l, frac) in row.iter().enumerate() {
                 let w = rect.width() * *frac as f32;
@@ -518,5 +540,5 @@ fn partition_preview(ui: &mut Ui, spec: &ClusterSpec) {
             }
         });
     }
-    ui.label(RichText::new("Each colour is a label. The real split is computed by the API server from the CSV.").small().weak());
+    ui.label(RichText::new("Each colour is a label. The real split is computed by the Python ApiServer from the CSV.").small().weak());
 }

@@ -161,7 +161,7 @@ impl ExperimentView {
     pub fn ui(&mut self, ui: &mut Ui, st: &mut State) {
         let mode = ThemeMode::of_ui(ui);
         let c = colors(mode);
-        nerl_theme::paint::vignette(ui.painter(), ui.max_rect(), &c, mode.is_dark());
+        nerl_theme::paint::vignette(&ui.painter().with_clip_rect(ui.max_rect()), ui.max_rect(), &c, mode.is_dark());
 
         let issues: Vec<Issue> = st.issues().iter().filter(|i| i.doc == nerl_model::Doc::Exp).cloned().collect();
         if let Some((p, s)) = st.focus_phase.take() {
@@ -217,8 +217,11 @@ impl ExperimentView {
         let line_y = ui.cursor().top();
         ui.painter().hline(ui.max_rect().x_range(), line_y, Stroke::new(1.0, c.hairline));
 
+        // the body's width comes from the window every frame (one wide widget must not widen the page)
+        let body_w = (ui.available_width() - 2.0 * 26.0 - 12.0).max(200.0);
         egui::ScrollArea::vertical().id_salt("experiment-body").auto_shrink([false, false]).show(ui, |ui| {
             egui::Frame::new().inner_margin(Margin { left: 26, right: 26, top: 14, bottom: 30 }).show(ui, |ui| {
+                ui.set_max_width(body_w);
                 self.body(ui, e, &env);
             });
         });
@@ -397,17 +400,18 @@ impl ExperimentView {
         for (i, s) in Section::ALL.iter().enumerate() {
             let r = egui::Rect::from_min_size(rect.min + egui::vec2(seg * i as f32, 0.0), Vec2::new(seg - 8.0, 40.0));
             let resp = ui.interact(r, ui.scope_id().with(("exp-step", i)), Sense::click()).on_hover_text(format!("Go to {}", s.title()));
+            nerl_theme::widgets::focus_ring(ui, &resp, 10.0);
             let on = i == active;
             let (text, ok) = &status[i];
             let accent = if on {
-                c.glow
+                c.accent_ink
             } else if *ok {
                 palette::SUCCESS
             } else {
                 c.text_faint
             };
             let fill = if on {
-                alpha(c.glow, 22)
+                alpha(c.accent, 40)
             } else if resp.hovered() {
                 c.raised
             } else {
@@ -417,7 +421,7 @@ impl ExperimentView {
                 r,
                 CornerRadius::same(10),
                 fill,
-                Stroke::new(1.0, if on { alpha(c.glow, 120) } else { c.hairline }),
+                Stroke::new(1.0, if on { alpha(c.accent_ink, 160) } else { c.hairline }),
                 egui::StrokeKind::Inside,
             );
             let cc = egui::pos2(r.min.x + 22.0, r.center().y);

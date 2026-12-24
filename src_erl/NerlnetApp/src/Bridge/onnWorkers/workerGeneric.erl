@@ -98,21 +98,25 @@ init({WorkerName , WorkerArgs , DistributedBehaviorFunc , DistributedWorkerData 
   ets:insert(GenWorkerEts,{active_streams, []}),
   ets:insert(GenWorkerEts,{stream_occuring, false}),
   ets:insert(GenWorkerEts,{end_streams_waiting_list, []}), % Waiting list of messages from client to end_stream with source
-  ets:insert(GenWorkerEts,{?WORKER_ETS_ON_WAIT_KEY, ?WORKER_DEFAULT_ON_WAIT}),
-  ets:insert(GenWorkerEts,{?WORKER_ETS_BUFFER_LIMIT_KEY, ?WORKER_DEFAULT_BUFFER_LIMIT}),
+  {OnWait, BufferLimit} = default_on_wait(),
+  ets:insert(GenWorkerEts,{?WORKER_ETS_ON_WAIT_KEY, OnWait}),
+  ets:insert(GenWorkerEts,{?WORKER_ETS_BUFFER_LIMIT_KEY, BufferLimit}),
   ets:insert(GenWorkerEts,{?WORKER_ETS_BATCH_TIMEOUT_KEY, read_batch_timeout_ms()}),
   % robustness counters are reported (as 0) even when nothing went wrong
   ets:insert_new(WorkerStatsEts, [{Key, 0} || Key <- ?WORKER_ROBUSTNESS_STATS]),
 
   %% libtorch and ONNX Runtime workers share one NIF interface; legacy OpenNN
   %% definitions were converted to libtorch train params by clientWorkersFunctions
-  Res = nif_call(new_nerlworker_nif, [ModelID, DistributedSystemType, DistributedSystemArgs, TrainParams]),
+  %% init_checkpoint is read here (start from saved weights), not by the backend
+  {InitCheckpoint, BackendTrainParams} = take_init_checkpoint(TrainParams),
+  Res = nif_call(new_nerlworker_nif, [ModelID, DistributedSystemType, DistributedSystemArgs, BackendTrainParams]),
   if
     Res == ok -> nif_created_successfully;
     true -> nif_failed_to_create,
             ?LOG_ERROR("Failed to create worker ~p: ~p\n",[WorkerName, Res]),
             exit(nif_failed_to_create)
   end,
+  load_init_checkpoint(WorkerName, ModelID, InitCheckpoint),
   % the model exists from here on: controllers may read its weights at init
   DistributedBehaviorFunc(init,{GenWorkerEts, DistributedWorkerData}),
   DistributedBehaviorFunc(pre_idle,{GenWorkerEts, DistributedWorkerData}),
@@ -177,7 +181,7 @@ idle(cast, {predict}, State = #workerGeneric_state{myName = MyName , distributed
   DistributedBehaviorFunc(post_idle, {get(generic_worker_ets), predict}),
   update_client_avilable_worker(MyName),
   ?LOG_INFO("Worker ~p is switching to phase predict",[MyName]),
-  {next_state, predict, State#workerGeneric_state{lastPhase = predict}};
+  {next_state, predict, State#workerGeneric_state{lastPhase = predict, buffer = queue:new(), buffered = 0}};
 
 % collaborative learning message while idle (e.g. the final global model): safe to apply
 idle(cast, {fl, Msg}, State) ->
@@ -189,14 +193,28 @@ idle(cast, Result, State) when element(1, Result) =:= loss; element(1, Result) =
 idle(info, Info, State) ->
   handle_info_event(Info, idle, State);
 
+idle(cast, {checkpoint, Op, Dir, ReqId}, State) ->
+  checkpoint(Op, Dir, ReqId, State),
+  keep_state_and_data;
+
 idle(cast, _Param, State = #workerGeneric_state{myName = _MyName}) ->
   {next_state, idle, State}.
 
 %% ---------------------------------- wait ----------------------------------
 %% Waiting for receiving results or loss function
+%% only the result of the batch in the backend ends wait: a result of another
+%% batch (source, BatchID) is counted as late and discarded
+wait(cast, Result = {loss, _Loss, _TrainTime, BatchID, SourceName}, State = #workerGeneric_state{currentBatchID = CurrentID, currentSource = CurrentSource})
+  when BatchID =/= CurrentID; SourceName =/= CurrentSource ->
+  foreign_result(Result, State);
+wait(cast, Result = {predictRes, _Pred, _Type, _TimeNif, BatchID, SourceName}, State = #workerGeneric_state{currentBatchID = CurrentID, currentSource = CurrentSource})
+  when BatchID =/= CurrentID; SourceName =/= CurrentSource ->
+  foreign_result(Result, State);
+
 %% Got nan or inf from loss function - Error, loss function too big for double
 wait(cast, {loss, nan , TrainTime , BatchID , SourceName}, State = #workerGeneric_state{myName = MyName, distributedBehaviorFunc = DistributedBehaviorFunc}) ->
   stats:increment_by_value(get(worker_stats_ets), nan_loss_count, 1),
+  stats:add_worker_batch_time(get(worker_stats_ets), train, TrainTime),
   BatchTimeStamp = erlang:system_time(nanosecond),
   WorkerToken = ets:lookup_element(get(generic_worker_ets), distributed_system_token, ?ETS_KEYVAL_VAL_IDX),
   % same message shape as a regular loss (the client statem matches 8 elements)
@@ -206,6 +224,7 @@ wait(cast, {loss, nan , TrainTime , BatchID , SourceName}, State = #workerGeneri
   after_train(merge_next(NextStateBehavior, EndStreamRes), State);
 
 wait(cast, {loss, {LossTensor, LossTensorType} , TrainTime , BatchID , SourceName}, State = #workerGeneric_state{myName = MyName, distributedBehaviorFunc = DistributedBehaviorFunc}) ->
+  stats:add_worker_batch_time(get(worker_stats_ets), train, TrainTime),
   BatchTimeStamp = erlang:system_time(nanosecond),
   WorkerToken = ets:lookup_element(get(generic_worker_ets), distributed_system_token, ?ETS_KEYVAL_VAL_IDX),
   gen_statem:cast(get(client_pid),{loss, MyName, SourceName ,{LossTensor, LossTensorType} , TrainTime , WorkerToken, BatchID , BatchTimeStamp}),
@@ -215,21 +234,24 @@ wait(cast, {loss, {LossTensor, LossTensorType} , TrainTime , BatchID , SourceNam
   after_train(merge_next(NextStateBehavior, EndStreamRes), State);
 
 %% the backend failed to predict this batch: logged and counted, never forwarded as a result
-wait(cast, {predictRes, error, error, _TimeNif, BatchID , SourceName}, State = #workerGeneric_state{myName = MyName, nextState = NextState, distributedBehaviorFunc = DistributedBehaviorFunc}) ->
+wait(cast, {predictRes, error, error, TimeNif, BatchID , SourceName}, State = #workerGeneric_state{myName = MyName, nextState = NextState, distributedBehaviorFunc = DistributedBehaviorFunc}) ->
   ?LOG_ERROR("Worker ~p failed to predict batch ~p of source ~p", [MyName, BatchID, SourceName]),
+  stats:add_worker_batch_time(get(worker_stats_ets), predict, TimeNif),
   stats:increment_bad_messages(get(worker_stats_ets)),
   ets:update_counter(get(worker_stats_ets), batches_dropped_predict, 1),
+  batch_done(SourceName),
   handle_end_stream_waiting_list(DistributedBehaviorFunc, predict),
-  {next_state, NextState, State};
+  after_predict(NextState, State);
 
 wait(cast, {predictRes, PredNerlTensor, PredNerlTensorType, TimeNif, BatchID , SourceName}, State = #workerGeneric_state{myName = MyName, nextState = NextState, distributedBehaviorFunc = DistributedBehaviorFunc}) ->
+  stats:add_worker_batch_time(get(worker_stats_ets), predict, TimeNif),
   BatchTimeStamp = erlang:system_time(nanosecond),
   WorkerToken = ets:lookup_element(get(generic_worker_ets), distributed_system_token, ?ETS_KEYVAL_VAL_IDX),
   gen_statem:cast(get(client_pid),{predictRes,MyName, SourceName, {PredNerlTensor, PredNerlTensorType}, TimeNif , WorkerToken, BatchID , BatchTimeStamp}),
   % controllers receive the prediction (fusion members forward it to their fuser)
   DistributedBehaviorFunc(post_predict, {get(generic_worker_ets), {prediction, SourceName, BatchID, {PredNerlTensor, PredNerlTensorType}}}),
   handle_end_stream_waiting_list(DistributedBehaviorFunc, predict),
-  {next_state, NextState, State};
+  after_predict(NextState, State);
 
 wait(cast, {end_stream , StreamName}, State = #workerGeneric_state{buffered = Buffered}) when Buffered > 0 ->
   % batches are buffered: the end of the stream is handled after them
@@ -241,10 +263,10 @@ wait(cast, {end_stream , StreamName}, State = #workerGeneric_state{myName = _MyN
   % handled when the result of the current batch arrives
   {next_state, wait, State};
 
-wait(cast, {post_train_update, Data}, State = #workerGeneric_state{myName = _MyName, distributedBehaviorFunc = DistributedBehaviorFunc}) ->
-  NextStateBehavior = DistributedBehaviorFunc(post_train, {get(generic_worker_ets), {post_train_update, Data}}),
-  EndStreamRes = handle_end_stream_waiting_list(DistributedBehaviorFunc, train),
-  after_train(merge_next(NextStateBehavior, EndStreamRes), State);
+%% a post_train_update event (w2wCom, from another worker) is not the end of
+%% the batch in the backend: handled at the batch boundary
+wait(cast, {post_train_update, _Data}, _State) ->
+  {keep_state_and_data, [postpone]};
 
 % This state happens when worker is busy with sample that sent by source X but source Y just its stream
 wait(cast,  {start_stream , StreamName}, State = #workerGeneric_state{lastPhase = LastPhase, distributedBehaviorFunc = DistributedBehaviorFunc}) ->
@@ -253,6 +275,10 @@ wait(cast,  {start_stream , StreamName}, State = #workerGeneric_state{lastPhase 
 
 % weights are only accessed between batches
 wait(cast, {fl, _Msg}, _State) ->
+  {keep_state_and_data, [postpone]};
+
+% checkpoints too (saved / loaded between batches)
+wait(cast, {checkpoint, _Op, _Dir, _ReqId}, _State) ->
   {keep_state_and_data, [postpone]};
 
 % CANNOT HAPPEN
@@ -302,6 +328,10 @@ wait(cast, Data, State) ->
 fl_sync(cast, {fl, Msg}, State) ->
   handle_fl(Msg, fl_sync, State);
 
+%% the model is replaced by the global one: checkpoints wait for it
+fl_sync(cast, {checkpoint, _Op, _Dir, _ReqId}, _State) ->
+  {keep_state_and_data, [postpone]};
+
 fl_sync(cast, BatchTuple, State) when element(1, BatchTuple) == sample ->
   {keep_state, on_wait_batch(BatchTuple, State)};
 
@@ -319,8 +349,9 @@ fl_sync(cast, {training}, _State) ->
   keep_state_and_data;
 fl_sync(cast, {predict}, _State) ->
   {keep_state_and_data, [postpone]};
-fl_sync(cast, {post_train_update, Data}, State = #workerGeneric_state{distributedBehaviorFunc = DistributedBehaviorFunc}) ->
-  after_train(DistributedBehaviorFunc(post_train, {get(generic_worker_ets), {post_train_update, Data}}), State);
+%% (only the controller ends fl_sync: handled once training resumes)
+fl_sync(cast, {post_train_update, _Data}, _State) ->
+  {keep_state_and_data, [postpone]};
 
 fl_sync(cast, Result, State) when element(1, Result) =:= loss; element(1, Result) =:= predictRes ->
   late_result(Result, fl_sync, State);
@@ -334,10 +365,14 @@ fl_sync(cast, Data, State) ->
 %% --------------------------------- train ----------------------------------
 %% degraded: the backend is still busy with a batch that timed out
 train(cast, {sample, SourceName, BatchID, _Tensor}, State = #workerGeneric_state{degraded = true}) ->
-  drop_degraded(SourceName, BatchID, State);
+  drop_degraded(SourceName, BatchID, State),
+  % a dropped batch may be a buffered one: replay the next buffered event
+  % (e.g. a buffered end of stream), nothing else would
+  continue_train(State);
 
-train(cast, {sample, _SourceName, BatchID ,{<<>>, _Type}}, State) ->
+train(cast, {sample, SourceName, BatchID ,{<<>>, _Type}}, State) ->
   ?LOG_WARNING("Empty sample received , batch id: ~p~n",[BatchID]),
+  batch_done(SourceName),
   WorkerStatsEts = get(worker_stats_ets),
   stats:increment_by_value(WorkerStatsEts , empty_batches , 1),
   continue_train(State#workerGeneric_state{nextState = train , currentBatchID = BatchID});
@@ -371,6 +406,10 @@ train(cast, {end_stream , StreamName}, State = #workerGeneric_state{myName = _My
 train(cast, {fl, Msg}, State) ->
   handle_fl(Msg, train, State);
 
+train(cast, {checkpoint, Op, Dir, ReqId}, State) ->
+  checkpoint(Op, Dir, ReqId, State),
+  keep_state_and_data;
+
 train(cast, {idle}, State = #workerGeneric_state{myName = MyName , distributedBehaviorFunc = DistributedBehaviorFunc}) ->
   update_client_avilable_worker(MyName),
   DistributedBehaviorFunc(pre_idle, {get(generic_worker_ets), train}),
@@ -389,10 +428,12 @@ train(cast, Data, State) ->
 
 %% -------------------------------- predict ---------------------------------
 predict(cast, {sample, SourceName, BatchID, _Tensor}, State = #workerGeneric_state{degraded = true}) ->
-  drop_degraded(SourceName, BatchID, State);
+  drop_degraded(SourceName, BatchID, State),
+  after_predict(predict, State); % a dropped batch may be a buffered one: replay the next buffered event
 
-predict(cast, {sample,_CSVname, BatchID, {<<>>, _Type}}, State) ->
+predict(cast, {sample, SourceName, BatchID, {<<>>, _Type}}, State) ->
   ?LOG_WARNING("Received empty tensor , batch id: ~p",[BatchID]),
+  batch_done(SourceName),
   WorkersStatsEts = get(worker_stats_ets),
   stats:increment_bad_messages(WorkersStatsEts),
   {next_state, predict, State#workerGeneric_state{nextState = predict , currentBatchID = BatchID}};
@@ -417,11 +458,16 @@ predict(cast, {end_stream , SourceName}, State = #workerGeneric_state{myName = _
 predict(cast, {fl, Msg}, State) ->
   handle_fl(Msg, predict, State);
 
+predict(cast, {checkpoint, Op, Dir, ReqId}, State) ->
+  checkpoint(Op, Dir, ReqId, State),
+  keep_state_and_data;
+
 predict(cast, {idle}, State = #workerGeneric_state{myName = MyName , distributedBehaviorFunc = DistributedBehaviorFunc}) ->
   update_client_avilable_worker(MyName),
   DistributedBehaviorFunc(pre_idle, {get(generic_worker_ets), predict}),
+  report_unprocessed_buffer(State),
   erlang:garbage_collect(), % free memory when phase is changed to idle
-  {next_state, idle, State};
+  {next_state, idle, State#workerGeneric_state{buffer = queue:new(), buffered = 0}};
 
 predict(cast, Result, State) when element(1, Result) =:= loss; element(1, Result) =:= predictRes ->
   late_result(Result, predict, State);
@@ -439,6 +485,11 @@ predict(cast, Data, State) ->
 %% Updates the client that worker is available
 update_client_avilable_worker(MyName) ->
   gen_statem:cast(get(client_pid),{stateChange,MyName}).
+
+%% a batch of SourceName that ends without a loss / prediction (dropped, empty,
+%% failed): the client returns its flow control credit
+batch_done(SourceName) ->
+  gen_statem:cast(get(client_pid), {batch_done, SourceName}).
 
 %% unexpected messages are logged and counted, never crash the worker
 unknown_message(StateName, Data, State) ->
@@ -469,12 +520,21 @@ batch_timeout_actions(SourceName, BatchID) ->
 
 drop_degraded(SourceName, BatchID, #workerGeneric_state{myName = MyName, timedOutBatch = TimedOut}) ->
   N = count(?WORKER_STATS_BATCHES_DROPPED_DEGRADED, 1),
+  batch_done(SourceName),
   % log the first drop and then every 100th
   case N rem 100 of
     1 -> ?LOG_WARNING("Worker ~p degraded (batch ~p timed out): dropped batch ~p of source ~p (~p dropped so far)",
                       [MyName, TimedOut, BatchID, SourceName, N]);
     _ -> ok
   end,
+  keep_state_and_data.
+
+%% a result in wait that is not the one of the batch in the backend
+foreign_result(Result, #workerGeneric_state{myName = MyName, currentBatchID = CurrentID, currentSource = CurrentSource}) ->
+  {BatchID, SourceName} = result_batch(Result),
+  count(?WORKER_STATS_LATE_NIF_RESULTS, 1),
+  ?LOG_WARNING("Worker ~p: result of batch ~p of source ~p discarded (waiting for batch ~p of source ~p)",
+               [MyName, BatchID, SourceName, CurrentID, CurrentSource]),
   keep_state_and_data.
 
 %% a train / predict result outside wait: the result of a batch that timed out
@@ -549,16 +609,39 @@ continue_train(State = #workerGeneric_state{buffer = Q}) ->
       {next_state, train, State#workerGeneric_state{buffer = Q1, buffered = max(Buffered, 0)}, [{next_event, cast, Event}]}
   end.
 
+%% predict state after a prediction, replaying the oldest buffered event first
+after_predict(predict, State = #workerGeneric_state{buffer = Q}) ->
+  case queue:out(Q) of
+    {empty, _} -> {next_state, predict, State};
+    {{value, Event}, Q1} ->
+      Buffered = case element(1, Event) of
+                   sample -> State#workerGeneric_state.buffered - 1;
+                   _ -> State#workerGeneric_state.buffered
+                 end,
+      {next_state, predict, State#workerGeneric_state{buffer = Q1, buffered = max(Buffered, 0)}, [{next_event, cast, Event}]}
+  end;
+after_predict(NextState, State) -> {next_state, NextState, State}.
+
+%% on_wait policy of a worker without a controller policy: with flow control
+%% (nerlnetSettings flowControl) a source has up to initialCredits batches in
+%% flight per client, which the worker buffers instead of dropping
+default_on_wait() ->
+  case catch nerlSettings:get(flowControl) of
+    #{enabled := true, initialCredits := Credits} when is_integer(Credits), Credits > 0 -> {buffer, Credits};
+    _ -> {?WORKER_DEFAULT_ON_WAIT, ?WORKER_DEFAULT_BUFFER_LIMIT}
+  end.
+
 %% a batch arrived while the worker waits
 on_wait_batch(BatchTuple, State = #workerGeneric_state{lastPhase = LastPhase, buffered = Buffered}) ->
   GenWorkerEts = get(generic_worker_ets),
   Policy = ets:lookup_element(GenWorkerEts, ?WORKER_ETS_ON_WAIT_KEY, ?ETS_KEYVAL_VAL_IDX),
   Limit = ets:lookup_element(GenWorkerEts, ?WORKER_ETS_BUFFER_LIMIT_KEY, ?ETS_KEYVAL_VAL_IDX),
-  case LastPhase =:= train andalso Policy =/= block andalso Buffered < Limit of
+  case (LastPhase =:= train orelse LastPhase =:= predict) andalso Policy =/= block andalso Buffered < Limit of
     true ->
       stats:increment_by_value(get(worker_stats_ets), batches_buffered, 1),
       enqueue(BatchTuple, State#workerGeneric_state{buffered = Buffered + 1});
     false ->
+      batch_done(element(2, BatchTuple)),
       case LastPhase of
         train -> ets:update_counter(get(worker_stats_ets), batches_dropped_train , 1);
         predict -> ets:update_counter(get(worker_stats_ets), batches_dropped_predict , 1);
@@ -574,9 +657,10 @@ end_stream_event(StreamName) -> {end_stream, StreamName}.
 
 %% buffered batches that were never trained (phase ended) are counted as dropped
 report_unprocessed_buffer(#workerGeneric_state{buffered = 0}) -> ok;
-report_unprocessed_buffer(#workerGeneric_state{buffered = N, myName = MyName}) ->
-  ?LOG_WARNING("Worker ~p: ~p buffered batches were not trained before the phase ended", [MyName, N]),
-  ets:update_counter(get(worker_stats_ets), batches_dropped_train, N).
+report_unprocessed_buffer(#workerGeneric_state{buffered = N, myName = MyName, lastPhase = LastPhase}) ->
+  ?LOG_WARNING("Worker ~p: ~p buffered batches were not processed before the phase ended", [MyName, N]),
+  Key = case LastPhase of predict -> batches_dropped_predict; _ -> batches_dropped_train end,
+  ets:update_counter(get(worker_stats_ets), Key, N).
 
 %% number of samples (rows) of a batch NerlTensor, 1 when unknown
 batch_size(Binary, Type) ->
@@ -613,6 +697,69 @@ handle_end_stream_waiting_list(DistributedBehaviorFunc, ModelPhase) ->
             Res
           end,
   lists:map(Func, EndStreamWaitingList).
+
+%% ---- checkpoints ---------------------------------------------------------------
+
+%% saveModels / loadModels for this worker (Dir: resolved and checked by the
+%% client, nerlCheckpoint): <Dir>/<worker>.pt | .onnx; the result goes back to
+%% the client as {checkpoint_done, ReqId, Worker, Op, {ok, File} | {error, Reason}}
+checkpoint(Op, Dir, ReqId, #workerGeneric_state{myName = MyName, modelID = ModelId, nifModule = Module}) ->
+  File = nerlCheckpoint:worker_file(Dir, MyName, Module),
+  Result = try checkpoint_op(Op, Module, ModelId, File)
+           catch Class:Reason -> {error, {Class, Reason}}
+           end,
+  case Result of
+    {ok, _} -> ?LOG_NOTICE("Worker ~p: model ~p ~ts", [MyName, done_word(Op), File]);
+    {error, Why} -> ?LOG_ERROR("Worker ~p: model ~p ~ts failed: ~p", [MyName, Op, File, Why])
+  end,
+  gen_statem:cast(get(client_pid), {checkpoint_done, ReqId, MyName, Op, Result}).
+
+done_word(save) -> saved_to;
+done_word(load) -> loaded_from.
+
+checkpoint_op(save, Module, ModelId, File) ->
+  case filelib:ensure_dir(File) of
+    ok -> nif_result(Module:save_model_nif(ModelId, File), File);
+    {error, Reason} -> {error, {mkdir, Reason}}
+  end;
+checkpoint_op(load, Module, ModelId, File) ->
+  case erlang:function_exported(Module, load_model_nif, 2) of
+    false -> {error, load_not_supported_by_backend};
+    true ->
+      case filelib:is_regular(File) of
+        true -> nif_result(Module:load_model_nif(ModelId, File), File);
+        false -> {error, no_such_checkpoint}
+      end
+  end;
+checkpoint_op(Op, _Module, _ModelId, _File) -> {error, {unknown_checkpoint_op, Op}}.
+
+nif_result(ok, File) -> {ok, File};
+nif_result({error, Reason}, _File) -> {error, Reason};
+nif_result(Other, _File) -> {error, Other}.
+
+%% {Path | none, TrainParams without init_checkpoint}
+take_init_checkpoint(TrainParams) when is_map(TrainParams) ->
+  case maps:take(?WORKER_TRAIN_PARAM_INIT_CHECKPOINT, TrainParams) of
+    {Path, Rest} -> {Path, Rest};
+    error -> {none, TrainParams}
+  end;
+take_init_checkpoint(TrainParams) -> {none, TrainParams}.
+
+%% train param init_checkpoint: the worker starts from saved weights (libtorch);
+%% a checkpoint that cannot be read fails the worker like a bad model would
+load_init_checkpoint(_WorkerName, _ModelId, none) -> ok;
+load_init_checkpoint(WorkerName, ModelId, Path) ->
+  Module = get_backend_module(),
+  Result = case nerlCheckpoint:init_checkpoint_file(Path) of
+             {ok, File} -> checkpoint_op(load, Module, ModelId, File);
+             Error -> Error
+           end,
+  case Result of
+    {ok, File2} -> ?LOG_NOTICE("Worker ~p starts from checkpoint ~ts", [WorkerName, File2]);
+    {error, Reason} ->
+      ?LOG_ERROR("Worker ~p: init_checkpoint ~p cannot be loaded: ~p", [WorkerName, Path, Reason]),
+      exit({init_checkpoint_failed, Reason})
+  end.
 
 %% ---- backend -------------------------------------------------------------------
 

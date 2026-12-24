@@ -184,7 +184,9 @@ fn delivery_text(env: &Env, e: &Experiment, pi: usize, si: usize) -> (String, Co
     let _ = e;
     let t = match d.policy {
         Policy::Broadcast if d.targets == 1 => format!("the worker gets all {} batches{epochs}", int(d.batches * d.epochs)),
-        Policy::Broadcast => format!("each of {} workers gets all {} batches{epochs}", d.targets, int(d.batches * d.epochs)),
+        Policy::Broadcast => {
+            format!("each of {} gets all {} batches{epochs}", nerl_theme::text::plural(d.targets, "worker"), int(d.batches * d.epochs))
+        }
         Policy::RoundRobin => format!("{} batches per worker (split in turn)", common::count(d.per_worker)),
         Policy::Random => format!("{} batches per worker on average", common::count(d.per_worker)),
     };
@@ -247,7 +249,8 @@ fn canvas(v: &mut ExperimentView, ui: &mut Ui, e: &mut Experiment, env: &Env, pi
     let collapsed = |g: &Group| collapsed_set.contains(&g.name);
     // geometry
     let avail = ui.available_width();
-    let gap = (avail - NODE_W - CARD_W).clamp(150.0, 480.0);
+    // the link area shrinks first in narrow windows (the nodes and cards keep their size)
+    let gap = (avail - NODE_W - CARD_W).clamp(48.0, 480.0);
     let total_w = NODE_W + gap + CARD_W;
     let left_h = n as f32 * NODE_H + (n.saturating_sub(1)) as f32 * NODE_GAP;
     let card_h = |g: &Group| if collapsed(g) { HEADER_H } else { HEADER_H + g.workers.len() as f32 * ROW_H + 8.0 };
@@ -355,6 +358,9 @@ fn canvas(v: &mut ExperimentView, ui: &mut Ui, e: &mut Experiment, env: &Env, pi
                 .map(|(wi, (_, r))| ui.interact(*r, ui.scope_id().with(("exp-row", pi, gi, wi)), Sense::click()))
                 .collect(),
         );
+    }
+    for r in header_resp.iter().chain(chevron_resp.iter()).chain(row_resp.iter().flatten()) {
+        nerl_theme::widgets::focus_ring(ui, r, 8.0);
     }
     let pointer = ui.ctx().pointer_hover_pos();
     let hovered_piece = node_resp.iter().position(|r| r.hovered());
@@ -487,15 +493,23 @@ fn canvas(v: &mut ExperimentView, ui: &mut Ui, e: &mut Experiment, env: &Env, pi
             common::ink(ui, col),
         );
         let name = if sp.source_name.is_empty() { "(no source)".to_string() } else { sp.source_name.clone() };
-        let name_g = painter.layout_no_wrap(name, FontId::new(14.0, nerl_theme::fonts::heading_family()), text_col);
-        painter.galley(Pos2::new(x + 22.0, r.min.y + 18.0 - name_g.size().y * 0.5), name_g, text_col);
-        // policy pill (right)
+        // policy pill (right) first: the name gets the room that is left
         let pol = if meta.is_some() { info.policy.label() } else { "not in cluster" };
         let pol_col = if meta.is_some() { palette::role::SOURCE } else { palette::ERROR };
-        let g = painter.layout_no_wrap(pol.to_string(), FontId::proportional(10.5), common::ink(ui, pol_col));
+        let pol_ink = common::ink(ui, pol_col);
+        let g = painter.layout_no_wrap(pol.to_string(), FontId::proportional(10.5), pol_ink);
         let pr = Rect::from_min_size(Pos2::new(r.max.x - 14.0 - g.size().x - 12.0, r.min.y + 10.0), g.size() + Vec2::new(12.0, 4.0));
         painter.rect(pr, CornerRadius::same(8), alpha(pol_col, 26), Stroke::new(1.0, alpha(pol_col, 100)), egui::StrokeKind::Inside);
-        painter.galley(pr.min + Vec2::new(6.0, 2.0), g, pol_col);
+        painter.galley(pr.min + Vec2::new(6.0, 2.0), g, pol_ink);
+        nerl_theme::text::fit_text(
+            &painter,
+            Pos2::new(x + 22.0, r.min.y + 18.0),
+            Align2::LEFT_CENTER,
+            &name,
+            FontId::new(14.0, nerl_theme::fonts::heading_family()),
+            text_col,
+            pr.min.x - 8.0 - (x + 22.0),
+        );
         let bs = plan::batch_size(e).unwrap_or(0);
         let range = plan::piece_range(sp, bs);
         let l2 = match (range, env.total_rows) {
@@ -546,9 +560,16 @@ fn canvas(v: &mut ExperimentView, ui: &mut Ui, e: &mut Experiment, env: &Env, pi
             FontId::proportional(15.0),
             common::ink(ui, gc),
         );
-        let ng = painter.layout_no_wrap(g.name.clone(), FontId::new(13.0, nerl_theme::fonts::heading_family()), c.text);
-        let name_w = ng.size().x;
-        painter.galley(Pos2::new(hx + 22.0, hy - ng.size().y * 0.5), ng, c.text);
+        // name elided so the count, a backend badge and the chevron keep their room
+        let ng = nerl_theme::text::fit_galley(
+            &painter,
+            &g.name,
+            FontId::new(13.0, nerl_theme::fonts::heading_family()),
+            c.text,
+            (cg.header.max.x - 34.0 - 30.0 - 60.0 - (hx + 22.0)).max(30.0),
+        );
+        let name_w = ng.width();
+        painter.galley(Pos2::new(hx + 22.0, hy - ng.size().y * 0.5), ng.galley, c.text);
         let on = g.workers.iter().filter(|w| targeted.contains(*w)).count();
         let cnt_col = if on == 0 { c.text_faint } else { common::ink(ui, palette::role::WORKER) };
         let cnt = painter.text(
@@ -608,18 +629,6 @@ fn canvas(v: &mut ExperimentView, ui: &mut Ui, e: &mut Experiment, env: &Env, pi
                 FontId::proportional(13.0),
                 common::ink(ui, wc),
             );
-            let ng = painter.layout_no_wrap(w.clone(), FontId::proportional(12.5), if is_on { c.text } else { c.text_weak });
-            let nw = ng.size().x;
-            painter.galley(Pos2::new(rr.min.x + 30.0, rr.center().y - ng.size().y * 0.5), ng, c.text);
-            if let Some(b) = env.backends.get(w) {
-                painter.text(
-                    Pos2::new(rr.min.x + 38.0 + nw, rr.center().y),
-                    Align2::LEFT_CENTER,
-                    *b,
-                    FontId::proportional(10.0),
-                    c.text_faint,
-                );
-            }
             let got = received(w);
             let (txt, col) = if got > 0.0 {
                 (format!("{} batches", common::count(got)), c.text_weak)
@@ -630,7 +639,20 @@ fn canvas(v: &mut ExperimentView, ui: &mut Ui, e: &mut Experiment, env: &Env, pi
             } else {
                 ("—".to_string(), c.text_faint)
             };
-            painter.text(Pos2::new(rr.max.x - 8.0, rr.center().y), Align2::RIGHT_CENTER, txt, FontId::proportional(11.0), col);
+            let right = painter.text(Pos2::new(rr.max.x - 8.0, rr.center().y), Align2::RIGHT_CENTER, txt, FontId::proportional(11.0), col);
+            // the worker name (and its backend) take what the right column leaves
+            let backend = env.backends.get(w).map(|b| painter.layout_no_wrap(b.to_string(), FontId::proportional(10.0), c.text_faint));
+            let bw = backend.as_ref().map_or(0.0, |g| g.size().x + 8.0);
+            let name_col = if is_on { c.text } else { c.text_weak };
+            let room = right.min.x - 10.0 - (rr.min.x + 30.0);
+            let ng = nerl_theme::text::fit_galley(&painter, w, FontId::proportional(12.5), name_col, (room - bw).max(room * 0.6));
+            let nw = ng.width();
+            painter.galley(Pos2::new(rr.min.x + 30.0, rr.center().y - ng.size().y * 0.5), ng.galley, name_col);
+            if let Some(g) = backend {
+                if rr.min.x + 38.0 + nw + g.size().x <= right.min.x - 6.0 {
+                    painter.galley(Pos2::new(rr.min.x + 38.0 + nw, rr.center().y - g.size().y * 0.5), g, c.text_faint);
+                }
+            }
         }
     }
     // drag preview

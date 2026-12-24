@@ -2,7 +2,7 @@
 //! prediction, communication, federated and reproducibility views.
 
 use super::charts::{confusion_grid, grouped_bars};
-use super::hud::{self, AMBER, CRIMSON, CYAN, VIOLET};
+use super::hud::{self, AMBER, CYAN, VIOLET};
 use super::widgets::{c, empty_state, fmt_opt, kv_grid, note, pill, segmented};
 use crate::app::NerlWorldApp;
 use crate::config::precision::human_bytes;
@@ -27,6 +27,35 @@ pub enum Tab {
     Reproducibility,
 }
 
+impl Tab {
+    /// `--tab NAME` (case-insensitive tab title).
+    pub fn from_name(name: &str) -> Option<Tab> {
+        let all = [
+            Tab::Overview,
+            Tab::Training,
+            Tab::Prediction,
+            Tab::Communication,
+            Tab::Federated,
+            Tab::Reproducibility,
+        ];
+        let n = name.trim().to_ascii_lowercase();
+        all.into_iter()
+            .find(|t| format!("{t:?}").to_ascii_lowercase() == n)
+    }
+}
+
+/// The run's errors from the manifest and the results file, each once (the
+/// controller copies the bridge's errors into the manifest).
+fn unique_errors<'a>(manifest: &'a [String], record: &'a [String]) -> Vec<&'a String> {
+    let mut out: Vec<&String> = Vec::new();
+    for e in manifest.iter().chain(record) {
+        if !out.iter().any(|x| x.trim() == e.trim()) {
+            out.push(e);
+        }
+    }
+    out
+}
+
 fn status_color(s: &str) -> egui::Color32 {
     match s {
         "completed" => palette::SUCCESS,
@@ -45,7 +74,9 @@ fn load(dir: &Path) -> Result<(RunRecord, Manifest), String> {
     Ok((record, manifest))
 }
 
-pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
+/// Select the newest run when none is selected and load the selected one
+/// in the background (Results and Export show the same run).
+pub fn ensure_selected(app: &mut NerlWorldApp) {
     // Finish background loads.
     if let Some((dir, r)) = take_done(&mut app.results.load_task) {
         if Some(&dir) == app.results.selected.as_ref() {
@@ -73,7 +104,10 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
             }));
         }
     }
+}
 
+pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
+    ensure_selected(app);
     run_picker(app, ui);
     egui::CentralPanel::default()
         .frame(egui::Frame::new())
@@ -264,7 +298,10 @@ fn run_view(
                 .clicked()
             {
                 match crate::results::export::write_derived(dir, record, manifest) {
-                    Ok(f) => app.toasts.ok(format!("{} file(s) written", f.len())),
+                    Ok(f) => app.toasts.ok(format!(
+                        "{} written",
+                        nerl_theme::text::plural(f.len(), "file")
+                    )),
                     Err(e) => app.toasts.error(e),
                 }
             }
@@ -310,7 +347,7 @@ fn run_view(
                     .results
                     .fl_axis
                     .unwrap_or(crate::results::fl::XAxis::Round);
-                super::federated::dashboard(ui, &rounds, &mut collab, &mut axis);
+                super::federated::dashboard(ui, &rounds, record, &mut collab, &mut axis);
                 app.results.collab = collab;
                 app.results.fl_axis = Some(axis);
             }
@@ -325,7 +362,7 @@ fn overview(ui: &mut Ui, record: &RunRecord, manifest: &Manifest, rounds: &[FlRo
         .phases
         .iter()
         .filter(|p| p.is_prediction())
-        .filter_map(|p| p.mean_metric("Accuracy"))
+        .filter_map(|p| p.accuracy())
         .collect();
     let f1: Vec<f64> = record
         .phases
@@ -348,7 +385,7 @@ fn overview(ui: &mut Ui, record: &RunRecord, manifest: &Manifest, rounds: &[FlRo
             "Duration",
             &format!("{:.1}", manifest.duration_s.max(record.total_duration_s())),
             "s",
-            CRIMSON,
+            CYAN,
             &[],
         );
         hud::hud_tile(
@@ -356,7 +393,7 @@ fn overview(ui: &mut Ui, record: &RunRecord, manifest: &Manifest, rounds: &[FlRo
             "Phases",
             &record.phases.len().to_string(),
             "",
-            CRIMSON,
+            palette::role::ROUTER,
             &[],
         );
         hud::hud_tile(
@@ -426,10 +463,7 @@ fn overview(ui: &mut Ui, record: &RunRecord, manifest: &Manifest, rounds: &[FlRo
                     if p.is_training() {
                         ui.label(format!("final loss {}", fmt_opt(p.final_loss_mean(), 4)));
                     } else {
-                        ui.label(format!(
-                            "accuracy {}",
-                            fmt_opt(p.mean_metric("Accuracy"), 3)
-                        ));
+                        ui.label(format!("accuracy {}", fmt_opt(p.accuracy(), 3)));
                     }
                     ui.label(RichText::new(p.warnings.len().to_string()).color(
                         if p.warnings.is_empty() {
@@ -445,7 +479,7 @@ fn overview(ui: &mut Ui, record: &RunRecord, manifest: &Manifest, rounds: &[FlRo
     });
     if !record.errors.is_empty() || !manifest.errors.is_empty() {
         ui.add_space(8.0);
-        for e in manifest.errors.iter().chain(record.errors.iter()) {
+        for e in unique_errors(&manifest.errors, &record.errors) {
             note(ui, palette::ERROR, e);
         }
     }
@@ -470,7 +504,7 @@ fn phase_picker<'a>(
             for (i, p) in phases.iter().enumerate() {
                 let text = if p.results_partial {
                     RichText::new(format!("{} {}", nerl_theme::icons::WARNING, p.name))
-                        .color(palette::WARNING)
+                        .color(super::widgets::ink(ui, palette::WARNING))
                 } else {
                     RichText::new(&p.name)
                 };
@@ -605,6 +639,41 @@ fn prediction(app: &mut NerlWorldApp, ui: &mut Ui, record: &RunRecord) {
         );
         return;
     };
+    // fusion collaborations: members (each on its tile) and the fuser (fused prediction) side by side
+    let fusions = fusion_groups(app);
+    let fusers: Vec<String> = fusions.iter().map(|g| g.fuser.clone()).collect();
+    for g in fusions
+        .iter()
+        .filter(|g| p.performance_workers().contains(&g.fuser))
+    {
+        card(ui, Some(&format!("Fusion · {}", g.name)), |ui| {
+            egui::Grid::new(("fusion_rows", &g.name))
+                .striped(true)
+                .num_columns(3)
+                .spacing([14.0, 5.0])
+                .show(ui, |ui| {
+                    for (w, what) in &g.members {
+                        ui.label(RichText::new(w).monospace());
+                        ui.label(RichText::new(what).color(col.text_weak));
+                        ui.label(fmt_opt(p.worker_accuracy(w), 3));
+                        ui.end_row();
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&g.fuser).monospace().strong());
+                        pill(ui, "fused", palette::VIOLET);
+                    });
+                    ui.label(RichText::new("whole image (fused prediction)").color(col.text_weak));
+                    ui.label(RichText::new(fmt_opt(p.worker_accuracy(&g.fuser), 3)).strong());
+                    ui.end_row();
+                });
+            ui.label(
+                RichText::new("Accuracy: share of correctly classified samples.")
+                    .size(11.0)
+                    .color(col.text_weak),
+            );
+        });
+        ui.add_space(8.0);
+    }
     card(ui, Some("Model performance (per worker and class)"), |ui| {
         if p.performance.is_empty() {
             ui.label(RichText::new("No performance table (non-classification experiment or no predictions received).").color(col.text_faint));
@@ -636,6 +705,11 @@ fn prediction(app: &mut NerlWorldApp, ui: &mut Ui, record: &RunRecord) {
                                     Some(Value::Number(n)) if n.is_f64() => {
                                         format!("{:.4}", n.as_f64().unwrap_or(0.0))
                                     }
+                                    Some(Value::String(s))
+                                        if h == "Worker" && fusers.contains(s) =>
+                                    {
+                                        format!("{s} (fused)")
+                                    }
                                     Some(Value::String(s)) => s.clone(),
                                     Some(v) => v.to_string(),
                                     None => "—".into(),
@@ -648,14 +722,8 @@ fn prediction(app: &mut NerlWorldApp, ui: &mut Ui, record: &RunRecord) {
             });
     });
     ui.add_space(8.0);
-    // Mean accuracy / F1 per worker.
-    let mut workers: Vec<String> = p
-        .performance
-        .iter()
-        .filter_map(|r| r.get("Worker").and_then(Value::as_str).map(String::from))
-        .collect();
-    workers.sort();
-    workers.dedup();
+    // Accuracy (all samples) and macro F1 per worker.
+    let workers = p.performance_workers();
     if !workers.is_empty() {
         let metric = |w: &str, m: &str| {
             let v: Vec<f64> = p
@@ -666,22 +734,21 @@ fn prediction(app: &mut NerlWorldApp, ui: &mut Ui, record: &RunRecord) {
                 .collect();
             crate::results::model::mean(&v).unwrap_or(0.0)
         };
-        let acc: Vec<f64> = workers.iter().map(|w| metric(w, "Accuracy")).collect();
+        let acc: Vec<f64> = workers
+            .iter()
+            .map(|w| p.worker_accuracy(w).unwrap_or(0.0))
+            .collect();
         let f1: Vec<f64> = workers.iter().map(|w| metric(w, "F1")).collect();
-        card(
-            ui,
-            Some("Accuracy and F1 per worker (mean over classes)"),
-            |ui| {
-                grouped_bars(
-                    ui,
-                    "acc_bars",
-                    &workers,
-                    &[("accuracy", acc), ("F1", f1)],
-                    "score",
-                    220.0,
-                );
-            },
-        );
+        card(ui, Some("Accuracy and macro F1 per worker"), |ui| {
+            grouped_bars(
+                ui,
+                "acc_bars",
+                &workers,
+                &[("accuracy", acc), ("F1", f1)],
+                "score",
+                220.0,
+            );
+        });
         ui.add_space(8.0);
     }
     card(ui, Some("Confusion matrices"), |ui| {
@@ -693,6 +760,56 @@ fn prediction(app: &mut NerlWorldApp, ui: &mut Ui, record: &RunRecord) {
     });
 }
 
+/// A fusion collaboration of the workspace's DC, for the results.
+struct FusionGroup {
+    name: String,
+    fuser: String,
+    /// member, what it sees ("tile 0 · rows 0-7, cols 0-7" or "member")
+    members: Vec<(String, String)>,
+}
+
+fn fusion_groups(app: &NerlWorldApp) -> Vec<FusionGroup> {
+    let Some(dc) = app.configs.dc.as_ref().map(|d| &d.value) else {
+        return Vec::new();
+    };
+    dc.collaborations
+        .iter()
+        .filter(|c| c.paradigm == "fusion")
+        .filter_map(|c| {
+            let fuser = c.roles.fuser.as_ref()?.first()?.clone();
+            let spec = c.tiles_spec().and_then(Result::ok);
+            let members = c
+                .roles
+                .members
+                .clone()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|m| {
+                    let what = match spec
+                        .as_ref()
+                        .and_then(|s| Some((s.assignment.get(&m)?, s.rect_of(&m)?)))
+                    {
+                        Some((i, r)) => format!(
+                            "tile {i} · rows {}-{}, cols {}-{}",
+                            r.y0,
+                            r.y0 + r.h - 1,
+                            r.x0,
+                            r.x0 + r.w - 1
+                        ),
+                        None => "member".to_string(),
+                    };
+                    (m, what)
+                })
+                .collect();
+            Some(FusionGroup {
+                name: c.name.clone(),
+                fuser,
+                members,
+            })
+        })
+        .collect()
+}
+
 fn communication(app: &mut NerlWorldApp, ui: &mut Ui, record: &RunRecord) {
     let col = c(ui);
     let mut sel = app.results.phase.min(record.phases.len().saturating_sub(1));
@@ -701,15 +818,38 @@ fn communication(app: &mut NerlWorldApp, ui: &mut Ui, record: &RunRecord) {
         return;
     };
     app.results.phase = sel;
-    if app.results.comm_group.is_empty() {
-        app.results.comm_group = "workers".into();
+    // open on the first group with statistics (not on an empty one)
+    if app.results.comm_group.is_empty() || p.comm_rows(&app.results.comm_group).is_empty() {
+        if let Some(g) = ["main_server", "routers", "clients", "workers", "sources"]
+            .into_iter()
+            .find(|g| !p.comm_rows(g).is_empty())
+        {
+            app.results.comm_group = g.into();
+        } else if app.results.comm_group.is_empty() {
+            app.results.comm_group = "workers".into();
+        }
     }
     ui.horizontal(|ui| {
-        for g in ["main_server", "routers", "clients", "workers", "sources"] {
-            if ui
-                .selectable_label(app.results.comm_group == g, g.replace('_', " "))
-                .clicked()
-            {
+        for (g, title) in [
+            ("main_server", "Main server"),
+            ("routers", "Routers"),
+            ("clients", "Clients"),
+            ("workers", "Workers"),
+            ("sources", "Sources"),
+        ] {
+            let n = p.comm_rows(g).len();
+            let text = if n == 0 {
+                RichText::new(title).color(col.text_faint)
+            } else {
+                RichText::new(format!("{title} · {n}"))
+            };
+            let r = ui.selectable_label(app.results.comm_group == g, text);
+            let r = if n == 0 {
+                r.on_hover_text("No statistics reported for this group")
+            } else {
+                r
+            };
+            if r.clicked() {
                 app.results.comm_group = g.into();
             }
         }
@@ -765,7 +905,7 @@ fn communication(app: &mut NerlWorldApp, ui: &mut Ui, record: &RunRecord) {
     ui.columns(2, |cols| {
         card(
             &mut cols[0],
-            Some("Actual source frequency [batches/s]"),
+            Some("Actual source frequency (batches/s)"),
             |ui| {
                 let cats: Vec<String> = p.frequencies.keys().cloned().collect();
                 let vals: Vec<f64> = p.frequencies.values().map(|v| v.unwrap_or(0.0)).collect();
@@ -838,7 +978,7 @@ fn reproducibility(ui: &mut Ui, dir: &Path, m: &Manifest) {
                 (
                     "Dataset",
                     if m.csv.is_empty() {
-                        "csvFilePath of the experiment".into()
+                        "the experiment's dataset file".into()
                     } else {
                         m.csv.clone()
                     },
@@ -933,4 +1073,20 @@ pub fn screenshot(ctx: &egui::Context, dir: PathBuf) {
             let _ = buf.save(path);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_errors_are_listed_once() {
+        let a = vec!["phase 2 timed out".to_string(), "x".to_string()];
+        let b = vec!["phase 2 timed out ".to_string(), "y".to_string()];
+        let u: Vec<&str> = unique_errors(&a, &b)
+            .into_iter()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(u, vec!["phase 2 timed out", "x", "y"]);
+    }
 }

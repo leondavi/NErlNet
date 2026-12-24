@@ -1,0 +1,247 @@
+{
+  "name": "lfa_protection",
+  "description": "Ring, policy 0, failover on every router (transport wire set to legacy: no-effect warnings): node and link protecting loop-free alternates and coverage infos.",
+  "input": {
+    "conn": {
+      "connectionsMap": {
+        "r1": ["mainServer", "r2"],
+        "r2": ["r3", "s1"],
+        "r3": ["r4", "c1"],
+        "r4": ["r1", "c2"]
+      }
+    },
+    "dc": {
+      "nerlnetSettings": {"transport": {"wire": "legacy"}},
+      "routers": [
+        {"failover": "true", "name": "r1", "policy": "0", "port": "8086"},
+        {"failover": "true", "name": "r2", "policy": "0", "port": "8086"},
+        {"failover": "true", "name": "r3", "policy": "0", "port": "8086"},
+        {"failover": "true", "name": "r4", "policy": "0", "port": "8086"}
+      ]
+    },
+    "edges": [["r1", "apiServer"], ["apiServer", "r1"], ["r1", "mainServer"], ["mainServer", "r1"], ["r1", "r2"], ["r2", "r1"], ["r2", "r3"], ["r3", "r2"], ["r2", "s1"], ["s1", "r2"], ["r3", "r4"], ["r4", "r3"], ["r3", "c1"], ["c1", "r3"], ["r4", "r1"], ["r1", "r4"], ["r4", "c2"], ["c2", "r4"]],
+    "routers": ["r1", "r2", "r3", "r4"]
+  },
+  "expected": {
+    "alternates": {
+      "r1": {
+        "c1": {"protection": "node", "via": "r4"},
+        "r2": {"protection": "link", "via": "r4"},
+        "r3": {"protection": "node", "via": "r4"},
+        "s1": {"protection": "link", "via": "r4"}
+      },
+      "r2": {
+        "c2": {"protection": "node", "via": "r3"},
+        "r4": {"protection": "node", "via": "r3"}
+      },
+      "r3": {
+        "apiServer": {"protection": "node", "via": "r4"},
+        "c2": {"protection": "link", "via": "r2"},
+        "mainServer": {"protection": "node", "via": "r4"},
+        "r1": {"protection": "node", "via": "r4"},
+        "r4": {"protection": "link", "via": "r2"}
+      },
+      "r4": {
+        "apiServer": {"protection": "link", "via": "r3"},
+        "c1": {"protection": "link", "via": "r1"},
+        "mainServer": {"protection": "link", "via": "r3"},
+        "r1": {"protection": "link", "via": "r3"},
+        "r2": {"protection": "node", "via": "r1"},
+        "r3": {"protection": "link", "via": "r1"},
+        "s1": {"protection": "node", "via": "r1"}
+      }
+    },
+    "candidates": {
+      "r1": {
+        "apiServer": ["apiServer"],
+        "c1": ["r2", "r4"],
+        "c2": ["r4"],
+        "mainServer": ["mainServer"],
+        "r2": ["r2"],
+        "r3": ["r2", "r4"],
+        "r4": ["r4"],
+        "s1": ["r2"]
+      },
+      "r2": {
+        "apiServer": ["r1"],
+        "c1": ["r3"],
+        "c2": ["r1", "r3"],
+        "mainServer": ["r1"],
+        "r1": ["r1"],
+        "r3": ["r3"],
+        "r4": ["r1", "r3"],
+        "s1": ["s1"]
+      },
+      "r3": {
+        "apiServer": ["r2", "r4"],
+        "c1": ["c1"],
+        "c2": ["r4"],
+        "mainServer": ["r2", "r4"],
+        "r1": ["r2", "r4"],
+        "r2": ["r2"],
+        "r4": ["r4"],
+        "s1": ["r2"]
+      },
+      "r4": {
+        "apiServer": ["r1"],
+        "c1": ["r3"],
+        "c2": ["c2"],
+        "mainServer": ["r1"],
+        "r1": ["r1"],
+        "r2": ["r1", "r3"],
+        "r3": ["r3"],
+        "s1": ["r1", "r3"]
+      }
+    },
+    "costsPresent": false,
+    "coverage": {
+      "r1": {"covered": 4, "pct": 50, "total": 8},
+      "r2": {"covered": 2, "pct": 25, "total": 8},
+      "r3": {"covered": 5, "pct": 62, "total": 8},
+      "r4": {"covered": 7, "pct": 87, "total": 8}
+    },
+    "infos": ["router r1: failover covers 50% of destinations (4 of 8)", "router r2: failover covers 25% of destinations (2 of 8)", "router r3: failover covers 62% of destinations (5 of 8)", "router r4: failover covers 87% of destinations (7 of 8)"],
+    "linkCosts": {"default": 1},
+    "longestPath": {
+      "hops": 4,
+      "path": ["apiServer", "r1", "r2", "r3", "c1"]
+    },
+    "nextHopWeights": {},
+    "nextHops": {
+      "apiServer": {
+        "c1": "r1",
+        "c2": "r1",
+        "mainServer": "r1",
+        "r1": "r1",
+        "r2": "r1",
+        "r3": "r1",
+        "r4": "r1",
+        "s1": "r1"
+      },
+      "c1": {
+        "apiServer": "r3",
+        "c2": "r3",
+        "mainServer": "r3",
+        "r1": "r3",
+        "r2": "r3",
+        "r3": "r3",
+        "r4": "r3",
+        "s1": "r3"
+      },
+      "c2": {
+        "apiServer": "r4",
+        "c1": "r4",
+        "mainServer": "r4",
+        "r1": "r4",
+        "r2": "r4",
+        "r3": "r4",
+        "r4": "r4",
+        "s1": "r4"
+      },
+      "mainServer": {
+        "apiServer": "r1",
+        "c1": "r1",
+        "c2": "r1",
+        "r1": "r1",
+        "r2": "r1",
+        "r3": "r1",
+        "r4": "r1",
+        "s1": "r1"
+      },
+      "r1": {
+        "apiServer": "apiServer",
+        "c1": "r2",
+        "c2": "r4",
+        "mainServer": "mainServer",
+        "r2": "r2",
+        "r3": "r2",
+        "r4": "r4",
+        "s1": "r2"
+      },
+      "r2": {
+        "apiServer": "r1",
+        "c1": "r3",
+        "c2": "r1",
+        "mainServer": "r1",
+        "r1": "r1",
+        "r3": "r3",
+        "r4": "r1",
+        "s1": "s1"
+      },
+      "r3": {
+        "apiServer": "r2",
+        "c1": "c1",
+        "c2": "r4",
+        "mainServer": "r2",
+        "r1": "r2",
+        "r2": "r2",
+        "r4": "r4",
+        "s1": "r2"
+      },
+      "r4": {
+        "apiServer": "r1",
+        "c1": "r3",
+        "c2": "c2",
+        "mainServer": "r1",
+        "r1": "r1",
+        "r2": "r3",
+        "r3": "r3",
+        "s1": "r3"
+      },
+      "s1": {
+        "apiServer": "r2",
+        "c1": "r2",
+        "c2": "r2",
+        "mainServer": "r2",
+        "r1": "r2",
+        "r2": "r2",
+        "r3": "r2",
+        "r4": "r2"
+      }
+    },
+    "policies": {"r1": 0, "r2": 0, "r3": 0, "r4": 0},
+    "result": "ok",
+    "routerOptions": {
+      "r1": {
+        "failover": true,
+        "qos": {
+          "classWeights": {"bulk": 1, "control": 8, "data": 2, "fl": 4},
+          "dropPolicy": {"bulk": "tail", "data": "tail"},
+          "maxQueueDelayMs": {"bulk": 0, "data": 0}
+        }
+      },
+      "r2": {
+        "failover": true,
+        "qos": {
+          "classWeights": {"bulk": 1, "control": 8, "data": 2, "fl": 4},
+          "dropPolicy": {"bulk": "tail", "data": "tail"},
+          "maxQueueDelayMs": {"bulk": 0, "data": 0}
+        }
+      },
+      "r3": {
+        "failover": true,
+        "qos": {
+          "classWeights": {"bulk": 1, "control": 8, "data": 2, "fl": 4},
+          "dropPolicy": {"bulk": "tail", "data": "tail"},
+          "maxQueueDelayMs": {"bulk": 0, "data": 0}
+        }
+      },
+      "r4": {
+        "failover": true,
+        "qos": {
+          "classWeights": {"bulk": 1, "control": 8, "data": 2, "fl": 4},
+          "dropPolicy": {"bulk": "tail", "data": "tail"},
+          "maxQueueDelayMs": {"bulk": 0, "data": 0}
+        }
+      }
+    },
+    "settings": {
+      "failover": {"failThreshold": 3, "holdDownMs": 5000, "revert": "never", "revertQuietMs": 1000},
+      "routeStats": false,
+      "ttl": 16,
+      "wire": "legacy"
+    },
+    "static": {},
+    "warnings": ["router r1: failover has no effect with transport wire legacy (frames only)", "router r2: failover has no effect with transport wire legacy (frames only)", "router r3: failover has no effect with transport wire legacy (frames only)", "router r4: failover has no effect with transport wire legacy (frames only)"]
+  }
+}

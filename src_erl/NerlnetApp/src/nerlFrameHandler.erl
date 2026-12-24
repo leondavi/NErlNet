@@ -122,11 +122,16 @@ handle_body(Body, State = #{entity := Self}) ->
   case Remote of
     [] -> ok;
     _ ->
-      nerlTransport:count_entity(Self, messages_received, length(Remote)),
-      case nerlTransport:forward_frames(Self, Remote, {wait, ?LINK_FORWARD_ADMISSION_MS}) of
-        {ok, N} -> nerlTransport:count_entity(Self, messages_sent, N);
-        {error, Reason2} -> ?LOG_WARNING("~p: forwarding failed: ~p", [Self, Reason2])
-      end
+      %% messages: whole frames and first chunks (a chunked message counts
+      %% once, as on the legacy path); bytes: payload bytes of the frames (the
+      %% payload of a whole message is term_to_binary(Body), what the legacy
+      %% path counts as the external size of the message; the chunks of a
+      %% message add up to it)
+      nerlTransport:count_entity(Self, messages_received, length([x || #nerl_frame{chunk_idx = 0} <- Remote])),
+      nerlTransport:count_entity(Self, bytes_received, lists:sum([iolist_size(P) || #nerl_frame{payload = P} <- Remote])),
+      {ok, N, Bytes} = nerlTransport:forward_frames(Self, Remote, {wait, ?LINK_FORWARD_ADMISSION_MS}),
+      nerlTransport:count_entity(Self, messages_sent, N),
+      nerlTransport:count_entity(Self, bytes_sent, Bytes)
   end,
   deliver_ordered(Local, Self, State),
   Result.

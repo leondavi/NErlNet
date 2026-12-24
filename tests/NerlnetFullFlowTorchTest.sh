@@ -34,7 +34,7 @@ ${C_BOLD}Usage:${C_RESET} ./tests/NerlnetFullFlowTorchTest.sh [options]
 $NERL_TEST_FULL_FLOW_HELP
 
 Requires build/torch_env.sh (./NerlnetInstall.sh --infra torch) and libnerlnet_torch.so
-(./NerlnetBuild.sh --infra torch|all).
+(nerlnet build --infra torch|all).
 EOF
 }
 
@@ -57,7 +57,7 @@ nerl_test_init
 . "$NERLNET_TORCH_ENV_FILE"
 if [ -z "${NERLNET_MANUAL_START:-}" ]; then
     nerl_built_lib nerlnet_torch >/dev/null || nerl_die "libnerlnet_torch.so is not built in $NERLNET_BUILD_DIR" \
-        "Build it with ./NerlnetBuild.sh --infra torch (or all), or pass --build-dir"
+        "Build it with nerlnet build --infra torch (or all), or pass --build-dir"
     nerl_require_built_libs
 fi
 

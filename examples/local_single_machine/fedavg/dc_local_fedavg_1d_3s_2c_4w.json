@@ -15,19 +15,19 @@
         {
             "name": "local",
             "ipv4": "127.0.0.1",
-            "entities": "mainServer,apiServer,r1,s1,s2,s3,c1,c2"
+            "entities": "mainServer,apiServer,router_1,source_1,source_2,source_3,client_1,client_2"
         }
     ],
     "routers": [
         {
-            "name": "r1",
+            "name": "router_1",
             "port": "8103",
             "policy": "0"
         }
     ],
     "sources": [
         {
-            "name": "s1",
+            "name": "source_1",
             "port": "8104",
             "frequency": "100",
             "policy": "0",
@@ -35,7 +35,7 @@
             "type": "0"
         },
         {
-            "name": "s2",
+            "name": "source_2",
             "port": "8105",
             "frequency": "100",
             "policy": "0",
@@ -43,7 +43,7 @@
             "type": "0"
         },
         {
-            "name": "s3",
+            "name": "source_3",
             "port": "8106",
             "frequency": "100",
             "policy": "0",
@@ -53,31 +53,31 @@
     ],
     "clients": [
         {
-            "name": "c1",
+            "name": "client_1",
             "port": "8107",
-            "workers": "w1,w2"
+            "workers": "worker_1,worker_2"
         },
         {
-            "name": "c2",
+            "name": "client_2",
             "port": "8108",
-            "workers": "w3,ws"
+            "workers": "worker_3,fed_server"
         }
     ],
     "workers": [
         {
-            "name": "w1",
+            "name": "worker_1",
             "model_sha": "local_mlp_torch_fl"
         },
         {
-            "name": "w2",
+            "name": "worker_2",
             "model_sha": "local_mlp_torch_fl"
         },
         {
-            "name": "w3",
+            "name": "worker_3",
             "model_sha": "local_mlp_torch_fl"
         },
         {
-            "name": "ws",
+            "name": "fed_server",
             "model_sha": "local_mlp_torch_fl"
         }
     ],
@@ -119,12 +119,12 @@
             "paradigm": "federated",
             "roles": {
                 "server": [
-                    "ws"
+                    "fed_server"
                 ],
                 "clients": [
-                    "w1",
-                    "w2",
-                    "w3"
+                    "worker_1",
+                    "worker_2",
+                    "worker_3"
                 ]
             },
             "strategy": {

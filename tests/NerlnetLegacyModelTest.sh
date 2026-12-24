@@ -47,7 +47,7 @@ Options:
       --no-color      Disable colors
   -h, --help          Show this help
 
-The libtorch check needs libnerlnet_torch.so (./NerlnetBuild.sh --infra torch|all);
+The libtorch check needs libnerlnet_torch.so (nerlnet build --infra torch|all);
 it is skipped with a warning when they are not built. Logs go to build/test/logs/.
 EOF
 }
@@ -111,7 +111,7 @@ nerl_step "libtorch check of every converted model"
 if [ "$RUN_NIF" = 0 ]; then
     nerl_step_done skipped
 elif [ ! -f "$BUILD_DIR/libnerlnet_torch.so" ]; then
-    nerl_warn "libnerlnet_torch.so not found in $BUILD_DIR - skipping (./NerlnetBuild.sh --infra torch)"
+    nerl_warn "libnerlnet_torch.so not found in $BUILD_DIR - skipping (nerlnet build --infra torch)"
     nerl_step_done skipped
 else
     BRIDGE_DIR="$NERLNET_PATH/src_erl/NerlnetApp/src/Bridge"

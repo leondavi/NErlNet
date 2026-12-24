@@ -24,7 +24,6 @@
 -error("Auto generated definitions are not valid, none-distributed system type should be 0").
 -endif.
 
--define(SINGLE_STRONG_COMPONENT,1).
 %% ONNX Runtime model fields of a model_sha entry
 -define(ONNX_PATH_FIELD_BIN, <<"onnx_path">>).
 -define(ONNX_CHECKSUM_FIELD_BIN, <<"onnx_checksum">>).
@@ -288,7 +287,11 @@ json_int(Field, Value) -> invalid_dc_field(Field, Value).
 -spec json_int_field(Map :: map(), Key :: binary()) -> integer().
 json_int_field(Map, Key) ->
   case maps:find(Key, Map) of
-    {ok, Value} -> json_int(Key, Value);
+    {ok, Value} ->
+      try json_int(Key, Value)
+      catch throw:{deploy_error, {invalid_dc_field, Key, Value}} -> % the entity names the field in the message
+        throw({deploy_error, {invalid_dc_field, Key, Value, maps:get(?DC_NAME_FIELD_STR_BIN, Map, undefined)}})
+      end;
     error -> throw({deploy_error, {missing_dc_field, Key, maps:get(?DC_NAME_FIELD_STR_BIN, Map, undefined)}})
   end.
 
@@ -373,7 +376,10 @@ json_to_ets(IPv4, JsonDCMap) ->
 
   %%  retrive THIS device Routers, returns a list of tuples:[{RoutersArgumentsMap, ConnectionMap},..]
   Routers = get_device_routers(JsonDCMap, DeviceEntities),
-  ets:insert(nerlnet_data, {routers, maps:from_list(Routers)}). % Stores list of Routers in ets as {RouterName, {Port,Routing,Filtering}}
+  %% {RouterName, {Port, Policy}}: Policy is the DC policy code; routing itself
+  %% (policy 0 shortest path / 1 ECMP, router options, conn routing section)
+  %% is computed by nerlRouting at deployment (nerlnetDeploy:compute_routing/3)
+  ets:insert(nerlnet_data, {routers, maps:from_list(Routers)}).
 
 
 %% all data of host is stored to an ets named table: nerlnet_data
@@ -469,9 +475,13 @@ add_device_vertices(NerlnetGraph, DCMap , DeviceName , IPv4 , DeviceEntities)->
 connectRouters(Graph,_DCMap,CommunicationMap) -> 
 
     ConnectionsMapList = maps:to_list(maps:get(?CONN_MAP_FIELD_BIN,CommunicationMap)),
-    TranslateJsonNamesToAtoms = fun({NameBin, EntitiesBin}) -> 
-      Name = binary_to_atom(NameBin),
-      [ {Name, binary_to_atom(EntityBin)} || EntityBin <- EntitiesBin]
+    %% names that are not entities of the DC were reported by nerlDcValidate (ignored)
+    Known = fun(Bin) -> try binary_to_existing_atom(Bin) of A -> digraph:vertex(Graph, A) =/= false andalso {true, A} catch error:badarg -> false end end,
+    TranslateJsonNamesToAtoms = fun({NameBin, EntitiesBin}) ->
+      case Known(NameBin) of
+        {true, Name} -> [ {Name, Entity} || EntityBin <- EntitiesBin, {true, Entity} <- [Known(EntityBin)]];
+        false -> []
+      end
     end,
     RoutersEdges = lists:flatten(lists:map(TranslateJsonNamesToAtoms, ConnectionsMapList)),
     ?LOG_INFO("RoutersEdges:~p~n",[RoutersEdges]),
@@ -483,9 +493,14 @@ connectRouters(Graph,_DCMap,CommunicationMap) ->
     lists:foreach(AddEdgesFunc, RoutersEdges),
     StrongComponents = digraph_utils:strong_components(Graph),
     ?LOG_INFO("Graph update - strong components: ~p",[StrongComponents]),
-    case length(StrongComponents) of
-      ?SINGLE_STRONG_COMPONENT -> cont;
-      _ -> throw("not all entities connected! Change connection map!!")
+    case StrongComponents of
+      [_] -> cont;
+      _ ->
+        %% the entities outside the largest component (with mainServer) are the unreachable ones
+        Main = hd([C || C <- StrongComponents, lists:member(?MAIN_SERVER_ATOM, C)] ++ [lists:last(lists:sort(fun(A, B) -> length(A) =< length(B) end, StrongComponents))]),
+        Unreachable = lists:sort(lists:append(StrongComponents -- [Main]) -- [?API_SERVER_ATOM]),
+        ?LOG_ERROR("Not all entities are connected (connectionsMap): unreachable ~p", [Unreachable]),
+        throw({deploy_error, {graph_not_connected, Unreachable}})
     end.
 
 % returns true if edge appears in graph or false if not

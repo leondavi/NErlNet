@@ -79,7 +79,7 @@ legacy_weighted_types_test() ->
   DC = dc([{<<"w1">>, <<"c">>}, {<<"ws">>, <<"s">>}],
           #{<<"c">> => model(<<"3">>, <<"tok">>, <<"local_steps=7">>), <<"s">> => model(<<"4">>, <<"tok">>, <<>>)}),
   [C] = nerlFedConfig:from_dc(DC),
-  ?assertEqual(label_counts, maps:get(weighting, maps:get(round, C))),
+  ?assertEqual(num_samples, maps:get(weighting, maps:get(round, C))),   % label counts sum to the samples
   ?assertEqual(7, maps:get(local_steps, maps:get(round, C))),
   DCAE = dc([{<<"w1">>, <<"c">>}, {<<"ws">>, <<"s">>}],
             #{<<"c">> => model(<<"5">>, <<"tok">>, <<>>), <<"s">> => model(<<"6">>, <<"tok">>, <<>>)}),
@@ -106,7 +106,7 @@ collaboration_full_schema_test() ->
   ?assertEqual(#{name => fedadam, params => #{server_lr => 0.05, beta1 => 0.8}}, maps:get(strategy, C)),
   ?assertMatch(#{local_steps := 20, weighting := uniform, on_wait := continue, final_sync := true, buffer_batches := 64},
                maps:get(round, C)),
-  ?assertEqual(#{fraction => 0.5, min_clients => 1, deadline_ms => 1000, seed => 3}, maps:get(participation, C)),
+  ?assertEqual(#{fraction => 0.5, min_clients => 1, deadline_ms => 1000, seed => 3, unselected => train}, maps:get(participation, C)),
   ?assertEqual(#{mode => local, clip_norm => 2.0, noise_multiplier => 0.5}, maps:get(privacy, C)),
   ?assertEqual(#{uplink => int8, downlink => float16, delta => true, ratio => 0.01, error_feedback => false}, maps:get(compression, C)),
   ?assertEqual(#{eval_model => global}, maps:get(evaluation, C)).
@@ -154,6 +154,29 @@ fedprox_warning_test() ->
   %% libtorch (and legacy definitions, which run on libtorch) apply mu: no warning
   [CT] = nerlFedConfig:from_dc((plain_dc([<<"w1">>, <<"w2">>, <<"ws">>]))#{<<"collaborations">> => [Entry]}),
   ?assertEqual([], maps:get(warnings, CT)).
+
+%% the client workers of a fedprox collaboration get the train param fedprox_mu
+%% (the torch bridge applies the proximal term); the server and other workers do not
+fedprox_mu_train_param_test() ->
+  Entry = (fed_entry())#{<<"strategy">> => #{<<"name">> => <<"fedprox">>, <<"params">> => #{<<"mu">> => 0.1}}},
+  [C] = nerlFedConfig:from_dc((plain_dc([<<"w1">>, <<"w2">>, <<"ws">>, <<"wx">>]))#{<<"collaborations">> => [Entry]}),
+  Owned = ets:info(nerlnet_data) =:= undefined,
+  Owned andalso ets:new(nerlnet_data, [named_table, public, set]),
+  Saved = ets:lookup(nerlnet_data, collaborations),
+  ets:insert(nerlnet_data, {collaborations, [C]}),
+  try
+    Client = clientWorkersFunctions:add_collaboration_train_params(w1, #{"lr" => "0.1"}),
+    ?assertEqual("0.1", maps:get("fedprox_mu", Client)),
+    ?assertEqual("0.1", maps:get("lr", Client)),
+    ?assert(maps:is_key("seed", Client)),
+    ?assertNot(maps:is_key("fedprox_mu", clientWorkersFunctions:add_collaboration_train_params(ws, #{}))),
+    ?assertEqual(#{}, clientWorkersFunctions:add_collaboration_train_params(wx, #{}))
+  after
+    case Owned of
+      true -> ets:delete(nerlnet_data);
+      false -> ets:delete(nerlnet_data, collaborations), ets:insert(nerlnet_data, Saved)
+    end
+  end.
 
 %%% ------------------------------------------------------------------
 %%% Roles and topologies

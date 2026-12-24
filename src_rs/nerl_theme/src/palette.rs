@@ -11,7 +11,13 @@ use egui::Color32;
 pub const CRIMSON: Color32 = Color32::from_rgb(0xA9, 0x05, 0x33);
 pub const CRIMSON_HOVER: Color32 = Color32::from_rgb(0xC4, 0x12, 0x3F);
 pub const CRIMSON_PRESSED: Color32 = Color32::from_rgb(0x8A, 0x04, 0x29);
-/// Bright crimson used only for glows and highlights.
+/// The brand crimson lightened (mixed with white, same hue) to 5:1 on the
+/// dark card surface: crimson text and thin lines in dark mode.
+pub const CRIMSON_INK_DARK: Color32 = Color32::from_rgb(0xCB, 0x69, 0x85);
+/// Card surface of the dark theme (glass over the background), the
+/// reference for readable text colours.
+pub const DARK_CARD: Color32 = Color32::from_rgb(0x16, 0x16, 0x1C);
+/// Bright crimson used only for glows and highlights (never text).
 pub const CRIMSON_GLOW: Color32 = Color32::from_rgb(0xFF, 0x33, 0x66);
 pub const BLACK: Color32 = Color32::from_rgb(0, 0, 0);
 pub const WHITE: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
@@ -30,12 +36,18 @@ pub const INFO: Color32 = Color32::from_rgb(0x60, 0xA5, 0xFA);
 /// Colours of Nerlnet roles, used consistently in every diagram.
 pub mod role {
     use egui::Color32;
-    /// The cluster authority.
-    pub const MAIN_SERVER: Color32 = super::CRIMSON_GLOW;
+    /// The cluster authority: the official Nerlnet crimson (the only red on
+    /// the cluster canvas).
+    pub const MAIN_SERVER: Color32 = super::CRIMSON;
     pub const API_SERVER: Color32 = Color32::from_rgb(0xA7, 0x8B, 0xFA);
     pub const ROUTER: Color32 = Color32::from_rgb(0x94, 0xA3, 0xB8);
     pub const SOURCE: Color32 = super::CYAN;
     pub const CLIENT: Color32 = Color32::from_rgb(0x60, 0xA5, 0xFA);
+    /// Client spheres: a deeper blue than the UI's client colour, so a client
+    /// never looks like a source (cyan) or the API endpoint (violet), also
+    /// under deuteranopia, protanopia and tritanopia (CIELAB distance >= 20
+    /// to every other sphere colour in all four visions).
+    pub const CLIENT_SPHERE: Color32 = Color32::from_rgb(0x1F, 0x5B, 0xE0);
     pub const WORKER: Color32 = super::AMBER;
     pub const FED_SERVER: Color32 = Color32::from_rgb(0xF4, 0x72, 0xB6);
     pub const FED_CLIENT: Color32 = Color32::from_rgb(0xC0, 0x84, 0xFC);
@@ -104,6 +116,10 @@ pub struct Colors {
     pub glow: Color32,
     /// Subtle crimson tint for selected rows.
     pub accent_soft: Color32,
+    /// The brand crimson as text or a thin line: `CRIMSON` on light
+    /// surfaces, a tint of it that reaches 4.5:1 on dark ones (crimson
+    /// itself is 2.4:1 there). Never `CRIMSON_GLOW`, which is for glows only.
+    pub accent_ink: Color32,
     pub grid: Color32,
     pub shadow: Color32,
 }
@@ -120,12 +136,14 @@ pub fn colors(mode: ThemeMode) -> Colors {
             hairline: Color32::from_rgba_unmultiplied(255, 255, 255, 16),
             text: Color32::from_rgb(0xEE, 0xEF, 0xF4),
             text_weak: Color32::from_rgb(0xA6, 0xA9, 0xB8),
-            text_faint: Color32::from_rgb(0x70, 0x74, 0x86),
+            // 5.6:1 on dark cards (WCAG AA for small text)
+            text_faint: Color32::from_rgb(0x8A, 0x8F, 0xA3),
             accent: CRIMSON,
             accent_hover: CRIMSON_HOVER,
             accent_pressed: CRIMSON_PRESSED,
             glow: CRIMSON_GLOW,
-            accent_soft: Color32::from_rgba_unmultiplied(0xFF, 0x33, 0x66, 34),
+            accent_soft: Color32::from_rgba_unmultiplied(0xA9, 0x05, 0x33, 90),
+            accent_ink: CRIMSON_INK_DARK,
             grid: Color32::from_rgba_unmultiplied(0x8C, 0x9C, 0xFF, 26),
             shadow: Color32::from_black_alpha(150),
         },
@@ -139,12 +157,14 @@ pub fn colors(mode: ThemeMode) -> Colors {
             hairline: Color32::from_rgba_unmultiplied(20, 24, 40, 18),
             text: Color32::from_rgb(0x12, 0x13, 0x1A),
             text_weak: Color32::from_rgb(0x4A, 0x4E, 0x5E),
-            text_faint: Color32::from_rgb(0x84, 0x88, 0x98),
+            // 4.9:1 on the light background
+            text_faint: Color32::from_rgb(0x64, 0x69, 0x79),
             accent: CRIMSON,
             accent_hover: CRIMSON_HOVER,
             accent_pressed: CRIMSON_PRESSED,
             glow: CRIMSON,
             accent_soft: Color32::from_rgba_unmultiplied(0xA9, 0x05, 0x33, 26),
+            accent_ink: CRIMSON,
             grid: Color32::from_rgba_unmultiplied(40, 50, 90, 30),
             shadow: Color32::from_black_alpha(40),
         },
@@ -161,4 +181,89 @@ pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
 /// The colour with a new (unmultiplied) alpha.
 pub fn alpha(c: Color32, a: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
+}
+
+/// Relative luminance (WCAG) of an opaque colour.
+pub fn luminance(c: Color32) -> f32 {
+    let ch = |v: u8| {
+        let s = v as f32 / 255.0;
+        if s <= 0.03928 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * ch(c.r()) + 0.7152 * ch(c.g()) + 0.0722 * ch(c.b())
+}
+
+/// WCAG contrast ratio of two opaque colours (1 … 21).
+pub fn contrast(a: Color32, b: Color32) -> f32 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+/// `c` darkened (on a light background) or lightened (on a dark one) just
+/// enough to reach `ratio` contrast against `bg`.
+pub fn readable_on(bg: Color32, c: Color32, ratio: f32) -> Color32 {
+    let c = Color32::from_rgb(c.r(), c.g(), c.b());
+    let target = if luminance(bg) > 0.4 { BLACK } else { WHITE };
+    let mut t = 0.0;
+    let mut out = c;
+    while contrast(out, bg) < ratio && t < 1.0 {
+        t += 0.05;
+        out = mix(c, target, t);
+    }
+    out
+}
+
+/// A readable text colour for an accent (role colour, status colour) on the
+/// panels of `mode`: lightened on dark cards and darkened on white until it
+/// reaches 4.5:1 (unchanged when it already does). The hue stays the same,
+/// so the brand crimson stays crimson.
+pub fn ink(mode: ThemeMode, c: Color32) -> Color32 {
+    match mode {
+        ThemeMode::Dark => readable_on(DARK_CARD, c, 4.5),
+        ThemeMode::Light => readable_on(WHITE, c, 4.5),
+    }
+}
+
+/// Text colour for a label drawn on a solid `fill` (white or near-black,
+/// whichever contrasts more).
+pub fn on_accent(fill: Color32) -> Color32 {
+    let dark_text = Color32::from_rgb(0x12, 0x13, 0x1A);
+    if contrast(WHITE, fill) >= contrast(dark_text, fill) {
+        WHITE
+    } else {
+        dark_text
+    }
+}
+
+#[cfg(test)]
+mod contrast_tests {
+    use super::*;
+
+    #[test]
+    fn ink_reaches_readable_contrast_on_white() {
+        for c in [CYAN, SUCCESS, AMBER, WARNING, VIOLET, role::FED_CLIENT, role::API_SERVER, INFO, ERROR] {
+            let i = ink(ThemeMode::Light, c);
+            assert!(contrast(i, WHITE) >= 4.5, "{c:?} -> {i:?}: {}", contrast(i, WHITE));
+            let d = ink(ThemeMode::Dark, c);
+            assert!(contrast(d, DARK_CARD) >= 4.5, "{c:?} -> {d:?}: {}", contrast(d, DARK_CARD));
+            if contrast(c, DARK_CARD) >= 4.5 {
+                assert_eq!(d, Color32::from_rgb(c.r(), c.g(), c.b()));
+            }
+        }
+    }
+
+    #[test]
+    fn crimson_ink_is_readable_on_dark_panels() {
+        let i = ink(ThemeMode::Dark, CRIMSON);
+        assert!(contrast(i, colors(ThemeMode::Dark).panel) >= 4.5);
+    }
+
+    #[test]
+    fn on_accent_picks_the_readable_text() {
+        assert_eq!(on_accent(CRIMSON), WHITE);
+        assert_ne!(on_accent(Color32::from_rgb(0xF1, 0xE8, 0xFF)), WHITE);
+    }
 }

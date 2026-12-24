@@ -1,6 +1,9 @@
 //! Low-level painting primitives of the Nerlnet look: energy-capsule nodes,
 //! glows, Bézier edges with flowing particles, glass panels, HUD brackets,
-//! gauges, sparklines and the deep-space canvas background.
+//! gauges, sparklines and the deep-space canvas background. Entity spheres
+//! and link tubes live in [`crate::sphere`] and are re-exported here.
+
+pub use crate::sphere::*;
 
 use crate::palette::{alpha, mix, Colors};
 use egui::epaint::{Mesh, PathShape, PathStroke, Vertex};
@@ -82,18 +85,6 @@ pub fn shadow_ellipse(painter: &Painter, rect: Rect, lift: f32, color: Color32) 
     }
 }
 
-/// Where the ray from the ellipse centre towards `toward` leaves the ellipse.
-pub fn ellipse_boundary(rect: Rect, toward: Pos2) -> Pos2 {
-    let c = rect.center();
-    let d = toward - c;
-    if d.length_sq() < 1e-6 {
-        return c;
-    }
-    let (rx, ry) = (rect.width() / 2.0, rect.height() / 2.0);
-    let t = 1.0 / ((d.x / rx).powi(2) + (d.y / ry).powi(2)).sqrt();
-    c + d * t
-}
-
 /// Visual content of an energy-capsule node.
 pub struct Capsule<'a> {
     pub role: Color32,
@@ -111,10 +102,14 @@ pub struct Capsule<'a> {
     pub progress: Option<f32>,
     pub dashed: bool,
     pub zoom: f32,
+    /// Extra on-screen scale applied by a surrounding transform (e.g. an
+    /// `egui::Scene`); only used for the level-of-detail decision. 1.0 when
+    /// `zoom` already is the on-screen scale.
+    pub lod_scale: f32,
 }
 
 /// Draw an elliptical "energy capsule" node in `rect`.
-pub fn capsule(painter: &Painter, rect: Rect, c: &Colors, dark: bool, n: &Capsule<'_>) {
+pub fn capsule(painter: &Painter, rect: Rect, c: &Colors, dark: bool, n: &Capsule<'_>) -> CapsuleOut {
     let z = n.zoom;
     let rect = Rect::from_center_size(rect.center() - vec2(0.0, 2.0 * n.hover * z), rect.size() * (1.0 + 0.03 * n.hover));
     shadow_ellipse(painter, rect, n.hover, c.shadow);
@@ -156,46 +151,158 @@ pub fn capsule(painter: &Painter, rect: Rect, c: &Colors, dark: bool, n: &Capsul
             Stroke::new(2.5 * z, n.role),
         );
     }
+    let lay = capsule_layout(painter, rect, c, n);
+    if let Some((ic, r, icon)) = lay.icon {
+        painter.circle(ic, r, alpha(n.role, if dark { 48 } else { 36 }), Stroke::new(1.0 * z, alpha(n.role, 160)));
+        painter.galley(ic - icon.size() / 2.0, icon, n.role);
+    }
+    if let Some((pos, g)) = lay.title {
+        painter.galley(pos, g, c.text);
+    }
+    if let Some((pos, g)) = lay.subtitle {
+        painter.galley(pos, g, c.text_faint);
+    }
+    if let (Some(s), Some((p, r))) = (n.status, lay.status) {
+        painter.circle_filled(p, r * 1.85, alpha(s, 50));
+        painter.circle_filled(p, r, s);
+    }
+    CapsuleOut { truncated: lay.truncated, text_shown: lay.title_shown }
+}
+
+/// What [`capsule`] drew.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CapsuleOut {
+    /// The title or subtitle was shortened (or hidden at this zoom): show
+    /// the full text in a tooltip.
+    pub truncated: bool,
+    /// The title is drawn (false below the zoom level of detail).
+    pub text_shown: bool,
+}
+
+/// Where the parts of a capsule go (pure layout, used by [`capsule`] and the
+/// layout tests).
+pub struct CapsuleLayout {
+    /// Icon disc centre, radius and glyph.
+    pub icon: Option<(Pos2, f32, std::sync::Arc<egui::Galley>)>,
+    pub title: Option<(Pos2, std::sync::Arc<egui::Galley>)>,
+    pub subtitle: Option<(Pos2, std::sync::Arc<egui::Galley>)>,
+    /// Status dot centre and radius (inner dot).
+    pub status: Option<(Pos2, f32)>,
+    pub truncated: bool,
+    pub title_shown: bool,
+}
+
+/// Smallest font size (points) drawn on a canvas; smaller text is hidden
+/// (level of detail) and left to the tooltip.
+pub const MIN_CANVAS_FONT: f32 = 6.5;
+
+/// Half-width of the ellipse inscribed in `rect` at vertical offset `dy`
+/// from its centre.
+pub fn ellipse_half_width(rect: Rect, dy: f32) -> f32 {
+    let (a, b) = (rect.width() / 2.0, rect.height() / 2.0);
+    let t = (dy.abs() / b).min(1.0);
+    a * (1.0 - t * t).max(0.0).sqrt()
+}
+
+/// Lay out a capsule's icon, title, subtitle and status dot inside `rect`:
+/// text is elided so it stays inside the ellipse and clear of the status
+/// dot; below [`MIN_CANVAS_FONT`] the subtitle, then the title, are hidden.
+pub fn capsule_layout(painter: &Painter, rect: Rect, c: &Colors, n: &Capsule<'_>) -> CapsuleLayout {
+    let z = n.zoom;
     let fam = crate::fonts::heading_family();
+    let (title_size, sub_size) = (13.5 * z, 10.5 * z);
+    let lod = if n.lod_scale > 0.0 { n.lod_scale } else { 1.0 };
+    let show_title = title_size * lod >= MIN_CANVAS_FONT && !n.title.is_empty();
+    let show_sub = sub_size * lod >= MIN_CANVAS_FONT && !n.subtitle.is_empty();
+    let mut truncated = (!show_title && !n.title.is_empty()) || (!show_sub && !n.subtitle.is_empty());
+    let cy = rect.center().y;
+    let pad = 5.0 * z.max(0.5);
+    // status dot
+    let status = n.status.map(|_| (pos2(rect.max.x - rect.height() * 0.42, cy), 3.5 * z));
+    let status_left = status.map(|(p, r)| p.x - r * 1.85 - 3.0 * z);
+    // the right edge of a text row: inside the ellipse and left of the dot
+    let right_at = |dy: f32, h: f32| {
+        // the glyphs' ink spans about the middle 64 % of the row height
+        let e = rect.center().x + ellipse_half_width(rect, dy.abs() + h * 0.32) - pad;
+        status_left.map_or(e, |s| e.min(s))
+    };
+    let (title_dy, sub_dy) = if show_sub { (-7.5 * z, 9.0 * z) } else { (0.0, 0.0) };
+    let mut out = CapsuleLayout { icon: None, title: None, subtitle: None, status, truncated: false, title_shown: show_title };
     if n.icon.is_empty() {
-        let dy = if n.subtitle.is_empty() { 0.0 } else { 7.0 * z };
-        painter.text(
-            pos2(rect.center().x, rect.center().y - dy),
-            Align2::CENTER_CENTER,
-            n.title,
-            FontId::new((13.0 * z).max(6.0), fam),
-            c.text,
-        );
-        if !n.subtitle.is_empty() {
-            painter.text(
-                pos2(rect.center().x, rect.center().y + 9.0 * z),
-                Align2::CENTER_CENTER,
-                n.subtitle,
-                FontId::proportional((10.0 * z).max(5.0)),
-                c.text_faint,
-            );
+        // centred text
+        let (title_dy, sub_dy) = if show_sub { (-7.0 * z, 9.0 * z) } else { (0.0, 0.0) };
+        if show_title {
+            let h = title_size * 1.25;
+            let half = (right_at(title_dy, h) - rect.center().x).max(0.0);
+            let f = crate::text::fit_galley(painter, n.title, FontId::new(title_size, fam.clone()), c.text, 2.0 * half);
+            truncated |= f.truncated;
+            out.title = Some((pos2(rect.center().x - f.width() / 2.0, cy + title_dy - f.size().y / 2.0), f.galley));
         }
-        return;
+        if show_sub {
+            let h = sub_size * 1.25;
+            let half = (right_at(sub_dy, h) - rect.center().x).max(0.0);
+            let f = crate::text::fit_galley(painter, n.subtitle, FontId::proportional(sub_size), c.text_faint, 2.0 * half);
+            truncated |= f.truncated;
+            out.subtitle = Some((pos2(rect.center().x - f.width() / 2.0, cy + sub_dy - f.size().y / 2.0), f.galley));
+        }
+        out.truncated = truncated;
+        return out;
     }
-    // icon disc
-    let ic = pos2(rect.min.x + rect.height() * 0.62, rect.center().y);
+    let ic = pos2(rect.min.x + rect.height() * 0.62, cy);
     let r = rect.height() * 0.30;
-    painter.circle(ic, r, alpha(n.role, if dark { 48 } else { 36 }), Stroke::new(1.0 * z, alpha(n.role, 160)));
-    painter.text(ic, Align2::CENTER_CENTER, n.icon, FontId::proportional((15.0 * z).max(6.0)), n.role);
-    let tx = ic.x + r + 9.0 * z;
-    painter.text(pos2(tx, rect.center().y - 7.5 * z), Align2::LEFT_CENTER, n.title, FontId::new((13.5 * z).max(6.0), fam), c.text);
-    painter.text(
-        pos2(tx, rect.center().y + 9.0 * z),
-        Align2::LEFT_CENTER,
-        n.subtitle,
-        FontId::proportional((10.5 * z).max(5.0)),
-        c.text_faint,
-    );
-    if let Some(s) = n.status {
-        let p = pos2(rect.max.x - rect.height() * 0.42, rect.center().y);
-        painter.circle_filled(p, 6.5 * z, alpha(s, 50));
-        painter.circle_filled(p, 3.5 * z, s);
+    let icon_size = 15.0 * z;
+    if icon_size * lod >= MIN_CANVAS_FONT * 0.8 {
+        out.icon = Some((ic, r, painter.layout_no_wrap(n.icon.to_owned(), FontId::proportional(icon_size), n.role)));
     }
+    let tx = ic.x + r + 9.0 * z;
+    if show_title {
+        let f = crate::text::fit_galley(painter, n.title, FontId::new(title_size, fam), c.text, right_at(title_dy, title_size * 1.25) - tx);
+        truncated |= f.truncated;
+        out.title = Some((pos2(tx, cy + title_dy - f.size().y / 2.0), f.galley));
+    }
+    if show_sub {
+        let f = crate::text::fit_galley(
+            painter,
+            n.subtitle,
+            FontId::proportional(sub_size),
+            c.text_faint,
+            right_at(sub_dy, sub_size * 1.25) - tx,
+        );
+        truncated |= f.truncated;
+        out.subtitle = Some((pos2(tx, cy + sub_dy - f.size().y / 2.0), f.galley));
+    }
+    out.truncated = truncated;
+    out
+}
+
+/// A rounded pill (chip) with text, sized from the measured text between
+/// `min_w` and `max_w`; the text is elided beyond that. `rect.min` and the
+/// height come from `at`. Returns the drawn rect and whether the text was
+/// shortened.
+pub struct Pill<'a> {
+    pub text: &'a str,
+    pub font: FontId,
+    pub text_color: Color32,
+    pub fill: Color32,
+    pub stroke: Stroke,
+    pub min_w: f32,
+    pub max_w: f32,
+    pub pad: f32,
+}
+
+/// Draw a [`Pill`] with its left edge at `left_center`.
+pub fn pill(painter: &Painter, left_center: Pos2, height: f32, p: &Pill<'_>) -> (Rect, bool) {
+    let f = crate::text::fit_galley(painter, p.text, p.font.clone(), p.text_color, (p.max_w - 2.0 * p.pad).max(0.0));
+    let w = (f.width() + 2.0 * p.pad).clamp(p.min_w, p.max_w.max(p.min_w));
+    let rect = Rect::from_min_size(pos2(left_center.x, left_center.y - height / 2.0), vec2(w, height));
+    let rr = CornerRadius::same((height / 2.0).min(255.0) as u8);
+    painter.rect_filled(rect, rr, p.fill);
+    if p.stroke.width > 0.0 {
+        painter.rect_stroke(rect, rr, p.stroke, StrokeKind::Inside);
+    }
+    let truncated = f.truncated;
+    painter.galley(pos2(rect.min.x + p.pad, rect.center().y - f.size().y / 2.0), f.galley, p.text_color);
+    (rect, truncated)
 }
 
 /// Elliptical arc from `start` spanning `sweep` radians.
@@ -263,6 +370,11 @@ pub fn edge(painter: &Painter, cp: [Pos2; 4], e: &Edge) {
         Dash::Dashed => painter.extend(Shape::dashed_line(&pts, Stroke::new(e.width, e.color), 7.0, 5.0)),
         Dash::Dotted => painter.extend(Shape::dotted_line(&pts, e.color, 6.0, e.width * 0.8)),
     }
+    edge_marks(painter, cp, &pts, e);
+}
+
+/// Arrowhead and flowing particles of an edge sampled as `pts`.
+pub fn edge_marks(painter: &Painter, cp: [Pos2; 4], pts: &[Pos2], e: &Edge) {
     if e.arrow {
         let tip = pts[pts.len() - 1];
         let back = pts[pts.len() - 4];
@@ -371,39 +483,70 @@ pub fn vignette(painter: &Painter, rect: Rect, c: &Colors, dark: bool) {
     }
 }
 
-/// Deep-space background: radial vignette, parallax dot grid, faint scanlines.
+/// Canvas background: one radial vignette mesh (centre at 50 % / 42 %) and a
+/// dot grid (minor dots every 24 u, hidden under 10 px pitch; major dots
+/// every 96 u). `pan` and `zoom` keep the grid fixed to the canvas.
 pub fn space_background(painter: &Painter, rect: Rect, c: &Colors, pan: Vec2, zoom: f32, dark: bool) {
     painter.rect_filled(rect, 0, c.bg);
-    // radial vignette: concentric ellipses fading out
-    let center = rect.center();
-    for i in (1..=10).rev() {
-        let f = i as f32 / 10.0;
-        let r = Rect::from_center_size(center, rect.size() * (0.45 + f * 0.9));
-        ellipse_fill(painter, r, alpha(c.bg_center, ((1.0 - f) * if dark { 70.0 } else { 120.0 }) as u8));
+    // vignette: one radial gradient mesh, 16 rings
+    let center = pos2(rect.center().x, rect.min.y + rect.height() * 0.42);
+    let (rx, ry) = (rect.width() * 0.75, rect.height() * 0.75);
+    let n = 48usize;
+    let mut mesh = Mesh::default();
+    mesh.colored_vertex(center, c.bg_center);
+    for k in 1..=16 {
+        let t = k as f32 / 16.0;
+        let col = mix(c.bg_center, c.bg, t);
+        for i in 0..n {
+            let a = i as f32 / n as f32 * TAU;
+            mesh.colored_vertex(center + vec2(a.cos() * rx * t, a.sin() * ry * t), col);
+        }
     }
-    // two parallax layers of dots
-    for (layer, step, size, a) in [(0.55f32, 64.0f32, 1.0f32, 0.55f32), (1.0, 32.0, 1.15, 1.0)] {
-        let s = step * zoom.max(0.35);
-        if s < 9.0 {
+    let nn = n as u32;
+    for i in 0..nn {
+        mesh.add_triangle(0, 1 + i, 1 + (i + 1) % nn);
+    }
+    for k in 0..15u32 {
+        let (r0, r1) = (1 + k * nn, 1 + (k + 1) * nn);
+        for i in 0..nn {
+            let j = (i + 1) % nn;
+            mesh.add_triangle(r0 + i, r1 + i, r1 + j);
+            mesh.add_triangle(r0 + i, r1 + j, r0 + j);
+        }
+    }
+    painter.add(Shape::mesh(mesh));
+    // dot grid
+    let (gc, minor_a, major_a) =
+        if dark { (Color32::from_rgb(0xA0, 0xAA, 0xD2), 0.10, 0.17) } else { (Color32::from_rgb(0x28, 0x32, 0x5A), 0.12, 0.20) };
+    let minor = 24.0 * zoom;
+    let major_every = 4i64;
+    let dot = |a: f32| alpha(gc, (a * 255.0) as u8);
+    let (mi, ma) = (dot(minor_a), dot(major_a));
+    // the minor grid needs at least 10 pt between dots and at most ~25k dots
+    // on screen (a 5K canvas zoomed out keeps only the major grid)
+    let minor_dots = (rect.width() / minor.max(1.0)) * (rect.height() / minor.max(1.0));
+    let step = if minor >= 10.0 && minor_dots <= 25_000.0 { minor } else { minor * major_every as f32 };
+    let only_major = step > minor;
+    let i0 = (-pan.x / step).floor() as i64;
+    let j0 = (-pan.y / step).floor() as i64;
+    let cols = (rect.width() / step).ceil() as i64 + 2;
+    let rows = (rect.height() / step).ceil() as i64 + 2;
+    for j in j0..j0 + rows {
+        let y = rect.min.y + pan.y + j as f32 * step;
+        if y < rect.min.y - 2.0 || y > rect.max.y + 2.0 {
             continue;
         }
-        let off = vec2((pan.x * layer).rem_euclid(s), (pan.y * layer).rem_euclid(s));
-        let col = alpha(c.grid, (c.grid.a() as f32 * a * 1.6).min(255.0) as u8);
-        let mut y = rect.min.y + off.y;
-        while y < rect.max.y {
-            let mut x = rect.min.x + off.x;
-            while x < rect.max.x {
-                painter.circle_filled(pos2(x, y), size, col);
-                x += s;
+        for i in i0..i0 + cols {
+            let x = rect.min.x + pan.x + i as f32 * step;
+            if x < rect.min.x - 2.0 || x > rect.max.x + 2.0 {
+                continue;
             }
-            y += s;
-        }
-    }
-    if dark {
-        let mut y = rect.min.y;
-        while y < rect.max.y {
-            painter.hline(rect.x_range(), y, Stroke::new(1.0, alpha(Color32::WHITE, 3)));
-            y += 4.0;
+            let major = only_major || (i.rem_euclid(major_every) == 0 && j.rem_euclid(major_every) == 0);
+            if major {
+                painter.circle_filled(pos2(x, y), 1.1, ma);
+            } else {
+                painter.circle_filled(pos2(x, y), 0.9, mi);
+            }
         }
     }
 }

@@ -3,17 +3,19 @@
 use super::widgets::{c, path_label};
 use crate::app::{NerlWorldApp, Page};
 use crate::config::discover;
-use egui::{RichText, Ui, Vec2};
-use nerl_theme::widgets::{card, page_header, primary_button};
+use egui::{RichText, Ui};
+use nerl_theme::widgets::{card, card_full, page_header, primary_button};
 use std::path::{Path, PathBuf};
 
 /// Example folders of the checkout that contain a complete dc/conn/exp set.
 fn examples(repo: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut visit = |dir: PathBuf, depth: usize| {
-        fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+        fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>, root: bool) {
+            // the examples folder itself is not an example (its files are the
+            // sub-folders' ones)
             let found = discover(dir);
-            if found.iter().all(|v| !v.is_empty()) {
+            if !root && found.iter().all(|v| !v.is_empty()) {
                 out.push(dir.to_path_buf());
             }
             if depth == 0 {
@@ -27,11 +29,11 @@ fn examples(repo: &Path) -> Vec<PathBuf> {
                     .collect();
                 subs.sort();
                 for s in subs {
-                    walk(&s, depth - 1, out);
+                    walk(&s, depth - 1, out, false);
                 }
             }
         }
-        walk(&dir, depth, &mut out);
+        walk(&dir, depth, &mut out, true);
     };
     visit(repo.join("examples"), 2);
     out.dedup();
@@ -73,10 +75,9 @@ fn create_from(src: Option<&Path>, dir: &Path) -> Result<(), String> {
 
 pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
     let col = c(ui);
-    let mode = app.mode;
     egui::ScrollArea::vertical().show(ui, |ui| {
         ui.horizontal(|ui| {
-            ui.add(nerl_theme::assets::mark(mode).fit_to_exact_size(Vec2::splat(64.0)));
+            nerl_theme::logo::mark(ui, 64.0);
             ui.add_space(8.0);
             ui.vertical(|ui| {
                 ui.label(RichText::new("Welcome to NerlWorld").size(26.0).strong().color(col.text));
@@ -89,7 +90,7 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
         ui.add_space(14.0);
 
         ui.columns(2, |cols| {
-            card(&mut cols[0], Some("Open a workspace"), |ui| {
+            card_full(&mut cols[0], Some("Open a workspace"), |ui| {
                 ui.label(
                     RichText::new("A workspace is a folder with dc_*.json, conn_*.json and exp_*.json (a NerlDesigner project folder works as-is). Runs are stored in its results/ folder.")
                         .color(col.text_weak),
@@ -116,7 +117,7 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
                     }
                 });
             });
-            card(&mut cols[1], Some("Recent workspaces"), |ui| {
+            card_full(&mut cols[1], Some("Recent workspaces"), |ui| {
                 if app.settings.recent_workspaces.is_empty() {
                     ui.label(RichText::new("Nothing yet – open a folder or start from an example below.").color(col.text_weak));
                 }
@@ -140,50 +141,74 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
         });
         ui.add_space(12.0);
 
-        card(ui, Some("Start from an example"), |ui| {
+        nerl_theme::widgets::card_full(ui, Some("Start from an example"), |ui| {
             ui.label(RichText::new("Copies the example folder (configs, nerlworld.json, data/, README) into a new workspace under ~/NerlWorld so the repository stays clean.").color(col.text_weak));
             ui.add_space(6.0);
             let list = examples(&app.repo);
             if list.is_empty() {
                 ui.label(RichText::new("No examples found in the checkout.").color(col.text_faint));
             }
-            egui::Grid::new("examples").num_columns(3).striped(true).spacing([14.0, 6.0]).show(ui, |ui| {
-                for ex in list {
-                    let rel = crate::paths::relative_to(&ex, &app.repo);
-                    ui.label(RichText::new(rel.display().to_string()).monospace());
-                    let found = discover(&ex);
-                    ui.label(RichText::new(found.iter().filter_map(|v| v.first()).filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).collect::<Vec<_>>().join("  ·  ")).size(11.5).color(col.text_weak));
-                    if ui.button("Use →").clicked() {
-                        let name = ex.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "example".into());
-                        let dir = crate::paths::home_dir().join("NerlWorld").join(name);
-                        let dir = if dir.exists() { crate::paths::home_dir().join("NerlWorld").join(format!("{}-{}", dir.file_name().unwrap_or_default().to_string_lossy(), chrono::Local::now().format("%H%M%S"))) } else { dir };
-                        match create_from(Some(&ex), &dir) {
-                            Ok(()) => {
-                                app.open_workspace(&dir);
-                                app.page = Page::Setup;
+            for (i, ex) in list.into_iter().enumerate() {
+                let rel = crate::paths::relative_to(&ex, &app.repo);
+                let found = discover(&ex);
+                let files = found.iter().filter_map(|v| v.first()).filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).collect::<Vec<_>>().join("  ·  ");
+                // one row per example: the button on the right, name and files wrap in the space left
+                let fill = if i % 2 == 1 { col.raised } else { egui::Color32::TRANSPARENT };
+                egui::Frame::new().fill(fill).corner_radius(6).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        let use_clicked = ui
+                            .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let r = ui.button("Use →").on_hover_text("Copy into a new workspace under ~/NerlWorld");
+                                ui.add_space(8.0);
+                                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                                    ui.add(egui::Label::new(RichText::new(rel.display().to_string()).monospace()).truncate());
+                                    ui.add(egui::Label::new(RichText::new(&files).size(11.5).color(col.text_weak)).wrap());
+                                });
+                                r.clicked()
+                            })
+                            .inner;
+                        if use_clicked {
+                            let name = ex.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "example".into());
+                            let dir = crate::paths::home_dir().join("NerlWorld").join(name);
+                            let dir = if dir.exists() { crate::paths::home_dir().join("NerlWorld").join(format!("{}-{}", dir.file_name().unwrap_or_default().to_string_lossy(), chrono::Local::now().format("%H%M%S"))) } else { dir };
+                            match create_from(Some(&ex), &dir) {
+                                Ok(()) => {
+                                    app.open_workspace(&dir);
+                                    app.page = Page::Setup;
+                                }
+                                Err(e) => app.toasts.error(e),
                             }
-                            Err(e) => app.toasts.error(e),
                         }
-                    }
-                    ui.end_row();
-                }
-            });
+                    });
+                });
+            }
         });
         ui.add_space(12.0);
-        card(ui, Some("Your library"), |ui| {
+        nerl_theme::widgets::card_full(ui, Some("Your library"), |ui| {
             ui.label(RichText::new("Folders with a complete dc / conn / exp set in your library folders (managed in NerlDesigner → Library, saved in ~/.nerlnet/settings.json). Folders inside the checkout are copied first so the repository stays clean.").color(col.text_weak));
             ui.add_space(6.0);
             let list = library_folders(&app.repo);
             if list.is_empty() {
                 ui.label(RichText::new("No complete experiment folders in your library yet. New projects saved from NerlDesigner go to ~/.nerlnet/json.").color(col.text_faint));
             }
-            egui::Grid::new("library").num_columns(3).striped(true).spacing([14.0, 6.0]).show(ui, |ui| {
-                for (dir, n) in list {
-                    path_label(ui, &dir);
-                    ui.label(RichText::new(format!("{} dc · {} conn · {} exp", n[0], n[1], n[2])).size(11.5).color(col.text_weak));
+            for (dir, n) in list {
+                ui.horizontal(|ui| {
                     let in_repo = dir.starts_with(&app.repo);
                     let (text, tip) = if in_repo { ("Use →", "Copy into a new workspace under ~/NerlWorld") } else { ("Open →", "Open this folder as the workspace") };
-                    if ui.button(text).on_hover_text(tip).clicked() {
+                    let clicked = ui
+                        .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let r = ui.button(text).on_hover_text(tip);
+                            ui.label(RichText::new(format!("{} dc · {} conn · {} exp", n[0], n[1], n[2])).size(11.5).color(col.text_weak));
+                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                let w = ui.available_width();
+                                nerl_theme::text::fitted_label_tail(ui, &crate::paths::display(&dir), egui::FontId::monospace(12.0), col.text, w)
+                                    .on_hover_text(dir.display().to_string());
+                            });
+                            r.clicked()
+                        })
+                        .inner;
+                    if clicked {
                         if in_repo {
                             let name = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "library".into());
                             let target = crate::paths::home_dir().join("NerlWorld").join(format!("{name}-{}", chrono::Local::now().format("%H%M%S")));
@@ -195,9 +220,8 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
                             app.open_workspace(&dir);
                         }
                     }
-                    ui.end_row();
-                }
-            });
+                });
+            }
         });
         ui.add_space(12.0);
         card(ui, Some("How NerlWorld runs an experiment"), |ui| {

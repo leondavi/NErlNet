@@ -31,6 +31,20 @@ from NerlComDB import *
 from events_sync import *
 from nerl_errors import *
 from apiServerHelp import API_SERVER_HELP_STR
+import links_properties
+import router_policies
+import tiles as tiles_config
+import nerl_discovery
+
+# DC field carrying the session id / name to every device: the main server forwards the DC file
+# as it was received, so all the devices of a cluster share the session (docs/Discovery.md, "Sessions")
+DC_SESSION_FIELD = "nerlnetSession"
+SESSION_ID_HEADER = "x-nerl-session-id"
+SESSION_NAME_HEADER = "x-nerl-session-name"
+
+def new_session_id() -> str:
+    """A fresh session id ([A-Za-z0-9._:-], accepted by the device initiators)."""
+    return "api-" + secrets.token_hex(8)
 
 def new_results_tag() -> int:
     """A random non-zero u32 identifying one run of a phase (header x-nerl-results-tag, NRES header)."""
@@ -71,6 +85,11 @@ class ApiServer(metaclass=Singleton):
         self.event_timeouts = {}                      # {event or event name: seconds or None}, see set_timeouts()
         self._dc_path = None                          # dc / conn files given to initialization()
         self._conn_path = None
+        self.session_id = None                        # session of the last send_jsons_to_devices() (devices' /status)
+        self.session_name = None
+        # end the session on every device after run_all_experiment_phases() completed (NerlWorld turns it on);
+        # kept by reset()
+        self.auto_end_session = getattr(self, 'auto_end_session', False)
 
         # Create a new folder for the results (below the private runtime root, see nerl_paths.py):
         nerl_paths.ensure_dir(EXPERIMENT_RESULTS_PATH)
@@ -172,12 +191,41 @@ class ApiServer(metaclass=Singleton):
         globe.experiment_focused_on = self.get_experiment_flow(experiment_name) # Get experiment instance from expirments dict
         self.current_exp = globe.experiment_focused_on # TODO the objective is to get rid of this global definitions
 
+    @staticmethod
+    def validate_jsons(dc_json, conn_json, log : bool = True) -> dict:
+        """
+        Checks a dc / conn pair before deploy with the validators the main server runs:
+        linksProperties (links_properties.py), router policies - DC router entries,
+        conn "routing", nerlnetSettings.routing (router_policies.py, see docs/Routing.md) -
+        and the image tiles of fusion collaborations (tiles.py, see docs/ImageTiles.md).
+        dc_json / conn_json: decoded dicts, json strings or paths.
+        Returns {"errors": [...], "warnings": [...], "infos": [...]} (logged when log is True).
+        """
+        link_errors = links_properties.validate(conn_json, dc_json)
+        routing_errors, warnings, infos = router_policies.validate(dc_json, conn_json)
+        tiles_errors, tiles_warnings = tiles_config.validate(dc_json)
+        report = {"errors": link_errors + routing_errors + tiles_errors, "warnings": warnings + tiles_warnings, "infos": infos}
+        if log:
+            for message in report["errors"]:
+                LOG_ERROR(f"Cluster configuration: {message}")
+            for message in report["warnings"]:
+                LOG_WARNING(f"Cluster configuration: {message}")
+            for message in report["infos"]:
+                LOG_INFO(f"Cluster configuration: {message}")
+        return report
+
     def initialization(self, experiment_name : str, dc_json: str, conn_map_json, experiment_flow_json, csv_path = ""):
         dcData = self.json_dir_parser.json_from_path(dc_json)
         connData = self.json_dir_parser.json_from_path(conn_map_json)
+        # same messages as the main server reports at deploy, before anything is sent
+        report = self.validate_jsons(dcData, connData)
+        if report["errors"]:
+            raise NerlnetConfigError(f"invalid cluster configuration ({dc_json}, {conn_map_json}):\n  " +
+                                     "\n  ".join(report["errors"]), **report)
         batch_size = int(dcData["nerlnetSettings"]["batchSize"])
         self._dc_path = dc_json
         self._conn_path = conn_map_json
+        self.experiment_name = experiment_name        # default session name of send_jsons_to_devices()
         if self.apiserver_event_sync.is_aborted() or self.apiserver_event_sync.get_error_status(): # after terminate() / a main server error
             self.apiserver_event_sync = EventSync()
             self.apiserver_event_sync.set_timeouts(self.event_timeouts)
@@ -187,6 +235,7 @@ class ApiServer(metaclass=Singleton):
         # comDB = NerlComDB(globe.components)
         self.__new_experiment(experiment_name, experiment_flow_json, batch_size, globe.components, csv_path) # create new experiment
         self.experiment_focused_on(experiment_name)
+        self.next_expertiment_phase_exist = True      # a new experiment starts at its first phase (also after an earlier run)
 
         globe.components.printComponents()
         LOG_INFO("Connections:")
@@ -240,7 +289,14 @@ class ApiServer(metaclass=Singleton):
         _receiver_thread = self.receiverThread
         
                 
-    def send_jsons_to_devices(self): #User Api
+    def send_jsons_to_devices(self, session_name : str = None): #User Api
+        """
+        Send the dc / conn files (and model artifacts) to the main server, which deploys every device.
+        Starts a new session on the devices: a fresh session_id and session_name (default: the experiment
+        name given to initialization()) travel in the headers x-nerl-session-id / x-nerl-session-name and in the "nerlnetSession"
+        field of the dc file (forwarded by the main server to the other devices). A session that is still
+        deployed is replaced (the devices redeploy).
+        """
         # The files given to initialization() are the ones that were parsed; setJsons() selection is the fallback
         archAddress, connMapAddress = self._dc_path, self._conn_path
         if not archAddress or not connMapAddress:
@@ -249,8 +305,17 @@ class ApiServer(metaclass=Singleton):
             raise ValueError("No distributed configuration / connection map files: call initialization() (or setJsons()) first")
         torch_assets = self._get_torch_assets()
 
+        session_id = new_session_id()
+        current_exp = getattr(self, 'current_exp', None)
+        if session_name is None:
+            session_name = getattr(self, 'experiment_name', None)
+        if session_name is None and current_exp is not None and hasattr(current_exp, 'get_exp_name'):
+            session_name = current_exp.get_exp_name()
+        session_name = str(session_name) if session_name else None
+
         with ExitStack() as stack:
             dc_stream = self._prepare_dc_stream(stack, archAddress, torch_assets)
+            dc_stream = self._with_session_field(stack, dc_stream, session_id, session_name)
             conn_stream = stack.enter_context(open(connMapAddress, 'rb'))
             files = [
                 (DC_FILE_ARCH_REMOTE_NAME, (os.path.basename(archAddress), dc_stream, 'application/json')),
@@ -269,9 +334,167 @@ class ApiServer(metaclass=Singleton):
             # the devices restart their entities: an older main server (results tag 0) numbers its
             # results phases from 1 again, so the closed phase_seqs of the phases are forgotten
             self._reset_results_sequences()
-            self.transmitter.send_jsons_to_devices(files)
-            self.apiserver_event_sync.sync_on_event(EventSync.SEND_JSONS)
-            LOG_INFO("Sending distributed configurations to devices is completed")
+            self.session_id, self.session_name = session_id, session_name
+            with self._session_headers(session_id, session_name):
+                self.transmitter.send_jsons_to_devices(files)
+            # the main server reports the other devices; a failure of its own device is seen in its /status
+            stop_watch = self._watch_main_server_device(session_id)
+            try:
+                self.apiserver_event_sync.sync_on_event(EventSync.SEND_JSONS)
+            finally:
+                stop_watch.set()
+            LOG_INFO(f"Sending distributed configurations to devices is completed (session {session_id})")
+
+    # GET /status of the main server device while send_jsons_to_devices() waits (seconds)
+    MAIN_DEVICE_WATCH_INTERVAL_S = 1.0
+    MAIN_DEVICE_WATCH_PORT = nerl_discovery.DEFAULT_PORT
+
+    def _watch_main_server_device(self, session_id: str) -> threading.Event:
+        """
+        Poll GET /status of the main server's device until it runs session_id: when its own
+        deployment of the session fails there is no main server to report it, so the wait for
+        received_jsons_done fails at once with the device's lastError instead of timing out.
+        Returns the event that stops the watch.
+        """
+        stop = threading.Event()
+        components = getattr(globe, 'components', None)
+        ip = getattr(components, 'mainServerIp', None) if components is not None else None
+        if not ip:
+            return stop
+        event_sync = self.apiserver_event_sync
+        port, interval = self.MAIN_DEVICE_WATCH_PORT, self.MAIN_DEVICE_WATCH_INTERVAL_S
+
+        def watch():
+            while not stop.wait(interval):
+                status = nerl_discovery.fetch_status(ip, port, timeout=min(3.0, max(interval, 0.5)))
+                session = (status or {}).get("session") or {}
+                if session.get("state") == "deployed" and session.get("id") == session_id:
+                    return
+                last = session.get("last") or {}
+                if session.get("state") == "no_session" and last.get("id") == session_id \
+                        and last.get("end_reason") == "deploy_failed":
+                    reason = status.get("lastError") or "no reason reported"
+                    event_sync.signal_error(f"device of the main server ({ip}): deployment failed: {reason}")
+                    return
+
+        threading.Thread(target=watch, name="nerl-main-device-watch", daemon=True).start()
+        return stop
+
+    @staticmethod
+    def _with_session_field(stack: ExitStack, dc_stream, session_id: str, session_name):
+        """The dc stream with "nerlnetSession": {"id", "name"}; the stream as is when it is not a JSON object."""
+        try:
+            dc_dict = json.loads(dc_stream.read().decode('utf-8'))
+        except (ValueError, UnicodeDecodeError, AttributeError):
+            dc_dict = None
+        if not isinstance(dc_dict, dict):
+            if hasattr(dc_stream, 'seek'):
+                dc_stream.seek(0)
+            return dc_stream
+        dc_dict[DC_SESSION_FIELD] = {"id": session_id, "name": session_name}
+        temp_file = tempfile.NamedTemporaryFile(mode='w+b', suffix='_session_dc.json', delete=False)
+        stack.callback(lambda path=temp_file.name: os.remove(path))
+        temp_file.write(json.dumps(dc_dict, indent=4).encode('utf-8'))
+        temp_file.flush()
+        temp_file.seek(0)
+        stack.enter_context(temp_file)
+        return temp_file.file
+
+    def _session_headers(self, session_id: str, session_name):
+        """Context manager: the session headers on the transmitter's HTTP session during /sendJsons."""
+        import contextlib
+        headers = {SESSION_ID_HEADER: session_id}
+        if session_name:
+            # HTTP header values are latin-1: other characters travel in the dc file only
+            safe_name = "".join(ch for ch in session_name if 32 <= ord(ch) < 127)[:96].strip()
+            if safe_name:
+                headers[SESSION_NAME_HEADER] = safe_name
+        http_session = getattr(getattr(self, 'transmitter', None), 'session', None)
+        session_headers = getattr(http_session, 'headers', None)
+
+        @contextlib.contextmanager
+        def applied():
+            if session_headers is None:
+                yield
+                return
+            previous = {key: session_headers.get(key) for key in headers}
+            session_headers.update(headers)
+            try:
+                yield
+            finally:
+                for key, value in previous.items():
+                    if value is None:
+                        session_headers.pop(key, None)
+                    else:
+                        session_headers[key] = value
+        return applied()
+
+    # ------------------------------------------------------------------
+    # Devices: discovery and sessions (docs/Discovery.md)
+    # ------------------------------------------------------------------
+    def discover(self, timeout : float = 1.5, port : int = nerl_discovery.DEFAULT_PORT, broadcast : bool = True,
+                 sweep = None, max_hosts : int = 1024, concurrency : int = 64, targets = None) -> list:
+        """The Nerlnet devices of the LAN (NerlnetRun.sh running): UDP broadcast, TCP sweep fallback."""
+        return nerl_discovery.discover(timeout=timeout, port=port, broadcast=broadcast, sweep=sweep,
+                                       max_hosts=max_hosts, concurrency=concurrency, targets=targets)
+
+    def _session_devices(self, devices) -> list:
+        if devices is None:
+            components = getattr(globe, 'components', None)
+            devices = list(getattr(components, 'devicesIp', None) or [])
+        elif isinstance(devices, str):
+            devices = [devices]
+        devices = [str(d) for d in devices]
+        if not devices:
+            raise ValueError("no devices: call initialization() first or pass devices=[ip, ...]")
+        return list(dict.fromkeys(devices))
+
+    def device_sessions(self, devices = None, port : int = nerl_discovery.DEFAULT_PORT, timeout : float = 5.0) -> dict:
+        """{ip: {"reachable", "state", "session", "status"}} of the devices (default: those of the dc file)."""
+        from concurrent.futures import ThreadPoolExecutor
+        devices = self._session_devices(devices)
+        with ThreadPoolExecutor(max_workers=min(32, len(devices))) as pool:
+            results = list(pool.map(lambda ip: nerl_discovery.device_status(ip, port, timeout), devices))
+        return {result["ip"]: result for result in results}
+
+    def end_session(self, devices = None, session_id = "current", port : int = nerl_discovery.DEFAULT_PORT,
+                    timeout : float = 130.0) -> dict:
+        """
+        End the experiment session on the devices (default: every device of the dc file): their entities,
+        listeners, models and transport are torn down, NerlnetRun.sh keeps running and waits for the next
+        send_jsons_to_devices() - no daemon restart between experiments.
+        session_id: "current" (default) = the session this ApiServer started (a device running another,
+        newer session answers "mismatch" and keeps it); None = end whatever session runs; or an id.
+        Returns {ip: {"result": ended | no_session | mismatch | unsupported | unreachable | error, ...}}.
+        """
+        from concurrent.futures import ThreadPoolExecutor
+        devices = self._session_devices(devices)
+        expected = getattr(self, 'session_id', None) if session_id == "current" else session_id
+        with ThreadPoolExecutor(max_workers=min(32, len(devices))) as pool:
+            outcomes = list(pool.map(lambda ip: nerl_discovery.end_session(ip, port, expected, timeout), devices))
+        report = {}
+        for outcome in outcomes:
+            ip, result = outcome["ip"], outcome["result"]
+            report[ip] = outcome
+            if result == nerl_discovery.SESSION_ENDED:
+                LOG_INFO(f"Session ended on {ip}")
+            elif result == nerl_discovery.SESSION_NONE:
+                LOG_INFO(f"No session to end on {ip}")
+            elif result == nerl_discovery.SESSION_MISMATCH:
+                LOG_WARNING(f"{ip} runs another session ({outcome['current_id']}): left running "
+                            f"(end_session(session_id=None) ends it anyway)")
+            else:
+                LOG_WARNING(f"Ending the session on {ip} failed ({result}): {outcome['error']}")
+        if all(o["result"] in (nerl_discovery.SESSION_ENDED, nerl_discovery.SESSION_NONE) for o in outcomes):
+            if expected is None or expected == getattr(self, 'session_id', None):
+                self.session_id = None
+            # the devices are waiting for new JSONs: the next run needs send_jsons_to_devices() again
+            _reset_event(self.apiserver_event_sync, EventSync.SEND_JSONS)
+        return report
+
+    def set_auto_end_session(self, enabled : bool = True):
+        """End the session on every device after run_all_experiment_phases() completed (default off)."""
+        self.auto_end_session = bool(enabled)
 
     def _reset_results_sequences(self):
         """Forget the NRES phase_seqs closed by every phase of every experiment (tag 0 fallback, see receiver.py)."""
@@ -484,6 +707,49 @@ class ApiServer(metaclass=Singleton):
         _reset_event(events_sync_inst, EventSync.COMMUNICATION_STATS) # the transmitter arms it; allows a second call in a phase
         self.transmitter.statistics(events_sync_inst)
 
+    def save_models(self, workers = None, directory : str = None, timeout : float = 180.0) -> dict:
+        """
+        Saves the model of every worker (or of the given worker names) on its device:
+        <dir>/<worker>.pt (libtorch) or <dir>/<worker>.onnx (ONNX Runtime).
+        directory: None -> <runtime>/checkpoints/<experiment name>; a relative path
+        ("exp1", "exp1/round3") -> under <runtime>/checkpoints of each device; an absolute
+        path is accepted only below the runtime / state directory of the device or a
+        directory listed in NERLNET_CHECKPOINT_DIRS there. Saved between batches.
+        Returns the report {"request", "op", "dir", "results": {worker: {"ok", "path" | "error"}},
+        "missing": [...]}; raises NerlnetTimeoutError when no report arrives in time.
+        """
+        return self._models_checkpoint("save", workers, directory, timeout)
+
+    def load_models(self, workers = None, directory : str = None, timeout : float = 180.0) -> dict:
+        """
+        Loads saved weights into the workers (libtorch workers; ONNX Runtime workers answer
+        load_not_supported_by_backend - start them from the saved .onnx with model_path).
+        Same directory rules and report as save_models. To start workers of a new
+        experiment from a checkpoint, set the train param "init_checkpoint" instead
+        (e.g. "exp1/worker_1.pt").
+        """
+        return self._models_checkpoint("load", workers, directory, timeout)
+
+    def _models_checkpoint(self, op : str, workers, directory, timeout : float) -> dict:
+        if getattr(self, "transmitter", None) is None:
+            raise NerlnetError("initialize an experiment (initialization / send_jsons_to_devices) before saving or loading models")
+        if isinstance(workers, str):
+            workers = [workers]
+        if directory is None:
+            experiment = getattr(self, "experiment_name", None) or "default"
+            directory = "".join(c if (c.isalnum() or c in "._-") else "_" for c in str(experiment)).lstrip(".") or "default"
+        request_id = secrets.randbelow(2**31 - 1) + 1
+        self.transmitter.models_checkpoint(op, request_id, workers, directory)
+        report = receiver.checkpoint_reports.wait(request_id, timeout)
+        if report is None:
+            raise NerlnetTimeoutError(f"no {op} models report from the main server within {timeout} s")
+        failed = {worker: result.get("error") for worker, result in report["results"].items() if not result.get("ok")}
+        if failed or report["missing"]:
+            LOG_WARNING(f"{op} models: failed {failed}, no answer from {report['missing']}")
+        else:
+            LOG_INFO(f"{op} models: {len(report['results'])} workers, directory {report['dir']}")
+        return report
+
     def experiment_phase_is_valid(self):
         current_exp_flow = globe.experiment_focused_on
         return current_exp_flow.current_exp_phase_index < len(current_exp_flow.exp_phase_list)
@@ -600,6 +866,12 @@ class ApiServer(metaclass=Singleton):
             phase_count += 1
             
         LOG_INFO(f"Finished running all experiment phases. Total phases executed: {len(all_phases_stats)}")
+        if getattr(self, 'auto_end_session', False):
+            # results are processed (stats above): the devices can get ready for the next experiment
+            try:
+                self.end_session()
+            except Exception as error:
+                LOG_WARNING(f"Ending the session after the run failed: {error}")
         return all_phases_stats
     
     @staticmethod

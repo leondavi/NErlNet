@@ -3,6 +3,10 @@
 
 -define(API_SERVER_ACTION_ACK, "ackPy").
 
+%% getStatistics: the report is sent when every entity answered, or at this
+%% deadline with the entities that answered (the apiServer waits 120 s)
+-define(STATS_COLLECT_TIMEOUT_MS, 15000).
+
 -define(PHASE_RES_VALUES_IN_KEY_SEPARATOR, "#").
 -define(PHASE_RES_WORKER_NAME_SEPERATOR, "#").
 -define(PHASE_RES_VALUES_SEPERATOR, "|").
@@ -73,5 +77,7 @@
 -define(DEVICE_RESET_PATH, "/reset").
 -define(DEVICE_RESET_TIMEOUT_MS, 60000).
 -define(DEVICE_RESET_CONNECT_TIMEOUT_MS, 5000).
+
+-define(CHECKPOINT_TIMEOUT_MS, 120000). % saveModels / loadModels: report after this time with the workers that answered
 
 -endif.

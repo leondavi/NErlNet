@@ -18,30 +18,46 @@ export const ENTITIES = {
     body: 'Three files define an experiment: the distributed configuration (devices, entities, ports, workers and model definitions), the connection map (the graph of links between entities) and the experiment flow (dataset, phases and which source feeds which workers).',
     where: ['inputJsonsFiles/DistributedConfig/', 'inputJsonsFiles/ConnectionMap/', 'inputJsonsFiles/experimentsFlow/'],
     config: 'JSON directories: ~/.nerlnet/settings.json "json_dirs" (defaults inputJsonsFiles/ and ~/.nerlnet/json)',
-    talks: 'API server (ApiServer.setJsons / getUserJsons)',
+    talks: 'NerlWorld or Jupyter, which send them through the main server\'s API endpoint (ApiServer.setJsons / getUserJsons)',
+  },
+  world: {
+    title: 'NerlWorld',
+    tags: [['Rust', ''], ['desktop app', 'new'], ['experiment control', '']],
+    body: 'The desktop app where experiments are prepared, run, monitored and compared. It checks the workspace, brings the devices up (on this machine or over SSH) and finds the Nerlnet hosts of the LAN, drives the main server through its API endpoint, shows live progress and alerts, and keeps every run with its configuration for side-by-side comparison and export.',
+    where: ['src_rs/nerl_world/', 'src_rs/nerl_model/'],
+    config: 'A workspace folder with a dc_ / conn_ / exp_ set (nerlworld.json)',
+    talks: 'The main server, through its API endpoint; devices over SSH; Nerlnet hosts on the LAN (discovery)',
+  },
+  python: {
+    title: 'Python API · Jupyter',
+    tags: [['Python', ''], ['scripts & notebooks', '']],
+    body: 'The same control from code: ApiServer.initialization() picks the three JSON files, send_jsons_to_devices() deploys them and run_all_experiment_phases() runs every phase and returns statistics objects for loss, confusion matrices, communication and federated rounds.',
+    where: ['src_py/apiServer/', 'examples/'],
+    config: 'ApiServer.initialization(name, dc, conn, exp, csv)',
+    talks: 'The main server, through its API endpoint',
   },
   api: {
-    title: 'API Server',
-    tags: [['Python', ''], ['Flask', '']],
-    body: 'The researcher-facing entry point, driven from Jupyter, scripts or NerlWorld. It parses the JSONs, sends them to every device, ships dataset pieces to sources, steps through experiment phases, and receives results through a Flask receiver to build statistics objects.',
+    title: 'API endpoint (part of the Main Server)',
+    tags: [['Python', ''], ['Flask', ''], ['main server', '']],
+    body: 'The way to communicate with the main server. It is the Python ApiServer — a separate process with its own port, placed on the main server\'s device — driven from NerlWorld, Jupyter or scripts. It parses the JSONs, sends them to every device, ships dataset pieces to sources, steps through experiment phases, and receives results through a Flask receiver to build statistics objects.',
     where: ['src_py/apiServer/apiServer.py', 'src_py/apiServer/transmitter.py', 'src_py/apiServer/receiver.py', 'src_py/apiServer/stats.py'],
-    config: '"apiServer": { "port": … } in the distributed configuration',
-    talks: 'Main server over HTTP',
+    config: '"apiServer": { "port": … } in the distributed configuration, listed on the main server\'s device',
+    talks: 'Main server over HTTP; NerlWorld, Jupyter and scripts',
   },
   main: {
     title: 'Main Server',
     tags: [['Erlang', ''], ['gen_server', '']],
-    body: 'Orchestrates the cluster. It relays API-server commands — set phase, start casting, collect statistics — to the entities, tracks acknowledgements, forwards prediction results and aggregates communication statistics.',
+    body: 'Orchestrates the cluster. Experiments reach it through its API endpoint (the Python ApiServer, part of the main server): it relays those commands — set phase, start casting, collect statistics — to the entities, tracks acknowledgements, forwards prediction results and aggregates communication statistics.',
     where: ['src_erl/NerlnetApp/src/MainServer/mainGenserver.erl', 'src_erl/NerlnetApp/src/MainServer/actionHandler.erl', 'src_erl/NerlnetApp/src/MainServer/ackHandler.erl'],
     config: '"mainServer": { "port": … }',
-    talks: 'API server, and every entity through routers',
+    talks: 'Its API endpoint, and every entity through routers',
   },
   router: {
     title: 'Router',
     tags: [['Erlang', ''], ['gen_server', '']],
-    body: 'Forwards messages between entities. Routes are derived from the connection map (routing-table policy), so the topology — and therefore the number of hops a batch travels — is part of the experiment.',
-    where: ['src_erl/NerlnetApp/src/Router/routerGenserver.erl', 'src_erl/NerlnetApp/src/Router/routingHandler.erl'],
-    config: '"routers": [{ "name", "port", "policy": "0" }] + connectionsMap',
+    body: 'Forwards messages between entities. Routers link to each other, and every router keeps a table of next hops derived from the connection map: policy "0" takes the shortest path, policy "1" (ECMP) spreads destinations over equal-cost paths. The topology, and therefore the number of hops a batch travels, is part of the experiment.',
+    where: ['src_erl/NerlnetApp/src/Router/routerGenserver.erl', 'src_erl/NerlnetApp/src/Router/routingHandler.erl', 'docs/Routing.md'],
+    config: '"routers": [{ "name", "port", "policy": "0" | "1" }] + connectionsMap',
     talks: 'Neighbouring routers, sources, clients, main server',
   },
   source: {
@@ -85,12 +101,20 @@ export const ENTITIES = {
     talks: 'Federated client workers',
   },
   nif: {
-    title: 'C++ NIF bridge',
-    tags: [['C++', ''], ['nifpp', '']],
-    body: 'Native worker implementations loaded into the Erlang VM as NIFs. LibTorch workers (default) build models from a layer spec or load TorchScript files and run on CPU, CUDA or Apple MPS; ONNX Runtime workers load ONNX models; a Wolfram Engine bridge is an optional extension. Tensors cross the boundary as nerlTensors, including quantized float16/bfloat16/uint8/int8.',
-    where: ['src_cpp/torchBridge/', 'src_cpp/onnxBridge/', 'src_cpp/nerltensor/', 'src_cpp/common/'],
-    config: '"infraType" per model (torch | onnx | wolfengine; legacy opennn converts to torch)',
-    talks: 'Worker state machines',
+    title: 'NIF bridge',
+    tags: [['Erlang', ''], ['C++', ''], ['nifpp', '']],
+    body: 'Connects every worker on the Erlang side to its C++ model. A worker state machine calls native functions (train, predict, get and set weights) loaded into the Erlang VM as NIFs; batches and weights cross the boundary as NerlTensors, including quantized float16, bfloat16, uint8 and int8.',
+    where: ['src_cpp/torchBridge/', 'src_cpp/onnxBridge/', 'src_cpp/nerltensor/', 'src_erl/NerlnetApp/src/Bridge/'],
+    config: '"infraType" per model selects the bridge (torch | onnx)',
+    talks: 'Worker state machines (Erlang) and the C++ backends',
+  },
+  cpp: {
+    title: 'C++ AI backends',
+    tags: [['C++', ''], ['libtorch', ''], ['ONNX Runtime', '']],
+    body: 'The implementations that actually train and predict. libtorch workers (the default) build models from a layer spec or load TorchScript files and run on CPU, CUDA or Apple MPS; ONNX Runtime workers load ONNX models on CPU, CoreML or CUDA, with on-device training on training builds. A Wolfram Engine bridge is an optional extension.',
+    where: ['src_cpp/torchBridge/', 'src_cpp/onnxBridge/', 'src_cpp/common/'],
+    config: '"infraType" (torch | onnx | wolfengine; legacy opennn converts to torch), torch_model_spec or a model file',
+    talks: 'The NIF bridge',
   },
 };
 
@@ -114,10 +138,11 @@ function renderPanel(panel, key) {
     </dl>`;
 }
 
-export function initArchitecture(svg, panel) {
-  if (!svg || !panel) return;
-  const nodes = [...svg.querySelectorAll('.ad-node')];
-  const edges = [...svg.querySelectorAll('.ad-edge[data-edge]')];
+export function initArchitecture(root, panel) {
+  if (!root || !panel) return;
+  // the diagram exists twice (wide and tall layouts); both stay in step
+  const nodes = [...root.querySelectorAll('.ad-node')];
+  const edges = [...root.querySelectorAll('.ad-edge[data-edge]')];
 
   const select = (key, focusNode) => {
     nodes.forEach((n) => {

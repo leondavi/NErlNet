@@ -47,11 +47,14 @@ transport_test_() ->
          {"router answers a statistics request addressed to itself", fun router_own_statistics/0},
          {"after the peer closed an idle connection nothing is lost and order is kept", fun idle_close_resend/0},
          {"a 5xx on control: later control to the same destination stays behind it", fun retry_keeps_order/0},
+         {"the same on an emulated link (latency): the retry is not overtaken", fun retry_keeps_order_emulated/0},
          {"pipelining 2 and connection: close: unanswered requests re-sent in order", fun pipelined_close_order/0},
          {"window 2: a 5xx on a data post never reorders a later control message", fun data_5xx_keeps_control_order/0},
          {"control is never issued while a retryable request is in flight", fun control_waits_for_retryable/0},
          {"the chunks of one message are pipelined", fun chunks_pipelined/0},
-         {"a frame message above the frame limit is refused", fun oversize_message_refused/0}]}
+         {"a frame message above the frame limit is refused", fun oversize_message_refused/0},
+         {"HTTP client: split, chunked, pipelined and close-delimited responses", fun http_client_responses/0},
+         {"a held request is not examined again in full for every queued message", fun held_request_cost/0}]}
    end}.
 
 setup() ->
@@ -136,6 +139,10 @@ init(Req0, State = {script, Pid, Name}) ->
 init(Req0, {gate, Name, Inner}) ->
   wait_gate(Name),
   nerlFrameHandler:init(Req0, Inner);
+init(Req0, {gate_n, Name, Inner}) ->
+  Seq = atomics:add_get(persistent_term:get({?MODULE, gate_seq, Name}), 1, 1),
+  wait_permits(Name, Seq),
+  nerlFrameHandler:init(Req0, Inner);
 init(Req0, State = {legacy, Pid, Name}) ->
   Action = cowboy_req:binding(action, Req0),
   {Req1, Body} = nerl_tools:read_full_body(Req0),
@@ -191,6 +198,14 @@ rx_none(Name, Ms) ->
   after Ms -> ok
   end.
 
+wait_until(Fun) -> wait_until(Fun, 200).
+wait_until(Fun, 0) -> ?assert(Fun());
+wait_until(Fun, N) ->
+  case Fun() of
+    true -> ok;
+    false -> timer:sleep(10), wait_until(Fun, N - 1)
+  end.
+
 %% waits until a link statistic reaches Value (stats follow the responses)
 wait_stat(Ets, Peer, Stat, Value) -> wait_stat(Ets, Peer, Stat, Value, 100).
 wait_stat(Ets, Peer, Stat, Value, 0) -> ?assertEqual(Value, stat(Ets, Peer, Stat));
@@ -198,6 +213,13 @@ wait_stat(Ets, Peer, Stat, Value, N) ->
   case stat(Ets, Peer, Stat) of
     Value -> ok;
     _ -> timer:sleep(10), wait_stat(Ets, Peer, Stat, Value, N - 1)
+  end.
+
+%% request Seq of a counting gate waits until Seq requests are permitted
+wait_permits(Name, Seq) ->
+  case persistent_term:get({?MODULE, gate_permits, Name}) >= Seq of
+    true -> ok;
+    false -> timer:sleep(2), wait_permits(Name, Seq)
   end.
 
 wait_gate(Name) ->
@@ -428,6 +450,13 @@ router_pass_through() ->
                                                    ?FRAME_CONTENT_TYPE, iolist_to_binary(nerlFrame:encode(Frame))}, [], []),
   ?assertEqual(Ttl0 + 1, maps:get(?STAT_TTL_EXPIRED, nerlTransport:counters())),
   receive {frame, k1, _, _} -> error(ttl_not_enforced) after 200 -> ok end,
+  %% bytes of the forwarded frames: their payloads (term_to_binary of the
+  %% bodies, the chunks of Big add up to it); the expired frame was received only
+  RStats = nerlTransport:entity_stats(r9),
+  Fwd = byte_size(term_to_binary(Body)) + byte_size(term_to_binary(Big)),
+  ?assertEqual(Fwd + byte_size(term_to_binary(dead)), stats:get_bytes_received(RStats)),
+  ?assertEqual(Fwd, stats:get_bytes_sent(RStats)),
+  ?assertEqual(stats:get_messages_received(RStats), stats:get_messages_sent(RStats) + 1),
   stop_router(r9, RouterPid, G),
   stop_sinks([k1]).
 
@@ -497,6 +526,18 @@ legacy_via_router() ->
   {<<"batch">>, LegacyBody} = rx_legacy(k1),
   ?assertEqual(Body, binary_to_term(LegacyBody)),
   ?assertEqual({error, empty_destinations}, nerl_tools:http_router_request(?HOST, RouterPort, [], "batch", Body)),
+  %% the router forwards the message body without decoding it: the
+  %% destination gets the same term, and the router counts the same bytes as
+  %% for a decoded message
+  Big = {legacy, binary:copy(<<3>>, 300000), [1.5, -2.0]},
+  ?assertMatch({ok, _}, nerl_tools:http_router_request(?HOST, RouterPort, [k1], "batch", Big)),
+  {<<"batch">>, BigBody} = rx_legacy(k1),
+  ?assertEqual(Big, binary_to_term(BigBody)),
+  RStats = nerlTransport:entity_stats(r7),
+  Sent = erlang:external_size(Body) + erlang:external_size(Big),
+  wait_until(fun() -> stats:get_bytes_sent(RStats) =:= Sent end),
+  ?assertEqual(erlang:external_size({unicast, {k1, {"batch", Body}}}) + erlang:external_size({unicast, {k1, {"batch", Big}}}),
+               stats:get_bytes_received(RStats)),
   stop_router(r7, RouterPid, G),
   stop_sinks([k1]).
 
@@ -680,6 +721,26 @@ retry_keeps_order() ->
   ?assertEqual(0, stat(Stats, <<"kretry">>, failed)),
   script_teardown(kretry, G).
 
+%% the same with link emulation: the retried request already crossed the
+%% emulated link; it must not go through the delay line again behind the
+%% messages sent after it
+retry_keeps_order_emulated() ->
+  flush(),
+  clear_scripts(kemu),
+  Port = script_sink(kemu, #{}),
+  G = graph([{kemu, Port}]),
+  {ok, LP} = nerlLinksProperties:parse(#{<<"linksProperties">> => #{<<"src->kemu">> => #{<<"latencyMs">> => 30}}}, G),
+  configure(#{<<"wire">> => <<"legacy">>, <<"pipelining">> => 2}, #{links_properties => LP}),
+  Stats = register_src(G),
+  script(kemu, c1, [{500, keep}]),
+  send_k(kemu, "clientTraining", c1),
+  send_k(kemu, "clientIdle", c2),
+  send_k(kemu, "clientTraining", c3),
+  ?assertEqual([c1, c2, c3], rx_ok(kemu, 3)),
+  rx_none(kemu, 100),
+  ?assertEqual(1, stat(Stats, <<"kemu">>, retries)),
+  script_teardown(kemu, G).
+
 %% items handed to the link in one message: the link issues them back to back,
 %% so a pipelined request is written before the first response arrives
 enqueue_together(Port, Items) ->
@@ -729,36 +790,39 @@ data_5xx_keeps_control_order() ->
 %% together, not those to the same destination; a control request waits until
 %% nothing is in flight, and while it is in flight nothing else is issued
 control_waits_for_retryable() ->
+  %% scripted answer delays and the sleeps that sample the link in between
+  %% scale together on loaded machines (NERLNET_TIMING_TOLERANCE)
+  T = fun(Ms) -> round(Ms * slack()) end,
   {G, _Stats, Port} = script_setup(kwait, 2),
   Via = fun(Dest, Action, Tag) -> ok = nerlTransport:send_via(?HOST, Port, [Dest], Action, Tag) end,
   Info = fun() -> [Link] = nerlTransport:link_pids(src), nerlLinkSender:info(Link) end,
-  script(kwait, d1, [{delay, 150, ok}]),
+  script(kwait, d1, [{delay, T(150), ok}]),
   Via(x1, "batch", d1),
   Via(x2, "batch", d2), % another destination: pipelined
-  timer:sleep(50),
+  timer:sleep(T(50)),
   ?assertMatch(#{inflight := 2}, Info()),
   ?assertEqual([d1, d2], lists:sort(rx_ok(kwait, 2))),
   wait_idle(Info),
-  script(kwait, d3, [{delay, 150, ok}]),
+  script(kwait, d3, [{delay, T(150), ok}]),
   Via(x1, "batch", d3),
   Via(x1, "batch", d3b), % same destination as d3: waits
   Via(x2, "batch", d3c), % and so does everything after it
-  timer:sleep(50),
+  timer:sleep(T(50)),
   ?assertMatch(#{inflight := 1, held := true, queue_lens := [0, 0, 1, 0]}, Info()),
   [d3 | Rest3] = rx_ok(kwait, 3), % d3b and d3c (other destinations) may be pipelined
   ?assertEqual([d3b, d3c], lists:sort(Rest3)),
   wait_idle(Info),
-  script(kwait, d4, [{delay, 150, ok}]),
-  script(kwait, c1, [{delay, 150, ok}]),
+  script(kwait, d4, [{delay, T(150), ok}]),
+  script(kwait, c1, [{delay, T(150), ok}]),
   Via(x1, "batch", d4),
   Via(x3, "clientTraining", c1), % waits for an empty pipeline
-  timer:sleep(50),
+  timer:sleep(T(50)),
   ?assertMatch(#{inflight := 1, held := true}, Info()),
   ?assertEqual([d4], rx_ok(kwait, 1)),
-  timer:sleep(50), % c1 in flight now
+  timer:sleep(T(50)), % c1 in flight now
   Via(x3, "clientIdle", c2),
   Via(x4, "batch", d5),
-  timer:sleep(30),
+  timer:sleep(T(30)),
   ?assertMatch(#{inflight := 1, held := false, queue_lens := [1, 0, 1, 0]}, Info()),
   ?assertEqual([c1, c2, d5], rx_ok(kwait, 3)),
   script_teardown(kwait, G).
@@ -809,3 +873,213 @@ oversize_message_refused() ->
   wait_stat(Stats, <<"kbig">>, msgs_sent, 1),
   stop_sinks([kbig]),
   digraph:delete(G).
+
+%%% ==================================================================
+%%% HTTP client of the link (responses parsed from a buffer)
+%%% ==================================================================
+
+%% Raw TCP peer: answers each request with the next action of its script
+%%   {reply, Bin}        send Bin
+%%   {reply_split, Bin}  send Bin one byte at a time
+%%   {defer, Bin}        send Bin together with the answer to the next request
+%%   {reply_close, Bin}  send Bin and close the connection
+%% and reports {raw_req, Term} (the decoded body) and {raw_accept, N}.
+raw_peer(Script) ->
+  Test = self(),
+  {ok, L} = gen_tcp:listen(0, [binary, {active, false}, {reuseaddr, true}, {ip, {127, 0, 0, 1}}]),
+  {ok, Port} = inet:port(L),
+  Pid = spawn(fun() -> raw_accept(L, Test, Script, 1) end),
+  ok = gen_tcp:controlling_process(L, Pid),
+  {Pid, Port}.
+
+raw_accept(L, Test, Script, N) ->
+  case gen_tcp:accept(L) of
+    {ok, S} ->
+      Test ! {raw_accept, N},
+      raw_conn(L, S, Test, raw_conn_loop(S, Test, Script, <<>>, <<>>), N);
+    {error, _} -> ok
+  end.
+
+raw_conn(L, _S, Test, Script, N) -> raw_accept(L, Test, Script, N + 1).
+
+%% returns the rest of the script when the connection ends
+raw_conn_loop(S, Test, Script, Buf, Deferred) ->
+  case raw_request(S, Buf) of
+    {ok, Body, Rest} ->
+      Test ! {raw_req, binary_to_term(Body)},
+      case Script of
+        [{reply, R} | More] -> ok = gen_tcp:send(S, [Deferred, R]), raw_conn_loop(S, Test, More, Rest, <<>>);
+        [{reply_split, R} | More] ->
+          ok = gen_tcp:send(S, Deferred),
+          [begin ok = gen_tcp:send(S, <<B>>), timer:sleep(1) end || <<B>> <= R],
+          raw_conn_loop(S, Test, More, Rest, <<>>);
+        [{defer, R} | More] -> raw_conn_loop(S, Test, More, Rest, <<Deferred/binary, R/binary>>);
+        [{reply_close, R} | More] -> ok = gen_tcp:send(S, [Deferred, R]), gen_tcp:close(S), More
+      end;
+    closed -> Script
+  end.
+
+raw_request(S, Buf) ->
+  case erlang:decode_packet(http_bin, Buf, []) of
+    {ok, {http_request, _, _, _}, Rest} -> raw_headers(S, Rest, 0);
+    {more, _} ->
+      case gen_tcp:recv(S, 0) of
+        {ok, D} -> raw_request(S, <<Buf/binary, D/binary>>);
+        {error, _} -> closed
+      end
+  end.
+
+raw_headers(S, Buf, Len) ->
+  case erlang:decode_packet(httph_bin, Buf, []) of
+    {ok, {http_header, _, 'Content-Length', _, V}, Rest} -> raw_headers(S, Rest, binary_to_integer(V));
+    {ok, {http_header, _, _, _, _}, Rest} -> raw_headers(S, Rest, Len);
+    {ok, http_eoh, Rest} when byte_size(Rest) >= Len ->
+      <<Body:Len/binary, More/binary>> = Rest,
+      {ok, Body, More};
+    {ok, http_eoh, Rest} ->
+      {ok, D} = gen_tcp:recv(S, Len - byte_size(Rest)),
+      {ok, <<Rest/binary, D/binary>>, <<>>};
+    {more, _} ->
+      case gen_tcp:recv(S, 0) of
+        {ok, D} -> raw_headers(S, <<Buf/binary, D/binary>>, Len);
+        {error, _} -> closed
+      end
+  end.
+
+rx_raw() ->
+  receive {raw_req, T} -> T
+  after ?RX_TIMEOUT -> error(no_raw_request)
+  end.
+
+rx_accept(N) ->
+  receive {raw_accept, N} -> ok
+  after ?RX_TIMEOUT -> error({no_accept, N})
+  end.
+
+%% The link reads responses into a buffer and parses them itself: a response
+%% split in many segments, a chunked one (with a trailer), two pipelined
+%% responses in one segment and a response delimited by the end of the
+%% connection (HTTP/1.0) are all complete answers; the connection is kept
+%% until the peer closes it, and nothing fails.
+http_client_responses() ->
+  configure(#{<<"wire">> => <<"legacy">>, <<"pipelining">> => 2}),
+  flush(),
+  Ok = <<"HTTP/1.1 200 OK\r\ncontent-length: 2\r\ncontent-type: text/plain\r\n\r\nok">>,
+  Chunked = <<"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2;x=1\r\nde\r\n0\r\nx-trailer: 1\r\n\r\n">>,
+  Http10 = <<"HTTP/1.0 200 OK\r\nserver: raw\r\n\r\nclose-delimited body">>,
+  {Peer, Port} = raw_peer([{reply_split, Ok}, {reply, Chunked}, {defer, Ok}, {reply, Ok},
+                           {reply_close, Http10}, {reply, Ok}]),
+  G = graph([{kraw, Port}]),
+  Stats = register_src(G),
+  send_k(kraw, "batch", r1),
+  rx_accept(1),
+  ?assertEqual(r1, rx_raw()),
+  wait_stat(Stats, <<"kraw">>, msgs_sent, 1),
+  send_k(kraw, "batch", r2),
+  ?assertEqual(r2, rx_raw()),
+  wait_stat(Stats, <<"kraw">>, msgs_sent, 2),
+  %% two data requests to other destinations: pipelined, answered in one segment
+  enqueue_together(Port, [via_item(x1, "batch", r3), via_item(x2, "batch", r4)]),
+  ?assertEqual([{x1, {"batch", r3}}, {x2, {"batch", r4}}], [rx_raw(), rx_raw()]),
+  wait_stat(Stats, <<"kraw">>, msgs_sent, 4),
+  send_k(kraw, "batch", r5),
+  ?assertEqual(r5, rx_raw()),
+  wait_stat(Stats, <<"kraw">>, msgs_sent, 5),
+  send_k(kraw, "batch", r6), % on a new connection
+  rx_accept(2),
+  ?assertEqual(r6, rx_raw()),
+  wait_stat(Stats, <<"kraw">>, msgs_sent, 6),
+  ?assertEqual(0, stat(Stats, <<"kraw">>, failed)),
+  ?assertEqual(0, stat(Stats, <<"kraw">>, retries)),
+  receive {raw_accept, _} = A -> error({unexpected, A}) after 50 -> ok end,
+  exit(Peer, kill),
+  digraph:delete(G).
+
+%% Frame wire, pipelining 2: while a request is in flight, the next request
+%% to the same destination is built and held (it may not be pipelined). The
+%% held request is not examined again in full for every message the link
+%% receives meanwhile: the link work per queued message stays small however
+%% large the held request is (a held request of 512 frames used to cost
+%% thousands of reductions per message). Order and delivery are unchanged.
+held_request_cost() ->
+  configure(#{<<"wire">> => <<"frame">>, <<"pipelining">> => 2, <<"queueLimits">> => #{<<"data">> => 0}}),
+  flush(),
+  Name = kheld,
+  persistent_term:put({?MODULE, gate_seq, Name}, atomics:new(1, [])),
+  persistent_term:put({?MODULE, gate_permits, Name}, 0),
+  Inner = #{entity => undefined, actions => #{}, default => {?MODULE, #{test => self(), name => Name}}},
+  Port = start_sink(Name, [{"/nerlFrame", ?MODULE, {gate_n, Name, Inner}}]),
+  G = graph([{Name, Port}]),
+  register_src(G),
+  Via = fun(Tag) -> ok = nerlTransport:send_via(?HOST, Port, [x1], "batch", Tag) end,
+  Via(0),                                   % request 1, in flight at the gate
+  lists:foreach(Via, lists:seq(1, 600)),    % request 2 is held, the rest queued
+  timer:sleep(50),
+  [Link] = nerlTransport:link_pids(src),
+  persistent_term:put({?MODULE, gate_permits, Name}, 1), % request 1 answered: 2 in flight, a large one held
+  wait_held(Link, 200),
+  ?assertMatch(#{inflight := 1, held := true}, nerlLinkSender:info(Link)),
+  {reductions, R0} = process_info(Link, reductions),
+  N = 2000,
+  lists:foreach(Via, lists:seq(601, 600 + N)),
+  timer:sleep(50), % the link has handled every message
+  {reductions, R1} = process_info(Link, reductions),
+  PerMsg = (R1 - R0) / N,
+  ?debugFmt("link reductions per message with a held request: ~.1f", [PerMsg]),
+  ?assert(PerMsg < 1500),
+  persistent_term:put({?MODULE, gate_permits, Name}, 1 bsl 30),
+  ?assertEqual(lists:seq(0, 600 + N), rx_n(Name, 601 + N)),
+  stop_sinks([Name]),
+  persistent_term:erase({?MODULE, gate_seq, Name}),
+  persistent_term:erase({?MODULE, gate_permits, Name}),
+  digraph:delete(G).
+
+wait_held(Link, 0) -> nerlLinkSender:info(Link);
+wait_held(Link, K) ->
+  case nerlLinkSender:info(Link) of
+    #{inflight := 1, held := true, queue_lens := [_, _, Q, _]} when Q > 0 -> ok;
+    _ -> timer:sleep(5), wait_held(Link, K - 1)
+  end.
+
+%%% ==================================================================
+%%% Router bodies forwarded without decoding (legacy wire)
+%%% ==================================================================
+encoded_body_test_() ->
+  Body = {s1, c1, "w1", 7, binary:copy(<<5>>, 1000)},
+  Wire = term_to_binary({c1, {"batch", Body}}),
+  {ok, {c1, {"batch", Enc = {?ENCODED_BODY, Ext}}}} = nerlTransport:decode_router_body(Wire),
+  Final = nerlTransport:final_legacy_item(?CLASS_DATA, c1, "batch", Enc),
+  Uni = nerlTransport:legacy_item(?CLASS_DATA, [c1], "batch", Enc, undefined),
+  Bc = nerlTransport:legacy_item(?CLASS_DATA, [c1, c2], "batch", Enc, undefined),
+  Api = nerlTransport:final_legacy_item(?CLASS_CONTROL, apiServer, "ackPy", element(2, element(2, element(2,
+          nerlTransport:decode_router_body(term_to_binary({apiServer, {"ackPy", {json, #{<<"a">> => 1}}}})))))),
+  [?_assertEqual(<<131, Ext/binary>>, iolist_to_binary(Final#link_item.body)),
+   ?_assertEqual(term_to_binary(Body), iolist_to_binary(Final#link_item.body)),
+   ?_assertEqual(byte_size(term_to_binary(Body)), Final#link_item.bytes),
+   ?_assertEqual("batch", Final#link_item.path),
+   ?_assertEqual(Wire, iolist_to_binary(Uni#link_item.body)),
+   ?_assertEqual("unicast", Uni#link_item.path),
+   ?_assertEqual(term_to_binary({[c1, c2], {"batch", Body}}), iolist_to_binary(Bc#link_item.body)),
+   ?_assertEqual(iolist_size(Bc#link_item.body), Bc#link_item.bytes),
+   %% the apiServer gets JSON: the body is decoded for it
+   ?_assertEqual(<<"{\"a\":1}">>, iolist_to_binary(Api#link_item.body)),
+   %% statistics count an encoded body as the body it encodes
+   ?_assertEqual(erlang:external_size(Body), nerlTransport:wire_size(Enc)),
+   ?_assertEqual(erlang:external_size({unicast, {c1, {"batch", Body}}}), nerlTransport:wire_size({unicast, {c1, {"batch", Enc}}})),
+   ?_assertEqual(erlang:external_size({broadcast, {[c1, c2], {"batch", Body}}}),
+                 nerlTransport:wire_size({broadcast, {[c1, c2], {"batch", Enc}}})),
+   ?_assertEqual(erlang:external_size({x, [1.5]}), nerlTransport:wire_size({x, [1.5]})),
+   %% not the plain layout: decoded as before
+   ?_assertEqual({ok, {c1, {batch, 1}}}, nerlTransport:decode_router_body(term_to_binary({c1, {batch, 1}}))),
+   ?_assertMatch({error, _}, nerlTransport:decode_router_body(<<131, 1, 2>>))].
+
+%% Timing margin multiplier for loaded or shared machines (CI sets
+%% NERLNET_TIMING_TOLERANCE=2).
+slack() ->
+  case catch list_to_float(os:getenv("NERLNET_TIMING_TOLERANCE", "1.0")) of
+    F when is_float(F), F >= 1.0 -> F;
+    _ -> case catch list_to_integer(os:getenv("NERLNET_TIMING_TOLERANCE", "1")) of
+           I when is_integer(I), I >= 1 -> float(I);
+           _ -> 1.0
+         end
+  end.

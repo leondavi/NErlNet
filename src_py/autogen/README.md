@@ -23,7 +23,7 @@ This directory contains the auto-generation scripts and their dependencies that 
 
 ## Usage
 
-The scripts are used by the build system (`NerlnetBuild.sh`) to generate auto-generated header files for both C++ and Erlang components of the NErlNet system.
+The scripts are used by the build system (`nerlnet build`, i.e. `./NerlnetInstall.sh build`) to generate auto-generated header files for both C++ and Erlang components of the NErlNet system.
 
 ### Example usage:
 ```bash

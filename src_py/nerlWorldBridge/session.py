@@ -20,7 +20,7 @@ import threading
 import time
 from datetime import datetime
 
-from results import PhaseResultsCollector, live_fl_rounds, write_results
+from results import PhaseResultsCollector, live_fl_rounds, rounds_of_phase, write_results
 
 
 def default_results_dir(experiment_name: str) -> str:
@@ -40,6 +40,10 @@ def default_results_dir(experiment_name: str) -> str:
 DEFAULT_SEND_JSONS_TIMEOUT_S = 60
 FL_POLL_INTERVAL_S = 1.0  # live FL round polling cadence while a phase runs
 
+
+
+# How long a run waits for a previous run's ApiServer receiver to release the apiServer port.
+RECEIVER_PORT_WAIT_S = 6.0
 
 class SessionError(Exception):
     """A user-facing error with an optional suggested fix."""
@@ -79,6 +83,14 @@ class StepTracker():
         self.current = None
 
 
+def phase_name_of(phase) -> str:
+    """Name of an ExperimentPhase ("" when unknown: then no round is filtered out)."""
+    try:
+        return str(phase.get_name()) if phase is not None else ""
+    except Exception:
+        return ""
+
+
 class FlRoundWatcher():
     """
     Streams federated-learning round records while a phase runs, so NerlWorld's
@@ -90,6 +102,7 @@ class FlRoundWatcher():
         self.phase = phase
         self.flow = flow
         self.phase_index = phase_index
+        self.phase_name = phase_name_of(phase)
         self.sent = 0
         self.poll_lock = threading.Lock()  # stop() flushes while the watcher thread may be polling
         self.stop_event = threading.Event()
@@ -104,7 +117,7 @@ class FlRoundWatcher():
 
     def poll(self):
         with self.poll_lock:
-            rounds = live_fl_rounds(self.phase, self.flow)
+            rounds = rounds_of_phase(live_fl_rounds(self.phase, self.flow), self.phase_name)
             for record in rounds[self.sent:]:
                 self.emitter.emit("fl_round", phase=self.phase_index, round=record)
             self.sent = max(self.sent, len(rounds))
@@ -223,8 +236,9 @@ class ExperimentSession():
         stats = self.flow.generate_stats(phase)
         record = PhaseResultsCollector(stats, index, name, phase_type, duration, phase=phase).collect()
         if not record.get("fl_rounds"):
-            # Older Stats without FL support: fall back to the flow-wide table.
-            record["fl_rounds"] = live_fl_rounds(None, self.flow)
+            # Older Stats without FL support: fall back to the flow-wide table
+            # (its rounds of this phase only).
+            record["fl_rounds"] = rounds_of_phase(live_fl_rounds(None, self.flow), name)
         self.phase_records.append(record)
         self.emitter.emit("step", step="results", state="done", phase=index)
         self.emitter.emit("phase_results", index=index, results=record)
@@ -236,7 +250,11 @@ class ExperimentSession():
         return {"index": index, "has_next": bool(self.api.experiment_phase_is_valid())}
 
     def run_all(self, args: dict = None) -> dict:
-        """send_jsons (unless already done) + every remaining phase + export."""
+        """
+        send_jsons (unless already done) + every remaining phase + export. With the run option
+        end_session_after_run (in these args or the init args) the session is ended on every device
+        once the phases completed: the devices keep NerlnetRun.sh running and wait for the next run.
+        """
         self._require_init()
         args = args or {}
         ok = True
@@ -246,6 +264,8 @@ class ExperimentSession():
             while self.api.experiment_phase_is_valid():
                 self._raise_if_cancelled()
                 self.run_phase()
+            if args.get("end_session_after_run", self.args.get("end_session_after_run", False)):
+                self._end_session_after_run()
         except BaseException as err:
             ok = False
             self.errors.append(f"{type(err).__name__}: {err}")
@@ -292,6 +312,58 @@ class ExperimentSession():
         self.tracker.finish()
         return {"comm": record["comm"], "perf_clients": record["perf_clients"], "frequencies": record["frequencies"]}
 
+    def end_session(self, args: dict = None) -> dict:
+        """
+        End the experiment session on the devices (POST /session/end on port 8484): entities, models and
+        transport are torn down, NerlnetRun.sh keeps running. args: devices (IPs; default: the devices of
+        the initialised DC file or of args.dc), session_id ("current" = the session this bridge started,
+        null = any; default "current" after init, else null), port (8484).
+        Returns {"devices": {ip: {"result", "http_status", "session", "current_id", "error"}},
+                 "ended": n, "no_session": n, "failed": [ip, ...]}.
+        """
+        args = args or {}
+        port = int(args.get("port", 8484))
+        session_id = args.get("session_id", "current" if self.api is not None else None)
+        self.emitter.emit("step", step="end_session", state="started", phase=None)
+        try:
+            if self.api is not None and hasattr(self.api, "end_session") and not args.get("dc"):
+                report = self.api.end_session(devices=args.get("devices"), session_id=session_id, port=port)
+            else:
+                nerl_discovery = self._nerl_discovery()
+                expected = None if session_id == "current" else session_id
+                report = {ip: nerl_discovery.end_session(ip, port, expected) for ip in self._devices_from(args)}
+        except BaseException:
+            self.emitter.emit("step", step="end_session", state="failed", phase=None)
+            raise
+        summary = self._session_summary(report)
+        self.emitter.emit("step", step="end_session", state="done" if not summary["failed"] else "failed", phase=None)
+        return summary
+
+    def device_sessions(self, args: dict = None) -> dict:
+        """{"devices": {ip: {"reachable", "state", "session"}}} (GET /status of every device; args as end_session)."""
+        args = args or {}
+        port = int(args.get("port", 8484))
+        timeout = float(args.get("timeout_s", 5.0))
+        nerl_discovery = self._nerl_discovery()
+        devices = self._devices_from(args)
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=max(1, min(32, len(devices)))) as pool:
+            results = list(pool.map(lambda ip: nerl_discovery.device_status(ip, port, timeout), devices))
+        return {"devices": {r["ip"]: {k: r[k] for k in ("reachable", "state", "session")} for r in results}}
+
+    def discover(self, args: dict = None) -> dict:
+        """
+        The Nerlnet devices of the LAN (apiServer/nerl_discovery.discover). args: timeout_s (1.5), port (8484),
+        broadcast (true), sweep (null = fallback, "auto", CIDR string/list, false), targets ([ip]), max_hosts (1024).
+        Returns {"hosts": [...]}.
+        """
+        args = args or {}
+        hosts = self._nerl_discovery().discover(timeout=float(args.get("timeout_s", 1.5)), port=int(args.get("port", 8484)),
+                                                broadcast=bool(args.get("broadcast", True)),
+                                                sweep=args.get("sweep"), targets=args.get("targets") or None,
+                                                max_hosts=int(args.get("max_hosts", 1024)))
+        return {"hosts": hosts}
+
     def cancel(self, args: dict = None) -> dict:
         """Ask the running command to stop as soon as possible."""
         self.cancel_event.set()
@@ -332,6 +404,48 @@ class ExperimentSession():
         except Exception as err:
             self.emitter.emit("log", level="error", source="bridge", message=f"exporting results failed: {err}")
             return []
+
+    def _end_session_after_run(self):
+        """run option end_session_after_run: a failure is reported, the run itself stays successful."""
+        try:
+            summary = self.end_session({})
+        except Exception as err:
+            self.emitter.emit("log", level="error", source="bridge", message=f"ending the session after the run failed: {err}")
+            return
+        if summary["failed"]:
+            self.emitter.emit("log", level="warning", source="bridge",
+                              message=f"the session could not be ended on {', '.join(summary['failed'])}")
+
+    @staticmethod
+    def _session_summary(report: dict) -> dict:
+        results = [outcome.get("result") for outcome in report.values()]
+        return {"devices": report,
+                "ended": results.count("ended"),
+                "no_session": results.count("no_session"),
+                "failed": [ip for ip, outcome in report.items() if outcome.get("result") not in ("ended", "no_session")]}
+
+    def _nerl_discovery(self):
+        try:
+            import nerl_discovery
+        except ImportError:
+            sys.path.append(os.path.join(self.nerlnet_path, "src_py", "apiServer"))
+            import nerl_discovery
+        return nerl_discovery
+
+    def _devices_from(self, args: dict) -> list:
+        """args.devices, else the devices of args.dc, else those of the initialised DC file."""
+        devices = args.get("devices")
+        if isinstance(devices, str):
+            devices = [devices]
+        if not devices:
+            dc_path = args.get("dc") or self.args.get("dc")
+            if dc_path:
+                with open(dc_path, encoding="utf-8") as handle:
+                    dc_json = json.load(handle)
+                devices = [d.get("ipv4") for d in dc_json.get("devices", []) if d.get("ipv4")]
+        if not devices:
+            raise SessionError("no devices to address", "Pass 'devices' (IPs) or 'dc' (a DC file), or send 'init' first.")
+        return list(dict.fromkeys(str(d) for d in devices))
 
     def _require_init(self):
         if self.api is None:
@@ -435,25 +549,42 @@ class ExperimentSession():
         if not ip or not str(port).isdigit():
             raise SessionError("the DC file does not define the apiServer device/port",
                                "Add 'apiServer' to the entities of the device that runs NerlWorld.")
+        # a previous run's receiver may still be releasing the port (a sweep starts the next
+        # variant right after the last one): retry for a few seconds before giving up
+        deadline = time.monotonic() + RECEIVER_PORT_WAIT_S
+        while True:
+            try:
+                ExperimentSession._try_bind(ip, port)
+                return
+            except OSError as err:
+                if getattr(err, "errno", None) == errno.EADDRINUSE and time.monotonic() < deadline:
+                    time.sleep(0.25)
+                    continue
+                ExperimentSession._raise_bind_error(err, ip, port)
+
+    @staticmethod
+    def _try_bind(ip: str, port: str):
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
             if os.name != 'nt':
                 # as the receiver binds (receiver._bind_listen_socket): TIME_WAIT sockets of a previous run are not "in use"
                 sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             sock.bind((ip, int(port)))
-        except OSError as err:
-            if isinstance(err, socket.gaierror):
-                raise SessionError(f"apiServer IP '{ip}' is not a valid address",
-                                   "Set the ipv4 of the device that hosts 'apiServer' to this computer's IP (Setup tab -> Devices).")
-            if err.errno == errno.EADDRINUSE:
-                raise SessionError(f"apiServer port {port} on {ip} is already in use",
-                                   "Close the other ApiServer (e.g. a Jupyter kernel) or change the apiServer port in the DC file.")
-            if err.errno == errno.EADDRNOTAVAIL:
-                raise SessionError(f"apiServer IP {ip} is not an address of this machine",
-                                   "Set the ipv4 of the device that hosts 'apiServer' to this computer's IP (Setup tab -> Devices).")
-            raise
         finally:
             sock.close()
+
+    @staticmethod
+    def _raise_bind_error(err: OSError, ip: str, port: str):
+        if isinstance(err, socket.gaierror):
+            raise SessionError(f"apiServer IP '{ip}' is not a valid address",
+                               "Set the ipv4 of the device that hosts 'apiServer' to this computer's IP (Setup tab -> Devices).")
+        if err.errno == errno.EADDRINUSE:
+            raise SessionError(f"apiServer port {port} on {ip} is already in use",
+                               "Close the other ApiServer (e.g. a Jupyter kernel) or change the apiServer port in the DC file.")
+        if err.errno == errno.EADDRNOTAVAIL:
+            raise SessionError(f"apiServer IP {ip} is not an address of this machine",
+                               "Set the ipv4 of the device that hosts 'apiServer' to this computer's IP (Setup tab -> Devices).")
+        raise err
 
     # ------------------------------------------------------------------
     # Default ApiServer construction (real Nerlnet environment)

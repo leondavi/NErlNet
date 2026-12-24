@@ -37,6 +37,8 @@ pub struct DesignerApp {
     applied_theme: Option<(bool, f32)>,
     allow_close: bool,
     snapshots: Option<crate::snapshot::Snapshots>,
+    /// The project as opened: every snapshot step starts from it.
+    snapshot_base: Option<(Project, crate::layout_store::LayoutStore)>,
     commands: crate::palette_cmd::CommandPalette,
     library: views::library::LibraryView,
     /// `--focus <file>`: page to show after opening.
@@ -65,6 +67,7 @@ impl DesignerApp {
             applied_theme: None,
             allow_close: false,
             snapshots: crate::snapshot::Snapshots::from_env(),
+            snapshot_base: None,
             commands: Default::default(),
             library: Default::default(),
             focus: None,
@@ -98,7 +101,7 @@ impl DesignerApp {
                 let n = p.render(true).len();
                 self.st.load_project(p, Some(dir.to_path_buf()));
                 self.history.reset(&self.st.project);
-                self.st.toasts.success(format!("Opened {} ({n} files)", dir.display()));
+                self.st.toasts.success(format!("Opened {} ({})", dir.display(), nerl_theme::text::plural(n, "file")));
                 for w in warnings.iter().take(4) {
                     self.st.toasts.warn(w.clone());
                 }
@@ -140,7 +143,7 @@ impl DesignerApp {
             return; // snapshot runs never write project files
         }
         match self.st.save_to(d) {
-            Ok(n) => self.st.toasts.success(format!("Saved {n} files to {}", d.display())),
+            Ok(n) => self.st.toasts.success(format!("Saved {} to {}", nerl_theme::text::plural(n, "file"), d.display())),
             Err(e) => self.st.toasts.error(format!("Save failed: {e}")),
         }
     }
@@ -241,18 +244,20 @@ impl DesignerApp {
                 ui.separator();
                 egui::MenuBar::new().ui(ui, |ui| self.menus(ui));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_space(10.0);
                     let dark = self.st.settings.dark;
                     if ui.button(if dark { "\u{E472}" } else { "\u{E330}" }).on_hover_text("Toggle light / dark theme").clicked() {
                         self.st.settings.dark = !dark;
                     }
                     let (e, w) = self.st.issue_counts();
                     let (txt, col) = if e > 0 {
-                        (format!("\u{E4F8} {e} errors"), palette::ERROR)
+                        (format!("\u{E4F8} {}", nerl_theme::text::plural(e, "error")), palette::ERROR)
                     } else if w > 0 {
-                        (format!("\u{E4E0} {w} warnings"), palette::WARNING)
+                        (format!("\u{E4E0} {}", nerl_theme::text::plural(w, "warning")), palette::WARNING)
                     } else {
                         ("\u{E182} valid".to_string(), palette::SUCCESS)
                     };
+                    ui.add_space(4.0);
                     if tw::badge(ui, &txt, col).interact(egui::Sense::click()).on_hover_text("Open the validation panel").clicked() {
                         self.st.view = View::Validation;
                     }
@@ -394,19 +399,30 @@ impl DesignerApp {
                 }
                 let selected = self.st.view == v;
                 let (e, w) = self.st.issue_counts();
-                let resp = ui
-                    .add_sized(
-                        [ui.available_width(), 34.0],
-                        egui::Button::new(RichText::new(format!("  {}   {}", v.icon(), v.title())).size(14.0).color(if selected {
-                            c.text
-                        } else {
-                            c.text_weak
-                        }))
-                        .fill(if selected { c.accent_soft } else { egui::Color32::TRANSPARENT })
-                        .stroke(egui::Stroke::NONE)
-                        .corner_radius(egui::CornerRadius::same(8)),
-                    )
-                    .on_hover_text(v.hint());
+                let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 34.0), egui::Sense::click());
+                let resp = resp.on_hover_text(v.hint()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                tw::focus_ring(ui, &resp, 8.0);
+                if selected || resp.hovered() {
+                    ui.painter().rect_filled(rect, egui::CornerRadius::same(8), if selected { c.accent_soft } else { c.raised });
+                }
+                let fg = if selected { c.text } else { c.text_weak };
+                ui.painter().text(
+                    rect.left_center() + egui::vec2(24.0, 0.0),
+                    egui::Align2::CENTER_CENTER,
+                    v.icon(),
+                    egui::FontId::proportional(14.0),
+                    fg,
+                );
+                let badge_room = if v == View::Validation && (e + w) > 0 { 30.0 } else { 8.0 };
+                nerl_theme::text::fit_text(
+                    ui.painter(),
+                    rect.left_center() + egui::vec2(42.0, 0.0),
+                    egui::Align2::LEFT_CENTER,
+                    v.title(),
+                    egui::FontId::proportional(14.0),
+                    fg,
+                    rect.width() - 42.0 - badge_room,
+                );
                 if selected {
                     let r = resp.rect;
                     ui.painter().rect_filled(
@@ -424,7 +440,7 @@ impl DesignerApp {
                         egui::Align2::CENTER_CENTER,
                         (if e > 0 { e } else { w }).min(99).to_string(),
                         egui::FontId::proportional(10.5),
-                        palette::WHITE,
+                        palette::on_accent(col),
                     );
                 }
                 if resp.clicked() {
@@ -434,11 +450,8 @@ impl DesignerApp {
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                 ui.add_space(8.0);
                 ui.label(RichText::new(format!("Nerlnet v{VERSION}")).small().color(c.text_faint));
-                ui.add(
-                    nerl_theme::assets::logo(self.mode())
-                        .fit_to_exact_size(egui::vec2(120.0, 108.0))
-                        .tint(egui::Color32::from_white_alpha(70)),
-                );
+                // the logo asset as it is (original colours), smaller rather than dimmed
+                nerl_theme::logo::logo(ui, egui::vec2(96.0, 86.0));
             });
         });
     }
@@ -446,25 +459,35 @@ impl DesignerApp {
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         egui::Panel::bottom("status").exact_size(26.0).show(ui, |ui| {
             ui.horizontal_centered(|ui| {
-                let p = &self.st.project;
-                let dc = p.dc.as_ref();
-                let s = |n: usize, w: &str| format!("{n} {w}");
-                ui.small(s(dc.map(|d| d.devices.len()).unwrap_or(0), "devices"));
-                ui.small("·");
-                ui.small(s(dc.map(|d| d.routers.len()).unwrap_or(0), "routers"));
-                ui.small("·");
-                ui.small(s(dc.map(|d| d.sources.len()).unwrap_or(0), "sources"));
-                ui.small("·");
-                ui.small(s(dc.map(|d| d.clients.len()).unwrap_or(0), "clients"));
-                ui.small("·");
-                ui.small(s(dc.map(|d| d.workers.len()).unwrap_or(0), "workers"));
+                let dc = self.st.project.dc.as_ref();
+                let n = |f: fn(&nerl_model::DistributedConfig) -> usize| dc.map(f).unwrap_or(0);
+                let left = [
+                    nerl_theme::text::plural(n(|d| d.devices.len()), "device"),
+                    nerl_theme::text::plural(n(|d| d.routers.len()), "router"),
+                    nerl_theme::text::plural(n(|d| d.sources.len()), "source"),
+                    nerl_theme::text::plural(n(|d| d.clients.len()), "client"),
+                    nerl_theme::text::plural(n(|d| d.workers.len()), "worker"),
+                ]
+                .join("  ·  ");
+                let font = egui::TextStyle::Small.resolve(ui.style());
+                let col = ui.visuals().text_color();
+                let left_w = ui.painter().layout_no_wrap(left.clone(), font.clone(), col).size().x;
+                let path = self.st.dir.as_ref().map(|d| d.display().to_string()).unwrap_or_else(|| "unsaved project".into());
+                let pending = self.history.pending();
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_space(6.0);
                     ui.small(format!("NerlDesigner {VERSION}"));
                     ui.small("·");
-                    ui.small(self.st.dir.as_ref().map(|d| d.display().to_string()).unwrap_or_else(|| "unsaved project".into()));
-                    if self.history.pending() {
+                    // the path gets what the counts leave (at least a little)
+                    let room = (ui.available_width() - left_w - if pending { 90.0 } else { 24.0 }).max(80.0);
+                    nerl_theme::text::fitted_label_tail(ui, &path, font.clone(), col, room);
+                    if pending {
                         ui.small("· editing…");
                     }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let w = ui.available_width();
+                        nerl_theme::text::fitted_label(ui, &left, font, col, w);
+                    });
                 });
             });
         });
@@ -508,11 +531,10 @@ impl DesignerApp {
             }
         }
         if self.show_about {
-            let mode = self.mode();
             let r = egui::Modal::new(egui::Id::unique("about")).show(ctx, |ui| {
                 ui.set_width(420.0);
                 ui.vertical_centered(|ui| {
-                    ui.add(nerl_theme::assets::logo(mode).fit_to_exact_size(egui::vec2(220.0, 200.0)));
+                    nerl_theme::logo::logo(ui, egui::vec2(220.0, 200.0));
                     ui.add_space(6.0);
                     ui.heading(format!("NerlDesigner {VERSION}"));
                     ui.label("Design Nerlnet clusters, worker models and experiments.");
@@ -618,24 +640,53 @@ impl DesignerApp {
     fn run_snapshots(&mut self, ctx: &egui::Context) {
         let Some(s) = &mut self.snapshots else { return };
         let started = s.tick(ctx);
-        match s.current() {
-            Some(step) => {
-                if started {
-                    self.st.toasts = Default::default(); // screenshots without stale toasts
-                    self.st.view = step.view;
-                    self.st.settings.dark = step.dark;
-                    (step.prepare)(&mut self.st);
-                    if step.wizard {
-                        self.cluster.open_wizard(&self.st);
-                    } else {
-                        self.cluster.close_wizard();
-                    }
-                }
+        let Some(step) = s.current().copied() else {
+            self.allow_close = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        };
+        // fit the canvas every frame: the window reaches its final size only after a few frames
+        if step.view == View::Cluster {
+            self.cluster.request_fit();
+        }
+        if !started {
+            return;
+        }
+        // every step starts from the project as opened, with no dialog left over
+        let base = self.snapshot_base.get_or_insert_with(|| (self.st.project.clone(), self.st.layout.clone())).clone();
+        self.st.project = base.0;
+        self.st.layout = base.1;
+        self.st.saved = self.st.project.clone();
+        self.st.selection = Default::default();
+        self.st.model_target = None;
+        self.st.routes_to = None;
+        self.st.open_templates = false;
+        self.st.discovery.window_open = false;
+        self.workers.close_dialogs();
+        self.show_about = false;
+        self.show_shortcuts = false;
+        self.commands.open = false;
+        self.library.open = false;
+        self.st.toasts = Default::default(); // screenshots without stale toasts
+        self.st.view = step.view;
+        self.st.settings.dark = crate::snapshot::theme_override().unwrap_or(step.dark);
+        (step.prepare)(&mut self.st);
+        match crate::snapshot::dialog() {
+            Some(crate::snapshot::Dialog::About) => self.show_about = true,
+            Some(crate::snapshot::Dialog::Shortcuts) => self.show_shortcuts = true,
+            Some(crate::snapshot::Dialog::Palette) => self.commands.open = true,
+            Some(crate::snapshot::Dialog::Library) => self.open_library(),
+            Some(crate::snapshot::Dialog::Empty) => {
+                self.st.project = Default::default();
+                self.st.saved = self.st.project.clone();
+                self.st.dir = None;
             }
-            None => {
-                self.allow_close = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            }
+            None => {}
+        }
+        if step.wizard {
+            self.cluster.open_wizard(&self.st);
+        } else {
+            self.cluster.close_wizard();
         }
     }
 
@@ -668,6 +719,15 @@ impl DesignerApp {
 }
 
 impl eframe::App for DesignerApp {
+    /// A snapshot walk needs real frames to count and capture, also when the
+    /// window is behind other windows (it used to stall until uncovered).
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.snapshots.is_some() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+            ctx.request_repaint();
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let theme_key = (self.st.settings.dark, self.st.settings.ui_scale);

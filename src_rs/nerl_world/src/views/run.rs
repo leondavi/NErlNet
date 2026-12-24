@@ -125,20 +125,28 @@ fn controls(app: &mut NerlWorldApp, ui: &mut Ui) {
                         .changed();
                     changed |= ui
                         .checkbox(
-                            &mut ws.file.run.restart_between_variants,
-                            "Restart managed devices between sweep runs",
+                            &mut ws.file.run.end_session_after_run,
+                            "End the session after each run",
                         )
+                        .on_hover_text("After the last phase the devices end the session and wait for the next run – sweeps and repeated runs need no daemon restart (Nerlnet 1.7.2)")
+                        .changed();
+                    changed |= ui
+                        .checkbox(
+                            &mut ws.file.run.restart_between_variants,
+                            "Restart managed devices when needed between sweep runs",
+                        )
+                        .on_hover_text("Recovery: after a failed or cancelled run, or when the devices do not support sessions, managed devices restart before the next variant")
                         .changed();
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Config delivery timeout [s]");
+                    ui.label("Config delivery timeout (s)");
                     changed |= ui
                         .add(
                             egui::DragValue::new(&mut ws.file.run.send_jsons_timeout_s)
                                 .range(5..=3600),
                         )
                         .changed();
-                    ui.label("Phase timeout [s] (0 = none)");
+                    ui.label("Phase timeout (s, 0 = none)");
                     changed |= ui
                         .add(
                             egui::DragValue::new(&mut ws.file.run.phase_timeout_s).range(0..=86400),
@@ -201,14 +209,17 @@ pub fn readiness(app: &mut NerlWorldApp, ui: &mut Ui, in_doctor: bool) {
             if errors == 0 {
                 "No validation errors".into()
             } else {
-                format!("{errors} validation error(s)")
+                nerl_theme::text::plural(errors, "validation error")
             },
             Some(Page::Setup),
         );
         item(
             devices > 0 && ready == devices,
             true,
-            format!("Nerlnet listening on {ready}/{devices} device(s)"),
+            format!(
+                "Nerlnet listening on {ready}/{}",
+                nerl_theme::text::plural(devices, "device")
+            ),
             Some(Page::Cluster),
         );
         item(
@@ -217,7 +228,7 @@ pub fn readiness(app: &mut NerlWorldApp, ui: &mut Ui, in_doctor: bool) {
             if doctor_fail == 0 {
                 "Environment checks pass".into()
             } else {
-                format!("{doctor_fail} environment problem(s)")
+                nerl_theme::text::plural(doctor_fail, "environment problem")
             },
             Some(Page::Doctor),
         );
@@ -242,17 +253,15 @@ pub fn readiness(app: &mut NerlWorldApp, ui: &mut Ui, in_doctor: bool) {
                     app.page = next;
                 }
             }
-            ui.add_enabled_ui(app.configs.is_complete(), |ui| {
-                let label = format!("{}  Run experiment", nerl_theme::icons::PLAY);
-                let clicked = if in_doctor {
-                    ui.button(label).clicked()
-                } else {
-                    primary_button(ui, &label).clicked()
-                };
-                if clicked {
-                    app.start_run(&v, "");
-                }
-            });
+            // on the Run step the page header already has the Run button
+            if in_doctor {
+                ui.add_enabled_ui(app.configs.is_complete(), |ui| {
+                    let label = format!("{}  Run experiment", nerl_theme::icons::PLAY);
+                    if ui.button(label).clicked() {
+                        app.start_run(&v, "");
+                    }
+                });
+            }
         });
     });
     if in_doctor {
@@ -269,6 +278,7 @@ pub fn readiness(app: &mut NerlWorldApp, ui: &mut Ui, in_doctor: bool) {
 
 fn dashboard(app: &mut NerlWorldApp, ui: &mut Ui) {
     let reduce = app.settings.reduce_motion;
+    let fusers = super::widgets::fusers(app);
     let t = hud::clock(ui);
     let edges = app
         .configs
@@ -366,7 +376,7 @@ fn dashboard(app: &mut NerlWorldApp, ui: &mut Ui) {
         ui.columns(2, |cols| {
             hud::glass(&cols[0]).show(&mut cols[0], |ui| {
                 hud::hud_title(ui, "Cluster map", CYAN);
-                cluster_map(ui, run, &edges, t);
+                cluster_map(ui, run, &edges, t, &fusers);
             });
             hud::glass(&cols[1]).show(&mut cols[1], |ui| {
                 hud::hud_title(ui, "Timeline", CRIMSON);
@@ -476,7 +486,7 @@ fn hud_row(ui: &mut Ui, run: &ActiveRun, _t: f32) {
         hud::hud_tile(
             ui,
             "Accuracy",
-            &fmt_opt(pred.and_then(|p| p.mean_metric("Accuracy")), 3),
+            &fmt_opt(pred.and_then(|p| p.accuracy()), 3),
             "",
             palette::SUCCESS,
             &[],
@@ -543,7 +553,13 @@ fn split_unit(s: &str) -> (String, String) {
 /// Live map: sources → routers → clients → workers, main server on top.
 /// Capsules glow while their entity is active; edges carry particles while
 /// data flows through them.
-fn cluster_map(ui: &mut Ui, run: &ActiveRun, edges: &[(String, String)], t: f32) {
+fn cluster_map(
+    ui: &mut Ui,
+    run: &ActiveRun,
+    edges: &[(String, String)],
+    t: f32,
+    fusers: &std::collections::HashSet<String>,
+) {
     let rows = &run.entities.rows;
     let cols_of = |role: Role| rows.iter().filter(|r| r.role == role).collect::<Vec<_>>();
     let columns = [
@@ -617,11 +633,18 @@ fn cluster_map(ui: &mut Ui, run: &ActiveRun, edges: &[(String, String)], t: f32)
             failed: r.state == EntityState::Failed,
             selected: false,
             progress: None,
+            led: None,
+            offline: false,
         };
         let sub = if r.detail.is_empty() {
             r.state.label().to_string()
         } else {
             r.detail.clone()
+        };
+        let sub = if fusers.contains(&r.name) {
+            format!("fused · {sub}")
+        } else {
+            sub
         };
         let label = r.role.label();
         let nr = hud::capsule(

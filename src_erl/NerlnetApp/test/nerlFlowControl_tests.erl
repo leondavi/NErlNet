@@ -38,14 +38,17 @@ credits_off_test() ->
   ?assert(sourceSendingPolicies:take_credit(Tx, c1)).
 
 credits_wait_test() ->
-  {Tx, CreditsEts, StatsEts} = transmitter_ets(wait, 60, [{c1, 2}]),
+  %% the credit below arrives after 20 ms of a WaitMs wait: scale the wait
+  %% so a loaded machine still delivers it before the deadline
+  WaitMs = round(60 * slack()),
+  {Tx, CreditsEts, StatsEts} = transmitter_ets(wait, WaitMs, [{c1, 2}]),
   ?assert(sourceSendingPolicies:take_credit(Tx, c1)),
   ?assert(sourceSendingPolicies:take_credit(Tx, c1)),
   ?assertEqual([{c1, 0}], ets:lookup(CreditsEts, c1)),
   %% no credit: the CSV source waits, then sends anyway (credit_timeouts)
   T0 = erlang:monotonic_time(millisecond),
   ?assert(sourceSendingPolicies:take_credit(Tx, c1)),
-  ?assert(erlang:monotonic_time(millisecond) - T0 >= 55),
+  ?assert(erlang:monotonic_time(millisecond) - T0 >= WaitMs - 5),
   ?assertEqual(1, stat(StatsEts, credit_timeouts)),
   ?assertEqual([{c1, 0}], ets:lookup(CreditsEts, c1)),
   %% a credit arriving while waiting releases the batch at once
@@ -69,6 +72,7 @@ credits_drop_test() ->
 %%% ------------------------------------------------------------------
 dispatch_new_actions_test() ->
   Self = self(),
+  flush_mailbox(), % messages left by earlier test modules in this process
   ok = clientStateHandler:dispatch(batchMulti, <<"b">>, [Self]),
   ?assertEqual({'$gen_cast', {sample_multi, <<"b">>}}, receive M1 -> M1 after 100 -> none end),
   ok = castingHandler:dispatch(credit, <<"c">>, [Self]),
@@ -124,3 +128,6 @@ slack() ->
            _ -> 1.0
          end
   end.
+
+flush_mailbox() ->
+  receive _ -> flush_mailbox() after 0 -> ok end.

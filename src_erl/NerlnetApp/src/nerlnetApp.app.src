@@ -1,6 +1,6 @@
 {application, nerlnetApp,
  [{description, "Nerlnet OTP Application"},
-  {vsn, "1.7.1"},
+  {vsn, "1.7.2"},
   {registered, []},
   {mod, {nerlnetApp_app, []}},
   {applications,

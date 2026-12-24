@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # -----------------------------------------------------------------------------
 # nerlnet_common.sh - entry point of the shared helpers used by the Nerlnet
-# shell scripts (NerlnetBuild.sh, NerlnetInstall.sh, NerlnetRun.sh, tests/...).
+# shell scripts (NerlnetInstall.sh, NerlnetRun.sh, tests/...).
 #
 # Source it from a script with a path resolved relative to that script, e.g.:
 #

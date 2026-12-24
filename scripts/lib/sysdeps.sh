@@ -5,9 +5,13 @@
 # Part of the Nerlnet script helpers; sourced by scripts/lib/nerlnet_common.sh.
 # bash 3.2 compatible (macOS /bin/bash).
 #
-# This is the only part of the installation that may need root. The installer
-# never runs sudo: on Linux it prints the command (exit code 2) unless it already
-# runs as root inside a container; on macOS it may run `brew install` (no root).
+# This is the only part of the installation that may need root. On macOS the
+# packages come from Homebrew (no root). On Debian/Ubuntu, in an interactive
+# terminal, the installer shows the exact `sudo apt-get ...` command and runs it
+# only after you confirm (sudo then asks for your password); without a terminal,
+# or when you decline, it prints the command and exits with code 2. Other
+# distributions: the command is printed (exit code 2). Root inside a container
+# installs directly. Nothing else in Nerlnet ever runs sudo.
 #
 # Modes (NerlnetInstall.sh --system-deps): check | print | install | skip
 # Capabilities: cxx make cmake git curl unzip tar pkgconfig python erlang iproute
@@ -209,6 +213,31 @@ nerl__sysdeps_pkgs_for()
     echo "${out# }"
 }
 
+# True when the distribution's own erlang package is older than OTP $NERLNET_OTP_MIN
+# (Ubuntu < 24.04 ships OTP 24 or older, Debian < 12 OTP 23 or older).
+nerl_distro_erlang_too_old()
+{
+    local id ver
+    nerl_is_linux || return 1
+    id="$(nerl_distro_id)"; ver="$(nerl_distro_version)"
+    [ -n "$ver" ] || return 1
+    case "$id" in
+        ubuntu) ! nerl_version_ge "$ver" 24.04 ;;
+        debian|raspbian) ! nerl_version_ge "$ver" 12 ;;
+        *) return 1 ;;
+    esac
+}
+
+# Interactive terminal for the consent prompts (NERLNET_SYSDEPS_NO_PROMPT=1 disables them).
+nerl__sysdeps_can_ask()
+{
+    [ "${NERLNET_SYSDEPS_NO_PROMPT:-0}" != 1 ] && [ -t 0 ] && [ -t 1 ]
+}
+
+# The official Homebrew install command (printed, never run by Nerlnet).
+# shellcheck disable=SC2016  # printed literally
+NERLNET_BREW_INSTALL_CMD='/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"'
+
 # Advice when the available Erlang is too old or the distro ships an old one.
 nerl__sysdeps_erlang_advice()
 {
@@ -222,10 +251,9 @@ nerl__sysdeps_erlang_advice()
     else
         nerl_hint "  brew upgrade erlang"
     fi
-    case "$fam:$ver" in
-        apt:20.04|apt:22.04|apt:10|apt:11)
-            nerl_hint "This distribution release ships OTP < $NERLNET_OTP_MIN: installing 'erlang' from its archive is not enough." ;;
-    esac
+    if nerl_distro_erlang_too_old; then
+        nerl_hint "$(nerl_os_pretty) ships OTP < $NERLNET_OTP_MIN: installing 'erlang' from its archive is not enough."
+    fi
 }
 
 # nerl_sysdeps_run MODE NEED_ERLANG NEED_CMAKE NEED_OTPBUILD APPS
@@ -262,7 +290,9 @@ nerl_sysdeps_run()
     fi
     # An installed but too old Erlang is not fixed by the distro package: see the advice.
     local pkg_caps="$missing_req"
-    if [ "$NERL_SYSDEP_OTP_TOO_OLD" = 1 ] && [ "${NERLNET_SYSDEPS_ALL:-0}" != 1 ]; then
+    if [ "${NERLNET_SYSDEPS_ALL:-0}" != 1 ] && case " $missing_req " in *" erlang "*) true ;; *) false ;; esac \
+        && { [ "$NERL_SYSDEP_OTP_TOO_OLD" = 1 ] || nerl_distro_erlang_too_old; }; then
+        NERL_SYSDEP_OTP_TOO_OLD=1
         pkg_caps="$(printf '%s' " $missing_req " | sed 's/ erlang / /')"
     fi
     # shellcheck disable=SC2086
@@ -295,8 +325,8 @@ nerl_sysdeps_run()
     if [ "$NERL_SYSDEP_OTP_TOO_OLD" = 1 ]; then nerl__sysdeps_erlang_advice "$fam"; fi
     case " $missing_req " in
         *" xcode "*)
-            nerl_hint "Install the Xcode Command Line Tools first:  xcode-select --install"
-            if [ "$mode" = install ]; then return 2; fi ;;
+            nerl_hint "Install the Xcode Command Line Tools first:  xcode-select --install   (then run the installer again)"
+            return 2 ;;
     esac
     if [ "$fam" = unknown ]; then
         nerl_hint "No supported package manager found. Install: C++17 compiler, make, cmake >= $NERLNET_CMAKE_MIN, git, curl, unzip, tar, pkg-config, python3 (+venv), Erlang/OTP >= $NERLNET_OTP_MIN with headers, iproute2"
@@ -306,19 +336,51 @@ nerl_sysdeps_run()
     # shellcheck disable=SC2086
     cmd="$(nerl_sysdeps_command "$fam" $pkgs_req)"
 
+    # macOS: Homebrew is required (installing it is up to you).
+    if [ "$fam" = brew ] && ! nerl_have brew; then
+        nerl_info "Nerlnet uses Homebrew (https://brew.sh) for these packages on macOS, and Homebrew is not installed."
+        nerl_info "Install Homebrew with its official command, open a new terminal, and run the Nerlnet installer again:"
+        printf '\n    %s\n\n' "$NERLNET_BREW_INSTALL_CMD"
+        nerl_note "then the installer runs: $cmd"
+        return 2
+    fi
+    # Consent in an interactive terminal: Homebrew (no root) or apt-get through sudo.
+    if [ "$mode" = check ] && [ "$(id -u)" -ne 0 ] && nerl__sysdeps_can_ask; then
+        case "$fam" in
+            brew)
+                nerl_info "Homebrew can install them (no sudo):"
+                printf '\n    %s\n\n' "$cmd"
+                if nerl_confirm "Install the missing packages with Homebrew now?" y; then mode=install; fi ;;
+            apt)
+                nerl_info "They can be installed with this command (the only step of the installation that uses sudo):"
+                printf '\n    %s\n\n' "$cmd"
+                if nerl_confirm "Install the missing packages with sudo apt-get? (sudo asks for your password)" y; then
+                    nerl__sysdeps_apt_sudo "$pkgs_req" || return 2
+                    [ "$NERLNET_DRY_RUN" = 1 ] && return 0
+                    nerl__sysdeps_recheck "$need_erl" "$need_cmake" "$need_otpbuild" "$apps"
+                    return $?
+                fi
+                nerl_info "Not installing. Run the command above yourself (or ask your administrator), then re-run the installer."
+                return 2 ;;
+        esac
+    fi
+
     if [ "$mode" = install ]; then
         if [ "$fam" = brew ]; then
-            if ! nerl_have brew; then
-                nerl_hint "Install Homebrew (https://brew.sh), then re-run; or run: $cmd"
-                return 2
-            fi
             # shellcheck disable=SC2086
             nerl_run brew install $pkgs_req || return 2
             [ "$NERLNET_DRY_RUN" = 1 ] && return 0
-            # re-check
-            nerl_sysdeps_run check "$need_erl" "$need_cmake" "$need_otpbuild" "$apps" >/dev/null 2>&1 && return 0
-            nerl_error "some packages are still missing after brew install"
-            return 2
+            nerl__sysdeps_recheck "$need_erl" "$need_cmake" "$need_otpbuild" "$apps"
+            return $?
+        fi
+        if [ "$fam" = apt ] && [ "$(id -u)" -ne 0 ] && nerl__sysdeps_can_ask; then
+            # --system-deps install in a terminal: show the command, then sudo asks for the password.
+            nerl_info "Installing the missing packages (the only step of the installation that uses sudo):"
+            printf '\n    %s\n\n' "$cmd"
+            nerl__sysdeps_apt_sudo "$pkgs_req" || return 2
+            [ "$NERLNET_DRY_RUN" = 1 ] && return 0
+            nerl__sysdeps_recheck "$need_erl" "$need_cmake" "$need_otpbuild" "$apps"
+            return $?
         fi
         if [ "$(id -u)" -eq 0 ] && nerl_in_docker; then
             nerl_info "Running as root in a container - installing the packages"
@@ -339,7 +401,7 @@ nerl_sysdeps_run()
             fi
             return 0
         fi
-        nerl_warn "Nerlnet never runs sudo. Install the system packages yourself (this is the only step that needs root):"
+        nerl_warn "no terminal to confirm sudo: install the system packages yourself (this is the only step that needs root):"
     else
         nerl_info "Install them with this command (the only step that needs root), then re-run the installer:"
     fi
@@ -348,5 +410,28 @@ nerl_sysdeps_run()
         nerl_hint "RHEL/Rocky/Alma: enable EPEL and CRB first: sudo dnf install -y epel-release && sudo dnf config-manager --set-enabled crb"
     fi
     if [ "$fam" = zypper ]; then nerl_hint "openSUSE package names are a best guess - adjust if zypper cannot find one."; fi
+    return 2
+}
+
+# Run the apt-get commands through sudo (only after the user confirmed, in a terminal).
+nerl__sysdeps_apt_sudo()
+{
+    local pkgs="$1"
+    # shellcheck disable=SC2086
+    nerl_run sudo apt-get update || { nerl_error "sudo apt-get update failed"; return 1; }
+    # shellcheck disable=SC2086
+    nerl_run sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $pkgs \
+        || { nerl_error "sudo apt-get install failed"; return 1; }
+}
+
+# Check again after installing; 0 when everything required is present now.
+nerl__sysdeps_recheck()
+{
+    if NERLNET_SYSDEPS_NO_PROMPT=1 nerl_sysdeps_run check "$@" >/dev/null 2>&1; then
+        nerl_ok "system packages installed"
+        return 0
+    fi
+    nerl_error "some required packages are still missing:"
+    NERLNET_SYSDEPS_NO_PROMPT=1 nerl_sysdeps_run check "$@" || true
     return 2
 }

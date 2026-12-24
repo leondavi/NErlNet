@@ -43,26 +43,39 @@ start_link(Opts) ->
 add(Key, Frame) -> add(Key, Frame, undefined).
 
 %% Owner: entity whose stats count a timeout of this message (or undefined)
-add(Key, #nerl_frame{chunk_idx = Idx, chunk_cnt = Cnt, flags = Flags, payload = Payload}, Owner) ->
+%% The first chunk of a message fixes its chunk count: a chunk of the same Key
+%% with another count (remote input, or a sender that restarted its message
+%% ids) is dropped with {error, {chunk_count_mismatch, Cnt, Expected}}, so a
+%% message never completes with a chunk missing.
+add(Key, Frame = #nerl_frame{chunk_cnt = Cnt}, Owner) ->
   try
-    case ets:insert_new(?REASSEMBLY_ETS, {{part, Key, Idx}, Payload}) of
-      false -> incomplete; % duplicate chunk
-      true ->
-        MetaKey = {meta, Key},
-        Received = ets:update_counter(?REASSEMBLY_ETS, MetaKey, {2, 1},
-                                      {MetaKey, 0, Cnt, erlang:monotonic_time(millisecond), Owner}),
-        case Received >= Cnt of
-          false -> incomplete;
-          true ->
-            Parts = [take_part(Key, I) || I <- lists:seq(0, Cnt - 1)],
-            ets:delete(?REASSEMBLY_ETS, MetaKey),
-            case nerlFrame:maybe_inflate(Flags, iolist_to_binary(Parts)) of
-              {ok, Whole} -> {complete, Whole};
-              {error, Reason} -> {error, {inflate_failed, Reason}}
-            end
-        end
+    MetaKey = {meta, Key},
+    _ = ets:insert_new(?REASSEMBLY_ETS, {MetaKey, 0, Cnt, erlang:monotonic_time(millisecond), Owner}),
+    case ets:lookup(?REASSEMBLY_ETS, MetaKey) of
+      [{_, _, Cnt, _, _}] -> add_part(Key, Frame, Owner);
+      [{_, _, Expected, _, _}] -> {error, {chunk_count_mismatch, Cnt, Expected}};
+      [] -> incomplete % completed by another process meanwhile: a duplicate
     end
   catch error:badarg -> {error, reassembler_not_running}
+  end.
+
+add_part(Key, #nerl_frame{chunk_idx = Idx, chunk_cnt = Cnt, flags = Flags, payload = Payload}, Owner) ->
+  case ets:insert_new(?REASSEMBLY_ETS, {{part, Key, Idx}, Payload}) of
+    false -> incomplete; % duplicate chunk
+    true ->
+      MetaKey = {meta, Key},
+      Received = ets:update_counter(?REASSEMBLY_ETS, MetaKey, {2, 1},
+                                    {MetaKey, 0, Cnt, erlang:monotonic_time(millisecond), Owner}),
+      case Received >= Cnt of
+        false -> incomplete;
+        true ->
+          Parts = [take_part(Key, I) || I <- lists:seq(0, Cnt - 1)],
+          ets:delete(?REASSEMBLY_ETS, MetaKey),
+          case nerlFrame:maybe_inflate(Flags, iolist_to_binary(Parts)) of
+            {ok, Whole} -> {complete, Whole};
+            {error, Reason} -> {error, {inflate_failed, Reason}}
+          end
+      end
   end.
 
 take_part(Key, Idx) ->

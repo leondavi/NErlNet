@@ -48,6 +48,7 @@ dispatch(predict, _Body, [Pid]) -> gen_statem:cast(Pid, {predict});
 dispatch(statistics, _Body, [Pid]) -> gen_statem:cast(Pid, {statistics});
 dispatch(start_stream, Body, [Pid]) -> gen_statem:cast(Pid, {start_stream, Body});
 dispatch(end_stream, Body, [Pid]) -> gen_statem:cast(Pid, {end_stream, Body});
+dispatch(modelsCheckpoint, Body, [Pid]) -> gen_statem:cast(Pid, {models_checkpoint, Body}); % saveModels / loadModels
 dispatch(Unknown, _Body, _State) ->
   ?LOG_WARNING("client handler: unsupported action ~p", [Unknown]),
   {error, {unsupported_action, Unknown}}.

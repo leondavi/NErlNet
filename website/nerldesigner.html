@@ -8,11 +8,17 @@
   <meta name="theme-color" content="#07070a">
   <meta name="color-scheme" content="dark light">
   <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
-  <link rel="apple-touch-icon" href="assets/nerlnet-splash.png">
+  <link rel="icon" href="assets/favicon-32.png" sizes="32x32" type="image/png">
+  <link rel="icon" href="assets/favicon-16.png" sizes="16x16" type="image/png">
+  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
   <meta property="og:type" content="article">
   <meta property="og:title" content="NerlDesigner guide — Nerlnet">
   <meta property="og:description" content="Design and validate Nerlnet clusters, worker models and experiments, step by step.">
-  <meta property="og:image" content="assets/nerlnet-splash.png">
+  <meta property="og:image" content="https://leondavi.github.io/NErlNet/assets/og-image.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta property="og:image:alt" content="The Nerlnet logo next to the words: Distributed machine learning, on real devices.">
   <link rel="preload" href="assets/fonts/Inter-Regular.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="assets/fonts/Inter-SemiBold.woff2" as="font" type="font/woff2" crossorigin>
   <script src="js/boot.js"></script>
@@ -25,8 +31,7 @@
 <!-- RAIL:start (generated from one template; keep identical across pages) -->
   <header class="topbar">
     <a class="brand" href="index.html" aria-label="Nerlnet home">
-      <img src="assets/nerlnet-mark.svg" alt="" width="30" height="30">
-      <span class="brand__text"><span class="brand__word">NERL<b>NET</b></span></span>
+      <span class="brand__badge"><img src="assets/nerlnet-lockup.svg" alt="" width="100" height="30"></span>
     </a>
     <span class="topbar__page">NerlDesigner guide</span>
     <span class="topbar__spacer"></span>
@@ -40,9 +45,9 @@
   <aside class="rail" id="rail" aria-label="Site">
     <div class="rail__brand">
       <a class="brand" href="index.html" aria-label="Nerlnet home">
-        <img src="assets/nerlnet-mark.svg" alt="" width="34" height="34">
-        <span class="brand__text"><span class="brand__word">NERL<b>NET</b></span><span class="brand__sub">distributed ML on the edge</span></span>
+        <span class="brand__badge"><img src="assets/nerlnet-lockup.svg" alt="" width="113" height="34"></span>
       </a>
+      <span class="brand__sub">distributed ML on the edge</span>
     </div>
     <div class="rail__scroll">
       <p class="rail__label" id="rail-pages">Pages</p>
@@ -52,6 +57,12 @@
             <a class="page__link" href="index.html">
               <span class="page__icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M10 2.5l6.5 3.75v7.5L10 17.5l-6.5-3.75v-7.5z" stroke-linejoin="round"/><circle cx="10" cy="10" r="2.2"/></svg></span>
               <span class="page__text"><b>Overview</b><small>Platform, install &amp; citation</small></span>
+            </a>
+          </li>
+          <li class="page" data-page="get-started">
+            <a class="page__link" href="get-started.html">
+              <span class="page__icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="2.5" y="3.5" width="15" height="13" rx="2.2"/><path d="M6 8l2.5 2L6 12M10.5 12.5H14" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+              <span class="page__text"><b>Get started</b><small>Install &amp; first experiment</small></span>
             </a>
           </li>
           <li class="page" data-page="examples">
@@ -76,6 +87,9 @@
       </nav>
       <p class="rail__label" id="rail-res">Resources</p>
       <ul class="pages" aria-labelledby="rail-res">
+        <li class="page"><a class="page__link" href="https://github.com/leondavi/NErlNet/wiki" rel="noopener">
+          <span class="page__icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3.5 4.5A1.5 1.5 0 015 3h4.2c.5 0 .8.2.8.6v12.9c0-.6-.5-1-1.1-1H5a1.5 1.5 0 01-1.5-1.5zM16.5 4.5A1.5 1.5 0 0015 3h-4.2c-.5 0-.8.2-.8.6v12.9c0-.6.5-1 1.1-1H15a1.5 1.5 0 001.5-1.5z" stroke-linejoin="round"/></svg></span>
+          <span class="page__text"><b>Wiki</b><small>Guides &amp; plain-language explainers</small></span></a></li>
         <li class="page"><a class="page__link" href="https://github.com/leondavi/NErlNet/blob/master/docs/Install.md" rel="noopener">
           <span class="page__icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M10 3v9M6 8.5l4 4 4-4M3.5 15.5h13" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
           <span class="page__text"><b>Install guide</b><small>docs/Install.md</small></span></a></li>
@@ -112,7 +126,8 @@
         <div class="page-hero__grid">
           <nav class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">Nerlnet</a><span aria-hidden="true">/</span><span>Guides</span><span aria-hidden="true">/</span><span>NerlDesigner</span></nav>
           <h1>NerlDesigner, <span class="grad">step by step.</span></h1>
-          <p class="lede">NerlDesigner is the native desktop app for designing Nerlnet experiments: the cluster, the worker models and the experiment flow — validated as you edit. It reads and writes the same <code class="inline">dc_</code>, <code class="inline">conn_</code>, <code class="inline">exp_</code> and <code class="inline">worker_</code> JSON files as the rest of the platform, and hands a finished project to NerlWorld with one click.</p>
+          <p class="lede">NerlDesigner is where you sketch an experiment: the machines, the parts that run on them, the model each worker learns and the data each one sees. It checks your work as you go, writes the same <code class="inline">dc_</code>, <code class="inline">conn_</code>, <code class="inline">exp_</code> and <code class="inline">worker_</code> files the rest of Nerlnet uses, and hands the project to NerlWorld with one click.</p>
+          <div class="hero-note"><span class="hero-note__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5a2 2 0 012-2h12v16H6a2 2 0 00-2 2zM4 5v16M8 7h6"/></svg></span><p><b>Think of NerlDesigner as the drawing board.</b> You lay out devices and the entities they host, pick a model for every worker and plan what data goes where; it checks everything as you go and tells you how to fix what is wrong. When it looks right, one click takes the project to NerlWorld. New to the vocabulary? See the <a href="https://github.com/leondavi/NErlNet/wiki/Glossary" rel="noopener">glossary</a> and the <a href="https://github.com/leondavi/NErlNet/wiki/NerlDesigner" rel="noopener">NerlDesigner wiki page</a>.</p></div>
           <div class="page-hero__meta"><span class="tag tag--crimson">Rust · egui</span><span class="tag">Linux · macOS</span><span class="tag">src_rs/nerl_designer</span><span class="tag">replaces NerlPlanner</span></div>
         </div>
       </div>
@@ -156,37 +171,37 @@ nerldesigner exp_my.json --focus exp_my.json     # start on the page that matche
         <div class="prose">
           <figure class="shot">
             <button class="shot__frame" type="button">
-              <img src="assets/shots/nd-cluster.webp" width="1440" height="872" loading="lazy" decoding="async" alt="NerlDesigner window on the Cluster page with numbered callouts: page navigation, toolbar, device box, router links, worker chips, inspector, top-bar actions and the minimap."><span class="visually-hidden"> (enlarge)</span>
-              <span class="pin" style="--x:12.5%;--y:16.5%" aria-hidden="true">1</span>
-              <span class="pin" style="--x:27.4%;--y:8.4%" aria-hidden="true">2</span>
-              <span class="pin" style="--x:38.9%;--y:23.3%" aria-hidden="true">3</span>
-              <span class="pin" style="--x:44.4%;--y:52.2%" aria-hidden="true">4</span>
-              <span class="pin" style="--x:43.4%;--y:82.2%" aria-hidden="true">5</span>
-              <span class="pin" style="--x:75%;--y:14.3%" aria-hidden="true">6</span>
-              <span class="pin" style="--x:82.6%;--y:3.2%" aria-hidden="true">7</span>
-              <span class="pin" style="--x:72.9%;--y:91.7%" aria-hidden="true">8</span>
+              <img src="assets/shots/nd-cluster.webp" width="1440" height="872" loading="lazy" decoding="async" alt="NerlDesigner on the Cluster page with the single-machine example: device local at 127.0.0.1 holding the main server with its docked API endpoint (port 8082), router_1, source_1 and source_2, and client_1 and client_2 hosting worker_1 to worker_4, drawn as glassy spheres joined by tubes; the inspector shows client_1 with its hosted workers and router link."><span class="visually-hidden"> (enlarge)</span>
+              <span class="pin" style="--x:6.7%;--y:16.6%" aria-hidden="true">1</span>
+              <span class="pin" style="--x:39.6%;--y:8.4%" aria-hidden="true">2</span>
+              <span class="pin" style="--x:27.8%;--y:24.3%" aria-hidden="true">3</span>
+              <span class="pin" style="--x:47.2%;--y:64.2%" aria-hidden="true">4</span>
+              <span class="pin" style="--x:37.8%;--y:88.8%" aria-hidden="true">5</span>
+              <span class="pin" style="--x:80.6%;--y:18.3%" aria-hidden="true">6</span>
+              <span class="pin" style="--x:77.6%;--y:3.0%" aria-hidden="true">7</span>
+              <span class="pin" style="--x:18.4%;--y:97.0%" aria-hidden="true">8</span>
             </button>
             <figcaption>The single-machine example on the Cluster page</figcaption>
           </figure>
           <ol class="legend-list">
             <li><span><b>Pages</b> — Design: Overview, Cluster, Configuration, Workers, Experiment; Check &amp; run: Validation (with an error/warning count bubble) and Run. <kbd>⌘1</kbd> … <kbd>⌘7</kbd> switch between them.</span></li>
-            <li><span><b>Cluster toolbar</b> — Add, FL wizard, Link mode, Arrange, Fit, Place all on one device, Auto-link (star); View and Export on the right.</span></li>
-            <li><span><b>Device box</b> — a device with its IPv4; entities placed on it live inside the box.</span></li>
-            <li><span><b>Router links</b> — the connection map, drawn between entities and routers.</span></li>
+            <li><span><b>Cluster toolbar</b> — Add, FL wizard, Link mode, Arrange, Fit, Routes (the routes overlay), Hosts (discover Nerlnet hosts on the LAN), Place all on one device and Auto-link (star); zoom, View and Export on the right.</span></li>
+            <li><span><b>Device box</b> — a device with its IPv4; the entities placed on it live inside the box, drawn as glassy spheres in their role colours.</span></li>
+            <li><span><b>Router links</b> — the connection map, drawn as tubes between entities and routers.</span></li>
             <li><span><b>Worker chips</b> — workers hosted by a client; drag a chip onto another client to re-host it, double-click to edit its model.</span></li>
             <li><span><b>Inspector</b> — properties of the selection (device, entity, worker, link or collaboration).</span></li>
             <li><span><b>Top bar</b> — project name (● marks unsaved changes), undo/redo, <b>Save</b>, <b>Run in NerlWorld</b>, the validation badge and the theme button.</span></li>
-            <li><span><b>Minimap &amp; legend</b> — click or drag the minimap to move the view; the LEGEND pill shows the role colours.</span></li>
+            <li><span><b>Legend</b> — the LEGEND pill opens the role colours.</span></li>
           </ol>
           <h3>Opening, saving and the library</h3>
           <ul>
             <li><strong>Open a project</strong> with <kbd>⌘O</kbd>, a recent folder or a bundled example on the Overview page, or drop a folder on the window (dropping files imports them). One <code>dc_</code>, <code>conn_</code> and <code>exp_</code> file is used per folder — the first by name — plus every <code>worker_</code> file.</li>
-            <li><strong>New project</strong> (<kbd>⌘N</kbd>) starts a single-machine cluster: device <code>pc1</code> at <code>127.0.0.1</code>, main server 8081, API server 8082, client <code>c1</code> with worker <code>w1</code>, source <code>s1</code> and router <code>r1</code>.</li>
+            <li><strong>New project</strong> (<kbd>⌘N</kbd>) starts a single-machine cluster with names that say what each thing is: device <code>device_1</code> at <code>127.0.0.1</code>, the main server on 8081 with its API endpoint on 8082, <code>router_1</code>, <code>source_1</code>, and <code>client_1</code> hosting <code>worker_1</code>. Entities you add later are numbered the same way (<code>worker_2</code>, <code>source_2</code>…).</li>
             <li><strong>The Library</strong> (<kbd>⌘L</kbd>) lists every Nerlnet file in your <em>library folders</em> — by default <code>&lt;repo&gt;/inputJsonsFiles</code> and <code>~/.nerlnet/json</code>. Add folders on its “Library folders” tab; the list is stored in <code>~/.nerlnet/settings.json</code> (<code>json_dirs</code>) and shared with NerlWorld and the Python API server.</li>
             <li><strong>Command palette</strong> (<kbd>⌘K</kbd>) — fuzzy search over pages and commands, including the FL wizard and Run in NerlWorld.</li>
           </ul>
           <figure class="shot">
-            <button class="shot__frame" type="button"><img src="assets/shots/nd-overview.webp" width="1440" height="872" loading="lazy" decoding="async" alt="NerlDesigner Overview page: welcome card with New project, Open folder, Import JSON and Open cluster designer buttons, counts of devices, routers, sources, clients, workers, models and phases, the project files card and the list of bundled examples."><span class="visually-hidden"> (enlarge)</span></button>
+            <button class="shot__frame" type="button"><img src="assets/shots/nd-overview.webp" width="1440" height="872" loading="lazy" decoding="async" alt="NerlDesigner Overview page: the welcome card with New project, Open folder, Import JSON and Open cluster designer, counters for 1 device, 1 router, 2 sources, 2 clients, 4 workers, 1 distinct model and 2 phases, the project files with their status, bundled examples, and how the pages fit together."><span class="visually-hidden"> (enlarge)</span></button>
             <figcaption>Overview — project files, counts and bundled examples</figcaption>
           </figure>
         </div>
@@ -201,18 +216,18 @@ nerldesigner exp_my.json --focus exp_my.json     # start on the page that matche
         </div>
         <div class="prose">
           <ol class="substeps">
-            <li><div><b>Add devices and entities.</b> <em>Add › Device</em> creates <code>pcN</code>; <em>Router</em>, <em>Source</em>, <em>Client</em> and <em>Worker</em> are placed on the selected device and get the next free port. New entities are linked to the first router automatically. <code>mainServer</code> and <code>apiServer</code> are reserved and cannot be deleted.</div></li>
+            <li><div><b>Add devices and entities.</b> <em>Add › Device</em> creates <code>device_N</code>; <em>Router</em>, <em>Source</em>, <em>Client</em> and <em>Worker</em> are placed on the selected device and get the next free port. New entities are linked to the first router automatically. <code>mainServer</code> and <code>apiServer</code> are reserved and cannot be deleted. The API endpoint (<code>apiServer</code>) is part of the main server: the canvas shows it as an <em>API</em> pill docked under the Main Server node, and moving the main server to another device moves its API endpoint with it.</div></li>
             <li><div><b>Arrange and move.</b> Drag an entity into another device box to move it there; drag a device by its header. <em>Arrange</em> lays out <em>By device</em> or <em>By topology</em> (columns by hop distance from the main server); <em>Fit</em> (<kbd>F</kbd>) frames everything. <em>Place all on one device</em> runs the whole cluster on the first device.</div></li>
-            <li><div><b>Draw router links.</b> Shift-drag between two entities, drag from the handle on an entity's right edge, or turn on <em>Link mode</em> (<kbd>L</kbd>) and click two entities. One end of every link must be a router; the API server talks to the main server directly and is not part of the map. <em>Auto-link (star)</em> replaces all links with one router connected to everything.</div></li>
+            <li><div><b>Draw router links.</b> Shift-drag between two entities, drag from the handle on an entity's right edge, or turn on <em>Link mode</em> (<kbd>L</kbd>) and click two entities. One end of every link must be a router; the API endpoint is part of the main server and needs no link of its own. <em>Auto-link (star)</em> replaces all links with one router connected to everything.</div></li>
             <li><div><b>Edit in the inspector.</b> Select anything to edit it. Entities have a name (lower-case first letter — names become Erlang atoms), a port, a device and router links; sources add a type (CSV file, synthetic stream, live sensor), a sending policy (broadcast, round robin, random), a rate and epochs. An unlinked entity shows “not linked — it cannot reach the main server”.</div></li>
           </ol>
           <div class="split">
             <figure class="shot">
-              <button class="shot__frame" type="button"><img src="assets/shots/nd-this-host.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Device inspector of pc1 with the IPv4 field, the This host button (address blurred), a port-conflict warning with a Use free port button, and the Scan the LAN for hosts section."><span class="visually-hidden"> (enlarge)</span></button>
+              <button class="shot__frame" type="button"><img src="assets/shots/nd-this-host.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Device inspector of device local: name, IPv4 127.0.0.1, the This host button (its address blurred), Discover Nerlnet hosts, Scan the LAN for hosts, and the hosted entities with their ports."><span class="visually-hidden"> (enlarge)</span></button>
               <figcaption>Device inspector — This host, port conflicts and LAN scan</figcaption>
             </figure>
             <figure class="shot">
-              <button class="shot__frame" type="button"><img src="assets/shots/nd-port-conflict.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Router r1 selected in the inspector with the warning that port 8084 is also used by client cs on device pc1 and a Use free port button."><span class="visually-hidden"> (enlarge)</span></button>
+              <button class="shot__frame" type="button"><img src="assets/shots/nd-port-conflict.webp" width="1440" height="872" loading="lazy" decoding="async" alt="router_1 selected with the warning that port 8083 is also used by client_1 on device local and a Use free port (8085) button; the inspector also shows the routing policy, failover and the predicted routing table."><span class="visually-hidden"> (enlarge)</span></button>
               <figcaption>Entity inspector — one click moves a clashing entity to a free port</figcaption>
             </figure>
           </div>
@@ -222,6 +237,47 @@ nerldesigner exp_my.json --focus exp_my.json     # start on the page that matche
             <li><strong>Scan the LAN for hosts</strong> pings a CIDR range (default: this machine's /24; /16 to /32 allowed, large ranges ask first) and offers “use for this device” for every host that answers.</li>
             <li><strong>Port conflicts</strong> — two entities on the same port of a device are flagged on the device (<em>Use free port for X</em>) and on the entity (<em>Use free port (N)</em>, the next port no entity of the cluster uses).</li>
             <li>Placeholder addresses such as <code>x.x.x.x</code> are accepted but shown in amber and warned about until you set a real one.</li>
+          </ul>
+          <h3 id="routing">Routers, routes and the routes overlay</h3>
+          <p>When a cluster has more than one router, the path a batch takes matters: it decides which links get busy and how many hops a message makes. Select a router to see, and change, how it chooses.</p>
+          <div class="split">
+            <figure class="shot">
+              <button class="shot__frame" type="button"><img src="assets/shots/nd-router-inspector.webp" width="1440" height="872" loading="lazy" decoding="async" alt="The routing_ring example with router_2 selected: four routers on a ring, the inspector with the routing policy (equal-cost multipath), failover with the share of destinations that have an alternate, traffic shaping and the predicted routing table."><span class="visually-hidden"> (enlarge)</span></button>
+              <figcaption>Router inspector — policy, failover, traffic shaping and the predicted routing table</figcaption>
+            </figure>
+            <figure class="shot">
+              <button class="shot__frame" type="button"><img src="assets/shots/nd-routes-overlay.webp" width="1440" height="872" loading="lazy" decoding="async" alt="The Routes overlay on the routing_ring example: every entity's next hop towards client_2, solid for the chosen next hop, dashed for equal-cost candidates and dotted for failover alternates, with router_2's inspector on the right."><span class="visually-hidden"> (enlarge)</span></button>
+              <figcaption>Routes overlay — every next hop towards one destination</figcaption>
+            </figure>
+          </div>
+          <ul>
+            <li><strong>Policy</strong> — <em>Shortest path</em> (policy <code>"0"</code>) keeps one next hop per destination; <em>Equal-cost multipath</em> (policy <code>"1"</code>) spreads destinations over equally short paths. The choice is per destination and fixed for the run, so batches still arrive in order.</li>
+            <li><strong>Failover</strong> shows the share of destinations that have a loop-free alternate; <strong>traffic shaping</strong> sets class weights, the drop policy and how long the oldest message is kept; <strong>static routes</strong> pin a next hop chosen from the router's neighbours.</li>
+            <li><strong>Routing table (predicted)</strong> lists the next hop, the equal-cost candidates and the alternate for every destination, computed with the same algorithms as the runtime and the Python validator.</li>
+            <li><strong>The Routes overlay</strong> (toolbar, or <em>Show the routes</em> in a router's inspector; <kbd>Esc</kbd> closes it) draws every entity's next hop towards one destination: solid next hops, dashed equal-cost candidates, dotted failover alternates.</li>
+            <li><strong>Links</strong> carry a routing cost (or one derived from the emulated latency) and outage windows. Cluster-wide routing settings (frame hop limit, per-route statistics, failover timing) live under <em>Configuration › Advanced cluster settings</em>.</li>
+          </ul>
+          <p class="muted small">Try it on <a href="examples.html#routing">the routing ring example</a>; the <a href="https://github.com/leondavi/NErlNet/wiki/Router-Policies" rel="noopener">Router Policies</a> wiki page explains the ideas in plain words.</p>
+          <div class="split">
+            <figure class="shot">
+              <button class="shot__frame" type="button"><img src="assets/shots/nd-routing-advanced.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Configuration page, advanced cluster settings for routing: frame hop limit, per-route statistics, and router failover timing (failures before a link is down, hold-down time, return to the primary link, quiet time), above the devices and routers with their policies."><span class="visually-hidden"> (enlarge)</span></button>
+              <figcaption>Advanced cluster settings — routing and router failover</figcaption>
+            </figure>
+            <figure class="shot">
+              <button class="shot__frame" type="button"><img src="assets/shots/nd-api-endpoint.webp" width="1440" height="872" loading="lazy" decoding="async" alt="The main server of the single-machine example selected: its inspector explains that the API endpoint is part of the main server and always runs on the same device, with the API port 8082 and extra arguments."><span class="visually-hidden"> (enlarge)</span></button>
+              <figcaption>The main server and its API endpoint, which always lives on the same device</figcaption>
+            </figure>
+          </div>
+
+          <h3 id="discover">Discover Nerlnet hosts</h3>
+          <p>Instead of typing addresses, let NerlDesigner find the machines on your network that run Nerlnet. <em>Hosts</em> in the toolbar (or <em>Discover Nerlnet hosts</em> in a device's inspector) asks the LAN over UDP and falls back to a TCP sweep; other subnets can be added by address or range.</p>
+          <figure class="shot">
+            <button class="shot__frame" type="button"><img src="assets/shots/nd-discover-hosts.webp" width="1440" height="872" loading="lazy" decoding="async" alt="The Discover Nerlnet hosts window over the routing_ring cluster: demonstration hosts from the app's snapshot mode (lab-node1, lab-node2 busy with a session, jetson-orin-a with two addresses, and a host running an older Nerlnet) with version, state, backends and Add as device or Assign to buttons; the device inspector shows that discovery is online."><span class="visually-hidden"> (enlarge)</span></button>
+            <figcaption>Discover Nerlnet hosts — the demonstration hosts of the app's snapshot mode</figcaption>
+          </figure>
+          <ul>
+            <li>Every host is listed with its name, its address (a choice for machines with several), its Nerlnet version (mismatches are flagged), state and session, worker backends and system.</li>
+            <li><em>Add as device</em> creates a device named after the host; <em>Assign to</em> gives an existing device that address. Devices are then marked online, busy (a session is running) or offline on the canvas, and the worker inspector shows the backends of its host.</li>
           </ul>
           <div class="callout callout--tip">
             <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M10 9v5M10 6.2v.1" stroke-linecap="round"/></svg>
@@ -250,10 +306,10 @@ nerldesigner exp_my.json --focus exp_my.json     # start on the page that matche
             <p><b>Applying replaces</b> the DC, connection map and experiment of the project (standalone worker files are kept). Undo (<kbd>⌘Z</kbd>) is available.</p>
           </div>
           <figure class="shot">
-            <button class="shot__frame" type="button"><img src="assets/shots/nd-fl-cluster.webp" width="1440" height="872" loading="lazy" decoding="async" alt="The cluster generated by the FedAvg · 4 clients recipe: coordinator client cs with server worker ws, clients c1 to c4, sources s1 to s4 and a highlighted collaboration hull; the inspector shows the collaboration fedavg4 with paradigm, token, roles, strategy and round settings."><span class="visually-hidden"> (enlarge)</span></button>
-            <figcaption>Result of the “FedAvg · 4 clients” recipe — the collaboration is drawn as a hull and edited in the inspector</figcaption>
+            <button class="shot__frame" type="button"><img src="assets/shots/nd-fl-cluster.webp" width="1440" height="872" loading="lazy" decoding="async" alt="The cluster created by the FedAvg recipe of the FL wizard: router_1, source_1 to source_4, server_client hosting fed_server, and client_1 to client_4 hosting worker_1 to worker_4, with the collaboration fedavg4 drawn as a shaded group; its inspector shows the paradigm, roles, the FedAvg strategy and the round settings."><span class="visually-hidden"> (enlarge)</span></button>
+            <figcaption>Result of the FedAvg recipe — the collaboration is drawn as a shaded group and edited in the inspector</figcaption>
           </figure>
-          <p>The wizard creates devices <code>pc1…pcN</code>, router <code>r1</code> (plus one per extra device for a tree), a coordinator client <code>cs</code> hosting the server worker <code>ws</code> (<code>wg</code> for hierarchical, <code>wf</code> for fusion), clients <code>c1…cN</code> with their workers and sources <code>s1…sN</code>, one collaboration and an experiment with a training and a prediction phase. Collaborations can also be added by hand with <em>Add › Collaboration</em>; when a project still uses legacy distributed system types, <em>Convert legacy FL → collaborations</em> appears in the toolbar.</p>
+          <p>The wizard uses the same readable names: devices <code>device_1…device_N</code>, <code>router_1</code> (plus <code>router_2</code>… for a two-level tree), a client <code>server_client</code> hosting the server worker (<code>fed_server</code>; <code>global_server</code> for hierarchical, <code>fuser</code> for fusion; edge aggregators are <code>aggregator_1</code>… on <code>aggregator_client_1</code>…), clients <code>client_1…client_N</code> with workers <code>worker_1…worker_N</code> (<code>worker_1_1</code>, <code>worker_1_2</code>… when a client hosts several) and sources <code>source_1…source_N</code>, one collaboration and an experiment with a training and a prediction phase. Collaborations can also be added by hand with <em>Add › Collaboration</em>; when a project still uses legacy distributed system types, <em>Convert legacy FL → collaborations</em> appears in the toolbar.</p>
         </div>
       </section>
 
@@ -265,9 +321,9 @@ nerldesigner exp_my.json --focus exp_my.json     # start on the page that matche
           <p>The whole distributed config, section by section, with a filter box and a live JSON preview.</p>
         </div>
         <div class="prose">
-          <p>The header holds the DC file name and links to the sections — Cluster, Devices, Routers, Sources, Clients, Workers, Models, Collaborations, JSON. <strong>Cluster settings</strong> set the default sending rate (batches/s) and batch size for every source and worker; <strong>Main Server</strong> and <strong>API Server</strong> have a port and extra arguments. Every section has <em>+ Add</em>; rows with a validation problem get a red or amber border and show the messages on hover.</p>
+          <p>The header holds the DC file name and links to the sections — Cluster, Devices, Routers, Sources, Clients, Workers, Models, Collaborations, JSON. <strong>Cluster settings</strong> set the default sending rate (batches/s) and batch size for every source and worker; the <strong>Main Server</strong> card has its port and extra arguments and an <em>API endpoint</em> section with the port and arguments of the Python ApiServer that talks to it. Every section has <em>+ Add</em>; rows with a validation problem get a red or amber border and show the messages on hover.</p>
           <figure class="shot">
-            <button class="shot__frame" type="button"><img src="assets/shots/nd-config-advanced.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Configuration page with the Advanced cluster settings section open: worker batch timeout, transport wire format set to frames, local fast path, largest chunk, requests in flight and random seed, with defaults shown in grey."><span class="visually-hidden"> (enlarge)</span></button>
+            <button class="shot__frame" type="button"><img src="assets/shots/nd-config-advanced.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Configuration page, Advanced cluster settings (3 changed): worker batch timeout, transport (wire format, local fast path, largest chunk, requests in flight), queue limits per traffic class and flow control; empty fields use the default shown in grey."><span class="visually-hidden"> (enlarge)</span></button>
             <figcaption>Advanced cluster settings — leave a field empty to use the default shown in grey</figcaption>
           </figure>
           <h3>Advanced cluster settings</h3>
@@ -278,7 +334,7 @@ nerldesigner exp_my.json --focus exp_my.json     # start on the page that matche
               <thead><tr><th scope="col">Group</th><th scope="col">Fields (default)</th></tr></thead>
               <tbody>
                 <tr><td>Workers</td><td>Worker batch timeout (120000 ms)</td></tr>
-                <tr><td>Transport</td><td>Wire format (legacy HTTP per message, or frames — chunked, traffic classes) · Local fast path (off) · Largest chunk (1048576 bytes) · Requests in flight (2) · Random seed (0)</td></tr>
+                <tr><td>Transport</td><td>Wire format (frames by default — chunked, traffic classes; or legacy HTTP per message) · Local fast path (off) · Largest chunk (1048576 bytes) · Requests in flight (2) · Random seed (0)</td></tr>
                 <tr><td>Queue limits</td><td>Control (0) · Federated updates (64) · Data batches (256) · Bulk transfers (16) messages</td></tr>
                 <tr><td>Flow control</td><td>Credit-based flow control (off) · Initial credits (8) · Credit batch (4) · Credit wait (5000 ms)</td></tr>
                 <tr><td>Results</td><td>Results format (automatic, JSON, binary NRES v1) · Results chunk size (4194304 bytes) · Flush interval (2000 ms)</td></tr>
@@ -303,7 +359,7 @@ nerldesigner exp_my.json --focus exp_my.json     # start on the page that matche
             <li><div><b>Edit the architecture.</b> Set the input tensor shape (e.g. <code>50x5</code>), then click or drag layers from the palette — Linear, Convolution, Pooling, Normalization, Dropout, Reshape, Embedding, Recurrent, Attention &amp; Transformers, Activations. The diagram shows shapes, parameter counts and a memory estimate; right-click a layer to insert, move, duplicate or remove; <em>&lt;/&gt; Code view</em> shows the layer spec as text.</div></li>
           </ol>
           <figure class="shot">
-            <button class="shot__frame" type="button"><img src="assets/shots/nd-workers.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Workers page editing worker_torch_cnn.json: libtorch backend, architecture tab with the input tensor shape 50x1x28x28, a layer graph from input through conv2d, batchnorm, relu and maxpool2d, the layer palette and the layer list with output shapes and parameter counts."><span class="visually-hidden"> (enlarge)</span></button>
+            <button class="shot__frame" type="button"><img src="assets/shots/nd-workers.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Workers page editing worker_torch_cnn.json: libtorch backend, the architecture drawn as a layer graph (conv2d, batch norm, ReLU, max pooling) with shapes along the way, 13 layers and about 207k parameters, the layer palette and the layer list with output shapes."><span class="visually-hidden"> (enlarge)</span></button>
             <figcaption>The libtorch layer designer — shape inference along the graph</figcaption>
           </figure>
           <h3>Training, precision and devices</h3>
@@ -322,7 +378,7 @@ nerldesigner exp_my.json --focus exp_my.json     # start on the page that matche
             </table>
           </div>
           <figure class="shot">
-            <button class="shot__frame" type="button"><img src="assets/shots/nd-training.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Training tab of a libtorch worker with the Optimizer, Learning-rate schedule, Loss, Regularization and stability, Precision and device and Data shapes cards."><span class="visually-hidden"> (enlarge)</span></button>
+            <button class="shot__frame" type="button"><img src="assets/shots/nd-training.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Training tab of a libtorch worker: optimizer (Adam, learning rate 0.001), learning-rate schedule with a preview, loss function, regularization and stability, precision and device."><span class="visually-hidden"> (enlarge)</span></button>
             <figcaption>Training tab — optimizer, schedule, loss, precision and device</figcaption>
           </figure>
           <h3>ONNX models and FP16 artifacts</h3>
@@ -352,12 +408,12 @@ nerldesigner exp_my.json --focus exp_my.json     # start on the page that matche
           </ol>
           <div class="split">
             <figure class="shot">
-              <button class="shot__frame" type="button"><img src="assets/shots/nd-experiment.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Experiment flow, Dataset step: experiment name local_blobs_mlp, classification, batch size 50, dataset file data/local_blobs_5f_3c.csv with 12,000 rows and 8 columns, label columns and the first rows of the CSV, plus at-a-glance tiles."><span class="visually-hidden"> (enlarge)</span></button>
-              <figcaption>Dataset step — the CSV is scanned and previewed</figcaption>
+              <button class="shot__frame" type="button"><img src="assets/shots/nd-experiment.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Experiment flow on the Phases step: training_phase and prediction_phase, the data slices of source_1 and source_2 with their rows, batches and wire precision, and the canvas that maps each source to its target workers."><span class="visually-hidden"> (enlarge)</span></button>
+              <figcaption>Phases — data slices per source and the source-to-worker canvas</figcaption>
             </figure>
             <figure class="shot">
-              <button class="shot__frame" type="button"><img src="assets/shots/nd-experiment-phases.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Phases step: a timeline with training_phase and prediction_phase, and the slice table of the training phase with source, first sample, number of batches, rows streamed, transmission precision and target workers."><span class="visually-hidden"> (enlarge)</span></button>
-              <figcaption>Phases — slices per source, precision and target workers</figcaption>
+              <button class="shot__frame" type="button"><img src="assets/shots/nd-experiment-phases.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Experiment flow, sources to target workers: source_1 deals 120 batches round robin to worker_1 and worker_2 on client_1, source_2 broadcasts to worker_3 and worker_4 on client_2, above a dataset map of the rows each phase and source uses."><span class="visually-hidden"> (enlarge)</span></button>
+              <figcaption>Sources → target workers, and the dataset map</figcaption>
             </figure>
           </div>
           <div class="callout callout--tip">
@@ -377,8 +433,8 @@ nerldesigner exp_my.json --focus exp_my.json     # start on the page that matche
         <div class="prose">
           <div class="split">
             <figure class="shot">
-              <button class="shot__frame" type="button"><img src="assets/shots/nd-link.webp" width="1440" height="872" loading="lazy" decoding="async" alt="A link between router r1 and client cs selected: the inspector shows network emulation for both directions with latency 20 ms, jitter 5 ms, bandwidth and queue length inherited, packet loss 1.5 percent and lossy traffic classes."><span class="visually-hidden"> (enlarge)</span></button>
-              <figcaption>Network emulation for the link r1 ⇆ cs</figcaption>
+              <button class="shot__frame" type="button"><img src="assets/shots/nd-link.webp" width="1440" height="872" loading="lazy" decoding="async" alt="The link router_1 to client_1 selected: the inspector shows its routing cost and network emulation in both directions, with latency 20 ms, jitter 5 ms, packet loss 1.5 percent and the lossy traffic classes, while bandwidth and queue length inherit the defaults."><span class="visually-hidden"> (enlarge)</span></button>
+              <figcaption>Network emulation for the link router_1 ⇆ client_1</figcaption>
             </figure>
             <div class="table-wrap" style="align-self:start">
               <table class="table">
@@ -414,7 +470,7 @@ nerldesigner exp_my.json --focus exp_my.json     # start on the page that matche
             <li><strong>Save</strong> (<kbd>⌘S</kbd>) writes every document into the project folder; a new project asks for a folder (starting in <code>~/.nerlnet/json</code>). The DC and experiment file names are edited in the Configuration and Experiment headers; <em>Export single file ›</em> writes one document.</li>
           </ul>
           <figure class="shot">
-            <button class="shot__frame" type="button"><img src="assets/shots/nd-validation.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Validation page with zero errors, warnings and notes and the message: Everything checks out — the project is ready to run."><span class="visually-hidden"> (enlarge)</span></button>
+            <button class="shot__frame" type="button"><img src="assets/shots/nd-validation.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Validation page with zero errors, warnings and notes and the message that everything checks out and the project is ready to run."><span class="visually-hidden"> (enlarge)</span></button>
             <figcaption>Validation — a clean project</figcaption>
           </figure>
         </div>
@@ -433,7 +489,7 @@ nerldesigner exp_my.json --focus exp_my.json     # start on the page that matche
             <li><div><b>NerlWorld opens the project folder</b> as its workspace in a separate process, so closing NerlDesigner does not close it. Continue with the <a href="nerlworld.html">NerlWorld guide</a>.</div></li>
             <li><div><b>Edit while you run.</b> NerlWorld's Setup step has <em>Open in NerlDesigner</em>; after saving here, press <em>Revert</em> there to reload the files.</div></li>
           </ol>
-          <p>The <strong>Run</strong> page offers the same building blocks without NerlWorld: the Nerlnet folder (<em>Detect</em>), <em>Build (NerlnetBuild.sh)</em>, <em>Run Nerlnet (NerlnetRun.sh)</em>, <em>Launch JupyterLab</em>, <em>Save project into inputJsonsFiles/</em>, a TCP probe of every entity port and a console per started process.</p>
+          <p>The <strong>Run</strong> page offers the same building blocks without NerlWorld: the Nerlnet folder (<em>Detect</em>), <em>Build</em>, <em>Run Nerlnet (NerlnetRun.sh)</em>, <em>Launch JupyterLab</em>, <em>Save project into inputJsonsFiles/</em>, a TCP probe of every entity port and a console per started process.</p>
         </div>
       </section>
 
@@ -485,8 +541,8 @@ nerldesigner exp_my.json --focus exp_my.json     # start on the page that matche
           <p>Light or dark — NerlDesigner follows the theme you pick in the top bar or the View menu.</p>
         </div>
         <figure class="shot" style="margin-bottom:22px">
-          <button class="shot__frame" type="button"><img src="assets/shots/nd-cluster-light.webp" width="1440" height="872" loading="lazy" decoding="async" alt="NerlDesigner in the light theme showing the federated cluster with its collaboration inspector."><span class="visually-hidden"> (enlarge)</span></button>
-          <figcaption>The light theme</figcaption>
+          <button class="shot__frame" type="button"><img src="assets/shots/nd-cluster-light.webp" width="1440" height="872" loading="lazy" decoding="async" alt="NerlDesigner in the light theme: the single-machine cluster with the main server selected; its inspector holds the API endpoint settings (API port 8082) and the router link to router_1."><span class="visually-hidden"> (enlarge)</span></button>
+          <figcaption>The light theme, with the main server and its API endpoint selected</figcaption>
         </figure>
         <div class="pager">
           <a href="nerlworld.html"><small>Next guide</small><b>Run it in NerlWorld →</b><span>Prepare, execute, monitor and compare.</span></a>
@@ -501,15 +557,14 @@ nerldesigner exp_my.json --focus exp_my.json     # start on the page that matche
         <div class="footer__grid">
           <div class="footer__about">
             <a class="brand" href="index.html" aria-label="Nerlnet home">
-              <img src="assets/nerlnet-mark.svg" alt="" width="30" height="30">
-              <span class="brand__text"><span class="brand__word">NERL<b>NET</b></span></span>
+              <span class="brand__badge"><img src="assets/nerlnet-lockup.svg" alt="" width="100" height="30"></span>
             </a>
             <p>An open-source framework for researching and deploying distributed machine learning on IoT and edge devices. Version <span data-version></span>.</p>
           </div>
           <div>
             <h2>Learn</h2>
             <ul>
-              <li><a href="index.html#start">Get started</a></li>
+              <li><a href="get-started.html">Get started</a></li>
               <li><a href="examples.html">Examples</a></li>
               <li><a href="nerldesigner.html">NerlDesigner guide</a></li>
               <li><a href="nerlworld.html">NerlWorld guide</a></li>
@@ -519,7 +574,9 @@ nerldesigner exp_my.json --focus exp_my.json     # start on the page that matche
             <h2>Docs</h2>
             <ul>
               <li><a href="https://github.com/leondavi/NErlNet/blob/master/docs/Install.md" rel="noopener">Install guide</a></li>
-              <li><a href="https://github.com/leondavi/NErlNet/blob/master/docs/DistributedLearning.md" rel="noopener">Distributed learning</a></li>
+              <li><a href="https://github.com/leondavi/NErlNet/wiki" rel="noopener">Wiki</a></li>
+              <li><a href="https://github.com/leondavi/NErlNet/wiki/Distributed-Machine-Learning-Explained" rel="noopener">Distributed ML, explained</a></li>
+              <li><a href="https://github.com/leondavi/NErlNet/blob/master/docs/DistributedLearning.md" rel="noopener">Distributed learning reference</a></li>
               <li><a href="https://github.com/leondavi/NErlNet/blob/master/docs/CHANGELOG.md" rel="noopener">Changelog</a></li>
               <li><a href="index.html#cite">Cite Nerlnet</a></li>
             </ul>

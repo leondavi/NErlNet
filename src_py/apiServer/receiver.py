@@ -25,6 +25,8 @@ Routes:
   /trainRes /predRes  legacy json results (one message per phase).
   /statistics    statistics of all entities (COMMUNICATION_STATS event).
   /flRound       federated learning round records (nerlFLDB.py).
+  /modelsCheckpoint  report of a saveModels / loadModels request (json, see
+                 CheckpointReports); always answered 200 when it is a report.
   /terminate     TERMINATE event, then the receiver stops.
 
 The server is a werkzeug make_server() running in a daemon thread:
@@ -32,6 +34,7 @@ start_receiver() raises the real OSError when the address cannot be bound
 and stop_receiver() shuts it down (the port is released).
 A request handler never raises: errors are logged and answered with 4xx/5xx.
 """
+import json
 import logging
 import os
 import socket
@@ -409,6 +412,60 @@ class flRound(Resource):
         return "OK", 200
 
 
+class CheckpointReports():
+    """
+    Reports of saveModels / loadModels requests, by request id:
+    {"request": id, "op": "save" | "load", "dir": str | None,
+     "results": {worker: {"ok": True, "path": str} | {"ok": False, "error": str}},
+     "missing": [workers that did not answer in time]}.
+    ApiServer.save_models / load_models wait for the report of their request.
+    """
+    MAX_KEPT = 64
+
+    def __init__(self):
+        self._cond = threading.Condition()
+        self._reports = OrderedDict()
+
+    def put(self, report : dict):
+        with self._cond:
+            self._reports[report["request"]] = report
+            while len(self._reports) > self.MAX_KEPT:
+                self._reports.popitem(last=False)
+            self._cond.notify_all()
+
+    def wait(self, request_id : int, timeout : float):
+        """The report of request_id (removed from the registry), or None after timeout seconds."""
+        with self._cond:
+            if not self._cond.wait_for(lambda: request_id in self._reports, timeout=timeout):
+                return None
+            return self._reports.pop(request_id)
+
+
+def parse_checkpoint_report(raw_body : bytes) -> dict:
+    """Validated report of the main server; raises ValueError for anything else."""
+    report = json.loads(raw_body.decode("utf-8"))
+    if not isinstance(report, dict) or not isinstance(report.get("request"), int) or report.get("op") not in ("save", "load"):
+        raise ValueError("not a checkpoint report")
+    results = report.get("results", {})
+    missing = report.get("missing", [])
+    if not isinstance(results, dict) or not all(isinstance(v, dict) for v in results.values()) or not isinstance(missing, list):
+        raise ValueError("malformed checkpoint report")
+    return {"request": report["request"], "op": report["op"], "dir": report.get("dir"),
+            "results": results, "missing": [str(worker) for worker in missing]}
+
+
+checkpoint_reports = CheckpointReports()
+
+class modelsCheckpoint(Resource):
+    def post(self):
+        try:
+            checkpoint_reports.put(parse_checkpoint_report(request.get_data()))
+        except Exception as error:
+            LOG_WARNING(f"/modelsCheckpoint report ignored: {error}")
+            return "IGNORED", 400
+        return "OK", 200
+
+
 #Listener Server list of resources:
 api.add_resource(ack, "/ackPy")
 api.add_resource(trainRes, "/trainRes")
@@ -416,4 +473,5 @@ api.add_resource(predictRes, "/predRes")
 api.add_resource(phaseResults, "/phaseResults")
 api.add_resource(statistics, "/statistics")
 api.add_resource(flRound, "/flRound")
+api.add_resource(modelsCheckpoint, "/modelsCheckpoint")
 api.add_resource(terminate, "/terminate")

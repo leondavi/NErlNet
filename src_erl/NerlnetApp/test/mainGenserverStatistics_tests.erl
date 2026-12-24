@@ -75,3 +75,21 @@ one_report_per_request({_Holder, Pid, _G}) ->
   [reply(Pid, E) || E <- [statsRouterR1, c1, s1]],
   ?assertEqual(1, reports(1000)),
   ?assert(is_process_alive(Pid)).
+
+%% an entity that never answers: at the deadline the others are reported (once)
+deadline_test_() ->
+  {timeout, 30, fun() ->
+                  application:set_env(nerlnetApp, stats_collect_timeout_ms, 500),
+                  Ctx = {_, Pid, _} = setup(),
+                  try
+                    request(Pid),
+                    reply(Pid, c1),
+                    reply(Pid, statsRouterR1),
+                    ?assertEqual(1, reports(1500)), % s1 never answered
+                    reply(Pid, s1),                 % late: ignored
+                    ?assertEqual(0, reports(800))
+                  after
+                    cleanup(Ctx),
+                    application:unset_env(nerlnetApp, stats_collect_timeout_ms)
+                  end
+                end}.

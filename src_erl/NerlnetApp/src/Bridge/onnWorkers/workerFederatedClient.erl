@@ -50,13 +50,7 @@ controller(FuncName, {GenWorkerEts, WorkerData}) ->
 init({GenWorkerEts, {client, Info, Collab, WorkerName}}) ->
   C = nerlFedClient:new(WorkerName, Collab, maps:get(server, Info), Info),
   put(?FL_CLIENT_KEY, C),
-  {Policy, Limit} = case nerlFedClient:on_wait_policy(C) of
-                      buffer -> {buffer, nerlFedClient:buffer_limit(C)};
-                      continue -> {buffer, nerlFedClient:buffer_limit(C)};
-                      block -> {block, 0}
-                    end,
-  ets:insert(GenWorkerEts, {?WORKER_ETS_ON_WAIT_KEY, Policy}),
-  ets:insert(GenWorkerEts, {?WORKER_ETS_BUFFER_LIMIT_KEY, Limit}),
+  set_wait_policy(GenWorkerEts, C),
   ?LOG_INFO("~p is a federated client of ~p (collaboration ~s, token ~p)",
             [WorkerName, maps:get(server, Info), maps:get(name, Collab), maps:get(token, Collab)]),
   ok.
@@ -73,7 +67,9 @@ pre_idle({GenWorkerEts, train}) ->
     true -> put(?FL_CLIENT_KEY, nerlFedClient:leave(C, env(GenWorkerEts), phase_end));
     false -> ok
   end,
-  put(?FL_CLIENT_KEY, (client())#fl_client{joined = false, awaiting = none}),
+  %% a final update still pending (the stream ended while an update was
+  %% unanswered) is dropped too: a late global model must not send it after the leave
+  put(?FL_CLIENT_KEY, (client())#fl_client{joined = false, awaiting = none, final_pending = false}),
   ok;
 pre_idle({_GenWorkerEts, _Data}) -> ok.
 
@@ -81,16 +77,19 @@ pre_idle({_GenWorkerEts, _Data}) -> ok.
 post_train({GenWorkerEts, Meta}) when is_map(Meta) ->
   StepMeta = #{n => maps:get(n, Meta, 1), loss => loss_value(maps:get(loss, Meta, undefined))},
   {C1, Directive} = nerlFedClient:on_batch(client(), StepMeta, env(GenWorkerEts)),
-  apply_directive(C1, Directive);
+  apply_directive(GenWorkerEts, C1, Directive);
 post_train({_GenWorkerEts, _Legacy}) -> train.
 
 start_stream({GenWorkerEts, [_SourceName, train]}) ->
   C = client(),
-  case C#fl_client.joined orelse C#fl_client.awaiting =:= join of
+  %% after its final update the server retires the client: a stream that
+  %% starts later in the phase (another source) joins again
+  case (C#fl_client.joined andalso not C#fl_client.final_sent) orelse C#fl_client.awaiting =:= join of
     true -> ok;
     false ->
       C1 = nerlFedClient:join(C, env(GenWorkerEts)),
       put(?FL_CLIENT_KEY, C1),
+      set_wait_policy(GenWorkerEts, C1),
       arm_timer(join_retry, ?FL_JOIN_RETRY_MS),
       arm_timer(sync_timeout, nerlFedClient:sync_timeout_ms(C1)),
       ?WORKER_STATE_FL_SYNC
@@ -103,18 +102,26 @@ end_stream({GenWorkerEts, [_SourceName, ModelPhase]}) when ModelPhase =/= predic
   case ActiveStreams of
     [] ->
       {C1, Directive} = nerlFedClient:on_stream_end(client(), env(GenWorkerEts)),
-      apply_directive(C1, Directive);
+      apply_directive(GenWorkerEts, C1, Directive);
     _ -> ok
   end;
 end_stream({_GenWorkerEts, _Data}) -> ok.
 
+%% an fl message is remote input: one the client cannot use (malformed, a
+%% model of another shape) is logged and ignored; raised here it would end
+%% the worker and its client (linked)
 fl({GenWorkerEts, Msg}) ->
-  {C1, Directive} = nerlFedClient:on_message(Msg, client(), env(GenWorkerEts)),
-  case ?FL_MSG_TAG(Msg) of
-    ?FL_JOIN_ACK -> cancel_timer(join_retry);
-    _ -> ok
-  end,
-  apply_directive(C1, Directive).
+  try nerlFedClient:on_message(Msg, client(), env(GenWorkerEts)) of
+    {C1, Directive} ->
+      case catch ?FL_MSG_TAG(Msg) of
+        ?FL_JOIN_ACK -> cancel_timer(join_retry);
+        _ -> ok
+      end,
+      apply_directive(GenWorkerEts, C1, Directive)
+  catch Class:Reason ->
+    ?LOG_WARNING("[nerlFedClient] fl message ignored (~P): ~p:~P", [Msg, 6, Class, Reason, 12]),
+    ok
+  end.
 
 fl_timeout({GenWorkerEts, {fl_timer, Kind, Ref}}) ->
   case get(?TIMER_KEY(Kind)) of
@@ -145,9 +152,13 @@ fl_timeout({GenWorkerEts, {fl_timer, Kind, Ref}}) ->
 
 client() -> get(?FL_CLIENT_KEY).
 
-%% protocol directive -> workerGeneric answer (train | fl_sync | resume | ok)
-apply_directive(C, Directive) ->
+%% protocol directive -> workerGeneric answer (train | fl_sync | resume | ok).
+%% The policy for batches that arrive while waiting follows the client state
+%% (on_wait, or participation.unselected while not sampled): workerGeneric
+%% reads it for every such batch.
+apply_directive(GenWorkerEts, C, Directive) ->
   put(?FL_CLIENT_KEY, C),
+  set_wait_policy(GenWorkerEts, C),
   case Directive of
     sync ->
       arm_timer(sync_timeout, nerlFedClient:sync_timeout_ms(C)),
@@ -157,6 +168,10 @@ apply_directive(C, Directive) ->
       resume;
     continue -> train
   end.
+
+set_wait_policy(GenWorkerEts, C) ->
+  {Policy, Limit} = nerlFedClient:wait_policy(C),
+  ets:insert(GenWorkerEts, [{?WORKER_ETS_ON_WAIT_KEY, Policy}, {?WORKER_ETS_BUFFER_LIMIT_KEY, Limit}]).
 
 %% transport and model access of this worker
 env(GenWorkerEts) ->

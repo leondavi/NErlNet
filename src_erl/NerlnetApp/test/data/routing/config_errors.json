@@ -1,0 +1,76 @@
+{
+  "name": "config_errors",
+  "description": "Invalid values in DC router entries, nerlnetSettings.routing and conn routing sections.",
+  "input": {
+    "conn": {
+      "connectionsMap": {
+        "r1": ["mainServer", "r2"],
+        "r2": ["r3", "s1"],
+        "r3": ["r4", "c1"],
+        "r4": ["r1", "c2"]
+      },
+      "routing": {
+        "linkCosts": {
+          "default": 0,
+          "r1->r3": 2,
+          "r1->zz": 2,
+          "r1-r2": 2,
+          "r2->r2": 2,
+          "r2<->r3": 70000,
+          "r3->r4": "x",
+          "r3<->r4": 1,
+          "r4->r3": 1
+        },
+        "nextHopWeights": {
+          "r1": {"r2": 0, "r3": 1, "zz": 1},
+          "r2": [1],
+          "s1": {"r2": 1}
+        },
+        "staticRoutes": [1]
+      }
+    },
+    "dc": {
+      "nerlnetSettings": {
+        "routing": {
+          "failover": {"failThreshold": 0, "holdDownMs": -5, "revert": "sometimes", "revertQuietMs": "x"},
+          "routeStats": "yes",
+          "ttl": 1
+        }
+      },
+      "routers": [
+        {
+          "failover": "maybe",
+          "name": "r1",
+          "policy": "abc",
+          "qos": {
+            "classWeights": {"best": 1, "control": 0},
+            "dropPolicy": {"data": "middle", "fl": "head"},
+            "maxQueueDelayMs": {"control": 5, "data": -1}
+          }
+        },
+        {
+          "name": "r2",
+          "policy": 1.5,
+          "qos": []
+        },
+        {"name": "r2", "policy": "0"},
+        {"name": "r9", "policy": "0"},
+        {"port": "1"},
+        {
+          "name": "r3",
+          "qos": {
+            "classWeights": 5,
+            "dropPolicy": "tail",
+            "maxQueueDelayMs": []
+          }
+        }
+      ]
+    },
+    "edges": [["r1", "apiServer"], ["apiServer", "r1"], ["r1", "mainServer"], ["mainServer", "r1"], ["r1", "r2"], ["r2", "r1"], ["r2", "r3"], ["r3", "r2"], ["r2", "s1"], ["s1", "r2"], ["r3", "r4"], ["r4", "r3"], ["r3", "c1"], ["c1", "r3"], ["r4", "r1"], ["r1", "r4"], ["r4", "c2"], ["c2", "r4"]],
+    "routers": ["r1", "r2", "r3", "r4"]
+  },
+  "expected": {
+    "errors": ["linkCosts \"default\": cost must be an integer between 1 and 65535", "linkCosts \"r1->r3\": there is no link r1->r3", "linkCosts \"r1->zz\": unknown entity zz", "linkCosts \"r1-r2\": bad link key (use \"A->B\", \"A<->B\" or \"default\")", "linkCosts \"r2->r2\": a link needs two different entities", "linkCosts \"r2<->r3\": cost must be an integer between 1 and 65535", "linkCosts \"r3->r4\": cost must be an integer between 1 and 65535", "linkCosts \"r4->r3\": duplicate link r4->r3", "nerlnetSettings.routing.failover.failThreshold must be a positive integer", "nerlnetSettings.routing.failover.holdDownMs must be a non-negative integer", "nerlnetSettings.routing.failover.revert must be \"never\" or \"auto\"", "nerlnetSettings.routing.failover.revertQuietMs must be a non-negative integer", "nerlnetSettings.routing.routeStats must be a boolean", "nerlnetSettings.routing.ttl must be an integer between 2 and 255", "nextHopWeights.r1.r2 must be an integer between 1 and 100", "nextHopWeights.r1: r3 is not a neighbour of r1", "nextHopWeights.r1: unknown entity zz", "nextHopWeights.r2 must be an object", "nextHopWeights: s1 is not a router", "router r1: failover must be a boolean", "router r1: policy must be an integer", "router r1: qos.classWeights.control must be an integer between 1 and 64", "router r1: qos.dropPolicy.data must be \"tail\" or \"head\"", "router r1: qos.dropPolicy.fl is not allowed (control and fl messages are never dropped)", "router r1: qos.maxQueueDelayMs.control is not allowed (control and fl messages are never dropped)", "router r1: qos.maxQueueDelayMs.data must be a non-negative integer", "router r1: unknown traffic class best in qos.classWeights", "router r2: duplicate entry", "router r2: policy must be an integer", "router r2: qos must be an object", "router r3: qos.classWeights must be an object", "router r3: qos.dropPolicy must be an object", "router r3: qos.maxQueueDelayMs must be an object", "routers: every entry needs a \"name\"", "routing.staticRoutes must be an object"],
+    "result": "error"
+  }
+}

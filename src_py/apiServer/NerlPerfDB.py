@@ -2,20 +2,25 @@ from networkComponents import MAIN_SERVER_STR , NetworkComponents
 from abc import ABC
 
 class EntityPerfDB(ABC): # Abstract Class
+    """Performance statistics of a client (Stats/stats.erl). They measure the Nerlnet
+    VM the client runs in (the BEAM OS process with its NIF threads), not the machine;
+    clients of the same VM report the same values."""
     def __init__(self):
-        self.time_train_active = 0
-        self.time_train_total = 0
+        self.time_train_active = 0  # microseconds: sum of the workers' train NIF times
+        self.time_train_total = 0   # microseconds in the training phase
         self.time_predict_active = 0
         self.time_predict_total = 0
         self.average_gpu_usage_train = 0
         self.average_gpu_memory_usage_predict = 0
-        self.memory_train_ema_usage = 0
+        self.memory_train_ema_usage = 0   # bytes: resident set size of the VM (EMA of the samples)
         self.memory_predict_ema_usage = 0
-        self.memory_train_peak_usage = 0
+        self.memory_train_peak_usage = 0  # bytes: peak resident set size of the VM in the phase
         self.memory_predict_peak_usage = 0
-        self.num_of_cores = 0
-        self.cpu_train_util_per_core = {}  # {core_index: utilization}
-        self.cpu_predict_util_per_core = {}  # {core_index: utilization}
+        self.num_of_cores = 0             # logical processors of the machine
+        # {core_index: percent}: VM CPU time / (phase wall time x num_of_cores) x 100, the same
+        # value for every core; sum / 100 = cores the VM kept busy
+        self.cpu_train_util_per_core = {}
+        self.cpu_predict_util_per_core = {}
         
         
 class ClientPerfDB(EntityPerfDB):

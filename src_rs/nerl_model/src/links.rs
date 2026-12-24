@@ -5,9 +5,15 @@
 //!     "default": {"latencyMs": 0, "jitterMs": 0, "bandwidthKbps": 0,
 //!                 "lossPct": 0, "queuePkts": 0, "lossClasses": ["data"]},
 //!     "r1->c1":  {"latencyMs": 20},
-//!     "r1<->r2": {"bandwidthKbps": 1000}
+//!     "r1<->r2": {"bandwidthKbps": 1000},
+//!     "r2->r1":  {"outages": [[20000, 35000]]}
 //! }
 //! ```
+//!
+//! `outages` lists the windows (`[startMs, endMs]`, `0 <= startMs < endMs`,
+//! any order, no overlap) during which the link is down, relative to the
+//! moment the transport of the sending entity is configured. Devices before
+//! Nerlnet 1.7.2 reject a connection map that uses it (unknown property).
 //!
 //! Parsing and validation mirror `src_erl/NerlnetApp/src/nerlLinksProperties.erl`
 //! and `src_py/apiServer/links_properties.py` (same rules and messages):
@@ -35,7 +41,10 @@ pub const LINK_TRAFFIC_CLASSES: &[&str] = &["control", "fl", "data", "bulk"];
 /// Numeric properties and their maximum.
 pub const LINK_NUMERIC_PROPS: &[(&str, Option<f64>)] =
     &[("latencyMs", None), ("jitterMs", None), ("bandwidthKbps", None), ("lossPct", Some(LINK_MAX_LOSS_PCT)), ("queuePkts", None)];
-pub const LINK_PROPS: &[&str] = &["latencyMs", "jitterMs", "bandwidthKbps", "lossPct", "queuePkts", "lossClasses"];
+pub const LINK_PROPS: &[&str] = &["latencyMs", "jitterMs", "bandwidthKbps", "lossPct", "queuePkts", "lossClasses", "outages"];
+
+/// One outage window `[start, end)` in milliseconds.
+pub type Outage = (f64, f64);
 
 /// Emulated properties of one directed link.
 #[derive(Clone, Debug, PartialEq)]
@@ -48,6 +57,8 @@ pub struct LinkProps {
     /// 0 = unlimited.
     pub queue_pkts: f64,
     pub loss_classes: Vec<String>,
+    /// Down windows, sorted by start.
+    pub outages: Vec<Outage>,
 }
 
 impl Default for LinkProps {
@@ -60,6 +71,7 @@ impl Default for LinkProps {
             loss_pct: 0.0,
             queue_pkts: 0.0,
             loss_classes: vec!["data".into()],
+            outages: Vec::new(),
         }
     }
 }
@@ -110,6 +122,11 @@ impl LinkProps {
         }
         if self.queue_pkts > 0.0 {
             parts.push(format!("q {}", trim(self.queue_pkts)));
+        }
+        match self.outages.len() {
+            0 => {}
+            1 => parts.push("1 outage".into()),
+            n => parts.push(format!("{n} outages")),
         }
         parts.join(" · ")
     }
@@ -187,12 +204,59 @@ fn erl_float(s: &str) -> bool {
     digits(int) && digits(frac) && exp.is_none_or(|e| digits(unsign(e)))
 }
 
-/// Python-like rendering of a value in messages (`'abc'`, `5`, `[...]`).
+/// Python-like rendering of a value in messages (`'abc'`, `5`, `[1, 'x']`).
 fn repr(v: &Value) -> String {
     match v {
         Value::String(s) => format!("'{s}'"),
+        Value::Array(a) => format!("[{}]", a.iter().map(repr).collect::<Vec<_>>().join(", ")),
+        Value::Object(m) => format!("{{{}}}", m.iter().map(|(k, v)| format!("'{k}': {}", repr(v))).collect::<Vec<_>>().join(", ")),
+        Value::Bool(true) => "True".into(),
+        Value::Bool(false) => "False".into(),
+        Value::Null => "None".into(),
         other => other.to_string(),
     }
+}
+
+/// A number as Python prints the value `_to_number` returns (`5`, `2.5`, `3.0`).
+fn py_number(v: &Value, n: f64) -> String {
+    let integral = match v {
+        Value::Number(x) => x.is_i64() || x.is_u64(),
+        Value::String(s) => erl_integer(s.trim()),
+        _ => false,
+    };
+    if integral {
+        format!("{n:.0}")
+    } else if n.fract() == 0.0 && n.abs() < 1e16 {
+        format!("{n:.1}")
+    } else {
+        format!("{n}")
+    }
+}
+
+/// Parse `outages` (`_parse_outages`): windows sorted by start.
+pub fn parse_outages(value: &Value) -> Result<Vec<Outage>, String> {
+    let list = value.as_array().ok_or_else(|| format!("outages must be a list of [startMs, endMs] windows, got {}", repr(value)))?;
+    let mut windows: Vec<(Outage, String)> = Vec::new();
+    for w in list {
+        let pair =
+            w.as_array().filter(|a| a.len() == 2).ok_or_else(|| format!("outages: a window must be [startMs, endMs], got {}", repr(w)))?;
+        let (Some(start), Some(end)) = (to_number(&pair[0]), to_number(&pair[1])) else {
+            return Err(format!("outages: window bounds must be numbers, got {}", repr(w)));
+        };
+        if start < 0.0 || end <= start {
+            return Err(format!("outages: a window needs 0 <= startMs < endMs, got {}", repr(w)));
+        }
+        windows.push(((start, end), py_number(&pair[0], start)));
+    }
+    windows.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    for pair in windows.windows(2) {
+        let ((_, prev_end), _) = pair[0];
+        let ((start, _), ref shown) = pair[1];
+        if start < prev_end {
+            return Err(format!("outages: windows overlap at {shown} ms"));
+        }
+    }
+    Ok(windows.into_iter().map(|(w, _)| w).collect())
 }
 
 /// Parse one properties object over `base` (`_parse_props`).
@@ -211,6 +275,10 @@ pub fn parse_props(props: &Value, base: &LinkProps) -> Result<LinkProps, String>
                 classes.push(name);
             }
             p.loss_classes = classes;
+            continue;
+        }
+        if prop == "outages" {
+            p.outages = parse_outages(value)?;
             continue;
         }
         let Some(&(_, max)) = LINK_NUMERIC_PROPS.iter().find(|(k, _)| k == prop) else {
@@ -401,6 +469,39 @@ pub fn set_loss_classes(cm: &mut ConnectionMap, key: &str, classes: Option<&[Str
     }
 }
 
+/// Set `outages` (`None` or an empty list removes it: inherit the default).
+/// Integral bounds are stored as JSON integers.
+pub fn set_outages(cm: &mut ConnectionMap, key: &str, windows: Option<&[Outage]>) -> bool {
+    match windows {
+        None | Some([]) => {
+            remove_prop(cm, key, "outages");
+            true
+        }
+        Some(list) => {
+            let num = |x: f64| {
+                if x.fract() == 0.0 && x.abs() < 9.0e15 {
+                    Value::from(x as i64)
+                } else {
+                    serde_json::Number::from_f64(x).map(Value::Number).unwrap_or(Value::from(0))
+                }
+            };
+            match entry_mut(cm, key) {
+                Some(m) => {
+                    m.insert("outages".into(), Value::Array(list.iter().map(|&(a, b)| Value::Array(vec![num(a), num(b)])).collect()));
+                    true
+                }
+                None => false,
+            }
+        }
+    }
+}
+
+/// Link keys whose entry uses `outages` (refused by devices before 1.7.2).
+pub fn keys_with_outages(cm: &ConnectionMap) -> Vec<String> {
+    let Some(Value::Object(m)) = section(cm) else { return Vec::new() };
+    m.iter().filter(|(_, v)| v.get("outages").is_some_and(|o| o.as_array().is_none_or(|a| !a.is_empty()))).map(|(k, _)| k.clone()).collect()
+}
+
 /// Remove one property; an entry left empty is removed, and so is an empty section.
 pub fn remove_prop(cm: &mut ConnectionMap, key: &str, prop: &str) {
     if let Some(Value::Object(sec)) = cm.extras.get_mut(LINKS_PROPERTIES_FIELD) {
@@ -538,6 +639,40 @@ mod tests {
         assert!(parse(&c, &[]).errors[0].1.contains("duplicate link r1->r2"));
         let c = with_links(serde_json::json!([1]));
         assert!(parse(&c, &[]).errors[0].1.contains("not an object"));
+    }
+
+    #[test]
+    fn outages_follow_the_python_rules() {
+        let ok = with_links(serde_json::json!({"r2->r1": {"outages": [[60000, 61000], ["20000", 35000.5]]}}));
+        let p = parse(&ok, &[]);
+        assert!(p.errors.is_empty(), "{:?}", p.errors);
+        assert_eq!(p.lookup("r2", "r1").outages, vec![(20000.0, 35000.5), (60000.0, 61000.0)]);
+        assert_eq!(p.lookup("r2", "r1").label(), "2 outages");
+        assert!(p.lookup("r1", "r2").outages.is_empty());
+        let msg = |v: Value| {
+            let c = with_links(serde_json::json!({"r2->r1": {"outages": v}}));
+            parse(&c, &[]).errors[0].1.clone()
+        };
+        assert_eq!(msg(serde_json::json!(5)), "linksProperties['r2->r1']: outages must be a list of [startMs, endMs] windows, got 5");
+        assert_eq!(
+            msg(serde_json::json!([[1, 2, 3]])),
+            "linksProperties['r2->r1']: outages: a window must be [startMs, endMs], got [1, 2, 3]"
+        );
+        assert_eq!(msg(serde_json::json!([[1, "x"]])), "linksProperties['r2->r1']: outages: window bounds must be numbers, got [1, 'x']");
+        assert_eq!(msg(serde_json::json!([[5, 5]])), "linksProperties['r2->r1']: outages: a window needs 0 <= startMs < endMs, got [5, 5]");
+        assert_eq!(
+            msg(serde_json::json!([[-1, 5]])),
+            "linksProperties['r2->r1']: outages: a window needs 0 <= startMs < endMs, got [-1, 5]"
+        );
+        assert_eq!(msg(serde_json::json!([[10, 30], [20, 40]])), "linksProperties['r2->r1']: outages: windows overlap at 20 ms");
+        assert_eq!(msg(serde_json::json!([[10, 30], [20.0, 40]])), "linksProperties['r2->r1']: outages: windows overlap at 20.0 ms");
+        // editing
+        let mut c = cm(base());
+        assert!(set_outages(&mut c, "r2->r1", Some(&[(20000.0, 35000.0)])));
+        assert_eq!(entry(&c, "r2->r1").unwrap()["outages"], serde_json::json!([[20000, 35000]]));
+        assert_eq!(keys_with_outages(&c), vec!["r2->r1".to_string()]);
+        assert!(set_outages(&mut c, "r2->r1", None));
+        assert!(section(&c).is_none());
     }
 
     #[test]

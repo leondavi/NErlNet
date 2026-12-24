@@ -4,7 +4,7 @@
 # Part of the Nerlnet script helpers; sourced by scripts/lib/nerlnet_common.sh.
 # bash 3.2 compatible (macOS /bin/bash).
 #
-# Used by NerlnetInstall.sh (--torch*, never needs root) and NerlnetBuild.sh.
+# Used by NerlnetInstall.sh (--torch*, never needs root) and its build command.
 # The result of an installation is build/torch_env.sh which exports:
 #   TORCH_ROOT          libtorch root (contains include/, lib/, share/cmake/Torch)
 #   TORCH_CMAKE_PREFIX  $TORCH_ROOT/share/cmake/Torch (pass as -DTorch_DIR)

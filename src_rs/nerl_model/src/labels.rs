@@ -91,6 +91,59 @@ const FIELDS: &[(&str, Label)] = &[
         "settings.results.flushIntervalMs",
         l("flushIntervalMs", "Results flush interval", "How often buffered results are sent", "ms", "2000"),
     ),
+    // ---- routing (nerlnetSettings.routing, see nerl_settings and routing)
+    (
+        "settings.routing.ttl",
+        l(
+            "ttl",
+            "Frame hop limit",
+            "Initial time to live of the frames an entity sends; must be at least the longest forwarding path (2–255)",
+            "hops",
+            "16",
+        ),
+    ),
+    (
+        "settings.routing.routeStats",
+        l("routeStats", "Per-route statistics", "Count forwarded messages per destination and next hop (always on with ECMP)", "", ""),
+    ),
+    (
+        "settings.routing.failover.failThreshold",
+        l("failThreshold", "Failures before a link is down", "Consecutive hard send failures that mark a link down", "failures", "3"),
+    ),
+    (
+        "settings.routing.failover.holdDownMs",
+        l("holdDownMs", "Hold-down time", "How long a down link waits before it is probed again (automatic revert)", "ms", "5000"),
+    ),
+    (
+        "settings.routing.failover.revert",
+        l("revert", "Return to the primary link", "Never: stay on the alternate until the next deployment. Auto: probe and return when the link is back", "", "never"),
+    ),
+    (
+        "settings.routing.failover.revertQuietMs",
+        l("revertQuietMs", "Quiet time before returning", "The alternate links must be idle this long before traffic returns to the primary link", "ms", "1000"),
+    ),
+    // ---- router options (DC router entries, see routing)
+    ("router.failover", l("failover", "Failover", "Detour frames over a loop-free alternate when a link goes down (frame wire only)", "", "")),
+    ("router.qos", l("qos", "Traffic shaping", "Weights and drop rules of this router's outgoing links", "", "")),
+    ("qos.classWeights", l("classWeights", "Class weights", "Share of the outgoing link each traffic class gets (1–64)", "", "")),
+    ("qos.classWeights.control", l("control", "Control messages", "Weight of control traffic (default 8)", "", "8")),
+    ("qos.classWeights.fl", l("fl", "Federated updates", "Weight of federated learning traffic (default 4)", "", "4")),
+    ("qos.classWeights.data", l("data", "Data batches", "Weight of data traffic (default 2)", "", "2")),
+    ("qos.classWeights.bulk", l("bulk", "Bulk transfers", "Weight of bulk traffic such as results (default 1)", "", "1")),
+    ("qos.dropPolicy", l("dropPolicy", "When a queue is full", "Which message is dropped when a data or bulk queue is full", "", "")),
+    ("qos.dropPolicy.data", l("data", "Data batches", "Drop the newest (tail) or the oldest queued (head) data batch", "", "tail")),
+    ("qos.dropPolicy.bulk", l("bulk", "Bulk transfers", "Drop the newest (tail) or the oldest queued (head) bulk message", "", "tail")),
+    ("qos.maxQueueDelayMs", l("maxQueueDelayMs", "Oldest message kept", "Messages queued longer than this are dropped (0 = keep all)", "ms", "")),
+    ("qos.maxQueueDelayMs.data", l("data", "Data batches", "Drop data batches queued longer than this (0 = off)", "ms", "500")),
+    ("qos.maxQueueDelayMs.bulk", l("bulk", "Bulk transfers", "Drop bulk messages queued longer than this (0 = off)", "ms", "0")),
+    // ---- conn routing section (see routing)
+    ("routing.linkCosts", l("linkCosts", "Link costs", "Cost of each directed link used by the shortest path computation (1–65535)", "", "")),
+    ("routing.staticRoutes", l("staticRoutes", "Static routes", "Pinned next hops per destination; never failed over", "", "")),
+    ("routing.nextHopWeights", l("nextHopWeights", "Next hop weights", "Weighted equal-cost multipath (validated, not applied yet)", "", "")),
+    ("link.cost", l("linkCosts", "Link cost", "Routing cost of this link (default 1); higher costs steer traffic away", "", "1")),
+    ("link.outages", l("outages", "Outages", "Windows during which the link is down, from the moment the transport starts (needs Nerlnet 1.7.2 on every device)", "ms", "20000-35000")),
+    ("route.destination", l("destination", "Destination", "The entity the route leads to", "", "")),
+    ("route.nextHop", l("nextHop", "Next hop", "The neighbour messages to the destination are forwarded to", "", "")),
     // ---- link emulation (linksProperties of a connection map, see links)
     ("link.latencyMs", l("latencyMs", "Latency", "One-way delay added to every message", "ms", "20")),
     ("link.jitterMs", l("jitterMs", "Jitter", "Random variation of the delay", "ms", "5")),
@@ -100,12 +153,26 @@ const FIELDS: &[(&str, Label)] = &[
     ("link.lossClasses", l("lossClasses", "Lossy traffic", "Traffic classes subject to the emulated loss", "", "data")),
     ("port", l("port", "Port", "HTTP port the entity listens on (1–65535)", "", "8081")),
     ("server.args", l("args", "Extra arguments", "Additional start-up arguments", "", "")),
-    ("mainServer", l("mainServer", "Main Server", "The cluster controller (exactly one)", "", "")),
-    ("apiServer", l("apiServer", "API Server", "Experiment control and API endpoint (exactly one)", "", "")),
+    ("mainServer", l("mainServer", "Main Server", "The cluster controller (exactly one), with its API endpoint", "", "")),
+    (
+        "apiServer",
+        l(
+            "apiServer",
+            "API endpoint",
+            "Part of the main server: the Python ApiServer talks to the main server through this endpoint (a separate process on its own port, on the main server's device)",
+            "",
+            "",
+        ),
+    ),
+    (
+        "api.port",
+        l("port", "API port", "Port the Python ApiServer listens on; the main server sends it results and status here", "", "8082"),
+    ),
+    ("api.args", l("args", "API extra arguments", "Additional start-up arguments of the API endpoint", "", "")),
     // ---- devices
     ("name", l("name", "Name", "Unique name; lower-case first letter, then letters, digits or _", "", "c1")),
     ("ipv4", l("ipv4", "IP address", "Address other devices reach this host at", "", "192.168.1.10")),
-    ("entities", l("entities", "Hosted entities", "Servers, routers, sources and clients running on this device", "", "")),
+    ("entities", l("entities", "Hosted entities", "The main server (with its API endpoint), routers, sources and clients running on this device", "", "")),
     // ---- routers / sources / clients
     ("router.policy", l("policy", "Routing", "How the router forwards messages", "", "")),
     ("source.policy", l("policy", "Sending policy", "How batches are distributed to the source's workers", "", "")),
@@ -460,7 +527,12 @@ pub fn humanize(key: &str) -> String {
 
 /// `(field, raw value, label)` for enumerations.
 const VALUES: &[(&str, &str, &str)] = &[
-    ("router.policy", "0", "Routing table"),
+    ("router.policy", "0", "Shortest path (routing table)"),
+    ("router.policy", "1", "Equal-cost multipath (ECMP)"),
+    ("settings.routing.failover.revert", "never", "Never (until the next deployment)"),
+    ("settings.routing.failover.revert", "auto", "Automatically when the link is back"),
+    ("qos.dropPolicy", "tail", "Drop the newest (tail)"),
+    ("qos.dropPolicy", "head", "Drop the oldest (head)"),
     ("source.policy", "0", "Broadcast to all workers"),
     ("source.policy", "1", "Round robin"),
     ("source.policy", "2", "Random"),
@@ -748,9 +820,32 @@ mod tests {
             "settings.batchSize",
             "port",
             "server.args",
+            "mainServer",
+            "apiServer",
+            "api.port",
+            "api.args",
             "ipv4",
             "entities",
             "router.policy",
+            "router.failover",
+            "router.qos",
+            "qos.classWeights",
+            "qos.classWeights.control",
+            "qos.classWeights.fl",
+            "qos.classWeights.data",
+            "qos.classWeights.bulk",
+            "qos.dropPolicy",
+            "qos.dropPolicy.data",
+            "qos.dropPolicy.bulk",
+            "qos.maxQueueDelayMs",
+            "qos.maxQueueDelayMs.data",
+            "qos.maxQueueDelayMs.bulk",
+            "routing.linkCosts",
+            "routing.staticRoutes",
+            "routing.nextHopWeights",
+            "link.cost",
+            "route.destination",
+            "route.nextHop",
             "source.policy",
             "source.frequency",
             "source.epochs",
@@ -803,7 +898,12 @@ mod tests {
         assert_eq!(title("lr"), "Learning rate");
         assert_eq!(title("source.policy"), "Sending policy");
         assert_eq!(value("source.policy", "0"), "Broadcast to all workers");
-        assert_eq!(value("router.policy", "0"), "Routing table");
+        assert_eq!(value("router.policy", "0"), "Shortest path (routing table)");
+        assert_eq!(value("router.policy", "1"), "Equal-cost multipath (ECMP)");
+        for (_, code) in defs::ROUTER_POLICIES {
+            assert!(VALUES.iter().any(|(f, raw, _)| *f == "router.policy" && raw == code), "router policy {code} has no friendly value");
+        }
+        assert_eq!(value("settings.routing.failover.revert", "auto"), "Automatically when the link is back");
         assert_eq!(value("optimizer", "unknown_opt"), "unknown_opt");
         assert!(tooltip("lr").ends_with("JSON key: lr"));
         assert_eq!(named("train.epochs"), "Local epochs per batch (epochs)");

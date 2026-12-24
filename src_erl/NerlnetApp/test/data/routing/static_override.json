@@ -1,0 +1,252 @@
+{
+  "name": "static_override",
+  "description": "Ring, policy 0, static routes r1 -> r2 via r4 (longer: info) and r2 -> c2 via r3 (same cost).",
+  "input": {
+    "conn": {
+      "connectionsMap": {
+        "r1": ["mainServer", "r2"],
+        "r2": ["r3", "s1"],
+        "r3": ["r4", "c1"],
+        "r4": ["r1", "c2"]
+      },
+      "routing": {
+        "staticRoutes": {
+          "r1": {"r2": "r4"},
+          "r2": {"c2": "r3"}
+        }
+      }
+    },
+    "dc": {
+      "routers": [
+        {"name": "r1", "policy": "0", "port": "8086"},
+        {"name": "r2", "policy": "0", "port": "8086"},
+        {"name": "r3", "policy": "0", "port": "8086"},
+        {"name": "r4", "policy": "0", "port": "8086"}
+      ]
+    },
+    "edges": [["r1", "apiServer"], ["apiServer", "r1"], ["r1", "mainServer"], ["mainServer", "r1"], ["r1", "r2"], ["r2", "r1"], ["r2", "r3"], ["r3", "r2"], ["r2", "s1"], ["s1", "r2"], ["r3", "r4"], ["r4", "r3"], ["r3", "c1"], ["c1", "r3"], ["r4", "r1"], ["r1", "r4"], ["r4", "c2"], ["c2", "r4"]],
+    "routers": ["r1", "r2", "r3", "r4"]
+  },
+  "expected": {
+    "alternates": {
+      "r1": {
+        "c1": {"protection": "node", "via": "r4"},
+        "c2": {"protection": "link", "via": "r2"},
+        "r3": {"protection": "node", "via": "r4"},
+        "s1": {"protection": "link", "via": "r4"}
+      },
+      "r2": {
+        "r4": {"protection": "node", "via": "r3"}
+      },
+      "r3": {
+        "apiServer": {"protection": "node", "via": "r4"},
+        "mainServer": {"protection": "node", "via": "r4"},
+        "r1": {"protection": "node", "via": "r4"},
+        "r4": {"protection": "link", "via": "r2"}
+      },
+      "r4": {
+        "apiServer": {"protection": "link", "via": "r3"},
+        "c1": {"protection": "link", "via": "r1"},
+        "mainServer": {"protection": "link", "via": "r3"},
+        "r1": {"protection": "link", "via": "r3"},
+        "r3": {"protection": "link", "via": "r1"},
+        "s1": {"protection": "node", "via": "r1"}
+      }
+    },
+    "candidates": {
+      "r1": {
+        "apiServer": ["apiServer"],
+        "c1": ["r2", "r4"],
+        "c2": ["r4"],
+        "mainServer": ["mainServer"],
+        "r2": ["r2"],
+        "r3": ["r2", "r4"],
+        "r4": ["r4"],
+        "s1": ["r2"]
+      },
+      "r2": {
+        "apiServer": ["r1"],
+        "c1": ["r3"],
+        "c2": ["r1", "r3"],
+        "mainServer": ["r1"],
+        "r1": ["r1"],
+        "r3": ["r3"],
+        "r4": ["r1", "r3"],
+        "s1": ["s1"]
+      },
+      "r3": {
+        "apiServer": ["r2", "r4"],
+        "c1": ["c1"],
+        "c2": ["r4"],
+        "mainServer": ["r2", "r4"],
+        "r1": ["r2", "r4"],
+        "r2": ["r2"],
+        "r4": ["r4"],
+        "s1": ["r2"]
+      },
+      "r4": {
+        "apiServer": ["r1"],
+        "c1": ["r3"],
+        "c2": ["c2"],
+        "mainServer": ["r1"],
+        "r1": ["r1"],
+        "r2": ["r1", "r3"],
+        "r3": ["r3"],
+        "s1": ["r1", "r3"]
+      }
+    },
+    "costsPresent": false,
+    "coverage": {
+      "r1": {"covered": 4, "pct": 57, "total": 7},
+      "r2": {"covered": 1, "pct": 14, "total": 7},
+      "r3": {"covered": 4, "pct": 50, "total": 8},
+      "r4": {"covered": 6, "pct": 75, "total": 8}
+    },
+    "infos": ["static route r1 → r2 via r4: path cost 3 is above the shortest cost 1"],
+    "linkCosts": {"default": 1},
+    "longestPath": {
+      "hops": 4,
+      "path": ["apiServer", "r1", "r2", "r3", "c1"]
+    },
+    "nextHopWeights": {},
+    "nextHops": {
+      "apiServer": {
+        "c1": "r1",
+        "c2": "r1",
+        "mainServer": "r1",
+        "r1": "r1",
+        "r2": "r1",
+        "r3": "r1",
+        "r4": "r1",
+        "s1": "r1"
+      },
+      "c1": {
+        "apiServer": "r3",
+        "c2": "r3",
+        "mainServer": "r3",
+        "r1": "r3",
+        "r2": "r3",
+        "r3": "r3",
+        "r4": "r3",
+        "s1": "r3"
+      },
+      "c2": {
+        "apiServer": "r4",
+        "c1": "r4",
+        "mainServer": "r4",
+        "r1": "r4",
+        "r2": "r4",
+        "r3": "r4",
+        "r4": "r4",
+        "s1": "r4"
+      },
+      "mainServer": {
+        "apiServer": "r1",
+        "c1": "r1",
+        "c2": "r1",
+        "r1": "r1",
+        "r2": "r1",
+        "r3": "r1",
+        "r4": "r1",
+        "s1": "r1"
+      },
+      "r1": {
+        "apiServer": "apiServer",
+        "c1": "r2",
+        "c2": "r4",
+        "mainServer": "mainServer",
+        "r2": "r4",
+        "r3": "r2",
+        "r4": "r4",
+        "s1": "r2"
+      },
+      "r2": {
+        "apiServer": "r1",
+        "c1": "r3",
+        "c2": "r3",
+        "mainServer": "r1",
+        "r1": "r1",
+        "r3": "r3",
+        "r4": "r1",
+        "s1": "s1"
+      },
+      "r3": {
+        "apiServer": "r2",
+        "c1": "c1",
+        "c2": "r4",
+        "mainServer": "r2",
+        "r1": "r2",
+        "r2": "r2",
+        "r4": "r4",
+        "s1": "r2"
+      },
+      "r4": {
+        "apiServer": "r1",
+        "c1": "r3",
+        "c2": "c2",
+        "mainServer": "r1",
+        "r1": "r1",
+        "r2": "r3",
+        "r3": "r3",
+        "s1": "r3"
+      },
+      "s1": {
+        "apiServer": "r2",
+        "c1": "r2",
+        "c2": "r2",
+        "mainServer": "r2",
+        "r1": "r2",
+        "r2": "r2",
+        "r3": "r2",
+        "r4": "r2"
+      }
+    },
+    "policies": {"r1": 0, "r2": 0, "r3": 0, "r4": 0},
+    "result": "ok",
+    "routerOptions": {
+      "r1": {
+        "failover": false,
+        "qos": {
+          "classWeights": {"bulk": 1, "control": 8, "data": 2, "fl": 4},
+          "dropPolicy": {"bulk": "tail", "data": "tail"},
+          "maxQueueDelayMs": {"bulk": 0, "data": 0}
+        }
+      },
+      "r2": {
+        "failover": false,
+        "qos": {
+          "classWeights": {"bulk": 1, "control": 8, "data": 2, "fl": 4},
+          "dropPolicy": {"bulk": "tail", "data": "tail"},
+          "maxQueueDelayMs": {"bulk": 0, "data": 0}
+        }
+      },
+      "r3": {
+        "failover": false,
+        "qos": {
+          "classWeights": {"bulk": 1, "control": 8, "data": 2, "fl": 4},
+          "dropPolicy": {"bulk": "tail", "data": "tail"},
+          "maxQueueDelayMs": {"bulk": 0, "data": 0}
+        }
+      },
+      "r4": {
+        "failover": false,
+        "qos": {
+          "classWeights": {"bulk": 1, "control": 8, "data": 2, "fl": 4},
+          "dropPolicy": {"bulk": "tail", "data": "tail"},
+          "maxQueueDelayMs": {"bulk": 0, "data": 0}
+        }
+      }
+    },
+    "settings": {
+      "failover": {"failThreshold": 3, "holdDownMs": 5000, "revert": "never", "revertQuietMs": 1000},
+      "routeStats": false,
+      "ttl": 16,
+      "wire": "frame"
+    },
+    "static": {
+      "r1": {"r2": "r4"},
+      "r2": {"c2": "r3"}
+    },
+    "warnings": []
+  }
+}

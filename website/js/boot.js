@@ -16,7 +16,7 @@
   root.classList.add('js');
 
   /* ---------------------------------------------------------- vertical page transitions */
-  var ORDER = ['index', 'examples', 'nerldesigner', 'nerlworld'];
+  var ORDER = ['index', 'get-started', 'examples', 'nerldesigner', 'nerlworld'];
   function pageIndex(url) {
     try {
       var path = new URL(url, location.href).pathname;

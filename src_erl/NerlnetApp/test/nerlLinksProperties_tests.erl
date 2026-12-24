@@ -30,7 +30,7 @@ no_links_properties_test() ->
     {ok, Parsed} = nerlLinksProperties:parse(#{<<"connectionsMap">> => #{}}, G),
     ?assertEqual(#{default => nerlLinksProperties:builtin_defaults()}, Parsed),
     ?assertEqual(#{latencyMs => 0, jitterMs => 0, bandwidthKbps => 0, lossPct => 0,
-                   queuePkts => 0, lossClasses => [data]},
+                   queuePkts => 0, lossClasses => [data], outages => []},
                  nerlLinksProperties:lookup(r1, c1, Parsed))
   end).
 
@@ -100,4 +100,25 @@ non_text_lists_test() ->
                  E(#{<<"r1->c1">> => #{<<"lossClasses">> => [[-1]]}})),
     ?assertMatch({error, {<<"r1->c1">>, {lossClasses, {unknown_class, [true]}}}},
                  E(#{<<"r1->c1">> => #{<<"lossClasses">> => [[true]]}}))
+  end).
+
+%% outages: [[startMs, endMs], ...] windows, sorted, no overlap (touching
+%% windows allowed), also in the default
+outages_test() ->
+  with_graph(fun(G) ->
+    E = fun(Links) -> nerlLinksProperties:parse(conn(Links), G) end,
+    {ok, P} = E(#{<<"r1->c1">> => #{<<"outages">> => [[<<"60000">>, 61000], [20000, 35000.5], [35000.5, 40000]]},
+                  <<"default">> => #{<<"outages">> => [[0, 10]]}}),
+    ?assertEqual([{20000, 35000.5}, {35000.5, 40000}, {60000, 61000}], maps:get(outages, nerlLinksProperties:lookup(r1, c1, P))),
+    ?assertEqual([{0, 10}], maps:get(outages, nerlLinksProperties:lookup(c1, r1, P))),
+    ?assertMatch({ok, _}, E(#{<<"r1->c1">> => #{<<"outages">> => []}})),
+    Cases =
+      [{{outages, {not_a_list, 5}}, #{<<"outages">> => 5}},
+       {{outages, {bad_window, [1]}}, #{<<"outages">> => [[1]]}},
+       {{outages, {bad_window, 7}}, #{<<"outages">> => [7]}},
+       {{outages, {not_a_number, [<<"a">>, 5]}}, #{<<"outages">> => [[<<"a">>, 5]]}},
+       {{outages, {bad_bounds, [5, 5]}}, #{<<"outages">> => [[5, 5]]}},
+       {{outages, {bad_bounds, [-1, 5]}}, #{<<"outages">> => [[-1, 5]]}},
+       {{outages, {overlap, 150}}, #{<<"outages">> => [[150, 300], [100, 200]]}}],
+    [?assertEqual({error, {<<"r1->c1">>, Why}}, E(#{<<"r1->c1">> => Props})) || {Why, Props} <- Cases]
   end).

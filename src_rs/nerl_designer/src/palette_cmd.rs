@@ -52,6 +52,12 @@ fn matches(hay: &str, q: &str) -> bool {
     q.chars().flat_map(char::to_lowercase).filter(|c| !c.is_whitespace()).all(|c| it.any(|h| h == c))
 }
 
+/// Height of the command list: the dialog (search field, list, hint)
+/// fits windows down to 480 points.
+pub fn list_max_height(screen_h: f32) -> f32 {
+    (screen_h - 200.0).clamp(120.0, 560.0)
+}
+
 #[derive(Default)]
 pub struct CommandPalette {
     pub open: bool,
@@ -68,6 +74,7 @@ impl CommandPalette {
         let list: Vec<&(&str, &str, Command)> = ITEMS.iter().filter(|(_, t, _)| matches(t, &self.query)).collect();
         let (up, down, enter, esc) = ctx
             .input(|i| (i.key_pressed(Key::ArrowUp), i.key_pressed(Key::ArrowDown), i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
+        let moved = up || down;
         if down {
             self.cursor = (self.cursor + 1).min(list.len().saturating_sub(1));
         }
@@ -81,9 +88,10 @@ impl CommandPalette {
         let c = nerl_theme::colors(nerl_theme::ThemeMode::of(ctx));
         let r =
             egui::Modal::new(egui::Id::unique("command-palette")).backdrop_color(egui::Color32::from_black_alpha(160)).show(ctx, |ui| {
-                ui.set_width(520.0);
+                let screen = ctx.content_rect();
+                ui.set_width(520.0_f32.min(screen.width() - 80.0));
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(icons::COMMAND).size(18.0).color(c.glow));
+                    ui.label(RichText::new(icons::COMMAND).size(18.0).color(c.accent_ink));
                     let te = ui.add(
                         egui::TextEdit::singleline(&mut self.query)
                             .hint_text("Type a command or page…")
@@ -96,25 +104,32 @@ impl CommandPalette {
                     }
                 });
                 ui.add_space(6.0);
-                for (i, (icon, title, cmd)) in list.iter().enumerate() {
-                    let sel = i == self.cursor;
-                    let resp = egui::Frame::new()
-                        .fill(if sel { c.accent_soft } else { egui::Color32::TRANSPARENT })
-                        .corner_radius(10)
-                        .inner_margin(egui::Margin::symmetric(10, 6))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(*icon).color(if sel { c.glow } else { c.text_weak }));
-                                ui.label(RichText::new(*title).color(c.text));
-                            });
-                        })
-                        .response
-                        .interact(egui::Sense::click());
-                    if resp.clicked() {
-                        chosen = Some(*cmd);
+                // the list scrolls: the search field stays visible in short windows
+                egui::ScrollArea::vertical().max_height(list_max_height(screen.height())).auto_shrink([false, true]).show(ui, |ui| {
+                    for (i, (icon, title, cmd)) in list.iter().enumerate() {
+                        let sel = i == self.cursor;
+                        let resp = egui::Frame::new()
+                            .fill(if sel { c.accent_soft } else { egui::Color32::TRANSPARENT })
+                            .corner_radius(10)
+                            .inner_margin(egui::Margin::symmetric(10, 6))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(*icon).color(if sel { c.text } else { c.text_weak }));
+                                    ui.label(RichText::new(*title).color(c.text));
+                                });
+                            })
+                            .response
+                            .interact(egui::Sense::click());
+                        tw::focus_ring(ui, &resp, 10.0);
+                        if sel && moved {
+                            resp.scroll_to_me(None);
+                        }
+                        if resp.clicked() {
+                            chosen = Some(*cmd);
+                        }
                     }
-                }
+                });
                 if list.is_empty() {
                     ui.label(RichText::new("No matching command").weak());
                 }
@@ -127,5 +142,20 @@ impl CommandPalette {
             self.cursor = 0;
         }
         chosen
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A-02: search field (about 40), list, hint (about 30) and the modal's
+    /// margins fit every window the app allows (980x640 minimum) and more.
+    #[test]
+    fn the_palette_fits_short_windows() {
+        for h in [480.0f32, 640.0, 700.0, 900.0, 1200.0] {
+            let total = 40.0 + 6.0 + list_max_height(h) + 4.0 + 30.0 + 2.0 * 16.0;
+            assert!(total <= h - 20.0, "{h}: the palette needs {total}");
+        }
     }
 }

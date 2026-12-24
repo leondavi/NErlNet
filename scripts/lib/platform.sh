@@ -12,8 +12,10 @@ nerl_have() { command -v "$1" >/dev/null 2>&1; }
 
 nerl_lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 
-NERL_KERNEL="$(uname -s 2>/dev/null || echo unknown)"
-NERL_ARCH="$(uname -m 2>/dev/null || echo unknown)"
+# NERLNET_UNAME_S / NERLNET_UNAME_M override uname -s / -m (tests of the hardware
+# detection and of the per-platform recommendations; never needed otherwise).
+NERL_KERNEL="${NERLNET_UNAME_S:-$(uname -s 2>/dev/null || echo unknown)}"
+NERL_ARCH="${NERLNET_UNAME_M:-$(uname -m 2>/dev/null || echo unknown)}"
 case "$NERL_KERNEL" in
     Darwin) NERL_OS="macos" ;;
     Linux)  NERL_OS="linux" ;;
@@ -27,10 +29,11 @@ nerl_in_docker() { [ -n "${RUNNING_IN_DOCKER:-}" ] || [ -f /.dockerenv ]; }
 # Linux distribution id (ubuntu, debian, raspbian, fedora...) or "macos".
 nerl_distro_id()
 {
+    local osr="${NERLNET_OS_RELEASE:-/etc/os-release}"
     if nerl_is_macos; then echo "macos"; return; fi
-    if [ -r /etc/os-release ]; then
-        # shellcheck disable=SC1091
-        ( . /etc/os-release && echo "${ID:-unknown}" )
+    if [ -r "$osr" ]; then
+        # shellcheck disable=SC1090
+        ( . "$osr" && echo "${ID:-unknown}" )
     else
         echo "unknown"
     fi
@@ -75,11 +78,12 @@ nerl_distro_version()
 
 nerl_os_pretty()
 {
+    local osr="${NERLNET_OS_RELEASE:-/etc/os-release}"
     if nerl_is_macos; then
-        printf 'macOS %s' "$(sw_vers -productVersion 2>/dev/null || echo '?')"
-    elif [ -r /etc/os-release ]; then
-        # shellcheck disable=SC1091
-        ( . /etc/os-release && printf '%s' "${PRETTY_NAME:-${NAME:-Linux}}" )
+        printf 'macOS %s' "${NERLNET_MACOS_VERSION:-$(sw_vers -productVersion 2>/dev/null || echo '?')}"
+    elif [ -r "$osr" ]; then
+        # shellcheck disable=SC1090
+        ( . "$osr" && printf '%s' "${PRETTY_NAME:-${NAME:-Linux}}" )
     else
         printf '%s' "$NERL_KERNEL"
     fi
@@ -88,9 +92,10 @@ nerl_os_pretty()
 # True on Raspberry Pi OS / Raspberry Pi hardware.
 nerl_is_raspi()
 {
+    local osr="${NERLNET_OS_RELEASE:-/etc/os-release}" model="${NERLNET_SYSFS_ROOT:-}/proc/device-tree/model"
     nerl_is_linux || return 1
-    if [ -r /etc/os-release ] && grep -qi raspbian /etc/os-release 2>/dev/null; then return 0; fi
-    if [ -r /proc/device-tree/model ] && grep -qi "raspberry pi" /proc/device-tree/model 2>/dev/null; then return 0; fi
+    if [ -r "$osr" ] && grep -qi raspbian "$osr" 2>/dev/null; then return 0; fi
+    if [ -r "$model" ] && grep -qi "raspberry pi" "$model" 2>/dev/null; then return 0; fi
     return 1
 }
 
@@ -244,13 +249,21 @@ nerl_device_ip()
     echo "$ip"
 }
 
-# True if something listens on (or holds) TCP PORT on localhost.
+# True if a socket LISTENs on TCP PORT. The TIME_WAIT sockets a stopped node
+# leaves behind for ~30 s do not count: the node binds with SO_REUSEADDR.
+# ss (Linux, every user's sockets) or lsof (own processes); then a connect to
+# 127.0.0.1 and a bind with SO_REUSEADDR (python3) for listeners they miss.
 nerl_port_in_use()
 {
     local port="$1" py
+    if nerl_have ss; then
+        ss -ltn "( sport = :$port )" 2>/dev/null | awk 'NR > 1 { found = 1 } END { exit found ? 0 : 1 }' && return 0
+    elif nerl_have lsof; then
+        lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1 && return 0
+    fi
     py="$(nerl_find_python 2>/dev/null || true)"
-    if [ -n "$py" ]; then
-        "$py" - "$port" <<'PY' >/dev/null 2>&1
+    [ -n "$py" ] || return 1
+    "$py" - "$port" <<'PY' >/dev/null 2>&1
 import socket, sys
 port = int(sys.argv[1])
 busy = False
@@ -262,6 +275,7 @@ finally:
     c.close()
 if not busy:
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)  # TIME_WAIT sockets do not block the bind
     try:
         s.bind(("0.0.0.0", port))
     except OSError:
@@ -270,13 +284,6 @@ if not busy:
         s.close()
 sys.exit(0 if busy else 1)
 PY
-        return $?
-    fi
-    if nerl_have lsof; then
-        lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1
-        return $?
-    fi
-    return 1
 }
 
 # Describe the process listening on PORT (best effort).

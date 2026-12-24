@@ -322,7 +322,7 @@ nerl_write_build_conf()
     mkdir -p "$(dirname "$NERLNET_BUILD_CONF")"
     tmp="$(mktemp "$NERLNET_BUILD_CONF.XXXXXX")"
     {
-        echo "# Nerlnet build choices - written by NerlnetBuild.sh / NerlnetInstall.sh"
+        echo "# Nerlnet build choices - written by NerlnetInstall.sh"
         if [ -f "$NERLNET_BUILD_CONF" ]; then grep -v -e "^$key=" -e '^#' "$NERLNET_BUILD_CONF" || true; fi
         echo "$key=$value"
     } > "$tmp"
@@ -352,16 +352,16 @@ nerl_require_built_libs()
     backends="$(nerl_built_backends)"
     if [ ! -d "$NERLNET_RELEASE_DIR" ]; then
         nerl_die "Nerlnet native libraries are not built ($NERLNET_RELEASE_DIR is missing)." \
-            "Run ./NerlnetBuild.sh first (--infra torch|onnx|all; libtorch is the default)."
+            "Run nerlnet build first (--infra torch|onnx|all; libtorch is the default)."
     fi
     if [ -z "$backends" ]; then
         nerl_die "no worker NIF found in $NERLNET_RELEASE_DIR (need libnerlnet_torch.so and/or libnerlnet_onnx.so)." \
-            "Run ./NerlnetBuild.sh --infra torch|onnx|all"
+            "Run nerlnet build --infra torch|onnx|all"
     fi
     local lib
     for lib in source_nif nerltensor_nif; do
         if ! nerl_built_lib "$lib" >/dev/null; then
-            nerl_die "lib$lib.so is missing from $NERLNET_RELEASE_DIR" "Run ./NerlnetBuild.sh again (it builds source_nif and nerltensor_nif)."
+            nerl_die "lib$lib.so is missing from $NERLNET_RELEASE_DIR" "Run nerlnet build again (it builds source_nif and nerltensor_nif)."
         fi
     done
     nerl_debug "built worker backends: $backends"
@@ -413,7 +413,7 @@ nerl_env_summary()
     if [ "$full" = "--full" ]; then
         nerl_kv "libtorch" "$(nerl_torch_status)"
         v="$(nerl_built_backends)"
-        nerl_kv "Built NIFs" "${v:-none yet (./NerlnetBuild.sh)}"
+        nerl_kv "Built NIFs" "${v:-none yet (nerlnet build)}"
     fi
 }
 

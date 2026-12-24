@@ -8,7 +8,8 @@
 %%%
 %%% Covers: NIF loading (with libnerltensor_nif alongside), NerlTensor codec for
 %%% every type, layer-spec workers (MLP / CNN / LSTM / GRU / Transformer), training
-%%% on float and float16 batches, prediction, federated weights exchange, runtime
+%%% on float and float16 batches, prediction, federated weights exchange, the
+%%% FedProx train param (fedprox_mu, as clientWorkersFunctions passes it), runtime
 %%% updates, checkpoints, the train / predict negotiators, concurrency and error
 %%% paths (errors are returned, never crash the VM). Exits non-zero on failure.
 %%%-------------------------------------------------------------------
@@ -35,6 +36,7 @@ run_tests() ->
                {float16_batches, fun test_float16_batches/0},
                {architectures, fun test_architectures/0},
                {weights_exchange, fun test_weights_exchange/0},
+               {fedprox_proximal_term, fun test_fedprox_proximal_term/0},
                {update_and_checkpoint, fun test_update_and_checkpoint/0},
                {optimizers_and_schedules, fun test_optimizers_and_schedules/0},
                {negotiators, fun test_negotiators/0},
@@ -256,6 +258,32 @@ test_weights_exchange() ->
       {error, {bad_weights, _}} = nerlTorchNIF:call_to_set_weights(B, not_weights),
       remove_worker(A),
       remove_worker(B).
+
+%% fedprox_mu (the train param clientWorkersFunctions adds to fedprox clients, "~p" of a float)
+%% reaches the worker: after set_weights (the global model) the second local step is pulled
+%% back towards the global model, mu = 0 trains as before.
+test_fedprox_proximal_term() ->
+      Sgd = maps:merge(?TORCH_TEST_MLP_TRAIN_PARAMS, #{"optimizer" => "sgd", "momentum" => "0", "lr" => "0.1"}),
+      Mu = lists:flatten(io_lib:format("~p", [float(0.5)])),
+      Plain = new_worker(Sgd),
+      Zero = new_worker(Sgd#{"fedprox_mu" => "0.0"}),
+      Prox = new_worker(Sgd#{"fedprox_mu" => Mu}),
+      Workers = [Plain, Zero, Prox],
+      expect(maps:get(fedprox_mu, nerlTorchNIF:get_model_info_nif(Prox)) == 0.5, fedprox_mu_reaches_nif),
+      expect(maps:get(fedprox_mu, nerlTorchNIF:get_model_info_nif(Plain)) == 0.0, fedprox_mu_default_off),
+      Global = nerlTorchNIF:get_weights_nif(Plain),
+      [ok = nerlTorchNIF:call_to_set_weights(W, Global) || W <- Workers],
+      Batches = [train_batch(blobs_rows(?TORCH_TEST_BATCH), float) || _ <- [1, 2]],
+      Step = fun({Bin, float}) -> [{nerlnif, _, float, _} = nerlTorchNIF:train_nif(W, Bin, float) || W <- Workers] end,
+      Step(hd(Batches)), % starts at the global model: no proximal gradient yet
+      expect(nerlTorchNIF:get_weights_nif(Prox) == nerlTorchNIF:get_weights_nif(Plain), fedprox_first_step_plain),
+      Step(lists:last(Batches)),
+      Dist = fun(W) -> math:sqrt(lists:sum([(A - B) * (A - B) || {A, B} <- lists:zip(decode_values(nerlTorchNIF:get_weights_nif(W)),
+                                                                                       decode_values(Global))])) end,
+      expect(Dist(Prox) < Dist(Plain), {fedprox_closer_to_global, Dist(Prox), Dist(Plain)}),
+      expect(nerlTorchNIF:get_weights_nif(Zero) == nerlTorchNIF:get_weights_nif(Plain), fedprox_mu_zero_unchanged),
+      {error, _} = nerlTorchNIF:new_nerlworker_nif(erlang:unique_integer([positive]), "0", "", Sgd#{"fedprox_mu" => "-1"}),
+      lists:foreach(fun remove_worker/1, Workers).
 
 test_update_and_checkpoint() ->
       ModelId = new_worker(?TORCH_TEST_MLP_TRAIN_PARAMS),

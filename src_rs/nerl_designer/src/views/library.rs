@@ -35,7 +35,7 @@ pub struct LibraryView {
 
 fn kind_style(k: DocKind) -> (&'static str, egui::Color32, &'static str) {
     match k {
-        DocKind::Dc => (icons::GRAPH, palette::CRIMSON_GLOW, "Distributed configs"),
+        DocKind::Dc => (icons::GRAPH, palette::CRIMSON, "Distributed configs"),
         DocKind::Conn => (icons::SHARE_NETWORK, palette::CYAN, "Connection maps"),
         DocKind::Exp => (icons::FLASK, palette::VIOLET, "Experiment flows"),
         DocKind::Worker => (icons::BRAIN, palette::AMBER, "Workers"),
@@ -132,7 +132,7 @@ impl LibraryView {
                             .map(|p| p.display().to_string())
                             .unwrap_or_default();
                         let where_ = if rel.is_empty() { f.folder.display().to_string() } else { format!("{}/{rel}", f.folder.display()) };
-                        ui.add(egui::Label::new(RichText::new(where_).small().weak()).truncate());
+                        // buttons first (right to left), the path takes what is left and keeps its end
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.small_button("Import").on_hover_text("Add this file to the current project").clicked() {
                                 pick = Some(Pick::Import(f.path.clone()));
@@ -142,6 +142,12 @@ impl LibraryView {
                                     pick = Some(Pick::OpenFolder(dir.to_path_buf()));
                                 }
                             }
+                            ui.add_space(8.0);
+                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                let c = nerl_theme::colors(nerl_theme::ThemeMode::of_ui(ui));
+                                let w = ui.available_width();
+                                nerl_theme::text::fitted_label_tail(ui, &where_, egui::FontId::proportional(11.0), c.text_weak, w);
+                            });
                         });
                     });
                 }

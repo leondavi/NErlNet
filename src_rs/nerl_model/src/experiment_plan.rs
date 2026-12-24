@@ -455,8 +455,44 @@ pub fn values_per_sample(e: &Experiment, training: bool) -> u64 {
     }
 }
 
+/// Image values each tile member of a tiled fusion collaboration receives
+/// (C x TH x TW): the source sends members their tile, not the whole image.
+pub fn tile_values(dc: Option<&DistributedConfig>) -> HashMap<String, u64> {
+    let mut out = HashMap::new();
+    for c in dc.map(|d| d.collaborations.as_slice()).unwrap_or_default() {
+        if let Some(Ok(spec)) = c.tiles_spec().filter(|_| c.paradigm == "fusion") {
+            for m in spec.assignment.keys() {
+                out.insert(m.clone(), spec.tile_size());
+            }
+        }
+    }
+    out
+}
+
+/// Bytes of all the sends of a piece: tile members receive their tile (plus
+/// the labels in training), other targets the whole row.
+fn piece_bytes(
+    e: &Experiment,
+    training: bool,
+    targets: &[String],
+    tiles: &HashMap<String, u64>,
+    bs: u64,
+    ty: &str,
+    sends: u64,
+) -> Option<u64> {
+    let full = values_per_sample(e, training);
+    let labels = if training { parse_u64(&e.num_of_labels).unwrap_or(0) } else { 0 };
+    let per_target: Vec<u64> = targets.iter().map(|w| tiles.get(w).map(|t| t + labels).unwrap_or(full)).collect();
+    if per_target.is_empty() || per_target.iter().all(|&v| v == full) {
+        return bytes_per_batch(bs, full, ty).map(|b| b * sends);
+    }
+    let avg = per_target.iter().sum::<u64>() as f64 / per_target.len() as f64;
+    defs::nerltensor_bytes(ty).map(|b| (bs as f64 * avg * b as f64 * sends as f64).round() as u64)
+}
+
 pub fn piece_stats(e: &Experiment, dc: Option<&DistributedConfig>) -> Vec<PieceStats> {
     let bs = batch_size(e).unwrap_or(0);
+    let tiles = tile_values(dc);
     let mut out = Vec::new();
     for (pi, p) in e.phases.iter().enumerate() {
         let training = p.phase_type == "training";
@@ -475,7 +511,7 @@ pub fn piece_stats(e: &Experiment, dc: Option<&DistributedConfig>) -> Vec<PieceS
                 delivery: d,
                 frequency: info.frequency,
                 duration: duration_secs(d.sends, info.frequency),
-                bytes: bytes_per_batch(bs, values_per_sample(e, training), ty).map(|b| b * d.sends),
+                bytes: piece_bytes(e, training, &sp.worker_list(), &tiles, bs, ty, d.sends),
             });
         }
     }
@@ -858,6 +894,25 @@ mod tests {
         e
     }
 
+    /// A source sends tile members their tile: the planned bytes shrink by the tile / image ratio.
+    #[test]
+    fn tile_members_receive_tiles() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiles_fusion_synthetic");
+        let (p, _) = crate::Project::open_dir(&root).unwrap();
+        let (dc, e) = (p.dc.unwrap(), p.exp.unwrap());
+        let tiles = tile_values(Some(&dc));
+        assert_eq!(tiles.len(), 4);
+        assert!(tiles.values().all(|&v| v == 64), "{tiles:?}");
+        let with = piece_stats(&e, Some(&dc));
+        let mut plain = dc.clone();
+        for c in plain.collaborations.iter_mut() {
+            c.sections.shift_remove("tiles");
+        }
+        let without = piece_stats(&e, Some(&plain));
+        let sum = |v: &[PieceStats]| v.iter().filter_map(|s| s.bytes).sum::<u64>();
+        assert!(sum(&with) < sum(&without), "{} vs {}", sum(&with), sum(&without));
+    }
+
     #[test]
     fn row_range_of_a_piece() {
         let r = piece_range(&piece("s1", 100, 20, "w1"), 50).unwrap();
@@ -920,7 +975,10 @@ mod tests {
         let mut dc = DistributedConfig::new_default();
         dc.sources[0].frequency = "50".into();
         dc.sources[0].epochs = "2".into();
-        let e = exp(vec![("training", vec![piece("s1", 0, 100, "w1")]), ("prediction", vec![piece("s1", 5_000, 10, "w1")])]);
+        let e = exp(vec![
+            ("training", vec![piece("source_1", 0, 100, "worker_1")]),
+            ("prediction", vec![piece("source_1", 5_000, 10, "worker_1")]),
+        ]);
         let st = piece_stats(&e, Some(&dc));
         assert_eq!(st[0].delivery.sends, 200); // 2 epochs in training
         assert_eq!(st[0].duration, Some(4.0));
@@ -930,8 +988,8 @@ mod tests {
         assert_eq!(st[1].bytes, Some(10 * 50 * 5 * 4));
         assert_eq!(phase_duration(&st, 0), Some(4.0));
         let loads = worker_loads(&e, Some(&dc));
-        assert_eq!(loads[0].worker, "w1");
-        assert_eq!(loads[0].client.as_deref(), Some("c1"));
+        assert_eq!(loads[0].worker, "worker_1");
+        assert_eq!(loads[0].client.as_deref(), Some("client_1"));
         assert_eq!(loads[0].per_phase, vec![200.0, 10.0]);
     }
 
@@ -941,24 +999,24 @@ mod tests {
         dc.workers.push(crate::dc::DcWorker { name: "w2".into(), model: crate::Worker::new_torch_default(), ..Default::default() });
         dc.clients[0].workers.push("w2".into());
         let mut c = Collaboration::new("fl", "federated");
-        c.roles.clients = Some(vec!["w1".into(), "w2".into()]);
+        c.roles.clients = Some(vec!["worker_1".into(), "w2".into()]);
         dc.collaborations.push(c);
         let e = exp(vec![
-            ("training", vec![piece("s1", 0, 10, "w1,w2"), piece("s1", 500, 10, "w1")]),
-            ("training", vec![piece("s1", 0, 10, "")]),
+            ("training", vec![piece("source_1", 0, 10, "worker_1,w2"), piece("source_1", 500, 10, "worker_1")]),
+            ("training", vec![piece("source_1", 0, 10, "")]),
         ]);
         let f = mapping_findings(&e, Some(&dc));
         assert!(f.iter().any(|x| x.phase == 0 && x.severity == Severity::Warning && x.message.contains("identical data")), "{f:?}");
-        assert!(f.iter().any(|x| x.phase == 0 && x.severity == Severity::Info && x.worker.as_deref() == Some("w1")));
+        assert!(f.iter().any(|x| x.phase == 0 && x.severity == Severity::Info && x.worker.as_deref() == Some("worker_1")));
         assert!(f.iter().any(|x| x.phase == 1 && x.piece == Some(0) && x.severity == Severity::Error));
         assert!(f.iter().any(|x| x.phase == 1 && x.message.contains("gets no training data")));
         // an FL server receives models, not data: no warning
         let mut c2 = Collaboration::new("fl2", "federated");
         c2.roles.server = Some(vec!["w2".into()]);
-        c2.roles.clients = Some(vec!["w1".into()]);
+        c2.roles.clients = Some(vec!["worker_1".into()]);
         dc.collaborations = vec![c2];
-        assert!(is_coordinator(&dc, "w2") && !is_coordinator(&dc, "w1"));
-        let e = exp(vec![("training", vec![piece("s1", 0, 10, "w1")])]);
+        assert!(is_coordinator(&dc, "w2") && !is_coordinator(&dc, "worker_1"));
+        let e = exp(vec![("training", vec![piece("source_1", 0, 10, "worker_1")])]);
         assert!(!mapping_findings(&e, Some(&dc)).iter().any(|x| x.message.contains("gets no training data")), "server not warned");
     }
 

@@ -84,7 +84,7 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
     egui::CentralPanel::default()
         .frame(egui::Frame::new())
         .show(ui, |ui| {
-            egui::ScrollArea::vertical()
+            egui::ScrollArea::both()
                 .auto_shrink([false, false])
                 .show(ui, |ui| match app.ui.setup_tab {
                     Tab::Files => files_tab(app, ui),
@@ -100,12 +100,16 @@ fn save_all(app: &mut NerlWorldApp) {
     let errors = app.error_count();
     if errors > 0 {
         app.toasts.warn(format!(
-            "Saved with {errors} validation error(s) – see the panel on the right"
+            "Saved with {} – see the panel on the right",
+            nerl_theme::text::plural(errors, "validation error")
         ));
     }
     match app.configs.save_dirty() {
         Ok(files) => {
-            app.toasts.ok(format!("Saved {} file(s)", files.len()));
+            app.toasts.ok(format!(
+                "Saved {}",
+                nerl_theme::text::plural(files.len(), "file")
+            ));
             for f in files {
                 app.app_log.info("config", format!("saved {}", f.display()));
             }
@@ -139,6 +143,9 @@ fn files_tab(app: &mut NerlWorldApp, ui: &mut Ui) {
         .map(|w| w.dir.clone())
         .unwrap_or_default();
     let found = discover(&ws_dir);
+    // the file pickers shrink with the window (names elided, full name on
+    // hover) so Browse / status / preview stay reachable
+    let combo_w = (ui.available_width() - 360.0).clamp(140.0, 300.0);
     card(ui, Some("Experiment files"), |ui| {
         egui::Grid::new("files_grid")
             .num_columns(4)
@@ -157,9 +164,11 @@ fn files_tab(app: &mut NerlWorldApp, ui: &mut Ui) {
                         .map(|n| n.to_string_lossy().to_string())
                         .unwrap_or_else(|| "— choose —".into());
                     let mut chosen: Option<PathBuf> = None;
+                    let full = shown.clone();
                     egui::ComboBox::from_id_salt(("file", i))
                         .selected_text(shown)
-                        .width(260.0)
+                        .width(combo_w)
+                        .truncate()
                         .show_ui(ui, |ui| {
                             for f in &found[i] {
                                 let name =
@@ -180,7 +189,9 @@ fn files_tab(app: &mut NerlWorldApp, ui: &mut Ui) {
                                     .color(col.text_faint),
                                 );
                             }
-                        });
+                        })
+                        .response
+                        .on_hover_text(full);
                     if ui.button("Browse…").clicked() {
                         chosen = rfd::FileDialog::new()
                             .add_filter("JSON", &["json"])
@@ -258,16 +269,16 @@ fn files_tab(app: &mut NerlWorldApp, ui: &mut Ui) {
             );
             return;
         };
+        // wide fields shrink with the card (small windows) instead of running under the side panel
+        let wide = (ui.available_width() - 260.0).clamp(160.0, 380.0);
         egui::Grid::new("dataset_grid")
             .num_columns(2)
             .spacing([12.0, 8.0])
             .show(ui, |ui| {
-                ui.label("csvFilePath");
+                super::widgets::field_label(ui, "csvFilePath");
                 ui.horizontal(|ui| {
                     changed |= ui
-                        .add(
-                            egui::TextEdit::singleline(&mut exp.csv_file_path).desired_width(380.0),
-                        )
+                        .add(egui::TextEdit::singleline(&mut exp.csv_file_path).desired_width(wide))
                         .changed();
                     if ui.button("Browse…").clicked() {
                         if let Some(p) = rfd::FileDialog::new()
@@ -280,29 +291,35 @@ fn files_tab(app: &mut NerlWorldApp, ui: &mut Ui) {
                     }
                 });
                 ui.end_row();
-                ui.label("numOfFeatures");
+                super::widgets::field_label(ui, "numOfFeatures");
                 changed |= ui
                     .add(egui::TextEdit::singleline(&mut exp.num_of_features).desired_width(80.0))
                     .changed();
                 ui.end_row();
-                ui.label("numOfLabels");
+                super::widgets::field_label(ui, "numOfLabels");
                 changed |= ui
                     .add(egui::TextEdit::singleline(&mut exp.num_of_labels).desired_width(80.0))
                     .changed();
                 ui.end_row();
-                ui.label("headersNames")
-                    .on_hover_text("Comma separated label (class) names");
+                super::widgets::field_label(ui, "headersNames");
                 changed |= ui
-                    .add(egui::TextEdit::singleline(&mut exp.headers_names).desired_width(380.0))
+                    .add(egui::TextEdit::singleline(&mut exp.headers_names).desired_width(wide))
                     .changed();
                 ui.end_row();
-                ui.label("experimentType");
+                super::widgets::field_label(ui, "experimentType");
                 egui::ComboBox::from_id_salt("exp_type")
-                    .selected_text(exp.experiment_type.clone())
+                    .selected_text(nerl_model::labels::value(
+                        "experimentType",
+                        &exp.experiment_type,
+                    ))
                     .show_ui(ui, |ui| {
                         for t in EXPERIMENT_TYPES {
                             if ui
-                                .selectable_value(&mut exp.experiment_type, t.to_string(), *t)
+                                .selectable_value(
+                                    &mut exp.experiment_type,
+                                    t.to_string(),
+                                    nerl_model::labels::value("experimentType", t),
+                                )
                                 .clicked()
                             {
                                 exp.has_experiment_type = true;
@@ -323,7 +340,8 @@ fn files_tab(app: &mut NerlWorldApp, ui: &mut Ui) {
 
     let mut override_changed = false;
     card(ui, Some("Run-time overrides"), |ui| {
-        ui.label(RichText::new("Use another CSV for runs without editing csvFilePath (passed to ApiServer.initialization as csv_path).").color(col.text_weak));
+        ui.label(RichText::new("Use another CSV file for the runs without changing the experiment file.").color(col.text_weak))
+            .on_hover_text("Passed to ApiServer.initialization as csv_path; the csvFilePath in the experiment file stays as it is.");
         let Some(ws) = app.workspace.as_mut() else {
             return;
         };
@@ -338,7 +356,7 @@ fn files_tab(app: &mut NerlWorldApp, ui: &mut Ui) {
                 }
                 None => {
                     ui.label(
-                        RichText::new("no CSV override – csvFilePath is used")
+                        RichText::new("No other file: the runs use the dataset file above")
                             .color(col.text_faint),
                     );
                 }
@@ -373,7 +391,7 @@ fn files_tab(app: &mut NerlWorldApp, ui: &mut Ui) {
                 ui.label(
                     RichText::new(format!(
                         "Dataset: {} rows × {} columns · values {:.3} … {:.3}{} · {}",
-                        info.rows,
+                        nerl_theme::text::thousands(info.rows),
                         info.columns,
                         info.min,
                         info.max,
@@ -416,7 +434,7 @@ fn batch_size_card(app: &mut NerlWorldApp, ui: &mut Ui) {
                 changed = true;
             }
             ui.end_row();
-            ui.label("Default frequency").on_hover_text("nerlnetSettings.frequency [batches/s]; sources may override it");
+            ui.label("Default frequency").on_hover_text("Batches per second sent by each source (JSON key nerlnetSettings.frequency); sources may override it");
             changed |= ui.add(egui::TextEdit::singleline(&mut dc.value.settings.frequency).desired_width(80.0)).changed();
             ui.end_row();
         });
@@ -426,7 +444,7 @@ fn batch_size_card(app: &mut NerlWorldApp, ui: &mut Ui) {
                     "The distributed config's batch size is {} – editing above sets both",
                     dc.value.settings.batch_size
                 ))
-                .color(palette::WARNING),
+                .color(super::widgets::ink(ui, palette::WARNING)),
             );
         } else {
             ui.label(
@@ -456,7 +474,7 @@ fn devices_tab(app: &mut NerlWorldApp, ui: &mut Ui) {
     };
     let mut changed = false;
     card(ui, Some("Machines"), |ui| {
-        ui.label(RichText::new("The IPv4 of each device decides where its entities run. NerlWorld hosts the apiServer itself, so that device must be this computer.").color(col.text_weak));
+        ui.label(RichText::new("The IPv4 of each device decides where its entities run. NerlWorld hosts the main server's API endpoint (the Python ApiServer) itself, so the main server's device must be this computer.").color(col.text_weak));
         ui.add_space(6.0);
         let primary = local_ips
             .iter()
@@ -472,7 +490,10 @@ fn devices_tab(app: &mut NerlWorldApp, ui: &mut Ui) {
                     ui.label(RichText::new(h).strong());
                 }
                 ui.end_row();
-                for d in &mut dc.devices {
+                let hosted: Vec<String> = (0..dc.devices.len())
+                    .map(|i| hosted_entities(dc, i))
+                    .collect();
+                for (d, hosted) in dc.devices.iter_mut().zip(hosted) {
                     ui.label(RichText::new(&d.name).strong());
                     ui.horizontal(|ui| {
                         changed |= ui
@@ -494,11 +515,7 @@ fn devices_tab(app: &mut NerlWorldApp, ui: &mut Ui) {
                     } else {
                         pill(ui, "invalid IP", palette::ERROR);
                     }
-                    ui.label(
-                        RichText::new(d.entities.join(", "))
-                            .size(12.0)
-                            .color(col.text_weak),
-                    );
+                    ui.label(RichText::new(hosted).size(12.0).color(col.text_weak));
                     ui.end_row();
                 }
             });
@@ -506,9 +523,23 @@ fn devices_tab(app: &mut NerlWorldApp, ui: &mut Ui) {
     ui.add_space(10.0);
     card(ui, Some("Entity placement"), |ui| {
         ui.label(
-            RichText::new("Move an entity to another machine. Ports stay as configured.")
+            RichText::new("Move an entity to another machine. Ports stay as configured. The main server's API endpoint is part of it and moves with it.")
                 .color(col.text_weak),
         );
+        if dc.api_split() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "{} The DC places the main server's API endpoint on another device than the main server.",
+                        nerl_theme::icons::WARNING
+                    ))
+                    .color(super::widgets::ink(ui, palette::WARNING)),
+                );
+                if ui.small_button("Move it to the main server's device").clicked() {
+                    changed |= dc.colocate_api_with_main_server();
+                }
+            });
+        }
         if ui
             .button("Place everything on one device")
             .on_hover_text("Handy for a single-machine run")
@@ -519,7 +550,8 @@ fn devices_tab(app: &mut NerlWorldApp, ui: &mut Ui) {
         }
         ui.add_space(4.0);
         let device_names: Vec<String> = dc.devices.iter().map(|d| d.name.clone()).collect();
-        let entities = dc.entity_names();
+        // the API endpoint is shown with (and moves with) the main server
+        let entities = dc.node_names();
         egui::Grid::new("placement_grid")
             .num_columns(4)
             .striped(true)
@@ -550,7 +582,13 @@ fn devices_tab(app: &mut NerlWorldApp, ui: &mut Ui) {
                     ui.label(
                         RichText::new(
                             dc.entity_port(e)
-                                .map(|p| format!("port {p}"))
+                                .map(|p| {
+                                    if e == nerl_model::defs::MAIN_SERVER {
+                                        format!("port {p} · API {}", dc.api_endpoint().port)
+                                    } else {
+                                        format!("port {p}")
+                                    }
+                                })
                                 .unwrap_or_default(),
                         )
                         .size(11.5)
@@ -564,6 +602,28 @@ fn devices_tab(app: &mut NerlWorldApp, ui: &mut Ui) {
         app.configs.touch(Kind::Dc);
         app.configs_changed();
     }
+}
+
+/// Entities of device `i` as the Machines table lists them: the API endpoint
+/// is part of the main server ("mainServer + API"), flagged when a file put it
+/// on another device.
+fn hosted_entities(dc: &nerl_model::DistributedConfig, i: usize) -> String {
+    use nerl_model::defs::{API_SERVER, MAIN_SERVER};
+    dc.devices[i]
+        .entities
+        .iter()
+        .filter_map(|e| {
+            if e == API_SERVER {
+                dc.api_split()
+                    .then(|| "API endpoint of the main server (should be with it)".to_string())
+            } else if e == MAIN_SERVER && dc.api_device() == Some(i) {
+                Some("mainServer + API".to_string())
+            } else {
+                Some(e.clone())
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 // ----------------------------------------------------------------------------
@@ -745,7 +805,13 @@ fn workers_tab(app: &mut NerlWorldApp, ui: &mut Ui) {
             ui.horizontal(|ui| {
                 backend_cell(ui, w);
                 ui.label(RichText::new(w.summary()).color(col.text));
-                ui.label(RichText::new(format!("× {} worker(s)", idx.len())).color(col.text_weak));
+                ui.label(
+                    RichText::new(format!(
+                        "× {}",
+                        nerl_theme::text::plural(idx.len(), "worker")
+                    ))
+                    .color(col.text_weak),
+                );
                 let dtype = w.train_param_str("model_dtype");
                 if !dtype.is_empty() {
                     pill(
@@ -949,32 +1015,35 @@ fn pieces_grid(
                     .changed();
                 let selected = p.worker_list();
                 let hover = p.workers.clone();
-                ui.menu_button(format!("{} worker(s) ⌄", selected.len()), |ui| {
-                    let mut set = selected.clone();
-                    for w in workers {
-                        let mut on = set.contains(w);
-                        if ui.checkbox(&mut on, w).changed() {
-                            if on {
-                                set.push(w.clone());
-                            } else {
-                                set.retain(|x| x != w);
+                ui.menu_button(
+                    format!("{} ⌄", nerl_theme::text::plural(selected.len(), "worker")),
+                    |ui| {
+                        let mut set = selected.clone();
+                        for w in workers {
+                            let mut on = set.contains(w);
+                            if ui.checkbox(&mut on, w).changed() {
+                                if on {
+                                    set.push(w.clone());
+                                } else {
+                                    set.retain(|x| x != w);
+                                }
+                                // Keep the DC order for stable files.
+                                let ordered: Vec<String> = workers
+                                    .iter()
+                                    .filter(|x| set.contains(x))
+                                    .cloned()
+                                    .collect();
+                                p.workers = ordered.join(",");
+                                changed = true;
                             }
-                            // Keep the DC order for stable files.
-                            let ordered: Vec<String> = workers
-                                .iter()
-                                .filter(|x| set.contains(x))
-                                .cloned()
-                                .collect();
-                            p.workers = ordered.join(",");
+                        }
+                        ui.separator();
+                        if ui.button("All").clicked() {
+                            p.workers = workers.join(",");
                             changed = true;
                         }
-                    }
-                    ui.separator();
-                    if ui.button("All").clicked() {
-                        p.workers = workers.join(",");
-                        changed = true;
-                    }
-                })
+                    },
+                )
                 .response
                 .on_hover_text(hover);
                 let current = p.nerltensor_type.clone().unwrap_or_else(|| "float".into());
@@ -1052,17 +1121,27 @@ fn validation_panel(app: &mut NerlWorldApp, ui: &mut Ui) {
             pill(ui, "ready to run", palette::SUCCESS);
         } else {
             if errors > 0 {
-                pill(ui, &format!("{errors} error(s)"), palette::ERROR);
+                pill(
+                    ui,
+                    &nerl_theme::text::plural(errors, "error"),
+                    palette::ERROR,
+                );
             }
             if warnings > 0 {
-                pill(ui, &format!("{warnings} warning(s)"), palette::WARNING);
+                pill(
+                    ui,
+                    &nerl_theme::text::plural(warnings, "warning"),
+                    palette::WARNING,
+                );
             }
         }
     });
     ui.label(
-        RichText::new("Structure (nerl_model) + execution checks (this host, dataset, artifacts).")
-            .size(11.0)
-            .color(col.text_faint),
+        RichText::new(
+            "Checks the files and what the run needs on this machine (dataset, model files).",
+        )
+        .size(11.0)
+        .color(col.text_faint),
     );
     ui.add_space(6.0);
     egui::ScrollArea::vertical()
@@ -1074,7 +1153,7 @@ fn validation_panel(app: &mut NerlWorldApp, ui: &mut Ui) {
                         "{} No problems found.",
                         nerl_theme::icons::CHECK_CIRCLE
                     ))
-                    .color(palette::SUCCESS),
+                    .color(super::widgets::ink(ui, palette::SUCCESS)),
                 );
             }
             for f in &app.findings {
@@ -1101,4 +1180,32 @@ fn validation_panel(app: &mut NerlWorldApp, ui: &mut Ui) {
                 ui.add_space(2.0);
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::hosted_entities;
+    use nerl_model::defs::API_SERVER;
+    use nerl_model::{Device, DistributedConfig};
+
+    #[test]
+    fn machines_list_the_api_with_the_main_server() {
+        let mut dc = DistributedConfig::new_default();
+        assert_eq!(
+            hosted_entities(&dc, 0),
+            "client_1, router_1, source_1, mainServer + API"
+        );
+        dc.devices.push(Device {
+            name: "pc2".into(),
+            ipv4: "10.0.0.2".into(),
+            ..Default::default()
+        });
+        dc.devices[0].entities.retain(|e| e != API_SERVER);
+        dc.devices[1].entities.push(API_SERVER.into());
+        assert_eq!(
+            hosted_entities(&dc, 0),
+            "client_1, router_1, source_1, mainServer"
+        );
+        assert!(hosted_entities(&dc, 1).starts_with("API endpoint of the main server"));
+    }
 }

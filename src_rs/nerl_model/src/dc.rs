@@ -1,5 +1,17 @@
 //! Distributed configuration (`dc_*.json`), compatible with
 //! `JsonDistributedConfig.export_dc_json()` in NerlPlanner.
+//!
+//! # The main server and its API endpoint
+//!
+//! The file keeps a top-level `apiServer` section (port, args) and lists
+//! `apiServer` among a device's entities, and the Python ApiServer still runs
+//! as its own process on its own port. It is, however, the way to talk to the
+//! main server, so the model treats it as **part of the main server**: placing,
+//! moving or removing either one moves both ([`DistributedConfig::set_main_server_device`]),
+//! new configurations always put them on one device, and the UIs show a
+//! single "Main Server" node with an API endpoint. A loaded file that places
+//! them on different devices is kept exactly as written; validation warns and
+//! offers [`DistributedConfig::colocate_api_with_main_server`] as the fix.
 
 use crate::collab::Collaboration;
 use crate::defs;
@@ -106,7 +118,7 @@ impl EntityKind {
     pub fn label(self) -> &'static str {
         match self {
             EntityKind::MainServer => "Main Server",
-            EntityKind::ApiServer => "API Server",
+            EntityKind::ApiServer => "Main Server API",
             EntityKind::Router => "Router",
             EntityKind::Source => "Source",
             EntityKind::Client => "Client",
@@ -118,6 +130,8 @@ impl EntityKind {
 pub struct DistributedConfig {
     pub settings: Settings,
     pub main_server: ServerCfg,
+    /// The main server's API endpoint (`apiServer` in the file). Prefer
+    /// [`DistributedConfig::api_endpoint`] / [`DistributedConfig::set_api_port`].
     pub api_server: ServerCfg,
     pub devices: Vec<Device>,
     pub routers: Vec<Router>,
@@ -131,6 +145,16 @@ pub struct DistributedConfig {
     /// `model_sha` entries that could not be read, kept verbatim on export.
     pub invalid_models: IndexMap<String, Value>,
     pub extras: Extras,
+}
+
+/// How messages name an entity: `apiServer` reads as the main server's API
+/// endpoint (it is part of the main server), every other name as written.
+pub fn display_name(name: &str) -> String {
+    if name == defs::API_SERVER {
+        "the main server's API endpoint".to_string()
+    } else {
+        name.to_string()
+    }
 }
 
 const TOP_KEYS: &[&str] =
@@ -162,20 +186,22 @@ fn extend(m: &mut Map<String, Value>, extras: &Extras) {
 
 impl DistributedConfig {
     /// A minimal, valid single-device cluster.
+    /// A single-machine cluster with readable names: device_1 on 127.0.0.1
+    /// with the main server, router_1, source_1 and client_1 hosting worker_1.
     pub fn new_default() -> DistributedConfig {
         DistributedConfig {
             settings: Settings { frequency: "100".into(), batch_size: "50".into(), ..Default::default() },
             main_server: ServerCfg { port: "8081".into(), ..Default::default() },
             api_server: ServerCfg { port: "8082".into(), ..Default::default() },
             devices: vec![Device {
-                name: "pc1".into(),
+                name: "device_1".into(),
                 ipv4: "127.0.0.1".into(),
-                entities: ["c1", "r1", "s1", defs::API_SERVER, defs::MAIN_SERVER].iter().map(|s| s.to_string()).collect(),
+                entities: ["client_1", "router_1", "source_1", defs::API_SERVER, defs::MAIN_SERVER].iter().map(|s| s.to_string()).collect(),
                 ..Default::default()
             }],
-            routers: vec![Router { name: "r1".into(), port: "8086".into(), policy: "0".into(), ..Default::default() }],
+            routers: vec![Router { name: "router_1".into(), port: "8086".into(), policy: "0".into(), ..Default::default() }],
             sources: vec![Source {
-                name: "s1".into(),
+                name: "source_1".into(),
                 port: "8085".into(),
                 frequency: "100".into(),
                 policy: "0".into(),
@@ -183,8 +209,8 @@ impl DistributedConfig {
                 source_type: "0".into(),
                 ..Default::default()
             }],
-            clients: vec![Client { name: "c1".into(), port: "8083".into(), workers: vec!["w1".into()], ..Default::default() }],
-            workers: vec![DcWorker { name: "w1".into(), model: Worker::new_torch_default(), ..Default::default() }],
+            clients: vec![Client { name: "client_1".into(), port: "8083".into(), workers: vec!["worker_1".into()], ..Default::default() }],
+            workers: vec![DcWorker { name: "worker_1".into(), model: Worker::new_torch_default(), ..Default::default() }],
             ..Default::default()
         }
     }
@@ -488,6 +514,77 @@ impl DistributedConfig {
         self.devices.iter().position(|d| d.entities.iter().any(|e| e == entity))
     }
 
+    // ----- the main server and its API endpoint (one unit) -----
+
+    /// Whether `name` is the main server or its API endpoint.
+    pub fn is_main_server_unit(name: &str) -> bool {
+        name == defs::MAIN_SERVER || name == defs::API_SERVER
+    }
+
+    /// Entities as the UIs draw them: [`Self::entity_names`] without
+    /// `apiServer`, which is shown as part of the main server.
+    pub fn node_names(&self) -> Vec<String> {
+        self.entity_names().into_iter().filter(|e| e != defs::API_SERVER).collect()
+    }
+
+    /// The device that hosts the main server (and normally its API endpoint).
+    pub fn main_server_device(&self) -> Option<usize> {
+        self.device_of(defs::MAIN_SERVER)
+    }
+
+    /// The device that hosts the API endpoint as written in the file.
+    pub fn api_device(&self) -> Option<usize> {
+        self.device_of(defs::API_SERVER)
+    }
+
+    /// Place the main server and its API endpoint together on `device`
+    /// (`None` takes both off every device).
+    pub fn set_main_server_device(&mut self, device: Option<usize>) {
+        self.detach(defs::MAIN_SERVER);
+        self.detach(defs::API_SERVER);
+        if let Some(d) = device.and_then(|i| self.devices.get_mut(i)) {
+            d.entities.push(defs::MAIN_SERVER.to_string());
+            d.entities.push(defs::API_SERVER.to_string());
+        }
+    }
+
+    /// The main server is placed but its API endpoint is on another device
+    /// or on none (a file written by hand or by an older tool).
+    pub fn api_split(&self) -> bool {
+        self.main_server_device().is_some() && self.api_device() != self.main_server_device()
+    }
+
+    /// The quick fix of [`Self::api_split`]: move the API endpoint next to the
+    /// main server. Returns `false` when there was nothing to do.
+    pub fn colocate_api_with_main_server(&mut self) -> bool {
+        if !self.api_split() {
+            return false;
+        }
+        let Some(d) = self.main_server_device() else { return false };
+        self.detach(defs::API_SERVER);
+        let ents = &mut self.devices[d].entities;
+        let at = ents.iter().position(|e| e == defs::MAIN_SERVER).map(|i| i + 1).unwrap_or(ents.len());
+        ents.insert(at, defs::API_SERVER.to_string());
+        true
+    }
+
+    /// Port and extra arguments of the main server's API endpoint.
+    pub fn api_endpoint(&self) -> &ServerCfg {
+        &self.api_server
+    }
+
+    pub fn api_endpoint_mut(&mut self) -> &mut ServerCfg {
+        &mut self.api_server
+    }
+
+    pub fn set_api_port(&mut self, port: &str) {
+        self.api_server.port = port.to_string();
+    }
+
+    pub fn set_api_args(&mut self, args: &str) {
+        self.api_server.args = args.to_string();
+    }
+
     pub fn owner_client(&self, worker: &str) -> Option<usize> {
         self.clients.iter().position(|c| c.workers.iter().any(|w| w == worker))
     }
@@ -613,10 +710,13 @@ impl DistributedConfig {
 
     /// Remove a router/source/client and its device assignment.
     pub fn remove_entity(&mut self, name: &str) {
+        if Self::is_main_server_unit(name) {
+            return; // the main server (with its API endpoint) cannot be removed
+        }
         self.routers.retain(|x| x.name != name);
         self.sources.retain(|x| x.name != name);
         self.clients.retain(|x| x.name != name);
-        self.unassign_entity(name);
+        self.detach(name);
     }
 
     pub fn remove_worker(&mut self, name: &str) {
@@ -629,15 +729,28 @@ impl DistributedConfig {
         }
     }
 
-    /// Move an entity onto a device (removing it from any other device).
+    /// Move an entity onto a device (removing it from any other device). The
+    /// main server and its API endpoint always move together.
     pub fn assign_entity(&mut self, entity: &str, device: usize) {
-        self.unassign_entity(entity);
+        if Self::is_main_server_unit(entity) {
+            return self.set_main_server_device(Some(device));
+        }
+        self.detach(entity);
         if let Some(d) = self.devices.get_mut(device) {
             d.entities.push(entity.to_string());
         }
     }
 
+    /// Take an entity off every device (the main server and its API endpoint
+    /// together).
     pub fn unassign_entity(&mut self, entity: &str) {
+        if Self::is_main_server_unit(entity) {
+            return self.set_main_server_device(None);
+        }
+        self.detach(entity);
+    }
+
+    fn detach(&mut self, entity: &str) {
         for d in &mut self.devices {
             d.entities.retain(|e| e != entity);
         }
@@ -697,11 +810,82 @@ mod tests {
     #[test]
     fn rename_and_names() {
         let mut dc = DistributedConfig::new_default();
-        assert_eq!(dc.next_free_name("r"), "r2");
-        dc.rename("c1", "client_a");
+        assert_eq!(dc.next_free_name("router_"), "router_2");
+        dc.rename("client_1", "client_a");
         assert_eq!(dc.devices[0].entities[0], "client_a");
-        assert_eq!(dc.owner_client("w1"), Some(0));
+        assert_eq!(dc.owner_client("worker_1"), Some(0));
         assert_eq!(dc.next_free_port(8081), "8084");
+    }
+
+    fn two_devices() -> DistributedConfig {
+        let mut dc = DistributedConfig::new_default();
+        dc.devices.push(Device { name: "pc2".into(), ipv4: "10.0.0.2".into(), ..Default::default() });
+        dc
+    }
+
+    #[test]
+    fn main_server_and_api_move_together() {
+        let mut dc = two_devices();
+        assert_eq!(dc.main_server_device(), Some(0));
+        assert_eq!(dc.api_device(), Some(0));
+        assert!(!dc.api_split());
+        // moving the main server moves its API endpoint
+        dc.assign_entity(defs::MAIN_SERVER, 1);
+        assert_eq!((dc.main_server_device(), dc.api_device()), (Some(1), Some(1)));
+        assert!(!dc.devices[0].entities.iter().any(|e| DistributedConfig::is_main_server_unit(e)));
+        // and vice versa
+        dc.assign_entity(defs::API_SERVER, 0);
+        assert_eq!((dc.main_server_device(), dc.api_device()), (Some(0), Some(0)));
+        dc.set_main_server_device(Some(1));
+        assert_eq!(dc.devices[1].entities, vec!["mainServer".to_string(), "apiServer".to_string()]);
+        // removing either takes both off
+        dc.unassign_entity(defs::API_SERVER);
+        assert_eq!((dc.main_server_device(), dc.api_device()), (None, None));
+        dc.assign_entity(defs::MAIN_SERVER, 0);
+        dc.unassign_entity(defs::MAIN_SERVER);
+        assert_eq!((dc.main_server_device(), dc.api_device()), (None, None));
+        // the unit cannot be deleted
+        dc.set_main_server_device(Some(0));
+        dc.remove_entity(defs::API_SERVER);
+        assert_eq!(dc.api_device(), Some(0));
+        // the API is drawn inside the main server
+        assert!(!dc.node_names().contains(&defs::API_SERVER.to_string()));
+        assert!(dc.entity_names().contains(&defs::API_SERVER.to_string()));
+    }
+
+    #[test]
+    fn api_endpoint_accessors() {
+        let mut dc = DistributedConfig::new_default();
+        assert_eq!(dc.api_endpoint().port, "8082");
+        dc.set_api_port("9000");
+        dc.set_api_args("--x");
+        assert_eq!(dc.entity_port(defs::API_SERVER).as_deref(), Some("9000"));
+        assert_eq!(dc.api_endpoint_mut().args, "--x");
+        assert_eq!(display_name(defs::API_SERVER), "the main server's API endpoint");
+        assert_eq!(display_name("router_1"), "router_1");
+    }
+
+    #[test]
+    fn split_file_is_kept_and_fixed_on_request() {
+        let mut dc = two_devices();
+        // as a hand-written file may have it: the API endpoint on another device
+        dc.devices[0].entities.retain(|e| e != defs::API_SERVER);
+        dc.devices[1].entities.push(defs::API_SERVER.into());
+        let text = dc.to_json_string(true);
+        let (mut back, _) = DistributedConfig::from_json_str(&text).unwrap();
+        assert_eq!(back.to_json_string(true), text, "a split file round-trips unchanged");
+        assert!(back.api_split());
+        assert!(back.colocate_api_with_main_server());
+        assert!(!back.api_split() && !back.colocate_api_with_main_server());
+        let ents = &back.devices[0].entities;
+        let ms = ents.iter().position(|e| e == defs::MAIN_SERVER).unwrap();
+        assert_eq!(ents[ms + 1], defs::API_SERVER);
+        assert!(back.devices[1].entities.is_empty());
+        // an unplaced API endpoint is fixed the same way
+        back.devices[0].entities.retain(|e| e != defs::API_SERVER);
+        assert!(back.api_split());
+        assert!(back.colocate_api_with_main_server());
+        assert_eq!(back.api_device(), Some(0));
     }
 
     #[test]
@@ -710,16 +894,16 @@ mod tests {
         assert!(dc.port_conflicts(0).is_empty());
         dc.routers[0].port = dc.clients[0].port.clone(); // r1 and c1 on 8083
         let c = dc.port_conflicts(0);
-        assert_eq!(c, vec![PortConflict { port: "8083".into(), entities: vec!["c1".into(), "r1".into()] }]);
-        assert_eq!(dc.port_conflict_of("r1").map(|c| c.port), Some("8083".into()));
-        assert!(dc.port_conflict_of("s1").is_none());
+        assert_eq!(c, vec![PortConflict { port: "8083".into(), entities: vec!["client_1".into(), "router_1".into()] }]);
+        assert_eq!(dc.port_conflict_of("router_1").map(|c| c.port), Some("8083".into()));
+        assert!(dc.port_conflict_of("source_1").is_none());
         // the fix picks a port nobody uses (8084 is free, 8085 is s1)
-        assert_eq!(dc.use_free_port("r1").as_deref(), Some("8084"));
+        assert_eq!(dc.use_free_port("router_1").as_deref(), Some("8084"));
         assert!(dc.port_conflicts(0).is_empty());
         assert!(dc.port_conflicts(7).is_empty());
         // the same port on two different devices is not a conflict
         dc.devices.push(Device { name: "pc2".into(), ipv4: "10.0.0.2".into(), ..Default::default() });
-        dc.assign_entity("s1", 1);
+        dc.assign_entity("source_1", 1);
         dc.sources[0].port = dc.clients[0].port.clone();
         assert!(dc.port_conflicts(0).is_empty() && dc.port_conflicts(1).is_empty());
         assert!(!dc.set_entity_port("nope", "1"));

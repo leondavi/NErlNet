@@ -1,5 +1,5 @@
 //! Advanced `nerlnetSettings` keys of a DC (transport, flow control, queue
-//! limits, results format, worker batch timeout).
+//! limits, results format, worker batch timeout, routing).
 //!
 //! The schema mirrors `src_erl/NerlnetApp/src/nerlSettings.erl` (`schema/0`)
 //! and the defaults of `nerlSettings.hrl`: same key names, types, defaults and
@@ -23,6 +23,8 @@ pub enum Kind {
     PosInt,
     /// Integer >= 0.
     NonNegInt,
+    /// Integer in `[min, max]`.
+    IntRange(i64, i64),
     Bool,
     Enum(&'static [&'static str]),
 }
@@ -53,6 +55,7 @@ impl Spec {
 
 pub const NS_TRANSPORT_WIRES: &[&str] = &["legacy", "frame"];
 pub const NS_RESULTS_FORMATS: &[&str] = &["auto", "json", "nres1"];
+pub const NS_FAILOVER_REVERTS: &[&str] = &["never", "auto"];
 
 /// `(group id, title)` in display order.
 pub const GROUPS: &[(&str, &str)] = &[
@@ -61,6 +64,8 @@ pub const GROUPS: &[(&str, &str)] = &[
     ("queueLimits", "Queue limits per traffic class"),
     ("flowControl", "Flow control"),
     ("results", "Results"),
+    ("routing", "Routing"),
+    ("failover", "Router failover"),
 ];
 
 const fn spec(path: &'static [&'static str], kind: Kind, default: &'static str, group: &'static str) -> Spec {
@@ -70,7 +75,7 @@ const fn spec(path: &'static [&'static str], kind: Kind, default: &'static str, 
 /// Every advanced setting, in `nerlSettings:schema/0` order.
 pub const SPECS: &[Spec] = &[
     spec(&["workerBatchTimeoutMs"], Kind::NonNegInt, "120000", "general"),
-    spec(&["transport", "wire"], Kind::Enum(NS_TRANSPORT_WIRES), "legacy", "transport"),
+    spec(&["transport", "wire"], Kind::Enum(NS_TRANSPORT_WIRES), "frame", "transport"),
     spec(&["transport", "localFastPath"], Kind::Bool, "false", "transport"),
     spec(&["transport", "maxChunkBytes"], Kind::PosInt, "1048576", "transport"),
     spec(&["transport", "pipelining"], Kind::PosInt, "2", "transport"),
@@ -86,10 +91,17 @@ pub const SPECS: &[Spec] = &[
     spec(&["results", "format"], Kind::Enum(NS_RESULTS_FORMATS), "auto", "results"),
     spec(&["results", "chunkBytes"], Kind::PosInt, "4194304", "results"),
     spec(&["results", "flushIntervalMs"], Kind::PosInt, "2000", "results"),
+    spec(&["routing", "ttl"], Kind::IntRange(2, 255), "16", "routing"),
+    spec(&["routing", "routeStats"], Kind::Bool, "false", "routing"),
+    spec(&["routing", "failover", "failThreshold"], Kind::PosInt, "3", "failover"),
+    spec(&["routing", "failover", "holdDownMs"], Kind::NonNegInt, "5000", "failover"),
+    spec(&["routing", "failover", "revert"], Kind::Enum(NS_FAILOVER_REVERTS), "never", "failover"),
+    spec(&["routing", "failover", "revertQuietMs"], Kind::NonNegInt, "1000", "failover"),
 ];
 
 /// Object keys of the schema (`transport`, `transport.queueLimits`, …).
-const OBJECTS: &[&[&str]] = &[&["transport"], &["transport", "queueLimits"], &["flowControl"], &["results"]];
+const OBJECTS: &[&[&str]] =
+    &[&["transport"], &["transport", "queueLimits"], &["flowControl"], &["results"], &["routing"], &["routing", "failover"]];
 
 /// Keys handled by [`crate::Settings`] itself.
 const BASIC_KEYS: &[&str] = &["frequency", "batchSize"];
@@ -157,6 +169,11 @@ pub fn convert(kind: Kind, v: &Value) -> Result<String, String> {
             Some(_) => Err(format!("{} must be 0 or more", shown())),
             None => Err(format!("{} is not a whole number", shown())),
         },
+        Kind::IntRange(lo, hi) => match to_integer(v) {
+            Some(i) if (lo..=hi).contains(&i) => Ok(i.to_string()),
+            Some(_) => Err(format!("{} must be between {lo} and {hi}", shown())),
+            None => Err(format!("{} is not a whole number", shown())),
+        },
         Kind::Bool => match normalize(v).as_deref() {
             Some("true") => Ok("true".into()),
             Some("false") => Ok("false".into()),
@@ -199,7 +216,7 @@ pub fn set(extras: &mut Extras, s: &Spec, text: &str) -> bool {
     }
     let old = get(extras, s.path).cloned();
     let value = match s.kind {
-        Kind::PosInt | Kind::NonNegInt => match (old.as_ref(), text.parse::<i64>()) {
+        Kind::PosInt | Kind::NonNegInt | Kind::IntRange(..) => match (old.as_ref(), text.parse::<i64>()) {
             (Some(Value::Number(_)), Ok(i)) => Value::from(i),
             _ => Value::String(text.to_string()),
         },
@@ -347,11 +364,22 @@ mod tests {
             ("results.format", "NS_DEFAULT_RESULTS_FORMAT"),
             ("results.chunkBytes", "NS_DEFAULT_RESULTS_CHUNK_BYTES"),
             ("results.flushIntervalMs", "NS_DEFAULT_RESULTS_FLUSH_INTERVAL_MS"),
+            ("routing.ttl", "NS_DEFAULT_ROUTING_TTL"),
+            ("routing.routeStats", "NS_DEFAULT_ROUTING_ROUTE_STATS"),
+            ("routing.failover.failThreshold", "NS_DEFAULT_FAILOVER_FAIL_THRESHOLD"),
+            ("routing.failover.holdDownMs", "NS_DEFAULT_FAILOVER_HOLD_DOWN_MS"),
+            ("routing.failover.revert", "NS_DEFAULT_FAILOVER_REVERT"),
+            ("routing.failover.revertQuietMs", "NS_DEFAULT_FAILOVER_REVERT_QUIET_MS"),
         ] {
             let p: Vec<&str> = path.split('.').collect();
             assert_eq!(spec_of(&p).unwrap().default, define(name), "{path}");
         }
-        assert_eq!(SPECS.len(), 17);
+        assert_eq!(SPECS.len(), 23);
+        assert_eq!(
+            spec_of(&["routing", "ttl"]).unwrap().kind,
+            Kind::IntRange(define("NS_MIN_ROUTING_TTL").parse().unwrap(), define("NS_MAX_ROUTING_TTL").parse().unwrap())
+        );
+        assert_eq!(define("NS_FAILOVER_REVERTS"), format!("[{}]", NS_FAILOVER_REVERTS.join(", ")));
         assert_eq!(define("NS_TRANSPORT_WIRES"), format!("[{}]", NS_TRANSPORT_WIRES.join(", ")));
         assert_eq!(define("NS_RESULTS_FORMATS"), format!("[{}]", NS_RESULTS_FORMATS.join(", ")));
         // every key of the Erlang schema is here
@@ -378,6 +406,9 @@ mod tests {
         assert!(convert(Kind::Bool, &Value::from(1)).is_err());
         assert_eq!(convert(Kind::Enum(NS_TRANSPORT_WIRES), &Value::from("Frame")), Ok("frame".into()));
         assert!(convert(Kind::Enum(NS_RESULTS_FORMATS), &Value::from("csv")).is_err());
+        assert_eq!(convert(Kind::IntRange(2, 255), &Value::from("16")), Ok("16".into()));
+        assert!(convert(Kind::IntRange(2, 255), &Value::from(1)).is_err());
+        assert!(convert(Kind::IntRange(2, 255), &Value::from(256)).is_err());
     }
 
     #[test]

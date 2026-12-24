@@ -31,6 +31,12 @@
 -define(TEXT_HEADERS, #{<<"content-type">> => <<"text/plain">>}).
 -define(MAX_BODY_BYTES, 65536). % management requests carry no meaningful body
 
+init(Req0, State = [Action, _InitiatorPid]) when Action =:= reset; Action =:= restart ->
+  case nerlAccess:check(Req0) of % control requests (NERLNET_TOKEN, NERLNET_CONTROL_ALLOW)
+    ok -> {ok, handle(Action, discard_body(Req0)), State};
+    {deny, Code, Why} ->
+      {ok, cowboy_req:reply(Code, ?JSON_HEADERS, jsx:encode(#{<<"error">> => Why}), Req0), State}
+  end;
 init(Req0, State = [Action, _InitiatorPid]) ->
   Req1 = discard_body(Req0),
   Req = handle(Action, Req1),

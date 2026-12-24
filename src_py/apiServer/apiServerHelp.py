@@ -42,9 +42,28 @@ ____________API COMMANDS_____________
                                                         conn - path to connection map file, graph of connections between entities
                                                         exp - path to experiment flow file, defines the flow of the experiment demonstrated as experiment phases of training and prediction
                                                         custom_csv_path - optional, path to custom csv file for the experiment, overrides the one in experiment flow file
-                                                        
+                                                        the dc / conn pair is checked first (validate_jsons): errors raise NerlnetConfigError
+
+-validate_jsons(dc, conn):                              checks linksProperties and router policies (DC router entries, conn "routing",
+                                                        nerlnetSettings.routing) with the messages the main server reports at deploy;
+                                                        returns {"errors", "warnings", "infos"} (dicts, json strings or paths; docs/Routing.md)
+                                                        CLI with the routing tables: python3 src_py/apiServer/router_policies.py <dc.json> <conn.json>
 -send_jsons_to_devices():                               send each NerlNet device the dc and conn jsons to init entities on it
 -sendDataToSources(phase(,split)):                      phase := "training" | "prediction". split := 1 default (split) | 2 (whole file). send the experiment data to sources (currently happens in beggining of train/predict)
+
+======== Devices: discovery and sessions (docs/Discovery.md) ==========
+-discover(timeout=1.5, sweep=None, targets=None)   the Nerlnet devices of the LAN (NerlnetRun.sh running): UDP broadcast on
+                                    port 8484, TCP sweep of GET /status as fallback (sweep="auto" | "10.0.0.0/24" | [..] | False);
+                                    one dict per host: hostname, ip, version, release, state, session, device, entities, backends.
+                                    CLI: nerlnet discover [--timeout S] [--sweep [CIDR]] [--json]
+-send_jsons_to_devices(session_name=None)  also starts a new session on the devices (api.session_id; name = experiment name)
+-device_sessions(devices=None)      {ip: {"reachable", "state", "session"}} of the dc devices (or the given IPs)
+-end_session(devices=None, session_id="current")
+                                    ends the experiment on the devices (entities, models, transport) - NerlnetRun.sh keeps running
+                                    and accepts the next send_jsons_to_devices(); returns {ip: {"result": "ended" | "no_session" |
+                                    "mismatch" (another session runs there, left as is) | "unsupported" | "unreachable" | "error"}};
+                                    session_id=None ends whatever session runs
+-set_auto_end_session(True)         end_session() after run_all_experiment_phases() completed (attribute auto_end_session, default False)
 
 ======== Running experiment ==========
 -experiment_phase_is_valid()        returns True if there are more experiment phases to run
@@ -54,6 +73,16 @@ ____________API COMMANDS_____________
                                     raises NerlnetPhaseError (with .partial_stats) on failure unless stop_on_error=False
 -set_timeouts(dict)                 per-event timeouts in seconds, e.g. {"UPDATE_CSV": 1800, "SEND_JSONS": 300} (None = wait forever)
 -terminate()                        aborts pending waits, stops the receiver and closes the transmitter
+
+======== Model checkpoints ==========
+-save_models(workers=None, directory=None, timeout=180)
+                                    saves the model of every worker (or of the listed workers) on its device between batches:
+                                    <dir>/<worker>.pt (libtorch) | .onnx (ONNX Runtime); directory None = <runtime>/checkpoints/<experiment>,
+                                    relative = under <runtime>/checkpoints, absolute = only below the runtime / state directory of the
+                                    device or NERLNET_CHECKPOINT_DIRS; returns {"request", "op", "dir", "results", "missing"}
+-load_models(workers=None, directory=None, timeout=180)
+                                    loads saved weights into the workers (libtorch); train param "init_checkpoint" (e.g.
+                                    "exp1/worker_1.pt") starts the workers of a new experiment from a checkpoint
 
 ======== Main server protocol ========
 Phase results arrive as NRES v1 chunks (/phaseResults) when the main server supports them (negotiated on every
@@ -70,6 +99,11 @@ The main server side can force a format with nerlnetSettings.results.format ("au
 -StatsInst.get_communication_stats_clients()         returns communication statistics for clients
 -StatsInst.get_communication_stats_routers()         returns communication statistics for routers
 -StatsInst.get_communication_stats_main_server()     returns communication statistics for main server
+-StatsInst.get_link_stats()                          per-link transport statistics (DataFrame: entity, peer, msgs_sent, bytes_sent, drops,
+                                                     retries, down, down_events, dropped_head, dropped_stale, detoured, ...)
+-StatsInst.get_router_stats()                        router statistics (DataFrame: entity, policy, forwarded, no_route, ttl_expired,
+                                                     detours, detour_dropped, failover_coverage_pct)
+-StatsInst.get_route_stats()                         messages per (entity, dest, hop) from route.<dest>.<hop> (routeStats or policy != 0)
 -StatsInst.get_loss_ts()                             returns the loss over time
 -StatsInst.get_min_loss()                            returns the minimum loss
 -StatsInst.get_missed_batches()                      returns the missed batches

@@ -368,7 +368,7 @@ nerl__doc_nifs()
     local infra="$1" bd="$NERLNET_RELEASE_DIR" lib name missing need bdarg=""
     if [ "$bd" != "$NERLNET_REPO/build/release" ]; then bdarg=" --build-dir $bd"; fi
     if [ ! -d "$bd" ]; then
-        nerl__doc_add nifs Build "Native libraries (NIFs)" fail "$bd does not exist" "./NerlnetBuild.sh --infra $infra$bdarg"
+        nerl__doc_add nifs Build "Native libraries (NIFs)" fail "$bd does not exist" "nerlnet build --infra $infra$bdarg"
         return
     fi
     need="source_nif nerltensor_nif"
@@ -376,7 +376,7 @@ nerl__doc_nifs()
     missing=""
     for name in $need; do [ -f "$bd/lib$name.so" ] || missing="$missing lib$name.so"; done
     if [ -n "$missing" ]; then
-        nerl__doc_add nifs Build "Native libraries (NIFs)" fail "missing in $bd:$missing" "./NerlnetBuild.sh --infra $infra$bdarg"
+        nerl__doc_add nifs Build "Native libraries (NIFs)" fail "missing in $bd:$missing" "nerlnet build --infra $infra$bdarg"
         return
     fi
     nerl__doc_add nifs Build "Native libraries (NIFs)" pass "$bd ($need)"
@@ -390,7 +390,7 @@ nerl__doc_nifs()
             nerl__doc_missing_deps "$lib" ) | tr '\n' ' ' | sed 's/ $//')"
         if [ -n "$missing" ]; then
             nerl__doc_add "nif_deps_$name" Build "lib$name.so dependencies" fail "unresolved: $missing" \
-                "Re-run ./NerlnetInstall.sh (dependency moved?), then ./NerlnetBuild.sh --rebuild$bdarg"
+                "Re-run ./NerlnetInstall.sh (dependency moved?), then nerlnet build --rebuild$bdarg"
         fi
     done
 }
@@ -576,7 +576,7 @@ nerl__doc_deep()
     if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q 'loaded true'; then
         nerl__doc_add nif_load Deep "NIF load in Erlang" pass "nerlTensorNIF loaded from $NERLNET_RELEASE_DIR"
     else
-        nerl__doc_add nif_load Deep "NIF load in Erlang" fail "$(printf '%s' "$out" | tail -n 3 | tr '\n' ' ')" "./NerlnetBuild.sh --rebuild"
+        nerl__doc_add nif_load Deep "NIF load in Erlang" fail "$(printf '%s' "$out" | tail -n 3 | tr '\n' ' ')" "nerlnet build --rebuild"
     fi
 }
 

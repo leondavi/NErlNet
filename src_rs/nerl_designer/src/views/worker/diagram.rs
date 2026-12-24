@@ -22,7 +22,7 @@ pub fn opennn_color(layer_type: &str) -> Color32 {
         "2" | "19" | "20" => role::API_SERVER,
         "3" | "11" => role::CLIENT,
         "4" | "15" | "9" => role::ROUTER,
-        "5" => palette::CRIMSON_GLOW,
+        "5" => palette::CRIMSON,
         "6" | "7" => palette::AMBER,
         "12" | "13" | "17" | "18" => palette::VIOLET,
         "14" | "16" => role::FED_CLIENT,
@@ -61,7 +61,7 @@ pub fn show(ui: &mut Ui, input: &str, blocks: &[Block], selected: Option<usize>)
         // input marker
         let inp = Rect::from_center_size(pos2(rect.min.x + 36.0, y), vec2(56.0, 26.0));
         p.rect(inp, 13, palette::alpha(palette::CYAN, 26), Stroke::new(1.0, palette::alpha(palette::CYAN, 140)), egui::StrokeKind::Inside);
-        p.text(inp.center(), Align2::CENTER_CENTER, "input", FontId::proportional(10.5), palette::CYAN);
+        p.text(inp.center(), Align2::CENTER_CENTER, "input", FontId::proportional(10.5), palette::ink(mode, palette::CYAN));
         p.text(pos2(inp.center().x, inp.max.y + 14.0), Align2::CENTER_CENTER, input, FontId::monospace(10.0), c.text_faint);
         let mut prev = inp;
         let phase = nerl_theme::anim::phase(ui.ctx(), 2.4);
@@ -87,8 +87,9 @@ pub fn show(ui: &mut Ui, input: &str, blocks: &[Block], selected: Option<usize>)
                 p.text(pos2((a.x + z.x) / 2.0, y - 10.0), Align2::CENTER_CENTER, n, FontId::proportional(9.0), palette::INFO);
             }
             let resp = ui.interact(r, ui.scope_id().with(("blk", i)), Sense::click());
+            nerl_theme::widgets::focus_ring(ui, &resp, r.height() / 2.0);
             let hover = nerl_theme::anim::hover(ui.ctx(), resp.id, resp.hovered());
-            paint::capsule(
+            let out = paint::capsule(
                 p,
                 r,
                 &c,
@@ -105,9 +106,19 @@ pub fn show(ui: &mut Ui, input: &str, blocks: &[Block], selected: Option<usize>)
                     progress: None,
                     dashed: false,
                     zoom: 0.85,
+                    lod_scale: 1.0,
                 },
             );
-            p.text(pos2(r.center().x, r.max.y + 13.0), Align2::CENTER_CENTER, &b.shape, FontId::monospace(10.5), c.text_weak);
+            let (_, cut) = nerl_theme::text::fit_text(
+                p,
+                pos2(r.center().x, r.max.y + 13.0),
+                Align2::CENTER_CENTER,
+                &b.shape,
+                FontId::monospace(10.5),
+                c.text_weak,
+                bw + gap - 10.0,
+            );
+            let resp = if out.truncated || cut { resp.on_hover_text(format!("{}  →  {}", b.title, b.shape)) } else { resp };
             if resp.clicked() {
                 clicked = Some(i);
             }

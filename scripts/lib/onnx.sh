@@ -1,11 +1,11 @@
 # shellcheck shell=bash
 # -----------------------------------------------------------------------------
 # onnx.sh - ONNX Runtime discovery and installation for Nerlnet.
-# Part of the Nerlnet script helpers; sourced by NerlnetInstall.sh and
-# NerlnetBuild.sh after scripts/lib/nerlnet_common.sh (uses its logging,
+# Part of the Nerlnet script helpers; sourced by NerlnetInstall.sh (install and build)
+# after scripts/lib/nerlnet_common.sh (uses its logging,
 # platform and download helpers). bash 3.2 compatible (macOS /bin/bash).
 #
-# Used by NerlnetInstall.sh (--onnx*, never needs root) and NerlnetBuild.sh.
+# Used by NerlnetInstall.sh (--onnx*, never needs root) and its build command.
 # The result of an installation is build/onnx_env.sh which exports:
 #   ONNXRUNTIME_ROOT      root with include/ and lib/libonnxruntime.* (official tarball or Homebrew layout)
 #   ONNXRUNTIME_VERSION   e.g. 1.32.0

@@ -22,6 +22,15 @@ fn sha256_file(path: &str) -> Option<String> {
     Some(sha2::Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// A plain message for a model file that is not on this machine.
+pub fn missing_model_text(path: &str, root: &str) -> String {
+    if std::path::Path::new(path).is_absolute() || root.is_empty() {
+        format!("Model file not found on this machine: {path}")
+    } else {
+        format!("Model file not found: {path} (looked in {root}). Relative paths start at the Nerlnet folder on each device.")
+    }
+}
+
 impl OnnxEditor {
     pub fn ui(&mut self, ui: &mut Ui, w: &mut Worker, root: &str) {
         let resolve = |p: &str| {
@@ -71,7 +80,9 @@ impl OnnxEditor {
                     || (self.inspected != w.onnx_path && self.info.is_none() && !w.onnx_path.is_empty())
                 {
                     self.inspected = w.onnx_path.clone();
-                    self.info = Some(onnx_info::inspect_file(&resolve(&w.onnx_path)));
+                    let path = resolve(&w.onnx_path);
+                    self.info =
+                        Some(if path.exists() { onnx_info::inspect_file(&path) } else { Err(missing_model_text(&w.onnx_path, root)) });
                 }
                 ui.label(RichText::new("Reads opset, inputs and outputs directly from the file.").small().weak());
             });
@@ -133,7 +144,8 @@ impl OnnxEditor {
                     }
                 }
                 Some(Err(e)) => {
-                    ui.label(RichText::new(format!("{} {e}", icons::WARNING)).small().color(palette::WARNING));
+                    let ink = palette::ink(nerl_theme::ThemeMode::of_ui(ui), palette::WARNING);
+                    ui.label(RichText::new(format!("{} {e}", icons::WARNING)).small().color(ink));
                 }
                 None => {}
             }

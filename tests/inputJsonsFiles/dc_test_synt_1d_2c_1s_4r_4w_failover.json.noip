@@ -1,0 +1,114 @@
+{
+    "nerlnetSettings": {
+        "frequency": "60",
+        "batchSize": "50",
+        "transport": {
+            "wire": "frame"
+        },
+        "routing": {
+            "failover": {
+                "failThreshold": "3"
+            }
+        }
+    },
+    "mainServer": {
+        "port": "8081",
+        "args": ""
+    },
+    "apiServer": {
+        "port": "8082",
+        "args": ""
+    },
+    "devices": [
+        {
+            "name": "pc1",
+            "ipv4": "x.x.x.x",
+            "entities": "c1,c2,r2,r1,r3,r4,s1,apiServer,mainServer"
+        }
+    ],
+    "routers": [
+        {
+            "name": "r1",
+            "port": "18086",
+            "policy": "0",
+            "failover": "true"
+        },
+        {
+            "name": "r2",
+            "port": "18087",
+            "policy": "0",
+            "failover": "true"
+        },
+        {
+            "name": "r3",
+            "port": "18088",
+            "policy": "0",
+            "failover": "true"
+        },
+        {
+            "name": "r4",
+            "port": "18089",
+            "policy": "0",
+            "failover": "true"
+        }
+    ],
+    "sources": [
+        {
+            "name": "s1",
+            "port": "18085",
+            "frequency": "60",
+            "policy": "0",
+            "epochs": "1",
+            "type": "0"
+        }
+    ],
+    "clients": [
+        {
+            "name": "c1",
+            "port": "18083",
+            "workers": "w1,w2"
+        },
+        {
+            "name": "c2",
+            "port": "18084",
+            "workers": "w3,w4"
+        }
+    ],
+    "workers": [
+        {
+            "name": "w1",
+            "model_sha": "d8df752e0a2e8f01de8f66e9cec941cdbc65d144ecf90ab7713e69d65e7e82aa"
+        },
+        {
+            "name": "w2",
+            "model_sha": "d8df752e0a2e8f01de8f66e9cec941cdbc65d144ecf90ab7713e69d65e7e82aa"
+        },
+        {
+            "name": "w3",
+            "model_sha": "d8df752e0a2e8f01de8f66e9cec941cdbc65d144ecf90ab7713e69d65e7e82aa"
+        },
+        {
+            "name": "w4",
+            "model_sha": "d8df752e0a2e8f01de8f66e9cec941cdbc65d144ecf90ab7713e69d65e7e82aa"
+        }
+    ],
+    "model_sha": {
+        "d8df752e0a2e8f01de8f66e9cec941cdbc65d144ecf90ab7713e69d65e7e82aa": {
+            "infraType": "torch",
+            "distributedSystemType": "0",
+            "distributedSystemArgs": "",
+            "distributedSystemToken": "none",
+            "torch_model_spec": "linear(in=5,out=16); elu(); linear(in=16,out=8); elu(); linear(in=8,out=3); hardsigmoid()",
+            "train_params": {
+                "lr": "0.001",
+                "epochs": "1",
+                "optimizer": "adam",
+                "loss": "mse",
+                "input_tensor_shape": "[50,5]",
+                "labels_shape": "[50,3]",
+                "labels_offset": "default",
+                "seed": "42"
+            }
+        }
+    }
+}

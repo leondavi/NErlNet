@@ -12,6 +12,18 @@ use nerl_theme::{icons, palette, widgets as tw};
 use serde_json::Value;
 use std::collections::HashSet;
 
+/// Width of the fixed columns at the right of a layer row (shape, parameter
+/// count, duplicate, remove) with their spacing.
+const LAYER_ROW_FIXED_W: f32 = 58.0 + 104.0 + 2.0 * 26.0 + 6.0 * 8.0;
+/// Narrowest the layer list gets (it scrolls horizontally below that).
+const LAYER_ROW_MIN_W: f32 = 380.0;
+
+/// Whether the layer palette goes above the layer list (too narrow for both
+/// side by side).
+pub fn stack_palette(available: f32, palette_w: f32) -> bool {
+    available < palette_w + 12.0 + LAYER_ROW_MIN_W
+}
+
 /// Drag payload: a palette entry or an existing row.
 #[derive(Clone)]
 enum Dnd {
@@ -46,7 +58,7 @@ impl TorchEditor {
     pub fn ui(&mut self, ui: &mut Ui, w: &mut Worker) {
         // model source
         let mut use_pt = !w.torch.pt_path.is_empty() && w.torch_model_spec.is_empty();
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Model source").strong());
             if ui.radio(!use_pt, "Layer designer").clicked() {
                 use_pt = false;
@@ -87,7 +99,7 @@ impl TorchEditor {
         // input shape (train_params.input_tensor_shape, incl. batch)
         let mut input_text = shape_to_string(w.train_params.get("input_tensor_shape"));
         let mut autofill = false;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Input tensor shape").strong()).on_hover_text(
                 "Shape of one input batch, including the batch dimension, e.g. 50x1x28x28\nJSON key: train_params.input_tensor_shape",
             );
@@ -131,7 +143,7 @@ impl TorchEditor {
             let out = shapes.last().and_then(|s| s.output.clone()).map(|s| torch_spec::format_shape(&s)).unwrap_or_else(|| "—".into());
             let n_issues: usize = shapes.iter().map(|s| s.issues.len()).sum();
             let mem = memory_estimate(w, &shapes);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(
                     RichText::new(format!(
                         "{} layers · {} parameters · input {} → output {}",
@@ -173,11 +185,28 @@ impl TorchEditor {
                     .weak(),
             );
         } else {
-            ui.columns(2, |cols| {
-                cols[0].set_max_width(250.0);
-                self.palette(&mut cols[0], &mut layers);
-                self.layer_list(&mut cols[1], &mut layers, &shapes);
-            });
+            // palette at a fixed width, the layer list gets the rest; when both do not fit
+            // side by side the palette goes above the list
+            let palette_w = (ui.available_width() * 0.36).clamp(220.0, 330.0);
+            if stack_palette(ui.available_width(), palette_w) {
+                ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 300.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    self.palette(ui, &mut layers);
+                });
+                ui.add_space(10.0);
+                self.layer_list(ui, &mut layers, &shapes);
+            } else {
+                ui.horizontal_top(|ui| {
+                    ui.allocate_ui_with_layout(egui::vec2(palette_w, 460.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                        ui.set_width(palette_w);
+                        self.palette(ui, &mut layers);
+                    });
+                    ui.add_space(12.0);
+                    ui.vertical(|ui| {
+                        ui.set_min_width((ui.available_width()).max(LAYER_ROW_MIN_W));
+                        self.layer_list(ui, &mut layers, &shapes);
+                    });
+                });
+            }
         }
         // write back only real edits: an untouched spec keeps its comments and layout
         if layers != original && (self.code_error.is_none() || !self.code_view) {
@@ -189,16 +218,24 @@ impl TorchEditor {
         tw::caption(ui, "Layer palette");
         ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("\u{E30C} search layers…").desired_width(f32::INFINITY));
         let q = self.search.to_lowercase();
-        egui::ScrollArea::vertical().id_salt("palette").max_height(420.0).auto_shrink([false, true]).show(ui, |ui| {
-            for cat in Category::ALL {
-                let items: Vec<_> = CATALOG
-                    .iter()
-                    .filter(|d| d.category == cat && (q.is_empty() || d.name.contains(&q) || d.help.to_lowercase().contains(&q)))
-                    .collect();
-                if items.is_empty() {
-                    continue;
-                }
-                egui::CollapsingHeader::new(RichText::new(cat.label()).strong().color(diagram::torch_color(cat)))
+        egui::ScrollArea::vertical()
+            .id_salt("palette")
+            .max_height(ui.available_height().clamp(160.0, 420.0))
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                for cat in Category::ALL {
+                    let items: Vec<_> = CATALOG
+                        .iter()
+                        .filter(|d| d.category == cat && (q.is_empty() || d.name.contains(&q) || d.help.to_lowercase().contains(&q)))
+                        .collect();
+                    if items.is_empty() {
+                        continue;
+                    }
+                    egui::CollapsingHeader::new(
+                        RichText::new(cat.label())
+                            .strong()
+                            .color(palette::ink(nerl_theme::ThemeMode::of_ui(ui), diagram::torch_color(cat))),
+                    )
                     .id_salt(("cat", cat.label()))
                     .default_open(!q.is_empty() || matches!(cat, Category::Linear | Category::Activation | Category::Convolution))
                     .show(ui, |ui| {
@@ -238,12 +275,13 @@ impl TorchEditor {
                             }
                         });
                     });
-            }
-        });
+                }
+            });
     }
 
     fn layer_list(&mut self, ui: &mut Ui, layers: &mut Vec<TorchLayer>, shapes: &[torch_spec::LayerShape]) {
-        tw::caption(ui, "Layers (drag \u{EAE2} to reorder · right-click for more)");
+        tw::caption(ui, "Layers");
+        ui.label(RichText::new("Drag \u{EAE2} to reorder · right-click a layer for more").small().weak());
         let c = nerl_theme::colors(if ui.visuals().dark_mode { nerl_theme::ThemeMode::Dark } else { nerl_theme::ThemeMode::Light });
         let mut drop: Option<(Dnd, usize)> = None;
         let mut remove = None;
@@ -253,7 +291,8 @@ impl TorchEditor {
         #[allow(clippy::needless_range_loop)] // rows mutate `layers[i]` and read `shapes[i]`
         for i in 0..layers.len() {
             let def = layers[i].def();
-            let col = def.map(|d| diagram::torch_color(d.category)).unwrap_or(palette::ERROR);
+            let col =
+                palette::ink(nerl_theme::ThemeMode::of_ui(ui), def.map(|d| diagram::torch_color(d.category)).unwrap_or(palette::ERROR));
             let issues = shapes.get(i).map(|s| s.issues.clone()).unwrap_or_default();
             let frame = egui::Frame::new()
                 .fill(if self.selected == Some(i) { c.accent_soft } else { c.panel })
@@ -269,19 +308,18 @@ impl TorchEditor {
                         handle.response.on_hover_text("drag to reorder");
                         ui.label(RichText::new(format!("{:>2}", i + 1)).monospace().color(col));
                         let open = self.expanded.contains(&i);
-                        if ui
-                            .selectable_label(
-                                open,
-                                RichText::new(match nerl_model::labels::layer(&layers[i].name) {
-                                    "" => layers[i].name.as_str(),
-                                    t => t,
-                                })
-                                .strong()
-                                .color(col),
-                            )
-                            .on_hover_text(def.map(|d| d.help).unwrap_or("unknown layer"))
-                            .clicked()
-                        {
+                        let title = match nerl_model::labels::layer(&layers[i].name) {
+                            "" => layers[i].name.as_str(),
+                            t => t,
+                        };
+                        // the name never runs into the fixed columns on the right
+                        let name_w = (ui.available_width() - LAYER_ROW_FIXED_W).max(40.0);
+                        let name_resp = ui
+                            .allocate_ui(egui::vec2(name_w, 20.0), |ui| {
+                                ui.add(egui::Button::selectable(open, RichText::new(title).strong().color(col)).truncate())
+                            })
+                            .inner;
+                        if name_resp.on_hover_text(format!("{title} — {}", def.map(|d| d.help).unwrap_or("unknown layer"))).clicked() {
                             if open {
                                 self.expanded.remove(&i);
                             } else {
@@ -309,10 +347,13 @@ impl TorchEditor {
                             };
                             ui.add_sized([58.0, 18.0], egui::Label::new(RichText::new(params).small().weak()).truncate());
                             ui.add_sized([104.0, 18.0], egui::Label::new(RichText::new(shape).small().monospace()).truncate());
-                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                ui.add(egui::Label::new(RichText::new(args.join(", ")).small().monospace().weak()).truncate())
-                                    .on_hover_text(args.join(", "));
-                            });
+                            // the parameter summary only when there is room for more than an ellipsis
+                            if ui.available_width() >= 36.0 && !args.is_empty() {
+                                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                    ui.add(egui::Label::new(RichText::new(args.join(", ")).small().monospace().weak()).truncate())
+                                        .on_hover_text(args.join(", "));
+                                });
+                            }
                         });
                     });
                     if self.expanded.contains(&i) {

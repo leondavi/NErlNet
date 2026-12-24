@@ -1,0 +1,118 @@
+{
+    "nerlnetSettings": {
+        "frequency": "100",
+        "batchSize": "50",
+        "routing": {
+            "ttl": "16",
+            "routeStats": "true"
+        }
+    },
+    "mainServer": {
+        "port": "8081",
+        "args": ""
+    },
+    "apiServer": {
+        "port": "8082",
+        "args": ""
+    },
+    "devices": [
+        {
+            "name": "local",
+            "ipv4": "127.0.0.1",
+            "entities": "mainServer,apiServer,router_1,router_2,router_3,router_4,source_1,client_1,client_2"
+        }
+    ],
+    "routers": [
+        {
+            "name": "router_1",
+            "port": "8086",
+            "policy": "0"
+        },
+        {
+            "name": "router_2",
+            "port": "8088",
+            "policy": "0"
+        },
+        {
+            "name": "router_3",
+            "port": "8089",
+            "policy": "0"
+        },
+        {
+            "name": "router_4",
+            "port": "8090",
+            "policy": "0"
+        }
+    ],
+    "sources": [
+        {
+            "name": "source_1",
+            "port": "8087",
+            "frequency": "100",
+            "policy": "1",
+            "epochs": "1",
+            "type": "0"
+        }
+    ],
+    "clients": [
+        {
+            "name": "client_1",
+            "port": "8083",
+            "workers": "worker_1,worker_2"
+        },
+        {
+            "name": "client_2",
+            "port": "8084",
+            "workers": "worker_3,worker_4"
+        }
+    ],
+    "workers": [
+        {
+            "name": "worker_1",
+            "model_sha": "local_mlp_torch"
+        },
+        {
+            "name": "worker_2",
+            "model_sha": "local_mlp_torch"
+        },
+        {
+            "name": "worker_3",
+            "model_sha": "local_mlp_torch"
+        },
+        {
+            "name": "worker_4",
+            "model_sha": "local_mlp_torch"
+        }
+    ],
+    "model_sha": {
+        "local_mlp_torch": {
+            "infraType": "torch",
+            "_doc_infraType": " torch:2 | onnx:3 |",
+            "distributedSystemType": "0",
+            "distributedSystemArgs": "",
+            "distributedSystemToken": "none",
+            "torch_model_spec": "linear(in=5,out=32); relu(); linear(in=32,out=16); relu(); linear(in=16,out=3); log_softmax(dim=1)",
+            "_doc_torch_model_spec": "5 features -> 32 -> 16 -> 3 classes (log-probabilities) - layer-spec DSL, see src_cpp/torchBridge/Readme.md",
+            "train_params": {
+                "lr": "0.01",
+                "epochs": "1",
+                "optimizer": "adam",
+                "loss": "nll",
+                "batch_size": "50",
+                "input_tensor_shape": [
+                    50,
+                    5
+                ],
+                "labels_shape": [
+                    50,
+                    3
+                ],
+                "labels_offset": "default",
+                "seed": "7",
+                "device": "cpu",
+                "num_threads": "1",
+                "_doc_train_params": "lr = learning rate, epochs = passes over every received batch, batch_size = samples per optimizer step (50 = one step per Nerlnet batch), seed = identical initial weights on every worker"
+            }
+        }
+    }
+}

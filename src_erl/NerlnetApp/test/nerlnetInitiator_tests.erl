@@ -67,7 +67,12 @@ lifecycle() ->
   try
     Port = wait_initiator_port(),
     %% waiting for init
-    ?assertMatch({200, #{<<"state">> := <<"waiting_init">>, <<"version">> := <<"1.7.1">>}}, get_json(Port, "/status")),
+    ?assertMatch({200, #{<<"state">> := <<"waiting_init">>, <<"version">> := <<"1.7.2">>}}, get_json(Port, "/status")),
+    %% the host fields of a discovery reply (nerlDiscovery:host_info/0) and the session
+    {200, Status0} = get_json(Port, "/status"),
+    ?assertMatch(#{<<"hostname">> := _, <<"ips">> := _, <<"device_ip">> := <<"127.0.0.1">>, <<"http_port">> := Port,
+                   <<"release">> := _, <<"backends">> := _, <<"os">> := _, <<"arch">> := _, <<"uptime_s">> := _,
+                   <<"session">> := #{<<"state">> := <<"no_session">>, <<"id">> := null}}, Status0),
     %% unknown path -> 404 JSON
     ?assertEqual({404, #{<<"error">> => <<"no_route">>, <<"path">> => <<"/no/such/path">>,
                          <<"entity">> => <<"nerlnetInitiator">>}},
@@ -119,7 +124,9 @@ lifecycle() ->
           ?assertEqual([], nerlnetEntitiesSup:which_entities()),
           ?assertNot(listener_alive(?ENTITY_LISTENER)),
           {200, Status} = get_json(Port, "/status"),
-          ?assertMatch(#{<<"state">> := <<"waiting_init">>, <<"lastError">> := _}, Status)
+          ?assertMatch(#{<<"state">> := <<"waiting_init">>, <<"lastError">> := _,
+                         <<"session">> := #{<<"state">> := <<"no_session">>,
+                                            <<"last">> := #{<<"end_reason">> := <<"deploy_failed">>}}}, Status)
       end, [fail, crash]),
     application:set_env(?APP, test_deploy_mode, ok),
 
@@ -158,6 +165,105 @@ lifecycle() ->
   ?assertEqual(down, maps:get(state, nerlnetInitiator:status())).
 
 %%% ------------------------------------------------------------------
+%%% Sessions: /sendJsons (headers, DC "nerlnetSession") -> deployed ->
+%%% /session/end (id guard, idempotent) -> a next session on the same VM
+%%% ------------------------------------------------------------------
+-define(MODELS_KEY, {nerlnetInitiatorModels_tests, models}). % fake worker NIF backend
+
+sessions_test_() ->
+  {setup, fun nerl_test_runtime:setup/0, fun nerl_test_runtime:cleanup/1,
+   fun(_Env) -> {timeout, 60, fun sessions/0} end}.
+
+sessions() ->
+  {ok, _} = application:ensure_all_started(cowboy),
+  {ok, _} = application:ensure_all_started(inets),
+  application:set_env(?APP, deploy_fun, mock_deploy(self())),
+  application:set_env(?APP, test_deploy_mode, ok),
+  application:set_env(?APP, release_models_modules, [nerlnetInitiatorModels_tests]),
+  {ok, Sup} = nerlnetApp_sup:start_link(#{device_ip => "127.0.0.1", port => 0}),
+  unlink(Sup),
+  try
+    Port = wait_initiator_port(),
+    ?assertMatch({200, #{<<"state">> := <<"no_session">>, <<"last">> := null}}, get_json(Port, "/session")),
+    %% nothing to end: idempotent
+    ?assertMatch({200, #{<<"result">> := <<"no_session">>}}, post_json(Port, "/session/end")),
+    ?assertMatch({200, #{<<"result">> := <<"no_session">>}}, post_json(Port, "/session/end?id=whatever")),
+    ?assertMatch({405, _}, get_json(Port, "/session/end")),
+
+    %% session 1: id and name from the headers of /sendJsons
+    {module, _} = code:ensure_loaded(nerlnetInitiatorModels_tests), % only loaded backends are released
+    persistent_term:put(?MODELS_KEY, [7, 8]),
+    ?assertMatch({200, _}, send_jsons(Port, [{"x-nerl-session-id", "exp-1"}, {"x-nerl-session-name", "First run"}],
+                                      <<"{\"nerlnetSession\": {\"id\": \"dc-id\", \"name\": \"from dc\"}}">>)),
+    receive {deployed, "127.0.0.1"} -> ok after 5000 -> erlang:error(no_deploy) end,
+    wait_state(running),
+    {200, Status1} = get_json(Port, "/status"),
+    ?assertMatch(#{<<"state">> := <<"running">>,
+                   <<"session">> := #{<<"state">> := <<"deployed">>, <<"id">> := <<"exp-1">>,
+                                      <<"name">> := <<"First run">>, <<"started_at">> := <<_, _/binary>>,
+                                      <<"ended_at">> := null}}, Status1),
+    ?assertMatch(#{<<"id">> := <<"exp-1">>, <<"state">> := <<"deployed">>}, nerlnetInitiator:session_summary()),
+
+    %% another session id: refused, nothing is torn down
+    ?assertMatch({409, #{<<"error">> := <<"session_mismatch">>, <<"current_id">> := <<"exp-1">>,
+                         <<"requested_id">> := <<"exp-0">>}},
+                 post_json(Port, "/session/end?id=exp-0")),
+    ?assertEqual(running, maps:get(state, nerlnetInitiator:status())),
+    ?assert(listener_alive(?ENTITY_LISTENER)),
+
+    %% end it: entities, listeners and native models are gone, the VM and port 8484 stay
+    {200, Ended} = post_json(Port, "/session/end?id=exp-1"),
+    ?assertMatch(#{<<"result">> := <<"ended">>,
+                   <<"session">> := #{<<"state">> := <<"no_session">>,
+                                      <<"last">> := #{<<"id">> := <<"exp-1">>, <<"name">> := <<"First run">>,
+                                                      <<"end_reason">> := <<"session_end">>,
+                                                      <<"ended_at">> := <<_, _/binary>>}}}, Ended),
+    ?assertEqual(waiting_init, maps:get(state, nerlnetInitiator:status())),
+    ?assertEqual([], nerlnetEntitiesSup:which_entities()),
+    ?assertNot(listener_alive(?ENTITY_LISTENER)),
+    ?assertEqual([], persistent_term:get(?MODELS_KEY)),
+    ?assertEqual(Port, ranch:get_port(nerlnetInitiator)),
+    ?assertMatch({200, #{<<"result">> := <<"no_session">>}}, post_json(Port, "/session/end?id=exp-1")),
+
+    %% session 2 on the same VM: no headers -> id/name from the DC file ("nerlnetSession")
+    ?assertMatch({200, _}, send_jsons(Port, [], <<"{\"nerlnetSession\": {\"id\": \"dc-id\", \"name\": \"from dc\"}}">>)),
+    receive {deployed, _} -> ok after 5000 -> erlang:error(no_second_deploy) end,
+    wait_state(running),
+    ?assertMatch({200, #{<<"state">> := <<"deployed">>, <<"id">> := <<"dc-id">>, <<"name">> := <<"from dc">>,
+                         <<"last">> := #{<<"id">> := <<"exp-1">>}}}, get_json(Port, "/session")),
+    ?assertEqual(1, length(nerlnetEntitiesSup:which_entities())),
+
+    %% session 3 replaces it (redeploy); no metadata at all -> generated id; bad header values are ignored
+    ?assertMatch({200, _}, send_jsons(Port, [{"x-nerl-session-id", "bad id!"}], <<"{}">>)),
+    receive {deployed, _} -> ok after 5000 -> erlang:error(no_third_deploy) end,
+    wait_state(running),
+    {200, S3} = get_json(Port, "/session"),
+    ?assertMatch(#{<<"state">> := <<"deployed">>, <<"id">> := <<"s-", _/binary>>, <<"name">> := null,
+                   <<"last">> := #{<<"id">> := <<"dc-id">>, <<"end_reason">> := <<"redeploy">>}}, S3),
+
+    %% /reset ends the session as well
+    ?assertMatch({200, _}, post(Port, "/reset")),
+    ?assertMatch({200, #{<<"state">> := <<"no_session">>, <<"last">> := #{<<"end_reason">> := <<"reset">>}}},
+                 get_json(Port, "/session"))
+  after
+    Ref = monitor(process, Sup),
+    exit(Sup, shutdown),
+    receive {'DOWN', Ref, process, Sup, _} -> ok after 10000 -> erlang:error(sup_shutdown_timeout) end,
+    persistent_term:erase(?MODELS_KEY),
+    application:unset_env(?APP, deploy_fun),
+    application:unset_env(?APP, test_deploy_mode),
+    application:unset_env(?APP, release_models_modules)
+  end.
+
+session_meta_test_() ->
+  [?_assertEqual(#{id => <<"a.b_c:1-2">>, name => <<"Run 7">>}, nerlnetInitiator:session_meta(<<"a.b_c:1-2">>, <<"Run 7">>)),
+   ?_assertEqual(#{}, nerlnetInitiator:session_meta(<<"has space">>, undefined)),
+   ?_assertEqual(#{}, nerlnetInitiator:session_meta(binary:copy(<<"a">>, 65), <<"  ">>)),
+   ?_assertEqual(#{name => <<"tab and bell">>}, nerlnetInitiator:session_meta(undefined, <<"tab", 9, " and bell", 7>>)),
+   ?_assertEqual(#{}, nerlnetInitiator:session_meta(undefined, <<255, 254>>)), % not UTF-8
+   ?_assertEqual(96, string:length(maps:get(name, nerlnetInitiator:session_meta(undefined, binary:copy(<<"é"/utf8>>, 200)))))].
+
+%%% ------------------------------------------------------------------
 %%% Helpers
 %%% ------------------------------------------------------------------
 wait_initiator_port() -> wait_initiator_port(undefined).
@@ -192,3 +298,21 @@ post(Port, Path) ->
   {ok, {{_, Code, _}, _Headers, Body}} =
     httpc:request(post, {url(Port, Path), [], "text/plain", <<>>}, [{timeout, 10000}], [{body_format, binary}]),
   {Code, Body}.
+
+post_json(Port, Path) ->
+  {Code, Body} = post(Port, Path),
+  {Code, jsx:decode(Body)}.
+
+%% POST /sendJsons like the apiServer: multipart dc/conn files (+ session headers)
+send_jsons(Port, Headers, DC) ->
+  Boundary = "----NerlnetTestBoundary",
+  Part = fun(Field, Content) ->
+             ["--", Boundary, "\r\n",
+              "Content-Disposition: form-data; name=\"", Field, "\"; filename=\"", filename:basename(Field), "\"\r\n",
+              "Content-Type: application/json\r\n\r\n", Content, "\r\n"]
+         end,
+  Body = iolist_to_binary([Part("jsons/dc.json", DC), Part("jsons/conn.json", <<"{}">>), "--", Boundary, "--\r\n"]),
+  {ok, {{_, Code, _}, _, Reply}} =
+    httpc:request(post, {url(Port, "/sendJsons"), Headers, "multipart/form-data; boundary=" ++ Boundary, Body},
+                  [{timeout, 10000}], [{body_format, binary}]),
+  {Code, Reply}.

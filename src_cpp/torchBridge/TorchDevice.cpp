@@ -85,6 +85,20 @@ std::string torch_version()
     return TORCH_VERSION;
 }
 
+namespace
+{
+int g_default_threads = 0;     // libtorch intra-op default of this process (set once at NIF load)
+int g_env_threads = 0;         // NERLTORCH_NUM_THREADS (0 = unset)
+} // namespace
+
+int default_intra_op_threads(std::size_t workers_in_process)
+{
+    if (g_env_threads > 0) return g_env_threads;
+    const int base = g_default_threads > 0 ? g_default_threads : 1;
+    const int workers = static_cast<int>(std::max<std::size_t>(1, workers_in_process));
+    return std::max(1, base / workers);
+}
+
 void configure_torch_runtime()
 {
     static std::once_flag once;
@@ -105,8 +119,13 @@ void configure_torch_runtime()
         if (const char *env = std::getenv("NERLTORCH_NUM_THREADS"))
         {
             const int threads = std::atoi(env);
-            if (threads > 0) at::set_num_threads(threads);
+            if (threads > 0)
+            {
+                at::set_num_threads(threads);
+                g_env_threads = threads;
+            }
         }
+        g_default_threads = at::get_num_threads();
     });
 }
 

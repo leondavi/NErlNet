@@ -116,19 +116,19 @@ fn f5_rename_updates_links_properties() {
     use nerl_model::project::Project;
     let mut p = Project::new_default("demo");
     let mut conn_v = p.conn.as_ref().unwrap().to_value();
-    conn_v["linksProperties"] = serde_json::json!({"r1->c1": {"latencyMs": 20}});
+    conn_v["linksProperties"] = serde_json::json!({"router_1->client_1": {"latencyMs": 20}});
     p.conn = Some(nerl_model::ConnectionMap::from_value(&conn_v).unwrap());
-    p.rename("c1", "client_a");
+    p.rename("client_1", "client_a");
     let out = p.conn.as_ref().unwrap().to_value();
-    assert!(out["connectionsMap"]["r1"].as_array().unwrap().iter().any(|e| e == "client_a"));
-    assert!(out["linksProperties"].get("r1->c1").is_none());
-    assert_eq!(out["linksProperties"]["r1->client_a"]["latencyMs"], 20);
+    assert!(out["connectionsMap"]["router_1"].as_array().unwrap().iter().any(|e| e == "client_a"));
+    assert!(out["linksProperties"].get("router_1->client_1").is_none());
+    assert_eq!(out["linksProperties"]["router_1->client_a"]["latencyMs"], 20);
     assert!(validate_conn(p.conn.as_ref().unwrap(), p.dc.as_ref().unwrap()).iter().all(|i| i.severity != Severity::Error));
     p.remove_entity("client_a");
     assert!(p.conn.as_ref().unwrap().to_value().get("linksProperties").is_none());
     // a stale key written by hand is an error
     let mut conn_v = Project::new_default("demo").conn.unwrap().to_value();
-    conn_v["linksProperties"] = serde_json::json!({"r1->ghost": {"latencyMs": 20}});
+    conn_v["linksProperties"] = serde_json::json!({"router_1->ghost": {"latencyMs": 20}});
     let cm = nerl_model::ConnectionMap::from_value(&conn_v).unwrap();
     let dc = DistributedConfig::new_default();
     assert!(validate_conn(&cm, &dc).iter().any(|i| i.severity == Severity::Error && i.message.contains("unknown entity ghost")));

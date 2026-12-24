@@ -145,7 +145,7 @@ pub fn run_all(input: &DoctorInput) -> Vec<Check> {
             "Nerlnet",
             "NErlNet checkout",
             Ok,
-            repo.display().to_string(),
+            paths::display(repo),
             "",
         ));
     } else {
@@ -153,7 +153,7 @@ pub fn run_all(input: &DoctorInput) -> Vec<Check> {
             "Nerlnet",
             "NErlNet checkout",
             Fail,
-            format!("{} is not a NErlNet checkout", repo.display()),
+            format!("{} is not a NErlNet checkout", paths::display(repo)),
             "Set the repository path in Settings",
         ));
     }
@@ -217,7 +217,7 @@ pub fn run_all(input: &DoctorInput) -> Vec<Check> {
             Fail,
             format!(
                 "neither libnerlnet_torch nor libnerlnet_onnx in {}",
-                build.display()
+                paths::display(&build)
             ),
             FIX_BACKENDS,
         )),
@@ -243,13 +243,13 @@ pub fn run_all(input: &DoctorInput) -> Vec<Check> {
         ("libnerltensor_nif", "NerlTensor NIF"),
     ] {
         match lib(name) {
-            Some(p) => out.push(Check::new("Build", title, Ok, p.display().to_string(), "")),
+            Some(p) => out.push(Check::new("Build", title, Ok, paths::display(&p), "")),
             None => out.push(Check::new(
                 "Build",
                 title,
                 Fail,
                 format!("{name} not built"),
-                "./NerlnetBuild.sh --infra torch     # or onnx | all",
+                "nerlnet build --infra torch     # or onnx | all",
             )),
         }
     }
@@ -258,7 +258,7 @@ pub fn run_all(input: &DoctorInput) -> Vec<Check> {
             "Build",
             "Erlang release",
             Ok,
-            release_bin.display().to_string(),
+            paths::display(&release_bin),
             "",
         ));
     } else {
@@ -283,7 +283,7 @@ pub fn run_all(input: &DoctorInput) -> Vec<Check> {
                 if in_venv { Ok } else { Warn },
                 format!(
                     "{} (Python {version}{})",
-                    py.display(),
+                    paths::display(py),
                     if in_venv {
                         ", virtualenv"
                     } else {
@@ -320,8 +320,8 @@ pub fn run_all(input: &DoctorInput) -> Vec<Check> {
                     format!("missing: {}", missing.join(", ")),
                     format!(
                         "{} -m pip install -r {}/src_py/requirements.txt",
-                        py.display(),
-                        repo.display()
+                        paths::display(py),
+                        paths::display(repo)
                     ),
                 ));
             }
@@ -381,7 +381,7 @@ pub fn run_all(input: &DoctorInput) -> Vec<Check> {
                     "subnets.nerlconfig",
                     Fail,
                     format!("none of this host's IPs ({}) match {:?} – Nerlnet cannot tell which device it is", input.local_ips.join(", "), prefixes),
-                    suggestion.map(|s| format!("echo '{s}' >> {}", subnets.display())).unwrap_or_default(),
+                    suggestion.map(|s| format!("echo '{s}' >> {}", paths::display(&subnets))).unwrap_or_default(),
                 ));
             } else {
                 out.push(Check::new(
@@ -404,7 +404,7 @@ pub fn run_all(input: &DoctorInput) -> Vec<Check> {
             "Network",
             "subnets.nerlconfig",
             Fail,
-            format!("{} missing", subnets.display()),
+            format!("{} missing", paths::display(&subnets)),
             "git checkout config/subnets.nerlconfig",
         )),
     }
@@ -422,7 +422,7 @@ pub fn run_all(input: &DoctorInput) -> Vec<Check> {
         "",
     ));
     out.push(match paths::which("ssh") {
-        Some(p) => Check::new("Network", "ssh client", Ok, p.display().to_string(), ""),
+        Some(p) => Check::new("Network", "ssh client", Ok, paths::display(&p), ""),
         None => Check::new(
             "Network",
             "ssh client",
@@ -445,13 +445,7 @@ pub fn run_all(input: &DoctorInput) -> Vec<Check> {
     // --- Companion tools ---------------------------------------------------
     let designer = paths::nerldesigner_binary(repo);
     out.push(if designer.is_file() {
-        Check::new(
-            "Tools",
-            "NerlDesigner",
-            Ok,
-            designer.display().to_string(),
-            "",
-        )
+        Check::new("Tools", "NerlDesigner", Ok, paths::display(&designer), "")
     } else {
         Check::new(
             "Tools",
@@ -460,7 +454,7 @@ pub fn run_all(input: &DoctorInput) -> Vec<Check> {
             "not built – deep editing of configs",
             format!(
                 "cd {}/src_rs && cargo build --release -p nerl_designer",
-                repo.display()
+                paths::display(repo)
             ),
         )
     });

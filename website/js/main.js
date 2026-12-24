@@ -202,7 +202,7 @@ function boot() {
   document.documentElement.classList.add('snap');
   initCitation();
   initPolicyDemo();
-  initArchitecture($('#arch-svg'), $('#arch-panel'));
+  initArchitecture($('#arch-diagram'), $('#arch-panel'));
   // The cluster model is the heaviest script: load and start it once the page is idle.
   const startHero = () => initHero().catch((err) => console.error('Hero simulation failed to start', err));
   if ('requestIdleCallback' in window) requestIdleCallback(startHero, { timeout: 1500 });

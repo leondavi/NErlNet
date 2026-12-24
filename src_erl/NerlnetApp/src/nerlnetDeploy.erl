@@ -32,6 +32,8 @@
 -export([compile_dispatch/2, client_routes/1, source_routes/1, router_routes/1, main_server_routes/1]).
 -export([start_listener/3]).
 -export([local_json_files/0, torch_payloads/1]). % unit tests: test/nerlDeployPaths_tests.erl
+-export([compute_routing/3]).
+-export([watch_device/3]). % unit tests: test/nerlDeployWatch_tests.erl
 
 %%% ------------------------------------------------------------------
 %%% API
@@ -93,8 +95,7 @@ compile_dispatch(Entity, Routes) ->
 %%% ------------------------------------------------------------------
 client_routes(ClientStatemPid) ->
   with_frame_route(
-  [{"/custom_worker_message", clientStateHandler, [custom_worker_message, ClientStatemPid]},
-   {"/statistics", clientStateHandler, [statistics, ClientStatemPid]},
+  [{"/statistics", clientStateHandler, [statistics, ClientStatemPid]},
    {"/clientTraining", clientStateHandler, [training, ClientStatemPid]},
    {"/clientIdle", clientStateHandler, [idle, ClientStatemPid]},
    {"/clientPredict", clientStateHandler, [predict, ClientStatemPid]},
@@ -102,7 +103,8 @@ client_routes(ClientStatemPid) ->
    {"/batchMulti", clientStateHandler, [batchMulti, ClientStatemPid]}, % one batch for several workers
    {"/worker_to_worker_msg", clientStateHandler, [worker_to_worker_msg, ClientStatemPid]},
    {"/start_stream", clientStateHandler, [start_stream, ClientStatemPid]},
-   {"/end_stream", clientStateHandler, [end_stream, ClientStatemPid]}]).
+   {"/end_stream", clientStateHandler, [end_stream, ClientStatemPid]},
+   {"/modelsCheckpoint", clientStateHandler, [modelsCheckpoint, ClientStatemPid]}]). % saveModels / loadModels of its workers
 
 source_routes(SourceStatemPid) ->
   with_frame_route(
@@ -151,6 +153,9 @@ main_server_action_routes(MainGenServerPid) ->
    {"/stopCasting", [], actionHandler, [stopCasting, MainGenServerPid]},
    {"/clientsPhaseUpdate", [], actionHandler, [clientsPhaseUpdate, MainGenServerPid]},
    {"/restart", [], actionHandler, [restart, MainGenServerPid]}, % reset every device, then ack restart_done
+   {"/saveModels", [], actionHandler, [saveModels, MainGenServerPid]},   % model checkpoints (nerlCheckpoint)
+   {"/loadModels", [], actionHandler, [loadModels, MainGenServerPid]},
+   {"/modelsCheckpointDone", [], actionHandler, [modelsCheckpointDone, MainGenServerPid]}, % result of one worker
    {"/apiserver_ack_validation", [], ackHandler, [apiserver_ack_validation, MainGenServerPid]}].
 
 %%% ------------------------------------------------------------------
@@ -165,10 +170,11 @@ do_deploy(ThisDeviceIP) ->
   CommunicationMapFileBytes = read_json_file(CommFile),
   DCMap = decode_json(dc, DCJsonFileBytes),
   CommunicationMap = decode_json(conn, CommunicationMapFileBytes),
+  validate_jsons(DCMap, CommunicationMap, ThisDeviceIP), % before any atom is created from them
 
   jsonParser:parseJsons(DCMap, CommunicationMap, ThisDeviceIP), % nerlnet_data ETS from this point
   store_settings(DCMap),
-  start_transport(CommunicationMap), % before the entities: they register with the transport
+  start_transport(DCMap, CommunicationMap), % before the entities: they register with the transport
   nerlnetApp_app:start_log(deploy_parsed, ok),
 
   Routers = ets:lookup_element(?NERLNET_DATA_ETS, routers, ?DATA_IDX), % RouterName => {Port, Policy}
@@ -212,6 +218,18 @@ decode_json(Which, Bytes) ->
   catch error:Reason -> throw({deploy_error, {json_invalid, Which, Reason}})
   end.
 
+%% nerlDcValidate: bounded atoms, configuration mistakes with their JSON path
+validate_jsons(DCMap, CommunicationMap, ThisDeviceIP) ->
+  case nerlDcValidate:validate(DCMap, CommunicationMap, ThisDeviceIP) of
+    {ok, Warnings} ->
+      [?LOG_WARNING("~ts", [W]) || W <- Warnings],
+      Warnings =/= [] andalso nerlnetApp_app:start_log(deploy_warnings, Warnings),
+      ok;
+    {error, Errors} ->
+      [?LOG_ERROR("~ts", [E]) || E <- Errors],
+      throw({deploy_error, {invalid_dc, Errors}})
+  end.
+
 %% nerlnetSettings typed copy (K6); jsonParser may already have stored one
 store_settings(DCMap) ->
   case ets:member(?NERLNET_DATA_ETS, ?NERL_SETTINGS_ETS_KEY) of
@@ -224,17 +242,43 @@ store_settings(DCMap) ->
   end.
 
 %% Transport of this deployment (resets links of a former one): transport
-%% settings (K6) and linksProperties of the conn JSON (K10, applied by link
-%% emulation; also disables the local fast path on emulated links).
-start_transport(CommunicationMap) ->
+%% settings (K6), linksProperties of the conn JSON (K10, applied by link
+%% emulation; also disables the local fast path on emulated links) and the
+%% routing tables (router policies, conn routing, nerlnetSettings.routing).
+start_transport(DCMap, CommunicationMap) ->
   NerlnetGraph = ets:lookup_element(?NERLNET_DATA_ETS, communicationGraph, ?DATA_IDX),
   LinksProperties = case nerlLinksProperties:parse(CommunicationMap, NerlnetGraph) of
                       {ok, Parsed} -> Parsed;
                       {error, Reason} -> throw({deploy_error, {invalid_links_properties, Reason}})
                     end,
   ets:insert(?NERLNET_DATA_ETS, {links_properties, LinksProperties}),
-  ok = nerlTransport:configure(#{graph => NerlnetGraph, links_properties => LinksProperties}),
+  Routing = case compute_routing(NerlnetGraph, DCMap, CommunicationMap) of
+              {ok, Tables} -> Tables;
+              {error, Errors} -> throw({deploy_error, {invalid_routing, Errors}})
+            end,
+  ok = nerlTransport:configure(#{graph => NerlnetGraph, links_properties => LinksProperties, routing => Routing}),
   nerlnetApp_app:start_log(deploy_transport, nerlSettings:get([transport, wire])).
+
+%% @doc Routing tables of a deployment (nerlRouting:compute/1) from the
+%% communication graph, the DC json (router policies and options,
+%% nerlnetSettings.routing) and the conn json (routing section). Warnings and
+%% infos are logged and written to the start log; errors are logged and
+%% returned (the deployment fails with {invalid_routing, Errors}).
+-spec compute_routing(digraph:graph(), map(), map()) -> {ok, nerlRouting:tables()} | {error, [binary()]}.
+compute_routing(Graph, DCMap, CommunicationMap) ->
+  case nerlRouting:compute(#{graph => nerlRouting:graph(Graph), dc => DCMap, conn => CommunicationMap}) of
+    {ok, Tables, Warnings, Infos} ->
+      [?LOG_WARNING("routing: ~ts", [W]) || W <- Warnings],
+      [?LOG_INFO("routing: ~ts", [I]) || I <- Infos],
+      nerlnetApp_app:start_log(deploy_routing, #{warnings => Warnings, infos => Infos,
+                                                 longest_path => element(1, maps:get(longest_path, Tables))}),
+      ?LOG_INFO("~ts", [nerlRouting:describe(Tables)]),
+      {ok, Tables};
+    {error, Errors} ->
+      [?LOG_ERROR("routing: ~ts", [E]) || E <- Errors],
+      nerlnetApp_app:start_log(deploy_routing_failed, Errors),
+      {error, Errors}
+  end.
 
 create_clients_and_workers() ->
   ClientsAndWorkers = ets:lookup_element(?NERLNET_DATA_ETS, deviceClients, ?DATA_IDX), % [{Name, {Port, ClientWorkers, WorkerShaMap, WorkerToClientMap}}]
@@ -342,22 +386,88 @@ send_jsons_to_other_devices(DCJsonFileBytes, CommunicationMapFileBytes, Devices)
   Body = nerlMultipart:build(Boundary, [], BaseFiles ++ gather_torch_payloads()), % built once, shared
   ContentType = nerlMultipart:content_type(Boundary),
   nerlnetApp_app:start_log(deploy_send_jsons, {length(Devices), byte_size(Body)}),
+  %% the session id every device takes from the DC file ("nerlnetSession", set by the apiServer)
+  SessionId = maps:get(id, nerlnetInitiator:dc_session_meta(element(1, local_json_files())), undefined),
   SendFun = fun({DeviceNameAtom, {IPv4, _Entities}}) ->
-      URL = "http://" ++ IPv4 ++ ":" ++ integer_to_list(?NERLNET_INIT_PORT) ++ "/sendJsons",
+      URL = "http://" ++ IPv4 ++ ":" ++ integer_to_list(remote_init_port()) ++ "/sendJsons",
       ?LOG_INFO("Sending jsons to ~p (~s)", [DeviceNameAtom, URL]),
-      Result = httpc:request(post, {URL, [], ContentType, Body},
+      Result = httpc:request(post, {URL, nerlAccess:token_headers(), ContentType, Body},
                              [{timeout, ?DEPLOY_SEND_JSONS_TIMEOUT_MS}, {connect_timeout, ?DEPLOY_CONNECT_TIMEOUT_MS}],
                              [{body_format, binary}]),
       case Result of
         {ok, {{_, Code, _}, _, _}} when Code >= 200, Code < 300 ->
-          nerlnetApp_app:start_log({deploy_send_jsons_done, DeviceNameAtom}, Code);
+          nerlnetApp_app:start_log({deploy_send_jsons_done, DeviceNameAtom}, Code),
+          watch_device(DeviceNameAtom, IPv4, SessionId);
         Other ->
           nerlnetApp_app:start_log({deploy_send_jsons_failed, DeviceNameAtom}, Other),
-          ?LOG_ERROR("Sending jsons to ~p (~s) failed: ~p", [DeviceNameAtom, URL, Other])
+          ?LOG_ERROR("Sending jsons to ~p (~s) failed: ~p", [DeviceNameAtom, URL, Other]),
+          report_device_failure(DeviceNameAtom, IPv4, ["the configuration could not be sent: ", send_failure(Other)])
       end
     end,
   %% One process per device: a slow or dead device does not delay the others
   lists:foreach(fun(Device) -> spawn(fun() -> SendFun(Device) end) end, Devices).
+
+%% A device that got the JSONs deploys on its own: its failure (port in use,
+%% a configuration error, a missing backend) is visible only in its GET
+%% /status. Polled until the device runs the session, its deployment of the
+%% session failed (reported to the apiServer at once instead of a timeout of
+%% the apiServer), this device moved to another session, or
+%% ?DEPLOY_WATCH_MAX_MS passed. Without a session id in the DC file (older
+%% apiServer) a session cannot be told apart: not watched.
+watch_device(_Device, _IPv4, undefined) -> ok;
+watch_device(Device, IPv4, SessionId) ->
+  watch_device(Device, IPv4, SessionId, erlang:monotonic_time(millisecond) + ?DEPLOY_WATCH_MAX_MS).
+
+watch_device(Device, IPv4, SessionId, Deadline) ->
+  timer:sleep(?DEPLOY_WATCH_INTERVAL_MS),
+  Local = maps:get(id, nerlnetInitiator:session_info(), undefined),
+  case Local =:= SessionId andalso erlang:monotonic_time(millisecond) < Deadline of
+    false -> ok; % redeployed, ended, or watched long enough
+    true ->
+      case device_session(IPv4) of
+        {deployed, SessionId} -> nerlnetApp_app:start_log({deploy_device_ready, Device}, SessionId);
+        {failed, SessionId, LastError} ->
+          nerlnetApp_app:start_log({deploy_device_failed, Device}, LastError),
+          report_device_failure(Device, IPv4, ["deployment failed: ", LastError]);
+        _ -> watch_device(Device, IPv4, SessionId, Deadline)
+      end
+  end.
+
+%% {deployed, Id} | {failed, Id, LastError} | other (still deploying, unreachable, an older session)
+device_session(IPv4) ->
+  URL = "http://" ++ IPv4 ++ ":" ++ integer_to_list(remote_init_port()) ++ "/status",
+  case httpc:request(get, {URL, []}, [{timeout, ?DEPLOY_WATCH_REQUEST_MS}, {connect_timeout, ?DEPLOY_WATCH_REQUEST_MS}],
+                     [{body_format, binary}]) of
+    {ok, {{_, 200, _}, _, Body}} ->
+      try jsx:decode(Body, [return_maps]) of
+        #{<<"session">> := #{<<"state">> := <<"deployed">>, <<"id">> := Id}} -> {deployed, Id};
+        #{<<"session">> := #{<<"state">> := <<"no_session">>,
+                             <<"last">> := #{<<"id">> := Id, <<"end_reason">> := <<"deploy_failed">>}}} = Status ->
+          {failed, Id, maps:get(<<"lastError">>, Status, <<"no reason reported">>)};
+        _ -> pending
+      catch _:_ -> pending
+      end;
+    _ -> pending
+  end.
+
+%% main_server_error|<reason> to the apiServer (through the main server of this device)
+report_device_failure(Device, IPv4, Why) ->
+  Msg = unicode:characters_to_binary(io_lib:format("device ~s (~s): ~ts", [Device, IPv4, Why])),
+  Short = case byte_size(Msg) > ?DEPLOY_FAILURE_MAX_BYTES of
+            true -> <<(binary:part(Msg, 0, ?DEPLOY_FAILURE_MAX_BYTES))/binary, "...">>;
+            false -> Msg
+          end,
+  ?LOG_ERROR("~ts", [Short]),
+  gen_server:cast(?MAIN_SERVER_ATOM_GENSERVER, {device_deploy_failed, Short}).
+
+%% the initiator port of the other devices (app env remote_init_port: tests)
+remote_init_port() -> application:get_env(?NERLNET_APP_NAME, remote_init_port, ?NERLNET_INIT_PORT).
+
+send_failure({ok, {{_, Code, _}, _, Body}}) ->
+  io_lib:format("HTTP ~b ~ts", [Code, binary:part(Body, 0, min(byte_size(Body), 200))]);
+send_failure({error, {failed_connect, _}}) -> "Nerlnet is not running there (connection refused or no route)";
+send_failure({error, timeout}) -> "no answer (timeout)";
+send_failure(Other) -> io_lib:format("~0P", [Other, 8]).
 
 gather_torch_payloads() ->
   case catch ets:lookup_element(?NERLNET_DATA_ETS, torch_models_map, ?DATA_IDX) of

@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # -----------------------------------------------------------------------------
-# NerlnetInstall.sh - per-user installation of Nerlnet on Linux and macOS.
-# Never needs root and never runs sudo: everything goes under your prefix
-# (default ~/.local) and ~/.nerlnet. System packages are detected and the one
-# command that installs the missing ones is printed for you to run.
+# NerlnetInstall.sh - guided per-user installation and build of Nerlnet on
+# Linux and macOS. Nerlnet itself never needs root: everything goes under your
+# prefix (default ~/.local) and ~/.nerlnet. Missing system packages come from
+# Homebrew on macOS; on Debian/Ubuntu the installer shows the exact
+# `sudo apt-get ...` command and runs it only after you confirm in a terminal
+# (otherwise it prints it and exits with code 2).
 #
 #   ./NerlnetInstall.sh [COMMAND] [OPTIONS]
-#   (same as: nerlnet install|uninstall|doctor|status|upgrade|prune|env|migrate)
+#   (same as: nerlnet install|build|uninstall|doctor|status|upgrade|prune|env|migrate)
 #
 # Run ./NerlnetInstall.sh --help for usage.
 # -----------------------------------------------------------------------------
@@ -23,6 +25,10 @@ NERLNET_COMPONENT="NERLNET INSTALL"
 . "$NERLNET_REPO/scripts/lib/nerlnet_common.sh"
 # shellcheck source=scripts/lib/onnx.sh
 . "$NERLNET_REPO/scripts/lib/onnx.sh"
+# shellcheck source=scripts/lib/build.sh
+. "$NERLNET_REPO/scripts/lib/build.sh"
+# shellcheck source=scripts/lib/hwdetect.sh
+. "$NERLNET_REPO/scripts/lib/hwdetect.sh"
 
 # ----------------------------------------------------------------------------
 # Defaults
@@ -35,6 +41,7 @@ RC_MARKER="nerlnet"
 
 Command="install"
 CommandArgs=()            # remaining args for doctor / passthrough
+BuildArgs=()              # arguments of the build command
 Deprecations=()
 PrefixArg=""
 Infra=""
@@ -48,12 +55,14 @@ AllowRoot=0
 Force=0
 ModifyPath=""             # ask | yes | no (empty: ask on a terminal, else no)
 DoPython=1
+PythonGiven=0
 VenvArg=""
 PythonExe=""
 Extras=""
 Apps="auto"               # auto | 1 | 0
 Desktop=""                # empty: on with --apps
 DoBuild=1
+BuildDirArg=""            # --build-dir for the build step
 TorchRequested=0
 TorchVariant="auto"
 TorchVersion=""
@@ -88,6 +97,7 @@ PruneDownloads=0
 # upgrade / env / doctor
 UpgradeTo=""
 EnvShell=""
+PrintDetection=0
 STEP_CHANGED=0
 PATH_CHANGED=0
 LOCK_DIR=""
@@ -95,13 +105,18 @@ LOCK_DIR=""
 usage()
 {
     cat <<EOF
-${C_BOLD}NerlnetInstall.sh${C_RESET} $NERLNET_VERSION_STR - install Nerlnet for your user on Linux or macOS.
-No root needed: files go under the prefix (default ~/.local) and ~/.nerlnet.
+${C_BOLD}NerlnetInstall.sh${C_RESET} $NERLNET_VERSION_STR - install and build Nerlnet for your user on Linux or macOS.
+Nerlnet goes under the prefix (default ~/.local) and ~/.nerlnet; it never needs root.
 
 ${C_BOLD}Usage:${C_RESET} ./NerlnetInstall.sh [COMMAND] [OPTIONS]     (or: nerlnet COMMAND [OPTIONS])
+One line, from nothing (macOS, Debian, Ubuntu):
+  curl -fsSL https://leondavi.github.io/NErlNet/install.sh | bash
 
 ${C_BOLD}Commands:${C_RESET}
-  install                  Install or update (default; safe to re-run, unchanged steps are skipped)
+  install                  Install or update (default; safe to re-run, unchanged steps are skipped).
+                           In a terminal it detects your hardware, recommends libtorch / ONNX Runtime
+                           builds and asks a few questions; --yes accepts the recommendations.
+  build [OPTIONS]          Build the native libraries (same as 'nerlnet build'; 'build --help')
   uninstall                Remove what the installer created (see the uninstall options)
   doctor [--deep] [--json] Check the installation; every problem comes with a fix command
   status                   Show what is installed and where
@@ -110,10 +125,12 @@ ${C_BOLD}Commands:${C_RESET}
   env [--shell SHELL]      Print the PATH setup for bash|zsh|fish: eval "\$(nerlnet env)"
   migrate                  Remove the pre-1.7 /usr/local/lib/nerlnet-lib link (prints the
                            command when it is not yours to remove)
+  help                     Show this help
 
 ${C_BOLD}Install options:${C_RESET}
   --prefix DIR             Install prefix (env NERLNET_PREFIX; default ~/.local)
-  -i, --infra torch|onnx|all   Worker backends (default: previous choice, menu on a terminal, else torch)
+  -i, --infra torch|onnx|all   Worker backends (default: previous choice; the guided menu on a terminal;
+                           the recommendation with --yes; else torch)
   -t, --torch [auto|cpu|cuXXX|mps]  libtorch build (auto: CUDA if an NVIDIA driver is found, MPS on Apple Silicon)
       --torch-version V    libtorch version (default $(nerl_torch_default_version))
       --torch-root DIR     Use an existing libtorch (adopted as external, never deleted)
@@ -130,8 +147,11 @@ ${C_BOLD}Install options:${C_RESET}
   --apps | --no-apps       Build NerlDesigner/NerlWorld (default: when cargo is found)
   --desktop | --no-desktop Desktop entries / ~/Applications apps (default: with --apps)
   --build | --no-build     Build the native libraries at the end (default: yes)
-  --system-deps MODE       check (default) | print (print the package command and exit) |
-                           install (brew on macOS; root in a container on Linux) | skip
+  --build-dir DIR          CMake build directory of that build (default: \$NERLNET_BUILD_DIR or build/release)
+  --system-deps MODE       check (default: on a terminal, offers to install missing packages - Homebrew
+                           on macOS, confirmed 'sudo apt-get' on Debian/Ubuntu - else prints the command
+                           and exits 2) | print (print the package command and exit) |
+                           install (Homebrew; apt-get through sudo in a terminal; root in a container) | skip
   --no-system-deps         Same as --system-deps skip
   --erlang-from-source[=V] Linux: build Erlang/OTP V (default $OTP_VERSION) into <prefix>/lib/nerlnet/tools
   --cmake-binary[=V]       Install the official CMake V (default $CMAKE_BIN_VERSION) into <prefix>/lib/nerlnet/tools
@@ -142,6 +162,7 @@ ${C_BOLD}Install options:${C_RESET}
   --force                  Replace files not written by the installer / modified by hand
   -j, --jobs N             Parallel jobs for builds (default $JobsNum)
   --allow-root             Allow running as root outside a container (not recommended)
+  --print-detection        Print the hardware detection and the recommendation, then exit
 
 ${C_BOLD}Uninstall options:${C_RESET}
   --component LIST         Only torch,onnx,python,apps,desktop,tools,path,core
@@ -157,8 +178,10 @@ $NERL_COMMON_FLAGS_HELP
 ${C_BOLD}Exit codes:${C_RESET} 0 ok, 1 error, 2 required system packages missing (command printed), 3 doctor found problems
 
 ${C_BOLD}Examples:${C_RESET}
-  ./NerlnetInstall.sh                                  # interactive install
+  ./NerlnetInstall.sh                                  # guided install (detects the hardware, asks)
+  ./NerlnetInstall.sh --yes                            # recommended setup for this machine, no questions
   ./NerlnetInstall.sh --infra all --yes                # libtorch + ONNX Runtime, no questions
+  ./NerlnetInstall.sh build --infra all -j 8           # rebuild the native libraries
   ./NerlnetInstall.sh --system-deps print              # the one command that installs system packages
   ./NerlnetInstall.sh --torch-root ~/libtorch --no-apps
   nerlnet doctor ; nerlnet status ; nerlnet uninstall
@@ -180,6 +203,8 @@ parse_args()
     if [ $# -gt 0 ]; then
         case "$1" in
             install|uninstall|doctor|status|upgrade|prune|env|migrate) Command="$1"; shift ;;
+            build) Command="build"; shift; BuildArgs=("$@"); return 0 ;;
+            help) usage; exit 0 ;;
         esac
     fi
     while [ $# -gt 0 ]; do
@@ -226,8 +251,8 @@ parse_args()
             --onnx-no-selftest) OnnxSelftest=0 ;;
             --onnx-uninstall) Command="uninstall"; UninstallComponents="${UninstallComponents:+$UninstallComponents,}onnx"
                 deprecated "--onnx-uninstall is deprecated: use 'uninstall --component onnx'" ;;
-            --python) DoPython=1 ;;
-            --no-python) DoPython=0 ;;
+            --python) DoPython=1; PythonGiven=1 ;;
+            --no-python) DoPython=0; PythonGiven=1 ;;
             --venv) nerl_need_value "$1" $# "${2:-}"; VenvArg="$2"; shift ;;
             --venv=*) VenvArg="${1#*=}" ;;
             --python-exe) nerl_need_value "$1" $# "${2:-}"; PythonExe="$2"; shift ;;
@@ -240,6 +265,8 @@ parse_args()
             --no-desktop) Desktop=0 ;;
             --build) DoBuild=1 ;;
             --no-build) DoBuild=0 ;;
+            --build-dir) nerl_need_value "$1" $# "${2:-}"; BuildDirArg="$2"; shift ;;
+            --build-dir=*) BuildDirArg="${1#*=}" ;;
             --system-deps) nerl_need_value "$1" $# "${2:-}"; SystemDeps="$2"; shift ;;
             --system-deps=*) SystemDeps="${1#*=}" ;;
             --no-system-deps) SystemDeps="skip" ;;
@@ -261,6 +288,7 @@ parse_args()
             -j|--jobs) nerl_need_value "$1" $# "${2:-}"; JobsNum="$2"; JobsGiven=1; shift ;;
             --jobs=*) JobsNum="${1#*=}"; JobsGiven=1 ;;
             --allow-root) AllowRoot=1 ;;
+            --print-detection) PrintDetection=1 ;;
             --component) nerl_need_value "$1" $# "${2:-}"; UninstallComponents="${UninstallComponents:+$UninstallComponents,}$2"; shift ;;
             --component=*) UninstallComponents="${UninstallComponents:+$UninstallComponents,}${1#*=}" ;;
             --keep-deps) KeepDeps=1 ;;
@@ -311,6 +339,11 @@ parse_args()
     if [ -n "$PrefixArg" ]; then
         NERLNET_PREFIX="$(nerl_abspath "$PrefixArg")"
         export NERLNET_PREFIX
+    fi
+    if [ -n "$BuildDirArg" ]; then
+        BuildDirArg="$(nerl_abspath "$BuildDirArg")"
+        NERLNET_BUILD_DIR="$BuildDirArg"; export NERLNET_BUILD_DIR
+        NERLNET_RELEASE_DIR="$BuildDirArg"
     fi
     if [ -n "$PythonExe" ]; then
         nerl_have "$PythonExe" || [ -x "$PythonExe" ] || nerl_die "--python-exe '$PythonExe' not found"
@@ -621,41 +654,6 @@ step_end()
     else nerl_step_done unchanged; fi
 }
 
-choose_infra()
-{
-    if [ -n "$Infra" ]; then return 0; fi
-    local torch_req=0
-    if [ "$TorchRequested" = 1 ] || [ "$TorchFromPip" = 1 ]; then torch_req=1; fi
-    if [ "$OnnxRequested" = 1 ]; then
-        if [ "$torch_req" = 1 ]; then Infra="all"; InfraOrigin="--torch and --onnx"
-        else Infra="onnx"; InfraOrigin="--onnx"; fi
-        return 0
-    fi
-    if [ "$torch_req" = 1 ]; then Infra="torch"; InfraOrigin="--torch"; return 0; fi
-    local saved
-    saved="$(nerl_install_conf_get NERLNET_INFRA 2>/dev/null || nerl_read_build_conf NERLNET_INFRA 2>/dev/null || true)"
-    if [ -n "$saved" ]; then saved="$(nerl_normalize_infra "$saved" 2>/dev/null || echo torch)"; fi
-    if [ -t 0 ] && [ "$NERLNET_ASSUME_YES" != 1 ]; then
-        local def=1 reply
-        case "$saved" in onnx) def=2 ;; all) def=3 ;; esac
-        printf '\n%sWhich worker backends should this device use?%s\n' "$C_BOLD" "$C_RESET"
-        printf '  1) libtorch only           %s(CPU, CUDA or Apple MPS)%s\n' "$C_DIM" "$C_RESET"
-        printf '  2) ONNX Runtime only       %s(runs exported .onnx models)%s\n' "$C_DIM" "$C_RESET"
-        printf '  3) libtorch + ONNX Runtime %s(both worker types)%s\n' "$C_DIM" "$C_RESET"
-        printf 'Choice [1-3, default %s]: ' "$def"
-        read -r reply || reply=""
-        case "${reply:-$def}" in
-            1) Infra=torch ;; 2) Infra=onnx ;; 3) Infra=all ;;
-            *) nerl_die "invalid choice '$reply'" "Run again, or pass --infra torch|onnx|all" ;;
-        esac
-        InfraOrigin="interactive menu"
-    elif [ -n "$saved" ]; then
-        Infra="$saved"; InfraOrigin="previous installation"
-    else
-        Infra="torch"; InfraOrigin="default"
-    fi
-}
-
 want_torch() { case "$Infra" in torch|all) return 0 ;; esac; [ "$TorchRequested" = 1 ]; }
 want_onnx()  { case "$Infra" in onnx|all) return 0 ;; esac; [ "$OnnxRequested" = 1 ]; }
 
@@ -707,6 +705,298 @@ rc_file_for_shell()
         fish) printf '%s/fish/conf.d/nerlnet.fish' "${XDG_CONFIG_HOME:-$HOME/.config}" ;;
         *) return 1 ;;
     esac
+}
+
+# ----------------------------------------------------------------------------
+# Guided setup: hardware detection, recommendation, menu
+# ----------------------------------------------------------------------------
+# A person at a terminal who can answer questions (not --yes).
+can_ask() { [ -t 0 ] && [ -t 1 ] && [ "$NERLNET_ASSUME_YES" != 1 ]; }
+
+backend_flags_given()
+{
+    [ -n "$Infra" ] || [ "$TorchRequested" = 1 ] || [ "$TorchFromPip" = 1 ] || [ "$OnnxRequested" = 1 ]
+}
+
+# menu_pick QUESTION DEFAULT ITEM... - numbered menu; sets MENU_PICK (1-based).
+menu_pick()
+{
+    local q="$1" def="$2" i=1 item reply tries=0; shift 2
+    printf '\n%s%s%s\n' "$C_BOLD" "$q" "$C_RESET"
+    for item in "$@"; do
+        printf '  %s[%d]%s %s\n' "$C_CYAN" "$i" "$C_RESET" "$item"
+        i=$((i + 1))
+    done
+    while :; do
+        printf 'Choice [1-%d, default %s]: ' "$#" "$def"
+        read -r reply || reply=""
+        reply="${reply:-$def}"
+        if nerl_is_uint "$reply" && [ "$reply" -ge 1 ] && [ "$reply" -le "$#" ]; then MENU_PICK="$reply"; return 0; fi
+        tries=$((tries + 1))
+        if [ "$tries" -ge 3 ]; then nerl_die "no valid choice" "Run again, or choose with flags (--infra torch|onnx|all, --yes)"; fi
+        printf '  %splease type a number between 1 and %d%s\n' "$C_YELLOW" "$#" "$C_RESET"
+    done
+}
+
+# Default libtorch build for [2]/[4] when the recommendation dropped libtorch.
+default_torch_variant()
+{
+    local v
+    if [ -n "$REC_TORCH_VARIANT" ] && [ "$REC_TORCH_VARIANT" != pip ]; then echo "$REC_TORCH_VARIANT"; return; fi
+    case "$NERL_OS:$NERL_ARCH" in
+        macos:arm64) echo mps ;;
+        linux:x86_64) if v="$(nerl_hw_torch_cuda_for_driver "${HW_GPU_CUDA:-}")"; then echo "$v"; else echo cpu; fi ;;
+        *) echo auto ;;
+    esac
+}
+
+default_onnx_variant()
+{
+    if [ -n "$REC_ONNX_VARIANT" ]; then echo "$REC_ONNX_VARIANT"; return; fi
+    case "$NERL_OS:$NERL_ARCH" in macos:arm64) echo coreml ;; *) echo cpu ;; esac
+}
+
+# set_torch_choice MODE VARIANT - MODE: keep | download | frompip | pip | root:<dir>
+set_torch_choice()
+{
+    case "$1" in
+        keep) ;;
+        frompip) TorchFromPip=1 ;;
+        pip) TorchVariant=auto ;;
+        root:*) TorchRoot="${1#root:}" ;;
+        *) case "$2" in ""|pip) TorchVariant=auto ;; *) TorchVariant="$2" ;; esac ;;
+    esac
+}
+
+set_onnx_choice()
+{
+    case "$1" in
+        keep) ;;
+        brew) OnnxFromBrew=1 ;;
+        root:*) OnnxRoot="${1#root:}" ;;
+        *) case "$2" in
+               training) OnnxTraining=1; OnnxVariant=cpu ;;
+               "") OnnxVariant=auto ;;
+               *) OnnxVariant="$2" ;;
+           esac ;;
+    esac
+}
+
+apply_recommendation()
+{
+    Infra="${REC_INFRA:-torch}"
+    [ -n "$REC_TORCH" ] && set_torch_choice "$REC_TORCH" "$REC_TORCH_VARIANT"
+    [ -n "$REC_ONNX" ] && set_onnx_choice "$REC_ONNX" "$REC_ONNX_VARIANT"
+    if [ "$JobsGiven" = 0 ] && [ "$REC_JOBS" != "$JobsNum" ]; then JobsNum="$REC_JOBS"; fi
+}
+
+# Ask for a directory that holds an existing build (customize menu).
+ask_dir()
+{
+    local prompt="$1" reply
+    printf '%s: ' "$prompt"
+    read -r reply || reply=""
+    case "$reply" in "~"/*) reply="$HOME/${reply#\~/}" ;; esac
+    printf '%s' "$reply"
+}
+
+customize_backends()
+{
+    local items=() modes=() v t o text
+    # libtorch
+    if [ "$HW_TORCH_CONFIGURED" = 1 ]; then items[${#items[@]}]="keep the configured libtorch $HW_TORCH_DESC"; modes[${#modes[@]}]="keep:"; fi
+    for v in $(nerl_hw_torch_variants); do
+        if [ "$v" = pip ]; then text="$(nerl_hw_backend_text torch pip pip "$(nerl_torch_default_version)")"
+        else text="$(nerl_hw_backend_text torch download "$v" "$(nerl_torch_default_version)")"; fi
+        case "$v" in cu*)
+            if [ -n "$HW_GPU_CUDA" ] && [ "$(nerl__cuda_num "$v")" -gt "$(nerl__cuda_num "$HW_GPU_CUDA")" ]; then text="$text ${C_YELLOW}(needs a newer NVIDIA driver)${C_RESET}"; fi
+            if [ -z "$HW_GPU_CUDA" ]; then text="$text ${C_DIM}(no NVIDIA GPU found)${C_RESET}"; fi ;;
+        esac
+        items[${#items[@]}]="$text"; modes[${#modes[@]}]="download:$v"
+    done
+    if [ -n "$HW_TORCH_PIP" ]; then items[${#items[@]}]="use the torch in $(dirname "$(dirname "$HW_TORCH_PIP")") (--torch-from-pip, no download)"; modes[${#modes[@]}]="frompip:"; fi
+    items[${#items[@]}]="use an existing libtorch directory (--torch-root)"; modes[${#modes[@]}]="root:"
+    items[${#items[@]}]="no libtorch"; modes[${#modes[@]}]="none:"
+    menu_pick "libtorch (training and inference workers)" 1 "${items[@]}"
+    t="${modes[$((MENU_PICK - 1))]}"
+    case "$t" in
+        root:) v="$(ask_dir "libtorch directory (contains share/cmake/Torch)")"
+               nerl_torch_dir_valid "$v" || nerl_die "$v has no share/cmake/Torch/TorchConfig.cmake"
+               set_torch_choice "root:$v" "" ;;
+        none:) ;;
+        *) set_torch_choice "${t%%:*}" "${t#*:}" ;;
+    esac
+
+    # ONNX Runtime
+    items=(); modes=()
+    if [ "$HW_ONNX_CONFIGURED" = 1 ]; then items[${#items[@]}]="keep the configured ONNX Runtime $HW_ONNX_DESC"; modes[${#modes[@]}]="keep:"; fi
+    for v in $(nerl_hw_onnx_variants); do
+        if [ "$v" = training ]; then
+            text="$(nerl_hw_backend_text onnx download training "$NERLNET_ONNX_TRAINING_VERSION") - on-device training of ONNX workers"
+        else
+            text="$(nerl_hw_backend_text onnx download "$v" "$(nerl_onnx_default_version)")"
+            case "$v" in cuda*) [ -n "$HW_GPU_CUDA" ] || text="$text ${C_DIM}(no NVIDIA GPU found)${C_RESET}"
+                [ -n "$HW_CUDART" ] || text="$text ${C_DIM}(needs the CUDA runtime + cuDNN 9 installed)${C_RESET}" ;; esac
+        fi
+        items[${#items[@]}]="$text"; modes[${#modes[@]}]="download:$v"
+    done
+    if [ -n "$HW_ONNX_BREW" ]; then items[${#items[@]}]="use Homebrew's onnxruntime (CPU only, no download)"; modes[${#modes[@]}]="brew:"; fi
+    items[${#items[@]}]="use an existing ONNX Runtime directory (--onnx-root)"; modes[${#modes[@]}]="root:"
+    items[${#items[@]}]="no ONNX Runtime"; modes[${#modes[@]}]="none:"
+    menu_pick "ONNX Runtime (runs exported .onnx models)" 1 "${items[@]}"
+    o="${modes[$((MENU_PICK - 1))]}"
+    case "$o" in
+        root:) v="$(ask_dir "ONNX Runtime directory (contains include/ and lib/)")"
+               nerl_onnx_dir_valid "$v" || nerl_die "$v is not an ONNX Runtime root (include/onnxruntime_cxx_api.h + lib/libonnxruntime.*)"
+               set_onnx_choice "root:$v" "" ;;
+        none:) ;;
+        *) set_onnx_choice "${o%%:*}" "${o#*:}" ;;
+    esac
+    case "$t:$o" in
+        none:*none:*) nerl_die "choose at least one worker backend" "Run again and pick libtorch, ONNX Runtime or both" ;;
+        none:*) Infra=onnx ;;
+        *:none:*) Infra=torch ;;
+        *) Infra=all ;;
+    esac
+    [ "${t%%:*}" = none ] || TorchRequested=1
+    [ "${o%%:*}" = none ] || OnnxRequested=1
+    nerl_note "other versions: --torch-version V / --onnx-version V (see --help)"
+}
+
+# The menu of the guided setup. Sets Infra and the variants.
+guided_backends()
+{
+    local rec_text t o
+    if [ -n "$REC_INFRA" ]; then
+        case "$REC_INFRA" in all) rec_text="libtorch + ONNX Runtime" ;; torch) rec_text="libtorch" ;; onnx) rec_text="ONNX Runtime" ;; esac
+        [ "$REC_TORCH" = download ] && rec_text="$rec_text, libtorch $REC_TORCH_VARIANT"
+        [ "$REC_ONNX" = download ] && rec_text="$rec_text, ONNX Runtime $REC_ONNX_VARIANT"
+    else
+        rec_text="nothing prebuilt for this platform - use Customize"
+    fi
+    t="$(default_torch_variant)"; o="$(default_onnx_variant)"
+    menu_pick "How do you want to install Nerlnet?" 1 \
+        "Recommended ${C_DIM}($rec_text)${C_RESET}" \
+        "libtorch only ${C_DIM}(training + inference; CPU, CUDA or Apple MPS)${C_RESET}" \
+        "ONNX Runtime only ${C_DIM}(smallest; runs exported .onnx models)${C_RESET}" \
+        "Both libtorch and ONNX Runtime" \
+        "Customize ${C_DIM}(choose each build)${C_RESET}"
+    case "$MENU_PICK" in
+        1) if [ -z "$REC_INFRA" ]; then customize_backends; else apply_recommendation; fi; InfraOrigin="recommended (guided setup)" ;;
+        2) Infra=torch; set_torch_choice "${REC_TORCH:-download}" "$t"; InfraOrigin="guided setup" ;;
+        3) Infra=onnx; set_onnx_choice "${REC_ONNX:-download}" "$o"; InfraOrigin="guided setup" ;;
+        4) Infra=all; set_torch_choice "${REC_TORCH:-download}" "$t"; set_onnx_choice "${REC_ONNX:-download}" "$o"; InfraOrigin="guided setup" ;;
+        5) customize_backends; InfraOrigin="guided setup (customized)" ;;
+    esac
+    if [ "$JobsGiven" = 0 ] && [ "$REC_JOBS" != "$JobsNum" ]; then JobsNum="$REC_JOBS"; fi
+}
+
+# Extras of the guided setup: Python + Jupyter, desktop apps, PATH.
+guided_extras()
+{
+    printf '\n%sExtras%s\n' "$C_BOLD" "$C_RESET"
+    if [ "$PythonGiven" = 0 ]; then
+        if nerl_confirm "Python environment for the experiment API and notebooks ($(venv_path), ~1.2 GB)?" y; then DoPython=1; else DoPython=0; fi
+    fi
+    if [ "$DoPython" = 1 ] && [ -z "$Extras" ]; then
+        if nerl_confirm "Add JupyterLab to it (nerlnet jupyter)?" y; then Extras="$(default_extras),jupyter"; fi
+    fi
+    if [ "$Apps" = auto ]; then
+        if [ -n "$HW_CARGO" ]; then
+            if nerl_confirm "Build the desktop apps NerlDesigner and NerlWorld (Rust, a few minutes)?" y; then Apps=1; else Apps=0; fi
+        else
+            Apps=0
+            nerl_note "Rust was not found: NerlDesigner and NerlWorld need it (https://rustup.rs) - install it later and re-run, or start them with 'nerlnet designer' / 'nerlnet world'."
+        fi
+    fi
+    if [ "$Apps" = 1 ] && [ -z "$Desktop" ]; then
+        local where="your applications menu"
+        nerl_is_macos && where="$HOME/Applications"
+        if nerl_confirm "Add NerlDesigner and NerlWorld to $where?" y; then Desktop=1; else Desktop=0; fi
+    fi
+    if [ -z "$ModifyPath" ]; then
+        if path_has_bindir; then ModifyPath=no
+        else
+            local rc
+            if rc="$(rc_file_for_shell "$(basename "${SHELL:-sh}")")" && nerl_confirm "Add $(nerl_bindir) to PATH in $rc (so 'nerlnet' works in new terminals)?" y; then
+                ModifyPath=yes
+            else
+                ModifyPath=no
+            fi
+        fi
+    fi
+}
+
+# Detection + recommendation printed before the plan; the menu when nothing was chosen.
+choose_infra()
+{
+    nerl_hw_detect
+    nerl_hw_recommend
+    printf '\n'
+    nerl_hw_print_detected
+    if [ -n "$Infra" ]; then nerl_hw_print_recommendation; return 0; fi
+    local torch_req=0
+    if [ "$TorchRequested" = 1 ] || [ "$TorchFromPip" = 1 ]; then torch_req=1; fi
+    if [ "$OnnxRequested" = 1 ]; then
+        if [ "$torch_req" = 1 ]; then Infra="all"; InfraOrigin="--torch and --onnx"
+        else Infra="onnx"; InfraOrigin="--onnx"; fi
+        nerl_hw_print_recommendation; return 0
+    fi
+    if [ "$torch_req" = 1 ]; then Infra="torch"; InfraOrigin="--torch"; nerl_hw_print_recommendation; return 0; fi
+    nerl_hw_print_recommendation
+
+    local saved
+    saved="$(nerl_install_conf_get NERLNET_INFRA 2>/dev/null || nerl_read_build_conf NERLNET_INFRA 2>/dev/null || true)"
+    if [ -n "$saved" ]; then saved="$(nerl_normalize_infra "$saved" 2>/dev/null || echo torch)"; fi
+    if can_ask; then
+        if [ -n "$saved" ]; then nerl_note "previous installation: $saved"; fi
+        guided_backends
+        guided_extras
+    elif [ -n "$saved" ]; then
+        Infra="$saved"; InfraOrigin="previous installation"
+    elif [ "$NERLNET_ASSUME_YES" = 1 ] && [ -n "$REC_INFRA" ]; then
+        apply_recommendation; InfraOrigin="recommended for this machine (--yes)"
+    else
+        Infra="torch"; InfraOrigin="default"
+    fi
+}
+
+# Erlang: the distribution's package is too old (or erl is too old) on Linux.
+offer_erlang_from_source()
+{
+    [ "$ErlangFromSource" = 0 ] && nerl_is_linux || return 0
+    [ "$SystemDeps" = skip ] && return 0
+    if nerl_sysdep_check erlang; then return 0; fi
+    local otp
+    otp="$(nerl_erlang_otp 2>/dev/null || true)"
+    if [ -z "$otp" ] && ! nerl_distro_erlang_too_old; then return 0; fi   # the distro package is fine
+    if [ -n "$otp" ] && nerl_is_uint "$otp" && [ "$otp" -ge "$NERLNET_OTP_MIN" ]; then return 0; fi  # only headers missing
+    printf '\n%sErlang/OTP%s\n' "$C_BOLD" "$C_RESET"
+    if [ -n "$otp" ]; then
+        nerl_warn "Erlang/OTP $otp is installed, but Nerlnet needs OTP >= $NERLNET_OTP_MIN ($NERLNET_OTP_RECOMMENDED recommended)."
+    else
+        nerl_warn "$(nerl_os_pretty) ships Erlang/OTP < $NERLNET_OTP_MIN, but Nerlnet needs OTP >= $NERLNET_OTP_MIN ($NERLNET_OTP_RECOMMENDED recommended)."
+    fi
+    can_ask || return 0   # sysdeps prints the advice and exits 2
+    menu_pick "How do you want to get a recent Erlang/OTP?" 1 \
+        "Build OTP $OTP_VERSION from source into $(tools_dir) ${C_DIM}(no root; ~15 min; needs the ncurses and OpenSSL headers)${C_RESET}" \
+        "Install it from a package repository myself ${C_DIM}(prints the commands, then stops)${C_RESET}"
+    if [ "$MENU_PICK" = 1 ]; then
+        ErlangFromSource=1
+        return 0
+    fi
+    printf '\n'
+    case "$(nerl_distro_id)" in
+        ubuntu)
+            nerl_info "Ubuntu: RabbitMQ's Erlang PPA has current OTP releases:"
+            printf '\n    %s\n\n' "sudo add-apt-repository -y ppa:rabbitmq/rabbitmq-erlang && sudo apt-get update && sudo apt-get install -y erlang-nox erlang-dev" ;;
+        *)
+            nerl_info "Debian: add the Erlang packages of RabbitMQ (https://www.rabbitmq.com/docs/install-debian#apt-quick-start-cloudsmith)"
+            nerl_info "or Erlang Solutions (https://www.erlang-solutions.com/downloads/), then: sudo apt-get install -y erlang-nox erlang-dev" ;;
+    esac
+    nerl_info "Then run the installer again."
+    NERL_SUMMARY_ON_EXIT=0
+    exit 2
 }
 
 # ---- 1. system packages ----
@@ -1408,20 +1698,25 @@ step_build()
 {
     step_begin "Build the native libraries"
     local args=(--infra "$Infra" --yes)
-    if [ "$JobsGiven" = 1 ]; then args[${#args[@]}]="--jobs"; args[${#args[@]}]="$JobsNum"; fi
+    if [ "$JobsGiven" = 1 ] || [ "$JobsNum" != "$(nerl_default_jobs)" ]; then args[${#args[@]}]="--jobs"; args[${#args[@]}]="$JobsNum"; fi
+    if [ -n "$BuildDirArg" ]; then args[${#args[@]}]="--build-dir"; args[${#args[@]}]="$BuildDirArg"; fi
     if [ -n "${NO_COLOR:-}" ]; then args[${#args[@]}]="--no-color"; fi
     if [ "$NERLNET_VERBOSE" = 1 ]; then args[${#args[@]}]="-v"; fi
     if [ "$NERLNET_DRY_RUN" = 1 ]; then
-        nerl_run "$NERLNET_REPO/NerlnetBuild.sh" "${args[@]}"
+        nerl_run "$NERLNET_REPO/NerlnetInstall.sh" build "${args[@]}"
         step_end; return 0
     fi
-    if ! NERLNET_DRY_RUN=0 "$NERLNET_REPO/NerlnetBuild.sh" "${args[@]}"; then
+    # The build runs as its own process (strict mode, its own error handling); its
+    # phases are printed as sub-steps of this step.
+    if ! NERLNET_DRY_RUN=0 NERLNET_BUILD_NESTED=1 NERLNET_COMPONENT="$NERLNET_COMPONENT" \
+        "$NERLNET_REPO/NerlnetInstall.sh" build "${args[@]}"; then
         nerl_error "the build failed - the installation itself is complete"
         nerl_hint "Fix the error above and run: nerlnet build --infra $Infra"
         STEP_WARN=1; step_end; return 0
     fi
     STEP_CHANGED=1
-    if type nerl_doctor >/dev/null 2>&1; then
+    # (the one-line installer runs 'nerlnet doctor' itself afterwards)
+    if type nerl_doctor >/dev/null 2>&1 && [ "${NERLNET_INSTALL_NO_DOCTOR:-0}" != 1 ]; then
         nerl_info "Quick check (nerlnet doctor):"
         ( nerl_doctor ) || { nerl_warn "doctor reported problems - run: nerlnet doctor"; STEP_WARN=1; }
     fi
@@ -1445,8 +1740,21 @@ plan_torch_line()
         PLAN_LINE="keep $cur"; return
     fi
     v="${TorchVersion:-$(nerl_torch_default_version)}"
-    if nerl_is_macos; then plan_add_kb 600000; else plan_add_kb 1500000; fi
-    PLAN_LINE="download libtorch $v ($TorchVariant) into $(nerl_torch_default_dir)"
+    local var="$TorchVariant" dl inst
+    if [ "$var" = auto ]; then
+        case "$NERL_OS:$NERL_ARCH" in
+            macos:arm64) var=mps ;; macos:*|linux:x86_64) var=cpu ;; *) var=pip ;;
+        esac
+    fi
+    read -r dl inst <<EOF
+$(nerl_hw_size torch "$var")
+EOF
+    plan_add_kb $(( (dl + inst) * 1024 ))
+    if [ "$var" = pip ]; then
+        PLAN_LINE="$(nerl_hw_backend_text torch pip pip "$v") into $(nerl_torch_default_dir)"
+    else
+        PLAN_LINE="download $(nerl_hw_backend_text torch download "$var" "$v") into $(nerl_torch_default_dir)"
+    fi
 }
 
 plan_onnx_line()
@@ -1458,8 +1766,16 @@ plan_onnx_line()
     if [ "$OnnxForce" = 0 ] && [ -z "$OnnxVersion" ] && [ -n "$cur" ] && nerl_onnx_dir_valid "$cur"; then
         PLAN_LINE="keep $cur"; return
     fi
-    plan_add_kb 200000
-    PLAN_LINE="download ONNX Runtime ${OnnxVersion:-$(nerl_onnx_default_version)} ($OnnxVariant) into $(nerl_onnx_default_dir)"
+    local var="$OnnxVariant" v dl inst
+    v="${OnnxVersion:-$(nerl_onnx_default_version)}"
+    if [ "$OnnxTraining" = 1 ]; then var=training; v="${OnnxVersion:-$NERLNET_ONNX_TRAINING_VERSION}"
+    elif [ "$var" = auto ]; then case "$NERL_OS:$NERL_ARCH" in macos:arm64) var=coreml ;; *) var=cpu ;; esac
+    elif [ "$var" = cuda ]; then var=cuda12; fi
+    read -r dl inst <<EOF
+$(nerl_hw_size onnx "$var")
+EOF
+    plan_add_kb $(( (dl + inst) * 1024 ))
+    PLAN_LINE="download $(nerl_hw_backend_text onnx download "$var" "$v") into $(nerl_onnx_default_dir)"
 }
 
 show_plan()
@@ -1480,12 +1796,16 @@ show_plan()
         nerl_kv "Python" "venv $venv (extras: ${Extras:-$(default_extras)})"
         [ -d "$venv" ] || plan_add_kb 1200000
     else
-        nerl_kv "Python" "skip (--no-python)"
+        nerl_kv "Python" "skip"
     fi
     if [ "$Apps" = 1 ]; then nerl_kv "Apps" "NerlDesigner + NerlWorld (desktop entries: $([ "$Desktop" = 1 ] && echo yes || echo no))"; plan_add_kb 150000
     else nerl_kv "Apps" "skip (wrappers start them from the checkout)"; fi
-    nerl_kv "Shell PATH" "$ModifyPath"
-    if [ "$DoBuild" = 1 ]; then nerl_kv "Build" "./NerlnetBuild.sh --infra $Infra"; plan_add_kb 400000; else nerl_kv "Build" "skip (--no-build)"; fi
+    case "$ModifyPath" in
+        yes) nerl_kv "Shell PATH" "add $(nerl_bindir) to $(rc_file_for_shell "$(basename "${SHELL:-sh}")" 2>/dev/null || echo 'your shell rc file')" ;;
+        no) nerl_kv "Shell PATH" "$(path_has_bindir && echo "$(nerl_bindir) is already on PATH" || echo "not changed (source $(nerl_datadir)/nerlnet-env.sh)")" ;;
+        *) nerl_kv "Shell PATH" "$ModifyPath" ;;
+    esac
+    if [ "$DoBuild" = 1 ]; then nerl_kv "Build" "nerlnet build --infra $Infra (-j $JobsNum) into $(nerl_abspath "${NERLNET_BUILD_DIR:-$NERLNET_REPO/build/release}")"; plan_add_kb 400000; else nerl_kv "Build" "skip (--no-build)"; fi
     free="$(free_kb "$(nerl_prefix)")"
     need=$((PLAN_KB + 50000))
     if [ -n "$free" ]; then
@@ -1502,10 +1822,34 @@ show_plan()
 # ----------------------------------------------------------------------------
 # Commands
 # ----------------------------------------------------------------------------
+count_install_steps()
+{
+    local n=0
+    [ "$SystemDeps" = install ] && n=$((n + 1))
+    legacy_scan && n=$((n + 1))
+    n=$((n + 2))                                   # submodules, rebar3
+    [ "$ErlangFromSource" = 1 ] && n=$((n + 1))
+    [ "$CmakeBinary" = 1 ] && n=$((n + 1))
+    want_torch && n=$((n + 1))
+    want_onnx && n=$((n + 1))
+    [ "$DoPython" = 1 ] && n=$((n + 1))
+    [ "$Apps" = 1 ] && n=$((n + 1))
+    n=$((n + 2))                                   # commands, PATH
+    [ "$DoBuild" = 1 ] && n=$((n + 1))
+    echo "$n"
+}
+
 cmd_install()
 {
     guard_root
-    if [ "$SystemDeps" != print ]; then nerl_banner "Nerlnet $NERLNET_VERSION_STR - install"; fi
+    if [ "$PrintDetection" = 1 ]; then
+        NERL_SUMMARY_ON_EXIT=0
+        nerl_hw_detect; nerl_hw_recommend
+        nerl_hw_print_detected; nerl_hw_print_recommendation
+        printf '\n'; nerl_hw_dump
+        return 0
+    fi
+    if [ "$SystemDeps" != print ]; then nerl_banner "Nerlnet $NERLNET_VERSION_STR - guided installation"; fi
     print_deprecations
     if [ "$SystemDeps" = print ]; then
         local need_erl=1 need_cmake=1
@@ -1516,14 +1860,25 @@ cmd_install()
         nerl_sysdeps_run print "$need_erl" "$need_cmake" "$ErlangFromSource" "$Apps"
         return 0
     fi
-    nerl_env_summary --full
+    nerl_kv "Checkout" "$NERLNET_REPO"
+    nerl_kv "Install into" "$(nerl_prefix)   (Nerlnet never needs root)"
     if [ "$NERLNET_DRY_RUN" = 1 ]; then nerl_warn "dry-run: nothing will be changed; commands are printed instead"; fi
+    if can_ask && ! backend_flags_given; then
+        nerl_note "Detecting this machine to recommend the right libtorch / ONNX Runtime builds..."
+    fi
     choose_infra
     resolve_apps
     resolve_modify_path
 
-    # Fast failure on missing system packages, before asking anything.
-    if [ "$SystemDeps" = check ]; then
+    # Erlang first (on old distributions the package is too old), then the other
+    # system packages - before anything is changed.
+    offer_erlang_from_source
+    # --system-deps install that cannot install anything here (Linux, no terminal to
+    # confirm sudo, not root in a container) fails now, before anything is written.
+    local deps_early=0
+    if [ "$SystemDeps" = install ] && ! nerl_is_macos && ! { [ "$(id -u)" -eq 0 ] && nerl_in_docker; } \
+        && ! { [ -t 0 ] && [ -t 1 ]; }; then deps_early=1; fi
+    if [ "$SystemDeps" = check ] || [ "$deps_early" = 1 ]; then
         printf '\n%sSystem packages%s\n' "$C_BOLD" "$C_RESET"
         local need_erl=1 need_cmake=1 rc=0
         [ "$ErlangFromSource" = 1 ] && need_erl=0
@@ -1550,6 +1905,7 @@ cmd_install()
         nerl_manifest_add file "$NERLNET_LOG_FILE" - core
     fi
 
+    NERL_STEP_TOTAL="$(count_install_steps)"
     if [ "$SystemDeps" = install ]; then step_system_deps; fi
     step_legacy
     step_submodules
@@ -1571,13 +1927,34 @@ cmd_install()
         nerl_info "${C_BOLD}Dry run finished - nothing was changed.${C_RESET} Re-run without --dry-run to install."
         return 0
     fi
-    nerl_ok "${C_BOLD}Nerlnet $NERLNET_VERSION_STR is installed${C_RESET} (backends: $Infra, prefix: $(nerl_prefix))"
+    install_final_report
+}
+
+install_final_report()
+{
+    local bindir venv home="$NERLNET_REPO" ex
+    bindir="$(nerl_bindir)"
+    nerl_ok "${C_BOLD}Nerlnet $NERLNET_VERSION_STR is installed${C_RESET} (backends: $Infra)"
+    nerl_kv "Checkout" "$home"
     if [ -n "$TORCH_SUMMARY" ]; then nerl_kv "libtorch" "$TORCH_SUMMARY"; fi
     if [ -n "$ONNX_SUMMARY" ]; then nerl_kv "ONNX Runtime" "$ONNX_SUMMARY"; fi
-    nerl_kv "Registry" "$(nerl_install_conf_path)"
-    nerl_kv "Manifest" "$(nerl_manifest_file)"
-    printf '\n%sNext steps:%s\n' "$C_BOLD" "$C_RESET"
-    local n=1
+    if [ "$DoPython" = 1 ]; then
+        venv="${VENV_FINAL:-$(venv_path)}"
+        nerl_kv "Python" "$venv (extras: ${Extras:-$(default_extras)})"
+    fi
+    if [ "$DoBuild" = 1 ]; then nerl_kv "Native libs" "$(nerl_built_backends 2>/dev/null || true) in ${NERLNET_BUILD_DIR:-$home/build/release}"; fi
+    nerl_kv "Commands" "$bindir/nerlnet, nerldesigner, nerlworld"
+    if [ "$Apps" = 1 ]; then
+        if nerl_is_macos && [ "$Desktop" = 1 ]; then nerl_kv "Desktop apps" "$HOME/Applications/NerlDesigner.app, NerlWorld.app"
+        elif [ "$Desktop" = 1 ]; then nerl_kv "Desktop apps" "NerlDesigner, NerlWorld (applications menu)"
+        else nerl_kv "Desktop apps" "$(nerl_libdir)/apps"; fi
+    fi
+    nerl_kv "Registry" "$(nerl_install_conf_path)   (uninstall: nerlnet uninstall)"
+    nerl_kv "Log" "$(nerl_datadir)/install.log"
+
+    printf '\n%sNext steps%s\n' "$C_BOLD" "$C_RESET"
+    local n=1 bd=""
+    if [ -n "$BuildDirArg" ] && [ "$BuildDirArg" != "$home/build/release" ]; then bd=" --build-dir $(nerl_quote_cmd "$BuildDirArg")"; fi
     if ! path_has_bindir; then
         if [ "$PATH_CHANGED" = 1 ] || [ -n "$(nerl_manifest_entries path)" ]; then
             printf '  %d. Open a new terminal (or run: . %s)\n' "$n" "$(nerl_datadir)/nerlnet-env.sh"
@@ -1586,9 +1963,16 @@ cmd_install()
         fi
         n=$((n + 1))
     fi
-    if [ "$DoBuild" = 0 ]; then printf '  %d. nerlnet build --infra %s   # build the native libraries\n' "$n" "$Infra"; n=$((n + 1)); fi
-    printf '  %d. nerlnet doctor             # verify the installation\n' "$n"; n=$((n + 1))
-    printf '  %d. nerlnet run                # run Nerlnet (or: nerlnet run daemon start)\n' "$n"
+    if [ "$DoBuild" = 0 ]; then printf '  %d. nerlnet build --infra %s        # build the native libraries\n' "$n" "$Infra"; n=$((n + 1)); fi
+    printf '  %d. nerlnet doctor%s                      # verify the installation\n' "$n" "$bd"; n=$((n + 1))
+    printf '  %d. nerlnet run daemon start --device-ip 127.0.0.1%s   # start Nerlnet on this machine\n' "$n" "$bd"; n=$((n + 1))
+    ex="$home/examples/local_single_machine"
+    if [ -d "$ex" ]; then
+        printf '  %d. nerlnet world %s   # first experiment: press Run\n' "$n" "$(nerl_quote_cmd "$ex")"; n=$((n + 1))
+    fi
+    if [ "$DoPython" = 1 ]; then printf '  %d. nerlnet jupyter                     # or drive experiments from Python notebooks\n' "$n"; n=$((n + 1)); fi
+    printf '  %d. nerlnet designer                    # design your own workers and clusters\n' "$n"
+    printf '\n  %sGuide: https://leondavi.github.io/NErlNet/get-started.html · docs/Install.md%s\n' "$C_DIM" "$C_RESET"
 }
 
 # ---- --purge helpers ----
@@ -1995,6 +2379,11 @@ cmd_upgrade()
 main()
 {
     parse_args "$@"
+    if [ "$Command" = build ]; then
+        [ "${NERLNET_BUILD_NESTED:-0}" = 1 ] || NERLNET_COMPONENT="NERLNET BUILD"
+        nerl_build_main ${BuildArgs[@]+"${BuildArgs[@]}"}
+        return $?
+    fi
     # Pin the prefix for this run (install.conf may be rewritten or removed meanwhile).
     NERLNET_PREFIX="$(nerl_prefix)"
     export NERLNET_PREFIX

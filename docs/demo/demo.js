@@ -198,10 +198,12 @@ const MARK_CREAM = [new Path2D('M13.7-5H79.7V86.7Z'), new Path2D('M20.2 33.3L71 
 function drawMark(g, x, y, d, a = 1, glow = 0) {
   g.save(); g.globalAlpha *= a; g.translate(x - d / 2, y - d / 2); g.scale(d / 100, d / 100);
   if (glow > 0) { g.save(); g.shadowColor = rgba(C.crL, 0.9); g.shadowBlur = glow * SS; g.beginPath(); g.arc(50, 50, 50, 0, TAU); g.fillStyle = rgba(C.cr, 0.9); g.fill(); g.restore(); }
+  g.beginPath(); g.arc(50, 50, 50, 0, TAU); g.fillStyle = '#000000'; g.fill(); // thin black outer ring
+  g.translate(50, 50); g.scale(1 / 1.08, 1 / 1.08); g.translate(-50, -50); // ring = 8% of the mark's radius
   g.beginPath(); g.arc(50, 50, 50, 0, TAU); g.clip();
-  g.fillStyle = '#1A0710'; g.fillRect(-5, -5, 110, 110);
+  g.fillStyle = C.cream; g.fillRect(-5, -5, 110, 110); // light separator strips, as in nerlnet_logo.png
   g.fillStyle = C.cr; MARK_RED.forEach(p => g.fill(p));
-  g.fillStyle = C.cream; MARK_CREAM.forEach(p => g.fill(p));
+  g.fillStyle = '#000000'; MARK_CREAM.forEach(p => g.fill(p)); // black triangles
   g.restore();
 }
 function wordmark(g, x, y, size, a = 1, reveal = 1) { // centered

@@ -8,7 +8,7 @@
 #   docker build -t nerlnet .
 #   docker run --rm -it nerlnet
 #   ./NerlnetInstall.sh --infra all --torch cpu --onnx cpu --system-deps skip --yes
-#   ./NerlnetBuild.sh --infra all && nerlnet doctor
+#   nerlnet build --infra all && nerlnet doctor
 #
 # The default user is the unprivileged `nerlnet` user (UID 1000 by default,
 # override with --build-arg NERLNET_UID=$(id -u) to match bind mounts).

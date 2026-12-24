@@ -11,9 +11,12 @@ and talks newline-delimited JSON on stdin/stdout:
 
 * commands: `{"id": 1, "cmd": "init", "args": {...}}` – `ping`, `env`,
   `init`, `send_jsons`, `run_phase`, `run_all`, `statistics`, `export`,
-  `cancel`, `shutdown`;
+  `cancel`, `shutdown`, and (bridge 1.1) `end_session`, `device_sessions`,
+  `discover` (devices and sessions, see [docs/Discovery.md](../../docs/Discovery.md));
+  the run option `end_session_after_run` ends the session on every device after
+  the last phase, so the devices take the next run without a daemon restart;
 * responses: `{"event": "response", "id": 1, "ok": true, "data": {...}}`;
-* events: `ready`, `log`, `step`, `progress`, `phase`, `phase_results`,
+* events: `ready` (protocol, bridge_version, commands), `log`, `step`, `progress`, `phase`, `phase_results`,
   `fl_round`, `error` (kind, message, traceback, hint, reason, timeout),
   `finished`.
 

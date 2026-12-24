@@ -20,6 +20,10 @@
 %%% requests /unicast, /broadcast) and "frame" (the NerlFrame transport, see
 %%% tests/bench/README.md, section "Frame transport adapter").
 %%%
+%%% S5 (router policies) runs last, on its own topology: a diamond of real
+%%% routers x1 -> {x2, x3} -> s1..s4 with the routing tables of nerlRouting
+%%% (--routing 0: shortest path, 1: ECMP on every router).
+%%%
 %%% Output: JSON report on stdout, human table on stderr.
 %%% Run with --help for options.
 %%% @end
@@ -89,8 +93,11 @@ main(Args) ->
                           {undefined, normal} -> maps:get(repeat, Sc, 3);
                           {R, _} -> R
                         end end,
-  Results = [{maps:get(id, Sc), run_repeated(Sc, Ctx, RepeatOf(Sc))} || Sc <- Scenarios],
+  {Diamond, Single} = lists:partition(fun(#{kind := K}) -> K =:= diamond end, Scenarios),
+  Results0 = [{maps:get(id, Sc), run_repeated(Sc, Ctx, RepeatOf(Sc))} || Sc <- Single],
   (maps:get(teardown, Adapter))(Ctx),
+  %% S5 last: it reconfigures the transport with its own topology and routing tables
+  Results = Results0 ++ [{maps:get(id, Sc), run_diamond(Sc, Ctx, maps:get(routing, Opts), RepeatOf(Sc))} || Sc <- Diamond],
   stop_sinks(Sinks),
   TotalS = (now_us() - StartUs) / 1.0e6,
   Report0 = #{<<"schema">> => ?SCHEMA,
@@ -98,6 +105,7 @@ main(Args) ->
               <<"transport_notes">> => maps:get(notes, Adapter),
               <<"mode">> => atom_to_binary(Mode),
               <<"flood">> => maps:get(flood, Opts),
+              <<"routing_policy">> => maps:get(routing, Opts),
               <<"repeat">> => maps:from_list([{maps:get(id, Sc), RepeatOf(Sc)} || Sc <- Scenarios]),
               <<"created_utc">> => utc_now(),
               <<"note">> => maps:get(note, Opts),
@@ -142,7 +150,8 @@ all_delivered(Results) ->
 
 default_opts() ->
   #{transport => legacy, rebar_base => undefined, quick => false, baseline => undefined,
-    gate => undefined, repeat => undefined, schedulers => 4, note => <<>>, flood => false, out => undefined, only => all, verbose => false, help => false}.
+    gate => undefined, repeat => undefined, schedulers => 4, note => <<>>, flood => false, out => undefined, only => all, verbose => false, help => false,
+    routing => 0}.
 
 parse_args([], Opts) -> Opts;
 parse_args(["--transport", T | Rest], Opts) -> parse_args(Rest, Opts#{transport => list_to_atom(T)});
@@ -158,6 +167,12 @@ parse_args(["--only", L | Rest], Opts) ->
   Ids = [list_to_binary(string:uppercase(string:trim(S))) || S <- string:split(L, ",", all)],
   parse_args(Rest, Opts#{only => Ids});
 parse_args(["--flood" | Rest], Opts) -> parse_args(Rest, Opts#{flood => true});
+parse_args(["--routing", P | Rest], Opts) ->
+  case P of
+    "0" -> parse_args(Rest, Opts#{routing => 0});
+    "1" -> parse_args(Rest, Opts#{routing => 1});
+    _ -> fail("--routing takes 0 (shortest path) or 1 (ECMP), got ~s", [P])
+  end;
 parse_args(["--verbose" | Rest], Opts) -> parse_args(Rest, Opts#{verbose => true});
 parse_args(["--help" | Rest], Opts) -> parse_args(Rest, Opts#{help => true});
 parse_args(["-h" | Rest], Opts) -> parse_args(Rest, Opts#{help => true});
@@ -182,6 +197,7 @@ usage() ->
     "  --note TEXT               free text stored in the report (machine state etc.)~n"
     "  --flood                   no in-flight window: senders run ahead of the router~n"
     "                            (shows unbounded router queues; results are bistable)~n"
+    "  --routing 0|1             router policy of the S5 diamond (0 shortest path, 1 ECMP)~n"
     "  --verbose                 show Nerlnet logs~n", [default_rebar_base()]).
 
 setup_logger(Verbose) ->
@@ -200,7 +216,7 @@ set_schedulers(N) ->
   _ = erlang:system_flag(dirty_cpu_schedulers_online, min(Online, erlang:system_info(dirty_cpu_schedulers))),
   Online.
 
-%% <repo>/build/rebar, the build dir of NerlnetBuild.sh, from this script's
+%% <repo>/build/rebar, the build dir of nerlnet build, from this script's
 %% location (<repo>/tests/bench/)
 default_rebar_base() ->
   Script = filename:absname(escript:script_name()),
@@ -232,6 +248,7 @@ setup_code_paths(Opt) ->
 %% count/size per mode; S3 reuses the S2 bulk workload plus a control stream
 scenarios(Mode) ->
   {N1, N2, N3, N4} = case Mode of normal -> {20000, 200, 600, 2500}; quick -> {2000, 20, 60, 250} end,
+  N5 = N4,
   [#{id => <<"S1">>, kind => unicast, count => N1, window => 64, size => ?KIB, action => "batch", dests => [s1],
      desc => <<"unicast small messages (1 KiB payload), one sender, one sink">>},
    #{id => <<"S2">>, kind => unicast, count => N2, repeat => 5, window => 8, size => 4 * ?MIB, action => "batch", dests => [s1],
@@ -243,7 +260,11 @@ scenarios(Mode) ->
                "scheduled send time">>},
    #{id => <<"S4">>, kind => broadcast, count => N4, window => 16, size => 16 * ?KIB, action => "pass",
      dests => sink_names(),
-     desc => <<"broadcast 16 KiB payload to 8 sinks through the router (one router request per broadcast)">>}].
+     desc => <<"broadcast 16 KiB payload to 8 sinks through the router (one router request per broadcast)">>},
+   #{id => <<"S5">>, kind => diamond, count => N5, window => 16, size => 16 * ?KIB, action => "pass",
+     dests => [s1, s2, s3, s4],
+     desc => <<"diamond x1 -> {x2, x3} -> s1..s4 of real routers with nerlRouting tables (--routing policy): "
+               "broadcast 16 KiB to 4 sinks; ECMP splits each broadcast over x2 and x3 (two copies from x1)">>}].
 
 scenario_definition(Sc) ->
   Base = #{<<"kind">> => atom_to_binary(maps:get(kind, Sc)),
@@ -264,7 +285,7 @@ scenario_definition(Sc) ->
 select_scenarios(All, all) -> All;
 select_scenarios(All, Ids) ->
   case [Sc || Sc <- All, lists:member(maps:get(id, Sc), Ids)] of
-    [] -> fail("--only matched no scenario (known: S1,S2,S3,S4)", []);
+    [] -> fail("--only matched no scenario (known: S1,S2,S3,S4,S5)", []);
     Sel -> Sel
   end.
 
@@ -324,6 +345,7 @@ incomplete(R) ->
 
 run_kind(Sc = #{kind := unicast}, Ctx) -> run_stream(Sc, Ctx);
 run_kind(Sc = #{kind := broadcast}, Ctx) -> run_stream(Sc, Ctx);
+run_kind(Sc = #{kind := diamond}, Ctx) -> run_stream(Sc, Ctx);
 run_kind(Sc = #{kind := mixed}, Ctx) ->
   #{id := Id, ctrl_period_ms := Period, ctrl_size := CSize, ctrl_action := CAction, ctrl_dest := CDest} = Sc,
   CtrlTag = {Id, ctrl},
@@ -490,6 +512,16 @@ adapter(Other) ->
   fail("unknown transport ~p (legacy|frame)", [Other]).
 
 legacy_setup(#{host := Host, sinks := Sinks}) ->
+  %% transport.wire = "legacy" stated explicitly: frame is the default wire
+  %% since 1.7.2
+  case ets:whereis(nerlnet_data) of
+    undefined -> ets:new(nerlnet_data, [named_table, public, set]);
+    _ -> ok
+  end,
+  {ok, Settings} = nerlSettings:parse(#{<<"batchSize">> => 1, <<"frequency">> => 1,
+                                        <<"transport">> => #{<<"wire">> => <<"legacy">>}}),
+  nerlSettings:store(Settings),
+  ok = nerlTransport:configure(#{}),
   %% open the router listener first (port 0 = any free port), then build the
   %% communication graph with the real port, start routerGenserver and install
   %% the same dispatch nerlnetApp_app:createRouters/2 installs
@@ -590,6 +622,63 @@ legacy_teardown(#{router_pid := Pid, graph := Graph}) ->
   catch cowboy:stop_listener(?ROUTER_LISTENER),
   digraph:delete(Graph),
   ok.
+
+%%%===================================================================
+%%% S5: diamond of routers with routing tables (router policies)
+%%%===================================================================
+
+%% x1 -> {x2, x3} -> s1..s4 (the sinks of the run); the sender reaches x1
+%% through the adapter's send function; Policy on every router
+run_diamond(Sc, Ctx, Policy, Repeat) ->
+  Sinks = [{N, P} || {N, P} <- maps:get(sinks, Ctx), lists:member(N, maps:get(dests, Sc))],
+  Wire = case maps:get(name, maps:get(adapter, Ctx)) of <<"frame">> -> <<"frame">>; _ -> <<"legacy">> end,
+  case ets:whereis(nerlnet_data) of
+    undefined -> ets:new(nerlnet_data, [named_table, public, set]);
+    _ -> ok
+  end,
+  {ok, Settings} = nerlSettings:parse(#{<<"batchSize">> => 1, <<"frequency">> => 1,
+                                        <<"transport">> => #{<<"wire">> => Wire}}),
+  nerlSettings:store(Settings),
+  Routers = [x1, x2, x3],
+  Ports = maps:from_list([begin
+                            L = {nerlBenchDiamond, R},
+                            {ok, _} = cowboy:start_clear(L, [{port, 0}], #{env => #{dispatch => cowboy_router:compile([{'_', []}])}}),
+                            {R, ranch:get_port(L)}
+                          end || R <- Routers]),
+  G = digraph:new(),
+  [digraph:add_vertex(G, R, {?HOST, maps:get(R, Ports), ?DEVICE}) || R <- Routers],
+  [digraph:add_vertex(G, N, {?HOST, P, ?DEVICE}) || {N, P} <- Sinks],
+  Both = fun(A, B) -> digraph:add_edge(G, A, B), digraph:add_edge(G, B, A) end,
+  Both(x1, x2), Both(x1, x3),
+  [Both(R, N) || R <- [x2, x3], {N, _} <- Sinks],
+  DC = #{<<"routers">> => [#{<<"name">> => atom_to_binary(R), <<"policy">> => integer_to_binary(Policy)} || R <- Routers]},
+  {ok, Tables, _Warnings, _Infos} = nerlRouting:compute(#{graph => nerlRouting:graph(G), dc => DC}),
+  ok = nerlTransport:configure(#{graph => G, routing => Tables}),
+  Pids = [begin
+            Pid = routerGenserver:start_link({R, Policy, G}),
+            unlink(Pid),
+            ok = cowboy:set_env({nerlBenchDiamond, R}, dispatch, nerlnetDeploy:compile_dispatch(R, nerlnetDeploy:router_routes(Pid))),
+            Pid
+          end || R <- Routers],
+  info("S5 diamond: policy ~p, x1 next hops ~p~n", [Policy, [{D, nerlRouting:next_hop(Tables, x1, D)} || {D, _} <- Sinks]]),
+  Adapter = maps:get(adapter, Ctx),
+  DCtx = Ctx#{router_host => ?HOST, router_port => maps:get(x1, Ports), router_pid => hd(Pids),
+              adapter => Adapter#{router_pids => fun(_) -> Pids ++ lists:append([nerlTransport:link_pids(R) || R <- Routers]) end}},
+  %% warm up the three routers and their links (not reported)
+  Send = maps:get(send, Adapter),
+  _ = send_loop(Send, DCtx, warmup_s5, maps:get(dests, Sc), "pass", payload(?KIB), 20),
+  _ = await_tag(DCtx, warmup_s5, 20 * length(Sinks), 30000),
+  Result = run_repeated(Sc, DCtx, Repeat),
+  X1 = nerlTransport:entity_stats(x1),
+  LinkMsgs = maps:from_list([{atom_to_binary(H), case ets:lookup(X1, nerlLinkSender:stat_key(H, msgs_sent)) of
+                                                   [{_, V}] -> V;
+                                                   [] -> 0
+                                                 end} || H <- [x2, x3]]),
+  [begin catch gen_server:stop(P) end || P <- Pids],
+  [catch cowboy:stop_listener({nerlBenchDiamond, R}) || R <- Routers],
+  nerlTransport:reset(),
+  digraph:delete(G),
+  Result#{<<"routing_policy">> => Policy, <<"x1_link_msgs_sent">> => LinkMsgs}.
 
 %%%===================================================================
 %%% Sinks (cowboy listeners standing in for Nerlnet entities)

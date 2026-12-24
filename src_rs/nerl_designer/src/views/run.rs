@@ -97,7 +97,7 @@ impl RunView {
     pub fn ui(&mut self, ui: &mut Ui, st: &mut State) {
         super::page(ui, "run", |ui| {
             tw::page_header(ui, "Run", "Build Nerlnet, run it with this project's files, and open JupyterLab");
-            tw::card(ui, Some(format!("\u{E24A} {NERLNET_FOLDER_CARD}").as_str()), |ui| {
+            tw::card_full(ui, Some(format!("\u{E24A} {NERLNET_FOLDER_CARD}").as_str()), |ui| {
                 ui.horizontal(|ui| {
                     let ok = Self::root(st).is_some();
                     ui.add(egui::TextEdit::singleline(&mut st.settings.nerlnet_root).desired_width(420.0));
@@ -114,30 +114,35 @@ impl RunView {
                     tw::badge(ui, if ok { "found" } else { "not found" }, if ok { palette::SUCCESS } else { palette::ERROR });
                 });
                 ui.label(
-                    RichText::new("The folder that contains NerlnetBuild.sh, NerlnetRun.sh and NerlnetJupyterLaunch.sh.").small().weak(),
+                    RichText::new("The folder that contains NerlnetInstall.sh, NerlnetRun.sh and NerlnetJupyterLaunch.sh.").small().weak(),
                 );
             });
             ui.add_space(10.0);
-            tw::card(ui, Some("\u{E3D0} Actions"), |ui| {
+            tw::card_full(ui, Some("\u{E3D0} Actions"), |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button("\u{E80E} Build (NerlnetBuild.sh)").clicked() {
-                        self.launch(st, "Build", "NerlnetBuild.sh", &[]);
+                    if ui.button("\u{E80E} Build Nerlnet").on_hover_text("Runs ./NerlnetInstall.sh build in the Nerlnet folder").clicked() {
+                        self.launch(st, "Build", "NerlnetInstall.sh", &["build"]);
                     }
-                    if tw::primary_button(ui, "\u{E3D0} Run Nerlnet (NerlnetRun.sh)").clicked() {
+                    if tw::primary_button(ui, "\u{E3D0} Start Nerlnet")
+                        .on_hover_text("Runs ./NerlnetRun.sh with this project's files")
+                        .clicked()
+                    {
                         self.launch(st, "Nerlnet", "NerlnetRun.sh", &[]);
                     }
-                    if ui.button("\u{E34E} Launch JupyterLab").clicked() {
+                    if ui.button("\u{E34E} Launch JupyterLab").on_hover_text("Runs ./NerlnetJupyterLaunch.sh").clicked() {
                         self.launch(st, "JupyterLab", "NerlnetJupyterLaunch.sh", &[]);
                     }
                     if ui
-                        .button("\u{E248} Save project into inputJsonsFiles/")
-                        .on_hover_text("Writes the files where the API server's JSON directory parser finds them")
+                        .button("\u{E248} Save into the Nerlnet folder")
+                        .on_hover_text("Writes the files into inputJsonsFiles/, where the API server's JSON directory parser finds them")
                         .clicked()
                     {
                         if let Some(root) = Self::root(st) {
                             let dir = root.join("inputJsonsFiles").join(st.project_name().replace(' ', "_"));
                             match st.project.save_to_dir(&dir, st.settings.documentation) {
-                                Ok(w) => st.toasts.success(format!("Wrote {} files to {}", w.len(), dir.display())),
+                                Ok(w) => {
+                                    st.toasts.success(format!("Wrote {} to {}", nerl_theme::text::plural(w.len(), "file"), dir.display()))
+                                }
                                 Err(e) => st.toasts.error(e.to_string()),
                             }
                         }
@@ -153,13 +158,22 @@ impl RunView {
                 }
             });
             ui.add_space(10.0);
-            tw::card(ui, Some("\u{E4EA} Cluster reachability"), |ui| {
+            tw::card_full(ui, Some("\u{E4EA} Cluster reachability"), |ui| {
                 if ui
                     .button("Probe entity ports")
                     .on_hover_text("TCP connect to every entity (device IP : port) from this machine")
                     .clicked()
                 {
                     self.probe(st);
+                }
+                if self.probes.lock().map(|p| p.is_empty()).unwrap_or(true) {
+                    ui.label(
+                        RichText::new(
+                            "Checks from this machine that every entity's port answers (device address : port). Start Nerlnet first.",
+                        )
+                        .small()
+                        .weak(),
+                    );
                 }
                 let probes = self.probes.lock().map(|p| p.clone()).unwrap_or_default();
                 if probes.iter().any(|p| p.ok.is_none()) {
@@ -180,7 +194,7 @@ impl RunView {
                 });
             });
             ui.add_space(10.0);
-            tw::card(ui, Some("\u{E562} Console"), |ui| {
+            tw::card_full(ui, Some("\u{E562} Console"), |ui| {
                 if self.procs.is_empty() {
                     ui.weak("No process started yet.");
                     return;
