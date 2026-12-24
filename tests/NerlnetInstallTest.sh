@@ -274,7 +274,7 @@ check "dry-run install (adopted ONNX Runtime) succeeds" ok "Dry run finished - n
 expect_out "  the plan shows the build through the unified command" "Build +nerlnet build --infra onnx"
 expect_out "  build step runs NerlnetInstall.sh build" "NerlnetInstall.sh build --infra onnx"
 expect_true "  dry-run wrote nothing under HOME / the prefix" test -z "$(find "$WORK/home" "$WORK/prefix" -newer "$WORK/marker" 2>/dev/null)"
-expect_true "  dry-run wrote nothing into the checkout's build/" test -z "$(find "$NERLNET_REPO/build" -newer "$WORK/marker" 2>/dev/null | head -n 1)"
+expect_true "  dry-run wrote nothing into the checkout's build/" test -z "$( { find "$NERLNET_REPO/build" -newer "$WORK/marker" 2>/dev/null || true; } | head -n 1)"
 expect_true "  no manifest" test ! -e "$WORK/prefix/share/nerlnet/manifest.tsv"
 expect_true "  no install.conf" test ! -e "$WORK/home/.nerlnet/install.conf"
 # (a checkout that was built before keeps its last backend choice: build/nerlnet_build.conf)

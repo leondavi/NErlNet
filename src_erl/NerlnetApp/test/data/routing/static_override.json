@@ -104,6 +104,7 @@
     },
     "infos": ["static route r1 → r2 via r4: path cost 3 is above the shortest cost 1"],
     "linkCosts": {"default": 1},
+    "longestDetour": null,
     "longestPath": {
       "hops": 4,
       "path": ["apiServer", "r1", "r2", "r3", "c1"]

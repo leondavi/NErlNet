@@ -94,8 +94,8 @@ retries_with_exponential_backoff_test() ->
   Calls = http_calls(),
   ?assertEqual(3, length(Calls)),
   [T1, T2, T3] = [T || {_, _, _, _, _, T} <- Calls],
-  ?assert(T2 - T1 >= 10),   % backoff 10 * 4^0
-  ?assert(T3 - T2 >= 40),   % backoff 10 * 4^1
+  ?assert(T2 - T1 >= 10),   % backoff 10 * 2^0
+  ?assert(T3 - T2 >= 20),   % backoff 10 * 2^1
   %% a retry is the same ack: same seq, so the apiServer can drop a duplicate
   ?assertEqual(["100", "100", "100"], [header("x-nerl-ack-seq", H) || {_, H, _, _, _, _} <- Calls]),
   ?assertEqual([{sent, ack}], reports()),
@@ -111,7 +111,7 @@ exhausted_attempts_fall_back_to_router_once_test() ->
   Pid = start_notifier([{error, timeout}]),
   mainApiNotifier:ack(Pid, "update_csv_done"),
   ok = mainApiNotifier:sync(Pid),
-  ?assertEqual(3, length(http_calls())),
+  ?assertEqual(7, length(http_calls())),
   ?assertEqual([{"ackPy", <<"update_csv_done">>}], router_calls()),
   ?assertMatch([{fallback, ack, {error, timeout}}], reports()),
   stop(Pid).
@@ -232,3 +232,78 @@ delivered_bytes_are_counted_test() ->
 
 bytes_counted() ->
   receive {bytes, N} -> [N | bytes_counted()] after 0 -> [] end.
+
+%% direct path down: after a message went through the router, the next ones are
+%% POSTed once (no retry, no backoff) before the router
+after_a_fallback_next_messages_are_tried_once_test() ->
+  flush_mailbox(),
+  Pid = start_notifier([{error, econnrefused}], #{backoff_base_ms => 200, attempts => 3}),
+  {Micros, ok} = timer:tc(fun() ->
+      [mainApiNotifier:ack(Pid, E) || E <- ["update_csv_done", "update_phase_done", "start_casting_done"]],
+      mainApiNotifier:sync(Pid) end),
+  ?assertEqual(3 + 1 + 1, length(http_calls())),
+  ?assertEqual([{"ackPy", <<"update_csv_done">>}, {"ackPy", <<"update_phase_done">>}, {"ackPy", <<"start_casting_done">>}],
+               router_calls()),
+  ?assertMatch([{fallback, ack, _}, {fallback, ack, _}, {fallback, ack, _}], reports()),
+  %% only the first message waited for the backoffs (200 + 400 ms)
+  ?assert(Micros < 1500000),
+  stop(Pid).
+
+%% an answer of the apiServer (2xx or 4xx) brings back every attempt
+direct_path_recovers_after_an_answer_test_() ->
+  [{"2xx", ?_test(recovers({ok, 200}, sent))}, {"4xx", ?_test(recovers({ok, 400}, rejected))}].
+
+recovers(Answer, Outcome) ->
+  E = {error, econnrefused},
+  flush_mailbox(),
+  Pid = start_notifier([E, E, E, Answer, E, {ok, 200}], #{attempts => 3}),
+  [mainApiNotifier:ack(Pid, Ev) || Ev <- ["a", "b", "c"]],
+  ok = mainApiNotifier:sync(Pid),
+  Bodies = [B || {_, _, _, B, _, _} <- http_calls()],
+  %% a: 3 attempts then the router; b: one attempt, answered; c: retried again (2 attempts)
+  ?assertEqual([<<"a">>, <<"a">>, <<"a">>, <<"b">>, <<"c">>, <<"c">>], Bodies),
+  ?assertEqual([{"ackPy", <<"a">>}], router_calls()),
+  [{fallback, ack, _}, Second, {sent, ack}] = reports(),
+  ?assertEqual(Outcome, element(1, Second)),
+  stop(Pid).
+
+%% the seq of an ack sent once in the down state is still its own
+down_state_keeps_ack_seqs_test() ->
+  flush_mailbox(),
+  Pid = start_notifier([{error, timeout}], #{attempts => 3}),
+  [mainApiNotifier:ack(Pid, Ev) || Ev <- ["a", "b"]],
+  ok = mainApiNotifier:sync(Pid),
+  ?assertEqual(["100", "100", "100", "101"], [header("x-nerl-ack-seq", H) || {_, H, _, _, _, _} <- http_calls()]),
+  stop(Pid).
+
+%% an apiServer that restarts within the budget gets the message: refused
+%% connections are retried with a capped backoff, nothing goes through the router
+outage_shorter_than_the_budget_loses_nothing_test() ->
+  flush_mailbox(),
+  E = {error, econnrefused},
+  Pid = start_notifier([E, E, E, E, E, {ok, 200}], #{backoff_max_ms => 40}),
+  mainApiNotifier:ack(Pid, "start_casting_done"),
+  ok = mainApiNotifier:sync(Pid),
+  Times = [T || {_, _, _, _, _, T} <- http_calls()],
+  ?assertEqual(6, length(Times)),
+  Waits = [B - A || {A, B} <- lists:zip(lists:droplast(Times), tl(Times))],
+  ?assert(lists:last(Waits) >= 40),          % 10, 20, 40, 40, 40: capped
+  ?assert(lists:last(Waits) < 80 * 2),
+  ?assertEqual([], router_calls()),
+  ?assertEqual([{sent, ack}], reports()),
+  stop(Pid).
+
+%% no attempt starts after the budget: a slow failure (hung apiServer, its
+%% request timeout) is not repeated past it
+no_retry_after_the_budget_test() ->
+  flush_mailbox(),
+  Pid = start_notifier([{sleep, 120, {error, timeout}}], #{budget_ms => 200}),
+  mainApiNotifier:ack(Pid, "update_phase_done"),
+  ok = mainApiNotifier:sync(Pid),
+  ?assertEqual(2, length(http_calls())),      % 0 ms and ~130 ms; a third would start after 200 ms
+  ?assertEqual([{"ackPy", <<"update_phase_done">>}], router_calls()),
+  stop(Pid).
+
+%% calls left in the mailbox of the test process by earlier tests
+flush_mailbox() ->
+  receive _ -> flush_mailbox() after 0 -> ok end.

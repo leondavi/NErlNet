@@ -9,6 +9,7 @@ import os
 import nerl_paths
 from experiment_phase import *
 from nerlFLDB import NerlFLDB
+from nerlGossipDB import NerlGossipDB
 import globalVars as globe
 from logger import *
 from definitions import *
@@ -58,9 +59,16 @@ def result_workers_names_of(source_piece_inst, workers_model_db_list) -> list:
     targets = target_workers_names_of(source_piece_inst)
     source_name = source_piece_inst.get_source_name()
     reporters = [worker_db.get_worker_name() for worker_db in workers_model_db_list
-                 if worker_db.get_worker_name() not in targets
-                 and any(key[0] == source_name for key in getattr(worker_db, "batches_dict", {}))]
+                 if worker_db.get_worker_name() not in targets and _reported_source(worker_db, source_name)]
     return targets + reporters
+
+
+def _reported_source(worker_db, source_name) -> bool:
+    """True when the worker has a result of the source (O(1) with WorkerModelDB.has_source)."""
+    has_source = getattr(worker_db, "has_source", None)
+    if callable(has_source):
+        return has_source(source_name)
+    return any(key[0] == source_name for key in getattr(worker_db, "batches_dict", {}))
 
 
 def target_workers_names_of(source_piece_inst) -> list:
@@ -113,6 +121,23 @@ def actual_class_indices(label_values) -> np.ndarray:
     if values.shape[1] == 1:
         has_class = ~np.isnan(values[:, 0])
     return np.where(has_class, indices, -1)
+
+
+def binary_confusion_matrix(actual, predicted) -> np.ndarray:
+    """
+    [[TN, FP], [FN, TP]] (int64) of 0/1 actual / predicted labels: the same matrix as
+    sklearn.metrics.confusion_matrix(actual, predicted, labels=[0, 1]) (samples with a label
+    other than 0 / 1 are left out), counted with one bincount instead of sklearn's validation
+    and label encoding (get_confusion_matrices builds one matrix per source, worker and class).
+    """
+    actual = np.asarray(actual).astype(np.int64, copy=False).ravel()
+    predicted = np.asarray(predicted).astype(np.int64, copy=False).ravel()
+    if actual.shape != predicted.shape:
+        raise ValueError(f"{actual.size} actual labels and {predicted.size} predicted labels")
+    valid = ((actual == 0) | (actual == 1)) & ((predicted == 0) | (predicted == 1))
+    if not valid.all():
+        actual, predicted = actual[valid], predicted[valid]
+    return np.bincount(actual * 2 + predicted, minlength=4).astype(np.int64, copy=False).reshape(2, 2)
 
 
 def binary_rates(tn: int, fp: int, fn: int, tp: int) -> tuple:
@@ -463,8 +488,8 @@ class Stats():
         confusion_matrix_worker_dict = {}
 
         def add_matrix(source_name, worker_name, class_name, class_actual_list, class_predict_list):
-            # labels=[0, 1] keeps the matrix 2x2 even when all samples belong to one class
-            confusion_matrix = metrics.confusion_matrix(class_actual_list, class_predict_list, labels=[0, 1])
+            # always 2x2, also when all samples belong to one class
+            confusion_matrix = binary_confusion_matrix(class_actual_list, class_predict_list)
             confusion_matrix_source_dict[(source_name, worker_name, class_name)] = confusion_matrix
             if (worker_name, class_name) not in confusion_matrix_worker_dict:
                 confusion_matrix_worker_dict[(worker_name, class_name)] = confusion_matrix.copy() # accumulated in place below
@@ -942,7 +967,8 @@ class Stats():
         """
         One row per (collaboration, round) with columns: collaboration, round, version, strategy, server,
         t_start_us, t_end_us, duration_ms, num_participants, num_stragglers, participation_rate, samples,
-        bytes_up, bytes_down, bytes_total, mean_update_norm, max_update_norm, skipped, phase
+        bytes_up, bytes_down, bytes_total, mean_update_norm, max_update_norm, skipped, phase, mean_loss,
+        global_loss, global_accuracy (classification), client_loss, closed_by, pseudo_gradient_norm
         """
         return self.get_fl_db().get_rounds_df(collaboration)
 
@@ -963,6 +989,37 @@ class Stats():
     def get_fl_participation(self, collaboration : str = None) -> pd.DataFrame:
         """Per round per worker: participated True, or False when the worker was a straggler"""
         return self.get_fl_db().get_participation_df(collaboration)
+
+    # ------------------------------------------------------------------
+    # Gossip mixes (records posted by gossip peers to /gossipMix)
+    # ------------------------------------------------------------------
+    def get_gossip_db(self):
+        """NerlGossipDB of this phase (empty DB for phases created by older code)"""
+        gossip_db = getattr(self.experiment_phase, 'get_nerl_gossip_db', None)
+        return gossip_db() if gossip_db is not None else NerlGossipDB(self.experiment_phase.get_name())
+
+    def get_gossip_mixes_df(self, collaboration : str = None, kind : str = None) -> pd.DataFrame:
+        """
+        One row per gossip mix of a peer: kind (mix | consensus | final), step, mix, round, rounds,
+        num_neighbours, num_mixed, mixed, silent, consensus_distance (||x_i - mean of the mixed
+        neighbour models||), agreed / leader / timeouts (final consensus), phase
+        """
+        return self.get_gossip_db().get_mixes_df(collaboration, kind)
+
+    def get_gossip_consensus(self, collaboration : str = None, plot : bool = False) -> pd.DataFrame:
+        """Mean / max consensus distance over the peers per mix (training) and per final consensus round"""
+        df = self.get_gossip_db().get_consensus_df(collaboration)
+        if plot and not df.empty:
+            plt.figure(figsize=(10, 6))
+            for (collaboration_name, kind), group_df in df.groupby(['collaboration', 'kind']):
+                plt.plot(group_df['index'], group_df['mean_consensus_distance'], marker='o', label=f"{collaboration_name} ({kind})")
+            plt.xlabel('Mix / consensus round')
+            plt.ylabel('Mean consensus distance')
+            plt.yscale('log')
+            plt.title(f'Gossip Consensus Distance ({self.experiment_phase.get_name()})')
+            plt.legend()
+            plt.show()
+        return df
 
     # ------------------------------------------------------------------
     # Data partitioning (label histograms of the source pieces)

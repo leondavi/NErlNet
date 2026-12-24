@@ -327,6 +327,233 @@ pub fn check_participation(p: &IndexMap<String, Value>) -> ParamCheck {
     out
 }
 
+/// `round.mode` values (src_py/autogen/JsonCollaborationDefinitions.py `round_modes`).
+pub const ROUND_MODES: &[&str] = &["sync", "buffered"];
+/// `round.staleness_weighting` values (`staleness_weightings`).
+pub const STALENESS_WEIGHTINGS: &[&str] = &["polynomial", "constant", "hinge"];
+/// Strategies buffered aggregation supports: the linear ones (`nerlFedStrategy` `aggregate_mean/4`).
+pub const BUFFERED_STRATEGIES: &[&str] = &["fedavg", "fedavgm", "fedprox", "fedadam", "fedyogi", "fedadagrad"];
+
+/// Strategy parameters only `round.mode` buffered reads (the FedBuff server learning rate).
+pub fn buffered_params(strategy: &str) -> &'static [&'static str] {
+    match strategy {
+        "fedavg" | "fedprox" => &["server_lr"],
+        _ => &[],
+    }
+}
+
+/// An enumerated value checked like `nerlFedConfig:enum/4` (trimmed, lower case).
+fn checked_choice(v: &Value, allowed: &[&str], field: &str) -> Result<String, String> {
+    let text = match v {
+        Value::String(s) => s.trim().to_lowercase(),
+        other => show_value(other).trim().to_lowercase(),
+    };
+    if allowed.contains(&text.as_str()) {
+        Ok(text)
+    } else {
+        Err(format!("{field} \"{text}\" is not one of [{}]", allowed.join(",")))
+    }
+}
+
+/// `round.mode` and the buffered aggregation keys, checked like `nerlFedConfig:parse_round_mode/2`
+/// (missing keys take their defaults; checked in every mode).
+pub fn check_round(r: &IndexMap<String, Value>) -> ParamCheck {
+    let mut out = ParamCheck::default();
+    let choices: [(&str, &[&str]); 2] = [("mode", ROUND_MODES), ("staleness_weighting", STALENESS_WEIGHTINGS)];
+    for (key, allowed) in choices {
+        if let Some(v) = r.get(key) {
+            match checked_choice(v, allowed, &format!("round.{key}")) {
+                Ok(t) => {
+                    out.normalized.insert(key.to_string(), Value::from(t));
+                }
+                Err(e) => {
+                    out.error = Some(e);
+                    return out;
+                }
+            }
+        }
+    }
+    let numbers: [(&str, Kind, Bound); 4] = [
+        ("buffer_size", Kind::Integer, Bound::Ge(1.0)),
+        ("max_staleness", Kind::Integer, Bound::Ge(0.0)),
+        ("staleness_alpha", Kind::Number, Bound::Ge(0.0)),
+        ("staleness_hinge", Kind::Integer, Bound::Ge(0.0)),
+    ];
+    for (key, kind, bound) in numbers {
+        let Some(v) = r.get(key) else { continue };
+        match checked(v, kind, bound, &format!("round.{key}")) {
+            Ok(n) => {
+                let n = if key == "staleness_alpha" { Num::Float(n.f()) } else { n };
+                out.normalized.insert(key.to_string(), n.to_value());
+            }
+            Err(e) => {
+                out.error = Some(e);
+                return out;
+            }
+        }
+    }
+    out
+}
+
+/// `round.mode` buffered: the paradigm, the strategy and its buffered parameters
+/// (`nerlFedConfig:validate_round_mode/1`), plus the runtime's warnings. Nothing in sync mode.
+pub fn check_round_mode(c: &Collaboration) -> ParamCheck {
+    let empty = IndexMap::new();
+    let round = c.sections.get("round").unwrap_or(&empty);
+    let mut out = check_round(round);
+    if out.error.is_some() || out.normalized.get("mode").and_then(Value::as_str) != Some("buffered") {
+        return out;
+    }
+    let paradigm = if c.paradigm.trim().is_empty() { "federated".to_string() } else { c.paradigm.trim().to_lowercase() };
+    if paradigm != "federated" {
+        out.error = Some(format!("round.mode buffered is supported by the federated paradigm only (paradigm is {paradigm})"));
+        return out;
+    }
+    if let Some(s) = &c.strategy {
+        let name = s.name.trim().to_lowercase();
+        if STRATEGIES.contains(&name.as_str()) && !BUFFERED_STRATEGIES.contains(&name.as_str()) {
+            out.error = Some(format!("round.mode buffered needs a linear strategy ({}), got {name}", BUFFERED_STRATEGIES.join(", ")));
+            return out;
+        }
+        for key in buffered_params(&name) {
+            if let Some(v) = s.params.get(*key) {
+                if let Err(e) = checked(v, Kind::Number, Bound::Gt(0.0), &format!("strategy.params.{key}")) {
+                    out.error = Some(e);
+                    return out;
+                }
+            }
+        }
+    }
+    let fraction = c.sections.get("participation").and_then(|p| p.get("fraction")).and_then(to_number).map(Num::f).unwrap_or(1.0);
+    if fraction < 1.0 {
+        out.warnings
+            .push("participation.fraction is ignored with round.mode buffered (every active client trains and sends updates)".into());
+    }
+    let k = out.normalized.get("buffer_size").and_then(Value::as_i64).unwrap_or(2);
+    let clients = c.roles.clients.as_ref().map(Vec::len).unwrap_or(0) as i64;
+    if k > clients {
+        out.warnings.push(format!(
+            "round.buffer_size ({k}) is larger than the number of clients ({clients}): the buffer aggregates once every active client sent an update"
+        ));
+    }
+    out
+}
+
+/// `topology.final_consensus` values of gossip collaborations (`final_consensus_modes`).
+pub const FINAL_CONSENSUS_MODES: &[&str] = &["none", "average"];
+/// Smallest `topology.consensus_timeout_ms` (nerlFed.hrl `FL_MIN_CONSENSUS_TIMEOUT_MS`).
+pub const MIN_CONSENSUS_TIMEOUT_MS: f64 = 100.0;
+
+/// Neighbours of a gossip peer, like `nerlFedConfig:neighbours/2` (ring, full, k_regular,
+/// connection_map made symmetric).
+pub fn gossip_neighbours(peer: &str, peers: &[String], topology: Option<&IndexMap<String, Value>>) -> Vec<String> {
+    let Some(i) = peers.iter().position(|p| p == peer) else { return Vec::new() };
+    let get = |k: &str| topology.and_then(|t| t.get(k));
+    let graph = get("graph").map(|g| scalar_to_string(g).trim().to_lowercase()).unwrap_or_else(|| "ring".into());
+    match graph.as_str() {
+        "full" => peers.iter().filter(|p| *p != peer).cloned().collect(),
+        "connection_map" => {
+            let conn = get("connections").and_then(Value::as_object);
+            let mut out: Vec<String> = conn.and_then(|m| m.get(peer)).map(str_list).unwrap_or_default();
+            for (p, ns) in conn.into_iter().flatten() {
+                if str_list(ns).iter().any(|n| n == peer) {
+                    out.push(p.clone());
+                }
+            }
+            out.sort();
+            out.dedup();
+            out.retain(|p| p != peer && peers.contains(p));
+            out
+        }
+        g => {
+            let half = if g == "k_regular" {
+                let degree = get("degree").and_then(to_number).map(|n| n.f() as i64).unwrap_or(2);
+                ((degree + 1) / 2).max(0) as usize
+            } else {
+                1
+            };
+            let n = peers.len();
+            let mut idx: Vec<usize> = (1..=half).flat_map(|k| [(i + k) % n, (i + n * half - k) % n]).collect();
+            idx.sort_unstable();
+            idx.dedup();
+            idx.into_iter().filter(|j| *j != i).map(|j| peers[j].clone()).collect()
+        }
+    }
+}
+
+/// `topology.final_consensus` and its keys checked like `nerlFedConfig:parse_topology/2`, and
+/// the connected graph `final_consensus` average needs (gossip; `validate_roles/3`).
+pub fn check_topology_consensus(c: &Collaboration) -> ParamCheck {
+    let mut out = ParamCheck::default();
+    let empty = IndexMap::new();
+    let t = c.sections.get("topology").unwrap_or(&empty);
+    if let Some(v) = t.get("final_consensus") {
+        match checked_choice(v, FINAL_CONSENSUS_MODES, "topology.final_consensus") {
+            Ok(m) => {
+                out.normalized.insert("final_consensus".into(), Value::from(m));
+            }
+            Err(e) => {
+                out.error = Some(e);
+                return out;
+            }
+        }
+    }
+    if let Some(v) = t.get("consensus_tol") {
+        match checked(v, Kind::Number, Bound::Gt(0.0), "topology.consensus_tol") {
+            Ok(n) if n.f() < 1.0 => {
+                out.normalized.insert("consensus_tol".into(), Num::Float(n.f()).to_value());
+            }
+            Ok(n) => {
+                out.error = Some(format!("topology.consensus_tol must be in (0, 1), got {}", n.show()));
+                return out;
+            }
+            Err(e) if e.contains("must be a number") => {
+                out.error = Some(e);
+                return out;
+            }
+            Err(_) => {
+                let n = to_number(v).map(Num::show).unwrap_or_default();
+                out.error = Some(format!("topology.consensus_tol must be in (0, 1), got {n}"));
+                return out;
+            }
+        }
+    }
+    let ints = [("consensus_max_rounds", 1.0), ("consensus_timeout_ms", MIN_CONSENSUS_TIMEOUT_MS)];
+    for (key, min) in ints {
+        let Some(v) = t.get(key) else { continue };
+        match checked(v, Kind::Integer, Bound::Ge(min), &format!("topology.{key}")) {
+            Ok(n) => {
+                out.normalized.insert(key.to_string(), n.to_value());
+            }
+            Err(e) => {
+                out.error = Some(e);
+                return out;
+            }
+        }
+    }
+    let average = out.normalized.get("final_consensus").and_then(Value::as_str) == Some("average");
+    let peers = c.roles.peers.clone().unwrap_or_default();
+    if average && c.paradigm.trim().eq_ignore_ascii_case("gossip") && !peers.is_empty() {
+        let mut seen: Vec<String> = Vec::new();
+        let mut frontier = vec![peers[0].clone()];
+        while let Some(p) = frontier.pop() {
+            if !seen.contains(&p) {
+                frontier.extend(gossip_neighbours(&p, &peers, Some(t)));
+                seen.push(p);
+            }
+        }
+        let unreached: Vec<String> = peers.iter().filter(|p| !seen.contains(p)).cloned().collect();
+        if !unreached.is_empty() {
+            out.error = Some(format!(
+                "topology.final_consensus average needs a connected graph: peer(s) [{}] cannot be reached from {}",
+                unreached.join(","),
+                peers[0]
+            ));
+        }
+    }
+    out
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FieldKind {
     Int,
@@ -363,6 +590,22 @@ pub const SECTIONS: &[(&str, &[Field])] = &[
                 "what clients do while waiting for the global model",
             ),
             f("buffer_batches", FieldKind::Int, "64", "batches buffered while waiting (on_wait=buffer)"),
+            f(
+                "mode",
+                FieldKind::Choice(ROUND_MODES),
+                "sync",
+                "sync: rounds wait for the clients; buffered: asynchronous aggregation of every buffer_size updates (FedBuff)",
+            ),
+            f("buffer_size", FieldKind::Int, "2", "buffered: client updates aggregated together"),
+            f("max_staleness", FieldKind::Int, "20", "buffered: updates older than this many model versions are dropped"),
+            f(
+                "staleness_weighting",
+                FieldKind::Choice(STALENESS_WEIGHTINGS),
+                "polynomial",
+                "buffered: weight of an update s versions old: (1+s)^-alpha, 1, or hinge",
+            ),
+            f("staleness_alpha", FieldKind::Float, "0.5", "buffered: polynomial exponent / hinge slope"),
+            f("staleness_hinge", FieldKind::Int, "4", "buffered: staleness up to which the hinge weight is 1"),
         ],
     ),
     (
@@ -390,13 +633,8 @@ pub const SECTIONS: &[(&str, &[Field])] = &[
     (
         "compression",
         &[
-            f(
-                "uplink",
-                FieldKind::Choice(&["none", "float16", "bfloat16", "int8"]),
-                "none",
-                "client → server precision (float16 halves traffic, int8 quarters it)",
-            ),
-            f("downlink", FieldKind::Choice(&["none", "float16", "bfloat16"]), "none", "server → client precision"),
+            f("uplink", FieldKind::Choice(UPLINK_CODECS), "none", "client → server precision (float16 halves traffic, int8 quarters it)"),
+            f("downlink", FieldKind::Choice(DOWNLINK_CODECS), "none", "server → client precision"),
             f("delta", FieldKind::Bool, "false", "send weight deltas instead of full weights"),
         ],
     ),
@@ -406,10 +644,24 @@ pub const SECTIONS: &[(&str, &[Field])] = &[
             f("graph", FieldKind::Choice(&["ring", "full", "k_regular", "connection_map"]), "ring", "gossip neighbourhood graph"),
             f("degree", FieldKind::Int, "2", "neighbours per peer (k_regular)"),
             f("mix_every_steps", FieldKind::Int, "20", "local steps between gossip exchanges"),
+            f(
+                "final_consensus",
+                FieldKind::Choice(FINAL_CONSENSUS_MODES),
+                "none",
+                "average: when the data ends, peers average exactly and all end with the same model",
+            ),
+            f("consensus_tol", FieldKind::Float, "0.001", "final consensus: relative disagreement left before agreeing, in (0, 1)"),
+            f("consensus_max_rounds", FieldKind::Int, "100", "final consensus: at most this many averaging rounds"),
+            f("consensus_timeout_ms", FieldKind::Int, "60000", "final consensus: wait for a silent neighbour (>= 100 ms)"),
         ],
     ),
     ("evaluation", &[f("eval_model", FieldKind::Choice(&["global", "local"]), "global", "evaluate with the global or the local model")]),
 ];
+
+/// compression.uplink codecs (src_py/autogen/JsonCollaborationDefinitions.py uplink_codecs).
+pub const UPLINK_CODECS: &[&str] = &["none", "float16", "bfloat16", "int8", "int8_stochastic", "topk", "randk", "delta_int8"];
+/// compression.downlink codecs (src_py/autogen/JsonCollaborationDefinitions.py downlink_codecs).
+pub const DOWNLINK_CODECS: &[&str] = &["none", "float16", "bfloat16", "delta_int8"];
 
 pub fn section_fields(section: &str) -> &'static [Field] {
     SECTIONS.iter().find(|(s, _)| *s == section).map(|(_, f)| *f).unwrap_or(&[])
@@ -991,6 +1243,155 @@ mod tests {
                 assert!(chk.warnings.iter().any(|x| x == w), "{case}: {:?}", chk.warnings);
             }
         }
+    }
+
+    /// round.mode (sync | buffered): the shared golden vectors of the runtime
+    /// (nerlFedBuffer_tests, test_collaboration_params.py).
+    #[test]
+    fn round_mode_matches_the_runtime_golden_file() {
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src_erl/NerlnetApp/test/data/collab/round_mode_golden.json");
+        let golden: Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("round_mode_golden.json")).unwrap();
+        let cases = golden["cases"].as_array().unwrap();
+        assert!(cases.len() >= 20);
+        for case in cases {
+            let paradigm = case.get("paradigm").and_then(Value::as_str).unwrap_or("federated");
+            let roles = match paradigm {
+                "hierarchical" => serde_json::json!({"server": "ws", "aggregators": {"agg": ["w1", "w2"]}}),
+                "gossip" => serde_json::json!({"peers": ["w1", "w2"]}),
+                _ => serde_json::json!({"server": "ws", "clients": ["w1", "w2"]}),
+            };
+            let mut entry = serde_json::json!({"name": "fedB", "paradigm": paradigm, "roles": roles});
+            for key in ["strategy", "round", "participation"] {
+                if let Some(v) = case.get(key) {
+                    entry[key] = v.clone();
+                }
+            }
+            let c = Collaboration::from_value(&entry).expect("collaboration");
+            let strategy = c.strategy.clone().unwrap_or(Strategy { name: "fedavg".into(), ..Default::default() });
+            let params = check_strategy_params(&strategy.name, &strategy.params);
+            let round = check_round_mode(&c);
+            let error = params.error.clone().or(round.error.clone());
+            assert_eq!(error.as_deref(), case["error"].as_str(), "{case}");
+            if error.is_some() {
+                continue;
+            }
+            for (k, want) in case.get("normalized").and_then(Value::as_object).into_iter().flatten() {
+                let got = round.normalized.get(k).cloned().unwrap_or_else(|| {
+                    let d = section_fields("round").iter().find(|f| f.key == k).expect("round field").default;
+                    serde_json::from_str(d).unwrap_or(Value::from(d))
+                });
+                match want {
+                    Value::String(w) => assert_eq!(got.as_str(), Some(w.as_str()), "{k}: {case}"),
+                    _ => {
+                        assert_eq!(got.is_i64(), want.is_i64(), "{k} integer-ness: {case}");
+                        assert!((got.as_f64().unwrap() - want.as_f64().unwrap()).abs() < 1e-12, "{k}: {case}");
+                    }
+                }
+            }
+            let buffered = round.normalized.get("mode").and_then(Value::as_str) == Some("buffered");
+            let skipped: Vec<String> =
+                buffered_params(&strategy.name).iter().map(|k| format!("strategy.params {k} is not used by {}", strategy.name)).collect();
+            let warnings: Vec<String> =
+                params.warnings.into_iter().filter(|w| !(buffered && skipped.contains(w))).chain(round.warnings).collect();
+            if let Some(w) = case.get("warning").and_then(Value::as_str) {
+                assert!(warnings.iter().any(|x| x == w), "missing warning {w}: {warnings:?}");
+            }
+            if let Some(w) = case.get("no_warning").and_then(Value::as_str) {
+                assert!(!warnings.iter().any(|x| x == w), "unexpected warning {w}");
+            }
+        }
+    }
+
+    #[test]
+    fn round_mode_choices_match_the_autogen_definitions() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src_py/autogen/JsonCollaborationDefinitions.py");
+        let text = std::fs::read_to_string(&path).expect("JsonCollaborationDefinitions.py");
+        let list = |name: &str| -> Vec<String> {
+            let start = text.find(&format!("(\"{name}\"")).unwrap_or_else(|| panic!("{name} missing"));
+            let rest = &text[start..];
+            let (open, close) = (rest.find('[').unwrap(), rest.find(']').unwrap());
+            rest[open + 1..close].split(',').map(|v| v.trim().trim_matches('"').to_string()).filter(|v| !v.is_empty()).collect()
+        };
+        assert_eq!(list("round_modes"), ROUND_MODES);
+        assert_eq!(list("staleness_weightings"), STALENESS_WEIGHTINGS);
+        assert!(BUFFERED_STRATEGIES.iter().all(|s| STRATEGIES.contains(s)));
+    }
+
+    /// topology.final_consensus: the shared golden vectors of the runtime
+    /// (nerlFedGossipConsensus_tests, test_collaboration_params.py).
+    #[test]
+    fn final_consensus_matches_the_runtime_golden_file() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src_erl/NerlnetApp/test/data/collab/consensus_golden.json");
+        let golden: Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("consensus_golden.json")).unwrap();
+        let cases = golden["cases"].as_array().unwrap();
+        assert!(cases.len() > 5);
+        for case in cases {
+            let entry = serde_json::json!({"name": "gc", "paradigm": "gossip", "roles": {"peers": ["p1", "p2", "p3", "p4"]},
+                                           "topology": case["topology"]});
+            let c = Collaboration::from_value(&entry).expect("collaboration");
+            let chk = check_topology_consensus(&c);
+            assert_eq!(chk.error.as_deref(), case["error"].as_str(), "{case}");
+            if chk.error.is_some() {
+                continue;
+            }
+            for (k, want) in case.get("normalized").and_then(Value::as_object).into_iter().flatten() {
+                // checked keys are normalized; others (graph) are kept as given, else the field default
+                let got = chk.normalized.get(k).or_else(|| case["topology"].get(k)).cloned().unwrap_or_else(|| {
+                    let d = section_fields("topology").iter().find(|f| f.key == k).expect("topology field").default;
+                    serde_json::from_str(d).unwrap_or(Value::from(d))
+                });
+                match want {
+                    Value::String(w) => assert_eq!(got.as_str(), Some(w.as_str()), "{k}: {case}"),
+                    _ => {
+                        assert_eq!(got.is_i64(), want.is_i64(), "{k} integer-ness: {case}");
+                        assert!((got.as_f64().unwrap() - want.as_f64().unwrap()).abs() < 1e-12, "{k}: {case}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn final_consensus_modes_match_the_autogen_definitions() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src_py/autogen/JsonCollaborationDefinitions.py");
+        let text = std::fs::read_to_string(&path).expect("JsonCollaborationDefinitions.py");
+        let start = text.find("(\"final_consensus_modes\"").expect("final_consensus_modes missing");
+        let rest = &text[start..];
+        let (open, close) = (rest.find('[').unwrap(), rest.find(']').unwrap());
+        let list: Vec<String> =
+            rest[open + 1..close].split(',').map(|v| v.trim().trim_matches('"').to_string()).filter(|v| !v.is_empty()).collect();
+        assert_eq!(list, FINAL_CONSENSUS_MODES);
+        let peers: Vec<String> = ["a", "b", "c", "d", "e"].iter().map(|s| s.to_string()).collect();
+        let topo = |v: Value| v.as_object().unwrap().iter().map(|(k, v)| (k.clone(), v.clone())).collect::<IndexMap<String, Value>>();
+        assert_eq!(gossip_neighbours("a", &peers, None), ["b", "e"]);
+        assert_eq!(
+            gossip_neighbours("a", &peers, Some(&topo(serde_json::json!({"graph": "k_regular", "degree": 4})))),
+            ["b", "c", "d", "e"]
+        );
+        let conn = topo(serde_json::json!({"graph": "connection_map", "connections": {"a": ["b"], "b": ["c"]}}));
+        assert_eq!(gossip_neighbours("b", &peers, Some(&conn)), ["a", "c"]);
+    }
+
+    /// The codec choices offered are the runtime's (the generator of collaboration_definitions_ag.hrl).
+    #[test]
+    fn compression_codecs_match_the_autogen_definitions() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src_py/autogen/JsonCollaborationDefinitions.py");
+        let text = std::fs::read_to_string(&path).expect("JsonCollaborationDefinitions.py");
+        let list = |name: &str| -> Vec<String> {
+            let start = text.find(&format!("(\"{name}\"")).unwrap_or_else(|| panic!("{name} missing"));
+            let rest = &text[start..];
+            let (open, close) = (rest.find('[').unwrap(), rest.find(']').unwrap());
+            rest[open + 1..close].split(',').map(|v| v.trim().trim_matches('"').to_string()).filter(|v| !v.is_empty()).collect()
+        };
+        assert_eq!(list("uplink_codecs"), UPLINK_CODECS);
+        assert_eq!(list("downlink_codecs"), DOWNLINK_CODECS);
+        let choices = |key: &str| match section_fields("compression").iter().find(|f| f.key == key).map(|f| &f.kind) {
+            Some(FieldKind::Choice(c)) => c.to_vec(),
+            _ => panic!("{key} is not a choice"),
+        };
+        assert_eq!(choices("uplink"), UPLINK_CODECS);
+        assert_eq!(choices("downlink"), DOWNLINK_CODECS);
     }
 
     #[test]

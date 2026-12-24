@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <functional>
 #include <numeric>
 #include <random>
@@ -415,6 +416,181 @@ void test_int8_quantization()
 }
 
 // ---------------------------------------------------------------------------
+// Column-blocked robust kernels vs the reference (decode every update to double)
+// ---------------------------------------------------------------------------
+// The pre-blocking implementations, kept as the oracle: results must be bit identical.
+std::vector<Decoded> ref_decode_all(const std::vector<TensorView> &tensors, NerlTensorType t, const char *op)
+{
+    if (tensors.empty()) throw CodecError(std::string("nerltensor ") + op + ": empty tensor list");
+    std::vector<Decoded> out;
+    for (const auto &v : tensors)
+    {
+        out.push_back(decode(v.bin, v.len, t));
+        const uint32_t *a = out.front().dims, *b = out.back().dims;
+        if (a[0] != b[0] || a[1] != b[1] || a[2] != b[2]) throw CodecError(std::string("nerltensor ") + op + ": dims mismatch");
+    }
+    return out;
+}
+
+std::vector<std::vector<double>> ref_pairwise_sq_dist(const std::vector<TensorView> &tensors, NerlTensorType t)
+{
+    std::vector<Decoded> ds = ref_decode_all(tensors, t, "pairwise_sq_dist");
+    const size_t n = ds.size();
+    std::vector<std::vector<double>> out(n, std::vector<double>(n, 0.0));
+    for (size_t i = 0; i < n; i++)
+        for (size_t j = i + 1; j < n; j++)
+        {
+            double acc = 0.0;
+            for (size_t e = 0; e < ds[i].values.size(); e++)
+            {
+                const double diff = ds[i].values[e] - ds[j].values[e];
+                acc += diff * diff;
+            }
+            out[i][j] = out[j][i] = acc;
+        }
+    return out;
+}
+
+std::vector<unsigned char> ref_coord_median(const std::vector<TensorView> &tensors, NerlTensorType t)
+{
+    std::vector<Decoded> ds = ref_decode_all(tensors, t, "coord_median");
+    const size_t n = ds.size(), mid = n / 2;
+    std::vector<double> column(n), result(ds[0].values.size());
+    for (size_t e = 0; e < result.size(); e++)
+    {
+        for (size_t k = 0; k < n; k++) column[k] = ds[k].values[e];
+        std::nth_element(column.begin(), column.begin() + mid, column.end());
+        const double upper = column[mid];
+        result[e] = (n % 2 == 1) ? upper : 0.5 * (*std::max_element(column.begin(), column.begin() + mid) + upper);
+    }
+    return encode(result, ds[0].dims, t);
+}
+
+std::vector<unsigned char> ref_trimmed_mean(const std::vector<TensorView> &tensors, NerlTensorType t, size_t trim_k)
+{
+    if (tensors.empty()) throw CodecError("nerltensor trimmed_mean: empty tensor list");
+    if (trim_k > (tensors.size() - 1) / 2) throw CodecError("trim");
+    std::vector<Decoded> ds = ref_decode_all(tensors, t, "trimmed_mean");
+    const size_t n = ds.size();
+    std::vector<double> column(n), result(ds[0].values.size());
+    for (size_t e = 0; e < result.size(); e++)
+    {
+        for (size_t k = 0; k < n; k++) column[k] = ds[k].values[e];
+        std::sort(column.begin(), column.end());
+        double acc = 0.0;
+        for (size_t k = trim_k; k < n - trim_k; k++) acc += column[k];
+        result[e] = acc / static_cast<double>(n - 2 * trim_k);
+    }
+    return encode(result, ds[0].dims, t);
+}
+
+// Values with ties, signed zeros and (for float types) NaN / +-Inf.
+std::vector<double> robust_values(size_t w, NerlTensorType t, uint64_t seed, bool specials)
+{
+    std::mt19937_64 rng(seed);
+    std::normal_distribution<double> g(0.0, tensor_type_is_float(t) ? 1.0 : 60.0);
+    std::uniform_int_distribution<int> pick(0, 99);
+    std::vector<double> v(w);
+    for (auto &x : v)
+    {
+        const int p = pick(rng);
+        if (p < 10) x = 0.5;                                   // ties across tensors
+        else if (p < 13) x = -0.0;
+        else if (specials && p < 16) x = std::nan("");
+        else if (specials && p < 18) x = HUGE_VAL;
+        else if (specials && p < 20) x = -HUGE_VAL;
+        else x = g(rng);
+    }
+    return v;
+}
+
+bool same_bytes(const std::vector<std::vector<double>> &a, const std::vector<std::vector<double>> &b)
+{
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); i++)
+        if (a[i].size() != b[i].size() || std::memcmp(a[i].data(), b[i].data(), a[i].size() * sizeof(double)) != 0) return false;
+    return true;
+}
+
+template <typename F>
+std::string error_of(F &&f)
+{
+    try { f(); } catch (const CodecError &e) { return e.what(); }
+    return "";
+}
+
+void test_robust_blocked_equivalence()
+{
+    const NerlTensorType types[] = {NerlTensorType::Float,   NerlTensorType::Double,   NerlTensorType::Int32, NerlTensorType::Int16,
+                                    NerlTensorType::Float16, NerlTensorType::BFloat16, NerlTensorType::UInt8, NerlTensorType::Int8};
+    const size_t counts[] = {1, 2, 3, 4, 5, 7, 8, 16, 33};
+    const uint32_t shapes[][3] = {{1, 1, 1}, {1, 5, 1}, {3, 7, 3}, {1, 64, 1}, {1, 65, 1}, {4, 250, 1}, {1, 4099, 1}};
+    uint64_t seed = 1;
+    int cases = 0, mismatches = 0;
+    for (NerlTensorType t : types)
+        for (const auto &dims : shapes)
+            for (size_t n : counts)
+                for (bool specials : {false, true})
+                {
+                    if (specials && !tensor_type_is_float(t)) continue;
+                    const size_t w = static_cast<size_t>(dims[0]) * dims[1] * dims[2];
+                    std::vector<std::vector<unsigned char>> data;
+                    for (size_t k = 0; k < n; k++) data.push_back(encode(robust_values(w, t, seed++, specials), dims, t));
+                    std::vector<TensorView> views;
+                    for (const auto &d : data) views.push_back(view(d));
+                    const auto med = ref_coord_median(views, t);
+                    const auto dist = ref_pairwise_sq_dist(views, t);
+                    std::vector<std::vector<unsigned char>> trims;
+                    for (size_t k = 0; 2 * k < n; k++) trims.push_back(ref_trimmed_mean(views, t, k));
+                    for (size_t block : {size_t(0), size_t(1), size_t(3), size_t(64), w, w + 5})
+                    {
+                        cases++;
+                        const bool med_ok = coord_median(views, t, block) == med;
+                        const bool dist_ok = same_bytes(pairwise_sq_dist(views, t, block), dist);
+                        bool trim_ok = true;
+                        for (size_t k = 0; k < trims.size(); k++) trim_ok = trim_ok && trimmed_mean(views, t, k, block) == trims[k];
+                        if (!(med_ok && dist_ok && trim_ok))
+                        {
+                            mismatches++;
+                            std::fprintf(stderr, "  robust mismatch: type %s dims %ux%ux%u N %zu block %zu specials %d (median %d dist %d trim %d)\n",
+                                         tensor_type_name(t), dims[0], dims[1], dims[2], n, block, specials, med_ok, dist_ok, trim_ok);
+                        }
+                    }
+                }
+    CHECK(cases > 1000);
+    CHECK(mismatches == 0);
+}
+
+void test_robust_blocked_validation()
+{
+    const NerlTensorType f = NerlTensorType::Float;
+    auto a = encode({1, 2, 3, 4}, kDims4, f);
+    auto b = encode({5, 6, 7, 8}, kDims4, f);
+    auto g = encode({1, 2, 3, 4}, kDims22, f);
+    auto truncated = a;
+    truncated.pop_back();
+    // same errors, in the same order, as decoding every update
+    const std::vector<std::vector<TensorView>> bad = {{}, {view(a), view(g)}, {view(a), view(truncated)}, {view(truncated), view(g)}};
+    for (const auto &in : bad)
+    {
+        CHECK(!error_of([&] { coord_median(in, f); }).empty());
+        CHECK(error_of([&] { coord_median(in, f); }) == error_of([&] { ref_coord_median(in, f); }));
+        CHECK(error_of([&] { pairwise_sq_dist(in, f); }) == error_of([&] { ref_pairwise_sq_dist(in, f); }));
+        CHECK(error_of([&] { trimmed_mean(in, f, 0); }) == error_of([&] { ref_trimmed_mean(in, f, 0); }));
+    }
+    // caller buffers: exact size of the inputs only
+    std::vector<unsigned char> out(a.size());
+    coord_median_into({view(a), view(b)}, f, out.data(), out.size());
+    CHECK(out == coord_median({view(a), view(b)}, f));
+    trimmed_mean_into({view(a), view(b), view(a)}, f, 1, out.data(), out.size());
+    CHECK(out == a);
+    CHECK(throws([&] { coord_median_into({view(a)}, f, out.data(), out.size() - 1); }));
+    CHECK(throws([&] { trimmed_mean_into({view(a)}, f, 0, out.data(), out.size() + 1); }));
+    CHECK(throws([&] { trimmed_mean_into({view(a), view(b)}, f, 1, out.data(), out.size()); })); // 2*1 >= 2
+    CHECK(robust_block_cols(1) * sizeof(double) <= 64 * 1024 && robust_block_cols(1000) >= 64);
+}
+
+// ---------------------------------------------------------------------------
 // Update compression codecs and the accumulator
 // ---------------------------------------------------------------------------
 std::vector<double> random_values(size_t n, uint64_t seed, double amplitude = 1.0)
@@ -766,6 +942,8 @@ int main()
         {"pairwise_sq_dist", test_pairwise_sq_dist},
         {"coord_median", test_coord_median},
         {"trimmed_mean", test_trimmed_mean},
+        {"robust_blocked_equivalence", test_robust_blocked_equivalence},
+        {"robust_blocked_validation", test_robust_blocked_validation},
         {"gaussian_noise", test_gaussian_noise},
         {"int8_quantization", test_int8_quantization},
         {"xoshiro256ss", test_xoshiro},

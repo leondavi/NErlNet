@@ -44,7 +44,9 @@ pub fn section_editor(ui: &mut Ui, id: &str, name: &str, sections: &mut IndexMap
         ui.label(RichText::new(format!("JSON section “{name}”")).small().weak());
         form_grid(ui, (id, name, "g"), |ui| {
             for f in fields {
-                crate::widgets::field_label(ui, f.key);
+                // labels by "section.key" first: round.mode and privacy.mode are both "mode"
+                let label_key = format!("{name}.{}", f.key);
+                crate::widgets::field_label(ui, &label_key);
                 let cur = sections.get(name).and_then(|s| s.get(f.key)).map(scalar_to_string);
                 let shown = cur.clone().unwrap_or_else(|| f.default.to_string());
                 let mut new: Option<String> = None;
@@ -56,11 +58,11 @@ pub fn section_editor(ui: &mut Ui, id: &str, name: &str, sections: &mut IndexMap
                         }
                     }
                     FieldKind::Choice(opts) => {
-                        let label = nerl_model::labels::value(f.key, &shown);
+                        let label = nerl_model::labels::value(&label_key, &shown);
                         egui::ComboBox::from_id_salt((id, name, f.key)).selected_text(label).truncate().show_ui(ui, |ui| {
                             for o in opts {
                                 if ui
-                                    .selectable_label(shown == *o, nerl_model::labels::value(f.key, o))
+                                    .selectable_label(shown == *o, nerl_model::labels::value(&label_key, o))
                                     .on_hover_text(format!("JSON value: {o}"))
                                     .clicked()
                                 {

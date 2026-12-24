@@ -25,8 +25,10 @@ pub const STRATEGIES: &[&str] = &[
 pub const PARTITION_METHODS: &[&str] = &["contiguous", "iid", "dirichlet", "shards"];
 /// Differential-privacy modes.
 pub const PRIVACY_MODES: &[&str] = &["none", "central_dp", "local_dp"];
-/// Update compression codecs.
-pub const COMPRESSIONS: &[&str] = &["none", "float16", "bfloat16", "int8", "topk"];
+/// Client → server compression codecs (the runtime's compression.uplink).
+pub const UPLINK_COMPRESSIONS: &[&str] = nerl_model::collab::UPLINK_CODECS;
+/// Server → client compression codecs (the runtime's compression.downlink).
+pub const DOWNLINK_COMPRESSIONS: &[&str] = nerl_model::collab::DOWNLINK_CODECS;
 
 /// One-line description of a strategy (tooltips).
 pub fn strategy_help(s: &str) -> &'static str {

@@ -6,6 +6,9 @@
 from logger import *
 
 class BatchDB():
+    # one BatchDB per result of a phase (a long training phase keeps millions): no per-instance __dict__
+    __slots__ = ('batch_id', 'source_name', 'tensor_data', 'duration', 'batch_timestamp', 'distributed_token')
+
     def __init__(self, batch_id, source_name, tensor_data, duration, distributed_token, batch_timestamp):
         self.batch_id = batch_id
         self.source_name = source_name
@@ -29,8 +32,8 @@ class BatchDB():
 
 class WorkerModelDB():
     def __init__(self, worker_name):
-        self.batches_dict = {} # (source_name, batch_id) -> BatchDB
-        self.batches_ts_dict = {} # (source_name, batch_id) -> batch timestamp
+        self.batches_dict = {} # (source_name, batch_id) -> BatchDB (its batch_timestamp: get_batch_timestamp)
+        self.source_names = {} # sources this worker reported results of (insertion ordered set)
         self.warn_override = False
         self.worker_name = worker_name
 
@@ -40,9 +43,9 @@ class WorkerModelDB():
             if not self.warn_override:
                 LOG_WARNING(f"Override batches from batch id: {batch_id} in worker {self.worker_name} in source {source_name}.")
                 self.warn_override = True
-        self.batches_dict[batch_key] = BatchDB(batch_id, source_name, tensor_data, duration, distributed_token, batch_timestamp)
         # keyed by batch (not by timestamp): two batches may share a timestamp and an override replaces the old one
-        self.batches_ts_dict[batch_key] = batch_timestamp
+        self.batches_dict[batch_key] = BatchDB(batch_id, source_name, tensor_data, duration, distributed_token, batch_timestamp)
+        self.source_names[source_name] = True
 
     def get_batch(self, source_name, batch_id):
         if (source_name, batch_id) in self.batches_dict.keys():
@@ -50,8 +53,14 @@ class WorkerModelDB():
         return None
     
     def get_total_batches(self):
-        assert len(self.batches_dict) == len(self.batches_ts_dict)
         return len(self.batches_dict)
+
+    def get_source_names(self) -> list:
+        """Sources of the batches of this worker (in the order of their first result)."""
+        return list(self.source_names)
+
+    def has_source(self, source_name) -> bool:
+        return source_name in self.source_names
     
     def get_total_batches_per_source(self, source_name):
         return len([batch_db for batch_db in self.batches_dict.values() if batch_db.source_name == source_name])
@@ -60,7 +69,8 @@ class WorkerModelDB():
         return self.worker_name
 
     def get_batch_timestamp(self, source_name, batch_id):
-        return self.batches_ts_dict.get((source_name, batch_id), None)
+        batch_db = self.batches_dict.get((source_name, batch_id))
+        return batch_db.batch_timestamp if batch_db is not None else None
 
     def get_batches_ts_tensor_data_dict(self):
         batches_ts_tensor_data_dict = {}

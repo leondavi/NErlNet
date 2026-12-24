@@ -8,12 +8,12 @@ no CDN and no analytics — the folder can be served as-is.
 
 | Page | What it shows |
 |---|---|
-| `index.html` | Overview: hero (what Nerlnet is for and who it is for, "Start in 10 minutes") with the interactive cluster model drawn as bubble spheres, a band of facts about the project (research origin, GPL-3.0, real runs, cloud grants), "Your first experiment" in four steps with app screenshots and what you will see, a plain-language introduction, a batch's journey, why Nerlnet, the architecture explorer (bubbles and tubes; a "press Run" walk-through; the 1.7.3 remote main server over SSH with a dropped connection and a reattach; a stacked layout on phones) with the routing_ring example, workflow, capabilities (with the remote controller), desktop apps, examples teaser, get started, questions, citation and community |
+| `index.html` | Overview: hero (what Nerlnet is for and who it is for, "Start in 10 minutes") with the interactive cluster model drawn as bubble spheres, a band of facts about the project (research origin, GPL-3.0, real runs, cloud grants), "Your first experiment" in four steps with app screenshots and what you will see, a plain-language introduction, a batch's journey, why Nerlnet, the architecture explorer (bubbles and tubes; a "press Run" walk-through; the 1.7.3 remote main server over SSH with a dropped connection and a reattach; a stacked layout on phones) with the routing_ring example, workflow, capabilities (with the remote controller and the 1.7.4 federated additions: buffered aggregation, downlink int8 deltas, global accuracy, gossip consensus, robust aggregation in constant memory), desktop apps, examples teaser, get started, questions, citation and community |
 | `get-started.html` | From zero to a first result: the one-line installer (OS detected in the browser pre-selects the macOS / Ubuntu / Debian notes; what the guided installer asks; non-interactive and manual variants), starting Nerlnet, the first experiment in NerlWorld, what's next, uninstall and troubleshooting |
 | `examples.html` | Gallery of the repository's examples — what each shows, its files, how to run it (NerlWorld, Python/Jupyter, NerlDesigner) and documented results only |
-| `nerldesigner.html` | Step-by-step NerlDesigner guide with annotated screenshots |
-| `nerlworld.html` | Step-by-step NerlWorld guide with annotated screenshots, including the main server on another computer over SSH (1.7.3) |
-| `state-machines.html` | Interactive state machines: one training phase played on a shared timeline (main server, source, client, worker, in step), the four detailed machines, and walk-throughs of sessions, the federated server and client, and link health and failover; real message names from `src_erl` |
+| `nerldesigner.html` | Step-by-step NerlDesigner guide with annotated screenshots, including the New cluster wizard and read-only bundled examples (1.7.4) |
+| `nerlworld.html` | Step-by-step NerlWorld guide with annotated screenshots, including the main server on another computer over SSH (1.7.3) and the actions on a busy host (1.7.4) |
+| `state-machines.html` | Interactive state machines: one training phase played on a shared timeline (main server, source, client, worker, in step), the four detailed machines, and walk-throughs of sessions, the federated server (synchronous rounds and buffered aggregation) and client, and link health and failover; real message names from `src_erl` |
 
 ## Navigation model
 
@@ -111,7 +111,10 @@ scratch copies of the examples (`local_single_machine`, its `fedavg` variant, `r
   come from real runs of the precision and federated variants of `local_single_machine`.
 
 Then crop the NerlDesigner status bar (to 1440×872) or the NerlWorld footer (to 1440×854): they show
-local paths and addresses. Blur any host name, LAN address or path that remains, and encode with
+local paths, addresses and the app version. Open projects from a neutral copy (for example
+`/tmp/nerlnet-demo/<name>`), never from a path with a user name. The `nd-example-copy` shot is the
+one taken on the bundled example itself (`examples/local_single_machine`, so it opens read-only);
+snapshot mode never writes project files. Blur any host name, LAN address or path that remains, and encode with
 `cwebp -q 80 -m 6 -sharp_yuv`. Keep each image well under 300 KB. The Discover hosts window of
 NerlDesigner shows the demonstration hosts of its snapshot mode.
 

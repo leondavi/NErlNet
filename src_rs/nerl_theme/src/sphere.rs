@@ -2,16 +2,18 @@
 //! tubes that join them (NerlDesigner's cluster canvas, NerlWorld's network
 //! map).
 //!
-//! A sphere is a bubble: a half-transparent body (the canvas, grid and tube
-//! ends show through it), denser towards a thin, bright Fresnel rim with a
-//! gentle iridescent film, a window highlight along the upper-left rim, a
-//! small glint at the lower right, a faint inner reflection and a soft,
-//! light, floating shadow. A denser inner disc backs the glyph so it stays
-//! readable. Every layer is a radial gradient or an arc strip built as a
-//! mesh with per-vertex alpha, so the look matches the SVG export layer for
-//! layer. Tubes are four strokes (shadow, body, underside, sheen) that run
-//! behind the bubble to the edge of the glyph backing and bend only when a
-//! sphere is in the way.
+//! A sphere is a bubble: a half-transparent body, denser towards a thin,
+//! bright Fresnel rim with a gentle iridescent film, a window highlight along
+//! the upper-left rim, a small glint at the lower right, a faint inner
+//! reflection and a soft, light, floating shadow. A dense coloured core backs
+//! what the sphere holds: the entity's name (the sphere grows to fit it, see
+//! [`size`] and [`group_fit`]) or, for a name too long for its role's largest
+//! sphere, the role glyph with the name in a side label beside the sphere
+//! ([`side_label`], placed clear of everything by [`place_side_label`]).
+//! Every layer is a radial gradient or an arc strip built as a mesh with
+//! per-vertex alpha, so the look matches the SVG export layer for layer.
+//! Tubes are four strokes (shadow, body, underside, sheen) that plug into the
+//! glass rim and bend only when a sphere is in the way.
 //!
 //! All visual parameters live in [`SphereStyle`] and [`TubeStyle`] (one value
 //! per theme), so the look is tuned in one place.
@@ -276,14 +278,118 @@ pub fn over(fg: Color32, a: f32, bg: Color32) -> Color32 {
 // Sizes
 // ---------------------------------------------------------------------------
 
-/// Sphere radii at 100 % zoom (canvas units).
+/// Smallest sphere radii at 100 % zoom (canvas units). A sphere grows from
+/// its role's smallest radius to fit the name inside it (see [`size`]).
 pub mod radius {
-    pub const MAIN: f32 = 32.0;
-    pub const ROUTER: f32 = 26.0;
-    pub const CLIENT: f32 = 24.0;
-    pub const SOURCE: f32 = 22.0;
-    pub const API: f32 = 14.0;
-    pub const WORKER: f32 = 14.0;
+    pub const MAIN: f32 = super::size::MAIN.min_r;
+    pub const ROUTER: f32 = super::size::ROUTER.min_r;
+    pub const CLIENT: f32 = super::size::CLIENT.min_r;
+    pub const SOURCE: f32 = super::size::SOURCE.min_r;
+    pub const API: f32 = super::size::API.min_r;
+    pub const WORKER: f32 = super::size::WORKER.min_r;
+}
+
+/// Size class of an entity sphere (canvas units at 100 %): the font of the
+/// name drawn inside it and the range its radius grows in to fit that name.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SphereSize {
+    /// Name font size (semibold).
+    pub font: f32,
+    pub min_r: f32,
+    /// Names that need more than this go beside the sphere (a side label).
+    pub max_r: f32,
+}
+
+/// The size class of every role.
+pub mod size {
+    use super::SphereSize;
+    pub const MAIN: SphereSize = SphereSize { font: 13.0, min_r: 34.0, max_r: 52.0 };
+    pub const ROUTER: SphereSize = SphereSize { font: 12.0, min_r: 28.0, max_r: 46.0 };
+    pub const CLIENT: SphereSize = SphereSize { font: 12.0, min_r: 28.0, max_r: 46.0 };
+    pub const SOURCE: SphereSize = SphereSize { font: 12.0, min_r: 26.0, max_r: 46.0 };
+    pub const WORKER: SphereSize = SphereSize { font: 10.5, min_r: 22.0, max_r: 38.0 };
+    /// The main server's API endpoint (a satellite docked to the main server).
+    pub const API: SphereSize = SphereSize { font: 10.0, min_r: 18.0, max_r: 34.0 };
+}
+
+/// A name inside a sphere keeps its ink box (with side padding) within this
+/// fraction of the radius: on the glyph backing, clear of the glass rim.
+pub const NAME_INNER: f32 = 0.80;
+
+/// The dense core of every entity sphere on a diagram reaches at least this
+/// fraction of the radius (a sphere showing its glyph matches its named
+/// neighbours).
+pub const ENTITY_CORE: f32 = 0.74;
+
+/// Circumscribed radius of the ink box of `name` (semibold, `font`) with a
+/// little padding at both ends; same units as `font`.
+pub fn name_extent(name: &str, font: f32) -> f32 {
+    let hw = crate::text::text_width(name, font, true) / 2.0 + 0.12 * font;
+    let hh = 0.5 * font;
+    (hw * hw + hh * hh).sqrt()
+}
+
+/// Radius a sphere of class `sz` needs to hold `name` (at least `min_r`; it
+/// may exceed `max_r`, and then the name does not fit, see [`name_fits`]).
+pub fn fit_radius(name: &str, sz: SphereSize) -> f32 {
+    (name_extent(name, sz.font) / NAME_INNER).max(sz.min_r)
+}
+
+/// Whether `name` (at `font`) fits inside a sphere of radius `r` (same units).
+pub fn name_fits(name: &str, font: f32, r: f32) -> bool {
+    !name.is_empty() && name_extent(name, font) <= NAME_INNER * r + 1e-3
+}
+
+/// Radius and name font shared by the spheres of a role.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RoleFit {
+    pub r: f32,
+    /// Font of the names inside (at least the class font; short names such
+    /// as `r1` are drawn larger, up to [`SHORT_NAME_SCALE`] times).
+    pub font: f32,
+}
+
+/// Largest scale of the class font for the short names of a role.
+pub const SHORT_NAME_SCALE: f32 = 1.4;
+
+/// Smallest scale of the class font a role's names shrink to (all of them,
+/// one size per role) so a name a little too long for the largest sphere
+/// still fits inside it.
+pub const MIN_NAME_SCALE: f32 = 0.85;
+
+/// Radius and name font of a role (one of each, so a row of clients does not
+/// wobble). The radius is the largest any of `names` needs at the class font
+/// within `max_r` (at least `min_r`), or `max_r` when a name fits there only
+/// at a smaller font (down to [`MIN_NAME_SCALE`]). The font is the largest
+/// (up to [`SHORT_NAME_SCALE`] × the class font) at which every name inside
+/// still fits: short names fill their spheres and stay readable on a
+/// zoomed-out canvas. Names that fit nowhere get a side label (see
+/// [`RoleFit::inside`]).
+pub fn group_fit<'a>(names: impl IntoIterator<Item = &'a str>, sz: SphereSize) -> RoleFit {
+    let names: Vec<&str> = names.into_iter().collect();
+    let squeezable = |n: &str| name_extent(n, MIN_NAME_SCALE * sz.font) <= NAME_INNER * sz.max_r + 1e-3;
+    let mut r = names.iter().map(|n| fit_radius(n, sz)).filter(|r| *r <= sz.max_r).fold(sz.min_r, f32::max);
+    if names.iter().any(|n| fit_radius(n, sz) > sz.max_r && squeezable(n)) {
+        r = sz.max_r;
+    }
+    let font = names
+        .iter()
+        .filter(|n| fit_radius(n, sz) <= sz.max_r || squeezable(n))
+        .map(|n| NAME_INNER * r / name_extent(n, 1.0))
+        .fold(SHORT_NAME_SCALE * sz.font, f32::min);
+    RoleFit { r, font }
+}
+
+impl RoleFit {
+    /// Whether `name` is drawn inside the role's spheres (else: a side label).
+    pub fn inside(&self, name: &str) -> bool {
+        name_fits(name, self.font, self.r)
+    }
+}
+
+/// The radius of [`group_fit`].
+pub fn group_radius<'a>(names: impl IntoIterator<Item = &'a str>, sz: SphereSize) -> f32 {
+    group_fit(names, sz).r
 }
 
 /// Below this on-screen radius in physical pixels a sphere is a flat disc
@@ -329,10 +435,9 @@ fn bez(cp: &[Pos2; 4], t: f32) -> Pos2 {
         .to_pos2()
 }
 
-/// Fraction of the radius at which tubes stop inside a sphere: they run
-/// behind the half-transparent bubble (visible through it) and end at the
-/// edge of the glyph backing, never under the glyph.
-pub const TUBE_CUT: f32 = 0.60;
+/// Fraction of the radius at which tubes stop inside a sphere: they plug
+/// into the glass rim and never run behind the name inside the sphere.
+pub const TUBE_CUT: f32 = 0.92;
 
 /// Control points (a cubic carrying a quadratic) of the tube between the
 /// spheres (`a`, `ra`) and (`b`, `rb`). Straight by default; when the line
@@ -644,6 +749,23 @@ fn arc_strip(
 /// `hover` raises the outline; `offline` keeps only the body, a lighter
 /// backing and a dashed outline.
 pub fn sphere_body(painter: &Painter, c: Pos2, r: f32, base: Color32, s: &SphereStyle, hover: bool, offline: bool) {
+    sphere_body_core(painter, c, r, base, s, hover, offline, 0.0);
+}
+
+/// Solid and outer radius of the glyph backing of a bubble of radius `r`
+/// whose content (a name) reaches `core` from the centre (0: a glyph). The
+/// backing is fully dense up to `solid` and fades out at `outer`.
+pub fn backing_radii(r: f32, core: f32, s: &SphereStyle) -> (f32, f32) {
+    let br = s.back_r * r;
+    let solid = (0.72 * br).max(core + 1.0).min(0.88 * r);
+    let outer = br.max(solid + 0.10 * r).min(0.96 * r);
+    (solid.min(outer - 0.04 * r), outer)
+}
+
+/// [`sphere_body`] whose glyph backing is dense out to `core` (points from
+/// the centre): the extent of a name drawn inside the sphere.
+#[allow(clippy::too_many_arguments)]
+pub fn sphere_body_core(painter: &Painter, c: Pos2, r: f32, base: Color32, s: &SphereStyle, hover: bool, offline: bool, core: f32) {
     let ppp = painter.pixels_per_point();
     let r_px = r * ppp;
     let base = if offline { offline_base(base) } else { base };
@@ -697,8 +819,8 @@ pub fn sphere_body(painter: &Painter, c: Pos2, r: f32, base: Color32, s: &Sphere
     }
     // 4. glyph backing: a denser inner disc with a soft edge
     let back = if offline { s.core_a * 0.7 } else { s.core_a };
-    let br = s.back_r * r;
-    fan(&mut m, c, br, br, 0.0, c, &[(0.0, g(base, back)), (0.72, g(base, back)), (1.0, fa(base, 0.0))], &d, 0.0);
+    let (solid, br) = backing_radii(r, core, s);
+    fan(&mut m, c, br, br, 0.0, c, &[(0.0, g(base, back)), (solid / br, g(base, back)), (1.0, fa(base, 0.0))], &d, 0.0);
     if !offline {
         // 5. faint inner reflection of the far wall, lower half
         let w = (0.07 * r).max(1.0 / ppp);
@@ -943,15 +1065,19 @@ pub fn label_plate(painter: &Painter, rect: Rect, s: &SphereStyle) {
     painter.add(shape.with_blur_width(blur));
 }
 
-/// Where the name and kind/status text go.
+/// Where the name and the kind/status line of an entity sphere go.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LabelPlace {
-    /// Centred below the sphere (main server, routers, sources, clients);
-    /// `radius_u` is the sphere radius at 100 % (for the maximum width).
-    Below { radius_u: f32 },
-    /// Right of the sphere (workers, the API satellite): name and a tag.
-    Right,
-    /// No text (minimaps): the tooltip carries it.
+    /// The name inside the sphere at [`SphereNode::name_font`]; the
+    /// kind/status line below the sphere, or right of it (`caption_right`:
+    /// workers and the API satellite, whose sync arcs and rod run below).
+    Inside { caption_right: bool },
+    /// The name is too long for the sphere: the role glyph inside, the name
+    /// in a side label at `pill` (painter units, from [`place_side_label`]),
+    /// the kind/status line below the sphere or, with `caption_right`, after
+    /// the name in the side label.
+    Side { pill: Rect, caption_right: bool },
+    /// No text (compact maps, minimaps): the tooltip carries it.
     Hidden,
 }
 
@@ -964,6 +1090,9 @@ pub struct SphereNode<'a> {
     pub subtitle: &'a str,
     /// Tag colour (default text_weak).
     pub subtitle_color: Option<Color32>,
+    /// Font of the name inside the sphere or in its side label (painter
+    /// units: the size class font times the canvas zoom).
+    pub name_font: f32,
     /// Hover (0..1): scale 1.06 and a stronger outline.
     pub hover: f32,
     pub dragging: bool,
@@ -983,8 +1112,6 @@ pub struct SphereNode<'a> {
     /// font sizes are clamped in on-screen points.
     pub lod_scale: f32,
     pub label: LabelPlace,
-    /// Keep this node's name when zoomed far out (main server, routers).
-    pub important: bool,
     /// Draw the shadow (false when the caller drew all shadows first).
     pub shadow: bool,
 }
@@ -997,6 +1124,7 @@ impl<'a> SphereNode<'a> {
             title,
             subtitle,
             subtitle_color: None,
+            name_font: 0.0,
             hover: 0.0,
             dragging: false,
             selected: false,
@@ -1009,7 +1137,6 @@ impl<'a> SphereNode<'a> {
             zoom,
             lod_scale: 1.0,
             label,
-            important: false,
             shadow: true,
         }
     }
@@ -1028,91 +1155,213 @@ impl<'a> SphereNode<'a> {
     }
 }
 
-/// Where the parts of an entity sphere's label go (pure layout).
+/// Kind-line font size (on-screen points) below a sphere at `scale`.
+pub fn caption_size(scale: f32) -> f32 {
+    (10.5 * scale).clamp(9.5, 13.0)
+}
+
+/// Tag font size (on-screen points) right of a sphere at `scale`.
+pub fn tag_size(scale: f32) -> f32 {
+    (10.0 * scale).clamp(9.0, 12.5)
+}
+
+/// Gap (canvas units) between a sphere and the text beside or below it.
+pub const LABEL_GAP: f32 = 7.0;
+
+/// Where the kind/status line of a sphere at `c` (radius `r`, painter
+/// units) goes: its rect, from the text's measured width. `zoom`: canvas
+/// zoom; `lod`: extra on-screen scale. Pure, for layouts and placement.
+pub fn caption_rect(c: Pos2, r: f32, caption: &str, right: bool, zoom: f32, lod: f32) -> Rect {
+    if caption.is_empty() {
+        return Rect::NOTHING;
+    }
+    let lod = if lod > 0.0 { lod } else { 1.0 };
+    let scale = zoom * lod;
+    if right {
+        let ts = tag_size(scale) / lod;
+        let w = crate::text::text_width(caption, ts, false);
+        let x0 = c.x + r + LABEL_GAP * zoom;
+        Rect::from_min_max(pos2(x0, c.y - ts * 0.72), pos2(x0 + w, c.y + ts * 0.72))
+    } else {
+        let ss = caption_size(scale) / lod;
+        let w = crate::text::text_width(caption, ss, false);
+        let top = c.y + r + LABEL_GAP * zoom;
+        Rect::from_min_max(pos2(c.x - w / 2.0, top), pos2(c.x + w / 2.0, top + ss * 1.25))
+    }
+}
+
+/// Proportions of a side label, in units of the name font.
+mod pill {
+    /// Height.
+    pub const H: f32 = 2.0;
+    /// Left padding, hue dot diameter, gap after the dot, right padding.
+    pub const PAD_L: f32 = 0.78;
+    pub const DOT: f32 = 0.46;
+    pub const DOT_GAP: f32 = 0.50;
+    pub const PAD_R: f32 = 0.86;
+    /// Gap before the caption and its font (fraction of the name font).
+    pub const CAP_GAP: f32 = 0.55;
+    pub const CAP_FONT: f32 = 0.88;
+    /// Widest side label (long names are elided in the middle).
+    pub const MAX_W: f32 = 21.0;
+}
+
+/// Size of the side label of `name` (and `caption`, empty for none) at name
+/// font `font` (any units; the result is in the same units). Pure.
+pub fn side_label_size(name: &str, caption: &str, font: f32) -> Vec2 {
+    let tw = crate::text::text_width(name, font, true);
+    let cw = if caption.is_empty() { 0.0 } else { pill::CAP_GAP * font + crate::text::text_width(caption, pill::CAP_FONT * font, false) };
+    let w = (pill::PAD_L + pill::DOT + pill::DOT_GAP + pill::PAD_R) * font + tw + cw;
+    vec2(w.min(pill::MAX_W * font), pill::H * font)
+}
+
+/// What a side label shows (laid out in [`sphere_layout`]).
+pub struct SidePill {
+    pub rect: Rect,
+    pub font: f32,
+    pub dot: Pos2,
+    pub name: (Pos2, Arc<Galley>),
+    pub caption: Option<(Pos2, Arc<Galley>)>,
+}
+
+/// Where the parts of an entity sphere's text go (pure layout).
 pub struct SphereLayout {
+    /// The name inside the sphere (`None`: the role glyph is drawn).
     pub title: Option<(Pos2, Arc<Galley>)>,
+    /// The kind/status line.
     pub subtitle: Option<(Pos2, Arc<Galley>)>,
-    /// The plate behind the text (`Rect::NOTHING` without text).
+    /// The plate behind the kind/status line (`Rect::NOTHING` without it).
     pub plate: Rect,
+    /// The side label of a name too long for the sphere.
+    pub pill: Option<SidePill>,
+    /// How far the name inside reaches from the centre (0 without one): the
+    /// dense glyph backing covers it.
+    pub core: f32,
+    /// Text was shortened or hidden: show it in a tooltip.
     pub truncated: bool,
 }
 
-/// Name and kind-line font sizes (on-screen points) below a sphere at `scale`.
-pub fn below_sizes(scale: f32) -> (f32, f32) {
-    ((12.0 * scale).clamp(10.0, 15.0), (10.5 * scale).clamp(9.5, 13.0))
+/// A side label `p` of the sphere (`c`, `r`) moved into the visible `clip`
+/// rect: kept where it is when it fits, else on the other side, else above
+/// the sphere or below its kind line (`below_y`), else on the side with the
+/// most room and narrower (its name is then elided further; the tooltip has
+/// it). It never covers its own sphere; `Rect::NOTHING` when there is no
+/// room for a readable label at all.
+pub fn keep_side_label_in_view(p: Rect, c: Pos2, r: f32, gap: f32, below_y: Option<f32>, clip: Rect) -> Rect {
+    if !clip.is_positive() || clip.contains_rect(p) {
+        return p;
+    }
+    let (w, h) = (p.width(), p.height());
+    let mirrored = p.translate(vec2(2.0 * c.x - p.min.x - p.max.x, 0.0));
+    let above = Rect::from_min_size(pos2(c.x - w / 2.0, c.y - r - gap - h), p.size());
+    let under = Rect::from_min_size(pos2(c.x - w / 2.0, below_y.map_or(c.y + r + gap, |y| y + gap * 0.5)), p.size());
+    // slid horizontally into view, clear of the sphere
+    let slide = |q: Rect| {
+        let dx = (clip.min.x - q.min.x).max(0.0) + (clip.max.x - q.max.x).min(0.0);
+        q.translate(vec2(dx, 0.0))
+    };
+    for q in [mirrored, above, under, slide(above), slide(under)] {
+        if clip.contains_rect(q) {
+            return q;
+        }
+    }
+    // the side with the most room, narrower, vertically in view
+    let left_room = c.x - r - gap - clip.min.x;
+    let right_room = clip.max.x - (c.x + r + gap);
+    let y0 = p.min.y.clamp(clip.min.y, (clip.max.y - h).max(clip.min.y));
+    let room = left_room.max(right_room).min(w);
+    if room < 3.0 * h {
+        return Rect::NOTHING;
+    }
+    if right_room >= left_room {
+        Rect::from_min_size(pos2(c.x + r + gap, y0), vec2(room, h))
+    } else {
+        Rect::from_min_size(pos2(c.x - r - gap - room, y0), vec2(room, h))
+    }
 }
 
-/// Name and tag font sizes (on-screen points) right of a sphere at `scale`.
-pub fn right_sizes(scale: f32) -> (f32, f32) {
-    ((11.0 * scale).clamp(9.5, 14.0), (10.0 * scale).clamp(9.0, 12.5))
-}
-
-/// Lay out the label of a sphere at `c` with radius `r` (painter units).
+/// Lay out the text of a sphere at `c` with radius `r` (painter units).
 pub fn sphere_layout(painter: &Painter, c: Pos2, r: f32, s: &SphereStyle, n: &SphereNode<'_>) -> SphereLayout {
     let scale = n.scale();
     let lod = n.lod();
     let z = n.zoom;
     let fam = crate::fonts::heading_family();
-    let mut out = SphereLayout { title: None, subtitle: None, plate: Rect::NOTHING, truncated: false };
-    match n.label {
+    let mut out = SphereLayout { title: None, subtitle: None, plate: Rect::NOTHING, pill: None, core: 0.0, truncated: false };
+    let (pill_rect, caption_right) = match n.label {
         LabelPlace::Hidden => {
             out.truncated = !n.title.is_empty() || !n.subtitle.is_empty();
+            return out;
         }
-        LabelPlace::Below { radius_u } => {
-            let (ts, ss) = below_sizes(scale);
-            let (ts, ss) = (ts / lod, ss / lod);
-            let show_title = !n.title.is_empty() && (scale >= 0.5 || n.important);
-            let show_sub = !n.subtitle.is_empty() && scale >= 0.75;
-            out.truncated = (!show_title && !n.title.is_empty()) || (!show_sub && !n.subtitle.is_empty());
-            // never narrower than the clamped font needs
-            let max_w = 96.0f32.max(5.2 * radius_u) * scale.min(1.25).max(ts * lod / 12.0) / lod;
-            let mut y = c.y + r + 8.0 * z;
-            let top = y;
-            let mut w: f32 = 0.0;
-            if show_title {
-                let (g, cut) = fit_middle(painter, n.title, FontId::new(ts, fam.clone()), s.text, max_w);
-                out.truncated |= cut;
-                w = w.max(g.size().x);
-                out.title = Some((pos2(c.x - g.size().x / 2.0, y + (ts * 1.25 - g.size().y) / 2.0), g));
-                y += ts * 1.25;
+        LabelPlace::Inside { caption_right } => (None, caption_right),
+        LabelPlace::Side { pill, caption_right } => (Some(pill), caption_right),
+    };
+    let readable = |font: f32| font * lod >= crate::paint::MIN_CANVAS_FONT;
+    let show_caption = !n.subtitle.is_empty() && scale >= 0.6;
+    let cap_col = n.subtitle_color.unwrap_or(s.text_weak);
+    match pill_rect {
+        None if !n.title.is_empty() && readable(n.name_font) => {
+            // the name inside: on the glyph backing, within NAME_INNER · r
+            let mut nf = n.name_font;
+            // placeholder colour: painted in the glyph colour of the sphere
+            let mut g = painter.layout_no_wrap(n.title.to_owned(), FontId::new(nf, fam.clone()), Color32::PLACEHOLDER);
+            let room = |f: f32| ((NAME_INNER * r).powi(2) - (0.5 * f).powi(2)).max(0.0).sqrt() - 0.12 * f;
+            if g.size().x / 2.0 > room(nf) {
+                // a measuring difference of a few per cent: a slightly smaller font
+                nf *= (room(nf) * 2.0 / g.size().x).max(0.0);
+                g = painter.layout_no_wrap(n.title.to_owned(), FontId::new(nf, fam.clone()), Color32::PLACEHOLDER);
             }
-            if show_sub {
-                let col = n.subtitle_color.unwrap_or(s.text_weak);
-                let (g, cut) = fit_middle(painter, n.subtitle, FontId::proportional(ss), col, max_w);
-                out.truncated |= cut;
-                w = w.max(g.size().x);
-                out.subtitle = Some((pos2(c.x - g.size().x / 2.0, y + (ss * 1.25 - g.size().y) / 2.0), g));
-                y += ss * 1.25;
-            }
-            if w > 0.0 {
-                let pad = 4.0 * z;
-                out.plate = Rect::from_min_max(pos2(c.x - w / 2.0 - pad, top - 1.0), pos2(c.x + w / 2.0 + pad, y + 1.0));
-            }
-        }
-        LabelPlace::Right => {
-            let (ts, ss) = right_sizes(scale);
-            let (ts, ss) = (ts / lod, ss / lod);
-            if n.title.is_empty() || scale < 0.5 {
-                out.truncated = !n.title.is_empty();
-                return out;
-            }
-            let x0 = c.x + r + 6.0 * z;
-            let (g, cut) = fit_middle(painter, n.title, FontId::new(ts, fam), s.text, 72.0 * scale.min(1.25).max(ts * lod / 11.0) / lod);
-            out.truncated |= cut;
-            let mut w = g.size().x;
-            let gh = g.size().y;
-            out.title = Some((pos2(x0, c.y - gh / 2.0), g));
-            if !n.subtitle.is_empty() && scale >= 0.75 {
-                let col = n.subtitle_color.unwrap_or(s.text_weak);
-                let tg = painter.layout_no_wrap(format!("  {}", n.subtitle), FontId::proportional(ss), col);
-                // share the name's baseline
-                let y = c.y - gh / 2.0 + (gh - tg.size().y) * 0.75;
-                out.subtitle = Some((pos2(x0 + w, y), tg.clone()));
-                w += tg.size().x;
-            } else if !n.subtitle.is_empty() {
+            if nf >= 0.85 * n.name_font && readable(nf) {
+                out.core = name_extent(n.title, nf);
+                out.title = Some((c - g.size() / 2.0, g));
+            } else {
                 out.truncated = true;
             }
-            out.plate = Rect::from_min_max(pos2(x0 - 4.0 * z, c.y - ts * 0.75), pos2(x0 + w + 4.0 * z, c.y + ts * 0.75));
+        }
+        None => out.truncated |= !n.title.is_empty(),
+        Some(p) => {
+            // inside the visible canvas and never over its own sphere
+            let below =
+                if caption_right { None } else { Some(caption_rect(c, r, n.subtitle, false, z, lod).max.y).filter(|y| y.is_finite()) };
+            let p = keep_side_label_in_view(p, c, r, LABEL_GAP * z, below, painter.clip_rect());
+            let font = p.height() / pill::H;
+            if p.is_positive() && readable(font) {
+                let dot = pos2(p.min.x + (pill::PAD_L + pill::DOT / 2.0) * font, p.center().y);
+                let x0 = p.min.x + (pill::PAD_L + pill::DOT + pill::DOT_GAP) * font;
+                let room = p.max.x - pill::PAD_R * font - x0;
+                let cap = (caption_right && !n.subtitle.is_empty())
+                    .then(|| painter.layout_no_wrap(n.subtitle.to_owned(), FontId::proportional(pill::CAP_FONT * font), cap_col));
+                let cap_w = cap.as_ref().map_or(0.0, |g| g.size().x + pill::CAP_GAP * font);
+                let (g, cut) = fit_middle(painter, n.title, FontId::new(font, fam.clone()), s.text, (room - cap_w).max(font));
+                out.truncated |= cut;
+                let name_pos = pos2(x0, p.center().y - g.size().y / 2.0);
+                let caption = cap.map(|cg| {
+                    // shares the name's baseline
+                    let y = p.center().y - g.size().y / 2.0 + (g.size().y - cg.size().y) * 0.75;
+                    (pos2(x0 + g.size().x + pill::CAP_GAP * font, y), cg)
+                });
+                out.pill = Some(SidePill { rect: p, font, dot, name: (name_pos, g), caption });
+            } else {
+                out.truncated = true;
+            }
+        }
+    }
+    let caption_in_pill = caption_right && out.pill.is_some();
+    if !n.subtitle.is_empty() && !caption_in_pill {
+        if show_caption {
+            let size = if caption_right { tag_size(scale) } else { caption_size(scale) } / lod;
+            let max_w = if caption_right { 120.0 * z } else { (2.0 * r + 64.0 * z).max(110.0 * z) }.max(size * 6.0);
+            let (g, cut) = fit_middle(painter, n.subtitle, FontId::proportional(size), cap_col, max_w);
+            out.truncated |= cut;
+            let pos = if caption_right {
+                pos2(c.x + r + LABEL_GAP * z, c.y - g.size().y / 2.0)
+            } else {
+                pos2(c.x - g.size().x / 2.0, c.y + r + LABEL_GAP * z + (size * 1.25 - g.size().y) / 2.0)
+            };
+            let tr = Rect::from_min_size(pos, g.size());
+            out.plate = tr.expand2(vec2(4.0 * z.min(1.0), 1.0));
+            out.subtitle = Some((pos, g));
+        } else {
+            out.truncated = true;
         }
     }
     out
@@ -1124,14 +1373,47 @@ pub struct SphereOut {
     /// Centre and radius actually drawn (hover and drag scale the sphere).
     pub center: Pos2,
     pub radius: f32,
-    /// The label plate (`Rect::NOTHING` without text).
+    /// The text outside the sphere: its plates and side label
+    /// (`Rect::NOTHING` without any).
     pub label_rect: Rect,
     /// Text was shortened or hidden: show it in a tooltip.
     pub truncated: bool,
 }
 
+/// A side label: a soft glass pill on a light floating shadow with a hairline
+/// tinted by the entity's hue, a hue dot that ties it to its sphere, the name
+/// in the heading face and an optional tag after it.
+pub fn side_label(painter: &Painter, p: &SidePill, base: Color32, s: &SphereStyle, emphasis: bool) {
+    let r = p.rect;
+    let rad = CornerRadius::same((r.height() / 2.0).min(255.0) as u8);
+    let blur = (r.height() * 0.55).clamp(3.0, 14.0);
+    let shadow = fa(mix(s.shadow_ink, base, 0.25), if s.dark { 0.55 } else { 0.16 });
+    painter.add(egui::epaint::RectShape::filled(r.translate(vec2(0.0, 0.14 * r.height())), rad, shadow).with_blur_width(blur));
+    painter.rect_filled(r, rad, fa(s.surface, if s.dark { 0.94 } else { 0.97 }));
+    // a faint sheen along the top edge: glass, not a flat box
+    let sheen = Rect::from_min_max(r.min + vec2(r.height() * 0.4, 1.0), pos2(r.max.x - r.height() * 0.4, r.min.y + 1.6));
+    painter.rect_filled(sheen, CornerRadius::same(1), fa(W, if s.dark { 0.07 } else { 0.55 }));
+    let edge = if s.dark { mix(base, W, 0.35) } else { mix(base, INK, 0.15) };
+    let ea = if emphasis {
+        0.85
+    } else if s.dark {
+        0.42
+    } else {
+        0.38
+    };
+    painter.rect_stroke(r, rad, Stroke::new(1.0, fa(edge, ea)), egui::StrokeKind::Inside);
+    let dr = pill::DOT / 2.0 * p.font;
+    painter.circle_filled(p.dot, dr, base);
+    painter.circle_stroke(p.dot, dr, Stroke::new(0.8, fa(outline_color(base, s, false), 0.8)));
+    painter.galley(p.name.0, p.name.1.clone(), s.text);
+    if let Some((pos, g)) = &p.caption {
+        painter.galley(*pos, g.clone(), s.text_weak);
+    }
+}
+
 /// Draw an entity sphere centred at `c` with radius `r`: shadow (unless the
-/// caller drew it), glass body, glyph, decorations and label.
+/// caller drew it), glass body, the name (or glyph) inside, decorations and
+/// the text beside or below it.
 pub fn sphere_node(painter: &Painter, c: Pos2, r: f32, _colors: &Colors, dark: bool, n: &SphereNode<'_>) -> SphereOut {
     let s = SphereStyle::for_theme(dark);
     let k = if n.dragging { 1.08 } else { 1.0 + 0.06 * n.hover.clamp(0.0, 1.0) };
@@ -1139,31 +1421,210 @@ pub fn sphere_node(painter: &Painter, c: Pos2, r: f32, _colors: &Colors, dark: b
     if n.shadow {
         sphere_shadow(painter, c, r, n.base, &s, n.dragging, n.offline);
     }
-    sphere_body(painter, c, r, n.base, &s, n.hover > 0.5 || n.dragging, n.offline);
-    let min_px = if matches!(n.label, LabelPlace::Right) { 8.0 } else { 9.0 };
+    let lay = sphere_layout(painter, c, r, &s, n);
+    // every entity sphere of a diagram has the same dense core, whether it
+    // holds its name or (a long name) its glyph
+    let core = if matches!(n.label, LabelPlace::Hidden) { lay.core } else { lay.core.max(ENTITY_CORE * r) };
+    sphere_body_core(painter, c, r, n.base, &s, n.hover > 0.5 || n.dragging, n.offline, core);
     let ppp = painter.pixels_per_point();
+    let min_px = if r < 20.0 { 8.0 } else { 9.0 };
     if !is_flat(r, ppp) {
-        if n.offline {
-            let size = GLYPH * r;
-            if !n.icon.is_empty() && size * ppp >= min_px {
-                painter.text(c, egui::Align2::CENTER_CENTER, n.icon, FontId::proportional(size), fa(s.text_weak, 0.9));
+        let ink = if n.offline { fa(s.text_weak, 0.9) } else { glyph_color(n.base, &s) };
+        match &lay.title {
+            Some((p, g)) => {
+                // an offline name stays readable on its desaturated core
+                painter.galley(*p, g.clone(), if n.offline { fa(s.text, 0.82) } else { ink });
             }
-        } else {
-            glyph(painter, c, r, n.base, n.icon, &s, min_px);
+            None if n.offline => {
+                let size = GLYPH * r;
+                if !n.icon.is_empty() && size * ppp >= min_px {
+                    painter.text(c, egui::Align2::CENTER_CENTER, n.icon, FontId::proportional(size), ink);
+                }
+            }
+            None => glyph(painter, c, r, n.base, n.icon, &s, min_px),
         }
     }
     sphere_decorations(painter, c, r, &s, n);
-    let lay = sphere_layout(painter, c, r, &s, n);
     if lay.plate.is_positive() {
         label_plate(painter, lay.plate, &s);
-    }
-    if let Some((p, g)) = &lay.title {
-        painter.galley(*p, g.clone(), s.text);
     }
     if let Some((p, g)) = &lay.subtitle {
         painter.galley(*p, g.clone(), s.text_weak);
     }
-    SphereOut { center: c, radius: r, label_rect: lay.plate, truncated: lay.truncated }
+    let mut label_rect = lay.plate;
+    if let Some(p) = &lay.pill {
+        side_label(painter, p, if n.offline { offline_base(n.base) } else { n.base }, &s, n.selected || n.hover > 0.5);
+        label_rect = label_rect.union(p.rect);
+    }
+    SphereOut { center: c, radius: r, label_rect, truncated: lay.truncated }
+}
+
+// ---------------------------------------------------------------------------
+// Side label placement
+// ---------------------------------------------------------------------------
+
+/// What a side label must not cover: spheres (centre, radius), text rects
+/// (captions, other side labels, headers) and tubes (polylines).
+#[derive(Clone, Debug, Default)]
+pub struct LabelObstacles {
+    pub circles: Vec<(Pos2, f32)>,
+    pub rects: Vec<Rect>,
+    pub paths: Vec<Vec<Pos2>>,
+}
+
+/// Whether the segment `a`-`b` crosses (or lies in) `r`.
+fn segment_hits_rect(a: Pos2, b: Pos2, r: Rect) -> bool {
+    if r.contains(a) || r.contains(b) {
+        return true;
+    }
+    // Liang-Barsky clipping
+    let d = b - a;
+    let (mut t0, mut t1) = (0.0f32, 1.0f32);
+    for (p, q) in [(-d.x, a.x - r.min.x), (d.x, r.max.x - a.x), (-d.y, a.y - r.min.y), (d.y, r.max.y - a.y)] {
+        if p.abs() < 1e-6 {
+            if q < 0.0 {
+                return false;
+            }
+        } else {
+            let t = q / p;
+            if p < 0.0 {
+                t0 = t0.max(t);
+            } else {
+                t1 = t1.min(t);
+            }
+            if t0 > t1 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// How badly `rect` collides with `obs` and leaves `bounds` (0 = clear).
+pub fn label_collision(rect: Rect, obs: &LabelObstacles, bounds: Option<Rect>) -> f32 {
+    let mut cost = 0.0;
+    for (c, r) in &obs.circles {
+        let near = pos2(c.x.clamp(rect.min.x, rect.max.x), c.y.clamp(rect.min.y, rect.max.y));
+        let d = (near - *c).length();
+        let m = r + 3.0;
+        if d < m {
+            cost += 1000.0 + (m - d) * 40.0;
+        }
+    }
+    for o in &obs.rects {
+        let i = rect.intersect(*o);
+        if i.is_positive() {
+            cost += 1000.0 + i.area() * 3.0;
+        }
+    }
+    let grown = rect.expand(2.0);
+    for path in &obs.paths {
+        if path.windows(2).any(|w| segment_hits_rect(w[0], w[1], grown)) {
+            cost += 600.0;
+        }
+    }
+    if let Some(b) = bounds {
+        let inside = rect.intersect(b);
+        let out = rect.area() - if inside.is_positive() { inside.area() } else { 0.0 };
+        if out > 0.5 {
+            cost += 500.0 + out * 4.0;
+        }
+    }
+    cost
+}
+
+/// The places a side label of `size` may take around the sphere (`c`, `r`),
+/// in order of preference: right, left (both centred on the sphere), the four
+/// diagonals, above, and below `below_y` (under the kind line, if any).
+pub fn side_label_candidates(c: Pos2, r: f32, size: Vec2, gap: f32, below_y: Option<f32>) -> [Rect; 8] {
+    let (w, h) = (size.x, size.y);
+    let q = std::f32::consts::FRAC_1_SQRT_2 * (r + gap);
+    let below = below_y.map_or(c.y + r + gap, |y| y + gap * 0.5);
+    [
+        Rect::from_min_size(pos2(c.x + r + gap, c.y - h / 2.0), size),
+        Rect::from_min_size(pos2(c.x - r - gap - w, c.y - h / 2.0), size),
+        Rect::from_min_size(pos2(c.x + q, c.y - q - h), size),
+        Rect::from_min_size(pos2(c.x + q, c.y + q), size),
+        Rect::from_min_size(pos2(c.x - q - w, c.y - q - h), size),
+        Rect::from_min_size(pos2(c.x - q - w, c.y + q), size),
+        Rect::from_min_size(pos2(c.x - w / 2.0, c.y - r - gap - h), size),
+        Rect::from_min_size(pos2(c.x - w / 2.0, below), size),
+    ]
+}
+
+/// Smallest on-screen font (points) of a side label: on a zoomed-out canvas
+/// the label keeps its place beside the sphere and grows past its canvas
+/// size rather than turning unreadable.
+pub const MIN_SIDE_FONT: f32 = 9.0;
+
+/// A placed side label: its rect (canvas units at 100 %) and which of the
+/// [`side_label_candidates`] it took.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SidePlace {
+    pub rect: Rect,
+    pub slot: usize,
+}
+
+impl SidePlace {
+    /// The label in painter units for its sphere drawn at (`c`, `r`), with
+    /// the name at `font` × `zoom` but never under [`MIN_SIDE_FONT`]
+    /// on-screen points (`lod`: extra on-screen scale). `below_y`: bottom of
+    /// the sphere's kind line, if any. Returns the rect and the font.
+    #[allow(clippy::too_many_arguments)]
+    pub fn on_screen(
+        &self,
+        c: Pos2,
+        r: f32,
+        name: &str,
+        caption: &str,
+        font: f32,
+        zoom: f32,
+        lod: f32,
+        below_y: Option<f32>,
+    ) -> (Rect, f32) {
+        let lod = if lod > 0.0 { lod } else { 1.0 };
+        let f = (font * zoom).max(MIN_SIDE_FONT / lod);
+        let size = side_label_size(name, caption, f);
+        (side_label_candidates(c, r, size, LABEL_GAP * zoom, below_y)[self.slot.min(7)], f)
+    }
+}
+
+/// Place a side label of `size` beside the sphere (`c`, `r`): the first
+/// place (see [`side_label_candidates`]) that collides with nothing in `obs`
+/// and stays inside `bounds`, else the least colliding one. The sphere's
+/// own circle in `obs` is ignored. Add the result to `obs` before placing
+/// the next label.
+pub fn place_side_label(c: Pos2, r: f32, size: Vec2, gap: f32, below_y: Option<f32>, obs: &LabelObstacles, bounds: Option<Rect>) -> Rect {
+    place_side_label_slot(c, r, size, gap, below_y, obs, bounds).rect
+}
+
+/// [`place_side_label`] that also tells which candidate it took.
+pub fn place_side_label_slot(
+    c: Pos2,
+    r: f32,
+    size: Vec2,
+    gap: f32,
+    below_y: Option<f32>,
+    obs: &LabelObstacles,
+    bounds: Option<Rect>,
+) -> SidePlace {
+    let own = |o: &(Pos2, f32)| (o.0 - c).length() < 0.5;
+    let others = LabelObstacles {
+        circles: obs.circles.iter().filter(|o| !own(o)).copied().collect(),
+        rects: obs.rects.clone(),
+        paths: obs.paths.clone(),
+    };
+    let mut best = (f32::INFINITY, SidePlace { rect: Rect::NOTHING, slot: 0 });
+    for (i, cand) in side_label_candidates(c, r, size, gap, below_y).into_iter().enumerate() {
+        let cost = label_collision(cand, &others, bounds) + i as f32 * 0.01;
+        if cost < 1.0 {
+            return SidePlace { rect: cand, slot: i };
+        }
+        if cost < best.0 {
+            best = (cost, SidePlace { rect: cand, slot: i });
+        }
+    }
+    best.1
 }
 
 /// FL rings, selection / focus, activity, LED and badge of a sphere.
@@ -1198,7 +1659,7 @@ pub const API_ANGLE_DEG: f32 = -35.0;
 /// Centre and radius of the API satellite of a main server sphere at
 /// (`main`, `main_r`), both on screen; `zoom` scales the satellite.
 pub fn api_satellite_geom(main: Pos2, main_r: f32, zoom: f32) -> (Pos2, f32) {
-    let r = radius::API * zoom;
+    let r = api_radius() * zoom;
     let d = main_r + r + 10.0 * zoom;
     let a = API_ANGLE_DEG.to_radians();
     (main + vec2(a.cos(), a.sin()) * d, r)
@@ -1221,8 +1682,14 @@ pub struct ApiSatellite<'a> {
     pub offline: bool,
 }
 
-/// Width (canvas units at zoom 1) the satellite's label takes right of it.
-pub const API_LABEL_W: f32 = 112.0;
+/// Radius (canvas units at zoom 1) of the API satellite: it holds its name.
+pub fn api_radius() -> f32 {
+    group_radius([nerl_model::defs::API_SERVER], size::API)
+}
+
+/// Width (canvas units at zoom 1) the satellite's tag (`:port`, `on device`)
+/// takes right of it.
+pub const API_LABEL_W: f32 = 84.0;
 
 /// Draw the control rod and the API satellite of the main server sphere
 /// (`main`, `main_r`); returns the satellite's hit rect (sphere and label).
@@ -1240,8 +1707,9 @@ pub fn api_satellite(painter: &Painter, main: Pos2, main_r: f32, colors: &Colors
         nerl_model::defs::API_SERVER,
         a.note.unwrap_or(&port_tag),
         a.zoom,
-        LabelPlace::Right,
+        LabelPlace::Inside { caption_right: true },
     );
+    n.name_font = size::API.font * a.zoom;
     n.hover = if a.hover { 1.0 } else { 0.0 };
     n.selected = a.selected;
     n.lod_scale = a.lod_scale;
@@ -1489,29 +1957,64 @@ pub fn sync_arc_points(a: Pos2, ra: f32, b: Pos2, rb: f32, zoom: f32) -> [Pos2; 
     [s0, pos2(s0.x, yd), pos2(s1.x, yd), s1]
 }
 
-/// Worker comb geometry (canvas units): bus and first worker row below the
-/// client centre, row pitch, worker pitch, workers per row.
-pub mod comb {
-    pub const BUS: f32 = 80.0;
-    pub const ROW: f32 = 108.0;
-    pub const ROW_PITCH: f32 = 62.0;
-    pub const PITCH: f32 = 124.0;
-    pub const PER_ROW: usize = 4;
+/// Room (canvas units) a worker's tag (backend, `FL server`) takes right of
+/// its sphere on a comb.
+pub const WORKER_TAG_W: f32 = 58.0;
+
+/// Worker comb geometry (canvas units) under a client of radius `client_r`
+/// whose workers have radius `worker_r`: bus and first worker row below the
+/// client centre, row pitch and worker pitch. The bus runs under the
+/// client's kind line; each worker unit is its sphere and its tag.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Comb {
+    pub bus: f32,
+    pub row: f32,
+    pub row_pitch: f32,
+    pub pitch: f32,
+    pub worker_r: f32,
 }
 
-/// Centre of worker `i` of `n` on the comb under a client centred at `c`
-/// (canvas units): at most [`comb::PER_ROW`] per row, the sphere-and-label
-/// units centred under the client.
-pub fn comb_worker(c: Pos2, n: usize, i: usize) -> Pos2 {
-    let per = comb::PER_ROW;
-    let (row, col) = (i / per, i % per);
-    let full_rows = n / per;
-    let in_row = if row < full_rows { per } else { n % per };
-    let in_row = if in_row == 0 { per } else { in_row };
-    // a lone worker sits straight under its client (a straight stem); a row
-    // shifts left so the sphere-and-label units centre under the client
-    let shift = if n == 1 { 0.0 } else { 24.0 };
-    pos2(c.x + (col as f32 - (in_row as f32 - 1.0) / 2.0) * comb::PITCH - shift, c.y + comb::ROW + row as f32 * comb::ROW_PITCH)
+impl Comb {
+    /// Workers per row.
+    pub const PER_ROW: usize = 4;
+
+    pub fn new(client_r: f32, worker_r: f32) -> Comb {
+        // the client's kind line: gap and one line of caption_size(1.0)
+        let bus = client_r + LABEL_GAP + 13.5 + 12.0;
+        Comb {
+            bus,
+            row: bus + 14.0 + worker_r,
+            row_pitch: 2.0 * worker_r + 20.0,
+            pitch: 2.0 * worker_r + LABEL_GAP + WORKER_TAG_W + 20.0,
+            worker_r,
+        }
+    }
+
+    /// Horizontal shift of a row so the sphere-and-tag units centre under
+    /// the client (a lone worker sits straight under it: a straight stem).
+    pub fn shift(&self, n: usize) -> f32 {
+        if n == 1 {
+            0.0
+        } else {
+            (LABEL_GAP + WORKER_TAG_W) / 2.0
+        }
+    }
+
+    /// Centre of worker `i` of `n` under a client centred at `c`: at most
+    /// [`Comb::PER_ROW`] per row.
+    pub fn worker(&self, c: Pos2, n: usize, i: usize) -> Pos2 {
+        let per = Comb::PER_ROW;
+        let (row, col) = (i / per, i % per);
+        let full_rows = n / per;
+        let in_row = if row < full_rows { per } else { n % per };
+        let in_row = if in_row == 0 { per } else { in_row };
+        pos2(c.x + (col as f32 - (in_row as f32 - 1.0) / 2.0) * self.pitch - self.shift(n), c.y + self.row + row as f32 * self.row_pitch)
+    }
+
+    /// Gap between the bus and the worker row below it.
+    pub fn bus_gap(&self) -> f32 {
+        self.row - self.bus
+    }
 }
 
 /// The hosting comb under a client at (`c`, `r`) with workers (radius `wr`)

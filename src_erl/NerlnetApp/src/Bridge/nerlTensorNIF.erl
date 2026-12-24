@@ -77,7 +77,10 @@ map2_nif(_Op, _BinaryA, _BinaryB, _Type) -> exit(nif_library_not_loaded).
 map1_nif(_Op, _Binary, _Type, _Arg) -> exit(nif_library_not_loaded).
 %% L2 norm sqrt(Σ x²) -> float()
 l2_norm_nif(_Binary, _Type) -> exit(nif_library_not_loaded).
+%% Robust kernels below are column blocked: extra memory O(N x block + N²), never a
+%% double copy of every update.
 %% Symmetric matrix of squared L2 distances between tensors (Krum) -> [[float()]]
+%% (no fused multiply-add: same distances on every platform; a non finite distance raises)
 pairwise_sq_dist_nif(_Binaries, _Type) -> exit(nif_library_not_loaded).
 %% Coordinate-wise median (even count: mean of the two middle values) -> {Binary, Type}
 coord_median_nif(_Binaries, _Type) -> exit(nif_library_not_loaded).

@@ -105,7 +105,7 @@ export const ENTITIES = {
   ps: {
     title: 'Federated server', plain: 'In federated learning, the worker that blends everyone\'s updates into one shared model.',
     tags: [['collaborations', 'cyan'], ['w2wCom', '']],
-    body: 'One worker is the server and the others are clients: after a number of local steps each client sends its update, the server aggregates them (FedAvg, FedProx, FedAdam, median, Krum …) in rounds and sends the new weights back. Hierarchical, gossip and fusion paradigms are declared the same way.',
+    body: 'One worker is the server and the others are clients: after a number of local steps each client sends its update, the server aggregates them (FedAvg, FedProx, FedAdam, median, Krum …) in rounds and sends the new weights back, or, in buffered mode (FedBuff), every few updates without waiting for anyone. The way back can be int8 deltas that every client rebuilds exactly. Hierarchical, gossip and fusion paradigms are declared the same way.',
     where: ['src_erl/NerlnetApp/src/Bridge/Federated/nerlFedServer.erl', 'src_erl/NerlnetApp/src/Bridge/Common/w2wCom.erl'],
     config: '"collaborations": [{ "paradigm": "federated", "roles": { "server", "clients" }, "strategy": … }]',
     talks: 'Federated client workers',

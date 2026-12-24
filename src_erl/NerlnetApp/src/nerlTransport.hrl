@@ -16,8 +16,10 @@
 
 %% weighted round robin weights of the link queues (control, fl, data, bulk)
 -define(WRR_WEIGHTS, {8, 4, 2, 1}).
-%% retries of a failed HTTP request per class (control, fl, data, bulk)
--define(CLASS_RETRIES, {2, 2, 0, 0}).
+%% retries of a failed HTTP request per class (control, fl, data, bulk). A lost control
+%% message (clientIdle, sourceDone, ...) leaves the experiment waiting forever: 10 retries
+%% (backoff 100+200+..+1000 ms, about 5.5 s) outlive a short burst of connect failures
+-define(CLASS_RETRIES, {10, 2, 0, 0}).
 -define(RETRY_BACKOFF_MS, 100).          % retry n waits n * RETRY_BACKOFF_MS
 
 %% actions of each class (anything else is bulk)
@@ -27,7 +29,7 @@
                           <<"startCasting">>, <<"stopCasting">>, <<"clientReady">>, <<"dataReady">>,
                           <<"sourceDone">>, <<"ackPy">>, <<"apiserver_ack_validation">>, <<"jsonReceived">>,
                           <<"start_stream">>, <<"end_stream">>, <<"credit">>]).
--define(FL_ACTIONS, [<<"worker_to_worker_msg">>, <<"custom_worker_message">>, <<"pass">>, <<"flRound">>]).
+-define(FL_ACTIONS, [<<"worker_to_worker_msg">>, <<"custom_worker_message">>, <<"pass">>, <<"flRound">>, <<"gossipMix">>]).
 -define(DATA_ACTIONS, [<<"batch">>, <<"batchMulti">>]).
 
 %% Actions that must not overtake anything queued before them on the same link

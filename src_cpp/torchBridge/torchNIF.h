@@ -44,6 +44,7 @@ static ErlNifFunc nif_funcs[] = {
     {"get_weights_nif", 1, get_weights_nif, DIRTY_CPU},
     {"set_weights_nif", 3, set_weights_nif, DIRTY_CPU},
     {"set_fedprox_anchor_nif", 3, set_fedprox_anchor_nif, DIRTY_CPU},
+    {"train_accuracy_nif", 1, train_accuracy_nif, DIRTY_CPU},
     {"get_param_count_nif", 1, get_param_count_nif, DIRTY_CPU},
     {"get_distributed_system_train_labels_count_nif", 1, get_distributed_system_train_labels_count_nif, DIRTY_CPU},
     // checkpoints / introspection

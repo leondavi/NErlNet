@@ -118,6 +118,33 @@ Main server API (used by the ApiServer): `POST /saveModels` and `POST /loadModel
 body `{"request": <u32>, "workers": [names] | "all", "dir": "..."}`; the report is posted to the
 ApiServer at `/modelsCheckpoint`.
 
+## Between the ApiServer and the main server
+
+- **Uploading source data** (`/updateCSV`): each source's CSV piece is compressed with zlib level 1
+  by default (`NERLNET_CSV_ZLIB_LEVEL=0..9`, or `Transmitter(csv_zlib_level=)`; `6` was the default
+  before 1.7.4 and suits links below about 1 MB/s). Every Nerlnet version decompresses any level.
+  Sources are sent one at a time, in order, while the next piece is read and compressed in the
+  background. 201 MB over 1 Gb/s: about 10 s in 1.7.3, under 2 s in 1.7.4.
+- **Connections**: the ApiServer reuses one connection to the main server and opens a new one after
+  4 s without requests, so a request never meets a connection the main server is closing for
+  idleness. The ApiServer's receiver keeps the main server's connection open (HTTP keep-alive)
+  instead of one TCP connection per message, which could use up the ports of a single host.
+- **Delivery to the ApiServer**: every ack and results chunk is retried for up to 15 s (7 attempts,
+  backoff 250 ms doubling up to 4 s) before it goes through the router, so an ApiServer that
+  restarts or is briefly unreachable loses nothing. Retries carry the same `x-nerl-ack-seq`, so the
+  ApiServer drops duplicates. Once the ApiServer is clearly gone, later messages are tried once
+  until it answers again.
+- **Busy main server**: while the sources are casting, `/clientsPhaseUpdate`, `/updateCSV` and a
+  `/startCasting` that cannot run are answered `409 Busy: main server refused the request, <reason>`
+  instead of being dropped. A phase update is still accepted after casting ends, even while a client
+  has not reported the end of the phase: that is how a run whose client never answered is left.
+- **A phase fails fast when its session goes away**: while a phase waits for the sources to finish,
+  the ApiServer polls `GET /status` of the devices every 2 s and raises `NerlnetMainServerError`
+  with the reason when the session ended or was reset, another session replaced it, or a device
+  stopped answering for 60 s. Before, the phase waited forever.
+- **Control messages** between entities (`clientIdle`, `sourceDone`, ...) are retried for about
+  5.5 s instead of about 300 ms, so a short burst of failed connects no longer hangs a run.
+
 ## Workers and native code: limits to know
 
 - **Dirty schedulers.** Train and predict calls run on the dirty CPU schedulers of the node

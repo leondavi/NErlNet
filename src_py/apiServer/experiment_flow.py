@@ -15,6 +15,7 @@ from stats_aec import *
 from experiment_phase import *
 from partitioning import *
 from nerlFLDB import NerlFLDB
+from nerlGossipDB import NerlGossipDB
 
 # Todo check imports and remove unused ones
 
@@ -224,6 +225,10 @@ class ExperimentFlow():
     def get_fl_rounds_df(self):
         """Federated learning round records of all phases (one row per phase, collaboration, round)"""
         return NerlFLDB.merge([exp_phase.get_nerl_fl_db() for exp_phase in self.exp_phase_list]).get_rounds_df()
+
+    def get_gossip_mixes_df(self):
+        """Gossip mix records of all phases (one row per phase, collaboration, peer, mix / consensus round)"""
+        return NerlGossipDB.merge([exp_phase.get_nerl_gossip_db() for exp_phase in self.exp_phase_list]).get_mixes_df()
 
         
     def print(self):

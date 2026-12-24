@@ -100,6 +100,123 @@ def test_ttl_follows_the_runtime():
         "(4 hops: apiServer \u2192 r1 \u2192 r2 \u2192 r3 \u2192 c1)"]
 
 
+def _detour_warnings(warnings):
+    return [w for w in warnings if "failover detour" in w]
+
+
+def _undirected(pairs):
+    return [edge for a, b in pairs for edge in ((a, b), (b, a))]
+
+
+def test_failover_detour_ttl_ring():
+    """A detoured frame keeps its TTL: ring of four with failover, 4-hop paths, 5-hop detours."""
+    dc = dc_routers(["r1", "r2", "r3", "r4"], "0", failover="true")
+    result = rp.compute(rp.conn_edges(RING4), dc=dc, conn=RING4)
+    assert result.ok and _detour_warnings(result.warnings) == []
+    assert result.longest_path == (4, ["apiServer", "r1", "r2", "r3", "c1"])
+    assert result.longest_detour == (5, ["apiServer", "r1", "r4", "r3", "r2", "s1"], "r1", "r4")
+    dc["nerlnetSettings"] = {"routing": {"ttl": 5}}
+    assert _detour_warnings(rp.validate(dc, RING4)[1]) == []
+    dc["nerlnetSettings"]["routing"]["ttl"] = 4  # enough for every primary path: a warning, not an error
+    errors, warnings, _ = rp.validate(dc, RING4)
+    assert errors == []
+    assert _detour_warnings(warnings) == [
+        "nerlnetSettings.routing.ttl 4 should be at least 5, the longest path with one failover detour "
+        "(apiServer \u2192 r1 \u2192 r4 \u2192 r3 \u2192 r2 \u2192 s1, detour at r1 via r4); "
+        "frames on that detour would expire"]
+    dc["nerlnetSettings"]["routing"]["ttl"] = 3
+    assert rp.validate(dc, RING4)[0][0].startswith("nerlnetSettings.routing.ttl 3 must be at least the longest")
+    dc["nerlnetSettings"]["routing"]["ttl"] = 4
+    dc["nerlnetSettings"]["transport"] = {"wire": "legacy"}  # no detours without frames
+    result = rp.compute(rp.conn_edges(RING4), dc=dc, conn=RING4)
+    assert result.longest_detour is None and _detour_warnings(result.warnings) == []
+
+
+def test_failover_off_has_no_detour():
+    dc = dc_routers(["r1", "r2", "r3", "r4"], "0")
+    dc["nerlnetSettings"] = {"routing": {"ttl": 4}}
+    result = rp.compute(rp.conn_edges(RING4), dc=dc, conn=RING4)
+    assert result.ok and result.warnings == [] and result.longest_detour is None
+
+
+def test_failover_line_has_no_alternate():
+    edges = _undirected([("c1", "r1"), ("r1", "r2"), ("r2", "r3"), ("r3", "c2")])
+    dc = dc_routers(["r1", "r2", "r3"], "0", failover="true")
+    dc["nerlnetSettings"] = {"routing": {"ttl": 4}}
+    result = rp.compute(edges, dc=dc)
+    assert result.ok and result.longest_detour is None and _detour_warnings(result.warnings) == []
+
+
+LONG_ALTERNATE = _undirected([("c1", "r1"), ("r1", "r2"), ("r2", "c2"), ("r1", "r3"), ("r3", "r4"),
+                              ("r4", "r5"), ("r5", "r2")])
+
+
+def _long_alternate(static=None):
+    dc = {"routers": [{"name": r, "failover": str(r == "r1").lower()} for r in ["r1", "r2", "r3", "r4", "r5"]],
+          "nerlnetSettings": {"routing": {"ttl": 5}}}
+    routing = {"linkCosts": {"r1<->r3": 10}}
+    if static:
+        routing["staticRoutes"] = static
+    return rp.compute(LONG_ALTERNATE, dc=dc, conn={"routing": routing})
+
+
+def test_failover_alternate_longer_than_primary():
+    result = _long_alternate()
+    assert result.alternate("r1", "r2") == ("r3", "link")
+    assert result.longest_path == (5, ["c1", "r1", "r2", "r5", "r4", "r3"])
+    assert result.longest_detour == (6, ["c1", "r1", "r3", "r4", "r5", "r2", "c2"], "r1", "r3")
+    assert [w.split(",")[0] for w in _detour_warnings(result.warnings)] == [
+        "nerlnetSettings.routing.ttl 5 should be at least 6"]
+
+
+def test_failover_static_routes_are_not_detoured():
+    result = _long_alternate({"r1": {"c2": "r2", "r2": "r2"}})
+    assert result.alternate("r1", "c2") is None and result.alternate("r1", "r2") is None
+    hops, _, at, via = result.longest_detour
+    assert hops < 6 and (at, via) == ("r1", "r3")
+    assert _detour_warnings(result.warnings) == []
+
+
+def test_failover_detour_matches_brute_force():
+    """Longest detour = brute force over every forwarding walk of every origin."""
+    rng = random.Random(20261224)
+    for _ in range(100):
+        n_routers = 3 + rng.randint(1, 6)
+        routers = [f"r{i}" for i in range(1, n_routers + 1)]
+        pairs = [(routers[rng.randrange(i)], routers[i]) for i in range(1, n_routers)]
+        pairs += [(a, b) for a in routers for b in routers if a < b and rng.random() < 0.25]
+        pairs += [(f"e{i}", rng.choice(routers)) for i in range(1, 2 + rng.randint(1, 4))]
+        policy = rng.choice(["0", "1"])
+        failover = {r for r in routers if rng.random() < 0.5}
+        dc = {"routers": [{"name": r, "policy": policy, "failover": str(r in failover).lower()} for r in routers]}
+        result = rp.compute(_undirected(pairs), dc=dc)
+        assert result.ok
+
+        def branches(x, d):
+            if x in routers and policy == "1":
+                return result.candidates_of(x, d)
+            return [result.next_hop(x, d)]
+
+        def post(x, d):
+            return 0 if x == d else 1 + max(post(y, d) for y in branches(x, d))
+
+        def walks(x, d, k):
+            if x == d:
+                return [(d, k)]
+            return [(x, k)] + [w for y in branches(x, d) for w in walks(y, d, k + 1)]
+
+        vertices = result.graph.vertices
+        expected = max([0] + [k + 1 + post(result.alternate(r, d)[0], d)
+                              for d in vertices for o in vertices if o != d
+                              for r, k in walks(o, d, 0) if r in failover and result.alternate(r, d)])
+        if result.longest_detour is None:
+            assert expected == 0
+        else:
+            hops, path, at, via = result.longest_detour
+            assert hops == expected == len(path) - 1
+            assert path[path.index(at) + 1] == via and at not in path[path.index(at) + 1:]
+
+
 def test_self_loop_is_ignored():
     edges = [("r1", "r1"), ("r1", "c1"), ("c1", "r1"), ("r1", "r2"), ("r2", "r1"), ("r2", "c2"), ("c2", "r2")]
     result = rp.compute(edges, routers=["r1", "r2"])

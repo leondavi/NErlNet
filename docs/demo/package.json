@@ -1,6 +1,6 @@
 {
   "name": "nerlnet-demo-video",
-  "version": "1.7.0",
+  "version": "1.7.4",
   "private": true,
   "description": "Frame-by-frame renderer of the 60-second Nerlnet demo video (headless Chrome + ffmpeg)",
   "type": "module",

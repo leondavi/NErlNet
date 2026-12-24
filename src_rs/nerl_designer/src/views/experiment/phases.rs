@@ -37,8 +37,7 @@ pub fn timeline(v: &mut ExperimentView, ui: &mut Ui, e: &mut Experiment, env: &E
     egui::ScrollArea::horizontal().id_salt("exp-timeline").show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            for pi in 0..e.phases.len() {
-                let p = &e.phases[pi];
+            for (pi, p) in e.phases.iter().enumerate() {
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(CARD_W, CARD_H), Sense::click());
                 nerl_theme::widgets::focus_ring(ui, &resp, 12.0);
                 let selected = pi == v.selected_phase;

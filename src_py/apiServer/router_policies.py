@@ -65,7 +65,9 @@ class RoutingResult:
         routers, policies, router_options, settings, link_costs {"default": c, (a, b): c},
         costs_present, next_hops {origin: {dest: hop}}, candidates {router: {dest: [hops]}},
         static, next_hop_weights, alternates {router: {dest: (via, "node"|"link")}},
-        coverage {router: {"covered", "total", "pct"}}, longest_path (hops, [path])
+        coverage {router: {"covered", "total", "pct"}}, longest_path (hops, [path]),
+        longest_detour (hops, [path], router, alternate) or None: the longest path with one
+        failover detour (routers with failover on, frame wire)
     """
 
     def __init__(self):
@@ -85,6 +87,7 @@ class RoutingResult:
         self.alternates = {}
         self.coverage = {}
         self.longest_path = (0, [])
+        self.longest_detour = None
 
     # ---- queries (same as the nerlRouting API) ----
     def next_hop(self, origin, dest):
@@ -144,6 +147,9 @@ class RoutingResult:
                            for router, alternates in self.alternates.items()},
             "coverage": {router: dict(coverage) for router, coverage in self.coverage.items()},
             "longestPath": {"hops": hops, "path": list(path)},
+            "longestDetour": None if self.longest_detour is None else {
+                "hops": self.longest_detour[0], "path": list(self.longest_detour[1]),
+                "at": self.longest_detour[2], "via": self.longest_detour[3]},
         }
 
     def describe(self, name=None) -> str:
@@ -353,20 +359,26 @@ def _build(result: RoutingResult, router_set: set, warnings0: list):
     if errors:
         result.errors = _finish(errors)
         return
-    hops, longest = _longest_path(vertices, branches)
+    hops, longest, memos = _longest_path(vertices, branches)
     ttl = result.settings["ttl"]
     if ttl < hops:
         result.errors = [f"nerlnetSettings.routing.ttl {ttl} must be at least the longest forwarding path "
                          f"({hops} hops: {ARROW.join(longest)})"]
         return
     result.longest_path = (hops, longest)
-    _finish_ok(result, router_set, branches, dist_r, dist_u, warnings0)
+    _finish_ok(result, router_set, branches, memos, dist_r, dist_u, warnings0)
 
 
-def _finish_ok(result: RoutingResult, router_set, branches, dist_r, dist_u, warnings0):
+def _finish_ok(result: RoutingResult, router_set, branches, memos, dist_r, dist_u, warnings0):
     vertices = result.graph.vertices
     routers = result.routers
     result.alternates, result.coverage = _alternates(routers, vertices, branches, result, router_set)
+    result.longest_detour = _longest_detour(vertices, branches, memos, result)
+    ttl = result.settings["ttl"]
+    detour_warn = [f"nerlnetSettings.routing.ttl {ttl} should be at least {hops}, the longest path with one "
+                   f"failover detour ({ARROW.join(path)}, detour at {at} via {via}); frames on that detour "
+                   f"would expire"
+                   for hops, path, at, via in [result.longest_detour or (0, [], None, None)] if ttl < hops]
 
     transit = []
     for o in vertices:
@@ -402,7 +414,7 @@ def _finish_ok(result: RoutingResult, router_set, branches, dist_r, dist_u, warn
     weights_info = [f"router {r}: nextHopWeights are not applied yet (equal weights are used)"
                     for r in result.next_hop_weights]
     result.ok = True
-    result.warnings = _finish(warnings0 + transit + failover_warn)
+    result.warnings = _finish(warnings0 + transit + failover_warn + detour_warn)
     result.infos = _finish(ecmp_info + static_info + coverage_info + weights_info)
 
 
@@ -573,7 +585,8 @@ def _rotate(cycle, start):
 
 
 def _longest_path(vertices, branches):
-    """Longest forwarding path in hops; ties: first origin, then destination (byte order), then first branch."""
+    """Longest forwarding path in hops; ties: first origin, then destination (byte order), then first branch.
+    Also returns the memo of every destination {d: {v: (hops, next)}}."""
     memos = {}
     for d in vertices:
         br, memo = branches[d], {}
@@ -607,7 +620,69 @@ def _longest_path(vertices, branches):
                     v = memo[v][1]
                     walk.append(v)
                 best_hops, best_path = memo[o][0], walk
-    return best_hops, best_path
+    return best_hops, best_path, memos
+
+
+def _walk(memo, v, d):
+    walk = [v]
+    while v != d:
+        v = memo[v][1]
+        walk.append(v)
+    return walk
+
+
+def _longest_detour(vertices, branches, memos, result: RoutingResult):
+    """Longest path with one failover detour, (hops, path, router, alternate) or None.
+
+    A frame towards d reaches router r (failover on, frame wire) on the longest forwarding
+    path ending at r, r hands it to its alternate n (one hop, same TTL, REROUTED: never
+    detoured again) and n forwards it on its longest forwarding path to d. Routers and
+    destinations in byte order, ties keep the first; the path to r is the longest-predecessor
+    walk (ties: smallest name), the path from n the longest forwarding path memo.
+    """
+    failover = [r for r in result.routers
+                if result.settings["wire"] != "legacy" and result.router_options[r]["failover"]]
+    if not failover:
+        return None
+    pres = {d: _longest_to(vertices, d, branches[d]) for d in vertices}
+    best_hops, best = 0, None
+    for r in failover:
+        alts = result.alternates.get(r, {})
+        for d in sorted(alts):
+            n = alts[d][0]
+            pre, memo = pres[d], memos[d]
+            hops = pre[r][0] + 1 + memo[n][0]
+            if hops > best_hops:
+                back, v = [r], r
+                while pre[v][1] is not None:
+                    v = pre[v][1]
+                    back.append(v)
+                best_hops, best = hops, (hops, back[::-1] + _walk(memo, n, d), r, n)
+    return best
+
+
+def _longest_to(vertices, d, br) -> dict:
+    """Longest forwarding path towards d ending at every vertex: {v: (hops, predecessor or None)}."""
+    preds = {}
+    for x in vertices:
+        if x != d:
+            for n in br[x]:
+                preds.setdefault(n, []).append(x)
+    memo = {}
+
+    def longest_to(v):
+        if v not in memo:
+            best = (0, None)
+            for x in sorted(preds.get(v, [])):
+                h = longest_to(x) + 1
+                if h > best[0]:
+                    best = (h, x)
+            memo[v] = best
+        return memo[v][0]
+
+    for v in vertices:
+        longest_to(v)
+    return memo
 
 
 def _reach_sets(vertices, d, br) -> dict:

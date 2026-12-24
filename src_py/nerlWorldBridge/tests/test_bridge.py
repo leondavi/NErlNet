@@ -430,6 +430,22 @@ class BridgeServerTest(unittest.TestCase):
         train = PhaseResultsCollector(Stats(FakePhase("train", "training")), 0, "train", "training", 1.0).collect()
         self.assertEqual([r["round"] for r in train["fl_rounds"]], [0, 1])
 
+    def test_gossip_mixes_are_collected_and_written(self):
+        from results import PhaseResultsCollector, write_results
+        mixes = [{"collaboration": "g", "peer": "p1", "kind": "mix", "mix": 1, "consensus_distance": 0.5},
+                 {"collaboration": "g", "peer": "p1", "kind": "final", "agreed": True, "consensus_distance": None}]
+
+        class Stats(FakeStats):
+            def get_gossip_mixes_df(self):
+                return FakeFrame(mixes)
+        train = PhaseResultsCollector(Stats(FakePhase("train", "training")), 0, "train", "training", 1.0).collect()
+        self.assertEqual(train["gossip_mixes"], mixes)
+        plain = PhaseResultsCollector(FakeStats(FakePhase("train", "training")), 0, "train", "training", 1.0).collect()
+        self.assertEqual(plain["gossip_mixes"], [])   # older ApiServer: no gossip records
+        with tempfile.TemporaryDirectory() as results_dir:
+            written = write_results(results_dir, {"phases": [train]})
+            self.assertIn(os.path.join(results_dir, "phase1_train_gossip_mixes.csv"), written)
+
     def test_participation_is_attached_to_rounds(self):
         from results import attach_participation
         rounds = [{"collaboration": "fl1", "round": 1}, {"collaboration": "fl1", "round": 2}]
@@ -489,7 +505,7 @@ class FlRoundWatcherTest(unittest.TestCase):
 
         emitter = Emitter()
         original = (session.live_fl_rounds, session.FL_POLL_INTERVAL_S)
-        session.live_fl_rounds = lambda phase, flow: [{"collaboration": "fl1", "round": 1}]
+        session.live_fl_rounds = lambda phase, flow, **options: [{"collaboration": "fl1", "round": 1}]
         session.FL_POLL_INTERVAL_S = 0.01
         try:
             watcher = session.FlRoundWatcher(emitter, phase=None, phase_index=0)

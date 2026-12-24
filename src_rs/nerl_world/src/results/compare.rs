@@ -105,7 +105,7 @@ impl CompareRow {
 
     /// Samples per second over the whole run.
     pub fn throughput(&self) -> Option<f64> {
-        (self.duration_s > 0.0 && self.samples > 0.0).then(|| self.samples / self.duration_s)
+        (self.duration_s > 0.0 && self.samples > 0.0).then_some(self.samples / self.duration_s)
     }
 
     pub fn time_to_target(&self, axis: XAxis, target: f64) -> Option<f64> {

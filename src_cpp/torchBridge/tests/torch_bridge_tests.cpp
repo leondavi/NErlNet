@@ -28,6 +28,7 @@
 #include "TorchOptim.h"
 #include "TorchTensorCodec.h"
 #include "optimizer_reference_data.h"
+#include "../common/trainAccuracy.h"
 
 using namespace nerlnet::torchbridge;
 
@@ -1119,6 +1120,130 @@ void test_checkpoint_and_update()
     EXPECT_THROWS_WITH(a.update_train_params({{"model_spec", "linear(in=4,out=2)"}}), "cannot replace the model");
 }
 
+// ---------------------------------------------------------------------------
+// Training accuracy (federated global_accuracy)
+// ---------------------------------------------------------------------------
+void test_train_accuracy_helper()
+{
+    using nerlnet::AccuracyMode;
+    using nerlnet::train_accuracy;
+    const float pred[] = {0.1F, 0.9F, 0.8F, 0.2F, 0.3F, 0.7F, 0.6F, 0.4F}; // argmax 1 0 1 0
+    const float onehot[] = {0, 1, 1, 0, 1, 0, 1, 0};                     // classes 1 0 0 0
+    const float indices[] = {1, 0, 0, 0};
+    EXPECT(train_accuracy(pred, 4, 2, onehot, 2, AccuracyMode::Argmax) == 0.75);
+    EXPECT(train_accuracy(pred, 4, 2, indices, 1, AccuracyMode::Argmax) == 0.75);
+    const float soft[] = {0.2F, 0.8F, 0.6F, 0.4F, 0.3F, 0.7F, 0.9F, 0.1F}; // probability rows: argmax 1 0 1 0
+    EXPECT(train_accuracy(pred, 4, 2, soft, 2, AccuracyMode::Argmax) == 1.0);
+    // not a classification: continuous targets, out of range / fractional classes, one output
+    const float regression[] = {0.5F, 2.0F, -1.0F, 0.3F, 0.1F, 0.1F, 3.0F, 1.0F};
+    EXPECT(!train_accuracy(pred, 4, 2, regression, 2, AccuracyMode::Argmax));
+    const float out_of_range[] = {1, 0, 2, 0};
+    EXPECT(!train_accuracy(pred, 4, 2, out_of_range, 1, AccuracyMode::Argmax));
+    const float fractional[] = {1, 0, 0.5F, 0};
+    EXPECT(!train_accuracy(pred, 4, 2, fractional, 1, AccuracyMode::Argmax));
+    EXPECT(!train_accuracy(pred, 8, 1, regression, 1, AccuracyMode::Argmax));
+    EXPECT(!train_accuracy(pred, 2, 4, onehot, 2, AccuracyMode::Argmax)); // label / output widths differ
+    EXPECT(!train_accuracy(pred, 0, 2, onehot, 2, AccuracyMode::Argmax));
+    // binary: every element vs a 0 / 1 label, threshold 0.5 (bce) or 0 (bce_logits)
+    const float probs[] = {0.9F, 0.2F, 0.6F, 0.4F};
+    const float bits[] = {1, 0, 0, 0};
+    EXPECT(train_accuracy(probs, 4, 1, bits, 1, AccuracyMode::Binary) == 0.75);
+    const float logits[] = {2.0F, -1.0F, 0.5F, -0.1F};
+    EXPECT(train_accuracy(logits, 4, 1, bits, 1, AccuracyMode::BinaryLogits) == 0.75);
+    EXPECT(train_accuracy(probs, 2, 2, bits, 2, AccuracyMode::Binary) == 0.75); // multi-label
+    const float soft_bits[] = {1, 0, 0.5F, 0};
+    EXPECT(!train_accuracy(probs, 4, 1, soft_bits, 1, AccuracyMode::Binary));
+    EXPECT(nerlnet::accuracy_mode_for_loss("bce") == AccuracyMode::Binary);
+    EXPECT(nerlnet::accuracy_mode_for_loss("bce_logits") == AccuracyMode::BinaryLogits);
+    EXPECT(nerlnet::accuracy_mode_for_loss("cross_entropy") == AccuracyMode::Argmax);
+}
+
+/// Fraction of rows whose argmax matches the argmax of the one-hot labels.
+double argmax_accuracy(const TorchTensor &pred, const TorchTensor &onehot)
+{
+    return pred.argmax(1).eq(onehot.argmax(1)).to(torch::kDouble).mean().item<double>();
+}
+
+void test_train_accuracy()
+{
+    // one-hot labels: the accuracy of the forward pass of the reported loss (before the step)
+    NerlWorkerTorch worker(0, "", mlp_params());
+    EXPECT(!worker.last_train_accuracy()); // nothing trained yet
+    const TorchTensor rows = blobs_batch(32, 90);
+    WireBatch wb = to_wire(rows, NerlTensorType::Float);
+    const double expected = argmax_accuracy(worker.predict_batch(wb.decoded.tensor), rows.narrow(1, 4, 2));
+    EXPECT(worker.train_batch(wb.decoded.tensor).finite);
+    const auto acc = worker.last_train_accuracy();
+    EXPECT(acc && *acc == expected);
+    for (int i = 0; i < 30; i++)
+    {
+        WireBatch b = to_wire(blobs_batch(32, 91 + i), NerlTensorType::Float);
+        worker.train_batch(b.decoded.tensor);
+    }
+    const auto trained = worker.last_train_accuracy();
+    EXPECT(trained && *trained >= 0.9); // separable blobs
+    if (trained && *trained < 0.9) std::fprintf(stderr, "    trained accuracy %g\n", *trained);
+
+    // class index labels (one value per sample)
+    auto index_params = mlp_params();
+    index_params["labels_shape"] = "[32, 1]";
+    NerlWorkerTorch indexed(0, "", index_params);
+    const TorchTensor idx_rows = torch::cat({rows.narrow(1, 0, 4), rows.narrow(1, 4, 2).argmax(1, true).to(torch::kFloat)}, 1);
+    WireBatch ib = to_wire(idx_rows, NerlTensorType::Float);
+    const double idx_expected = argmax_accuracy(indexed.predict_batch(ib.decoded.tensor), rows.narrow(1, 4, 2));
+    EXPECT(indexed.train_batch(ib.decoded.tensor).finite);
+    const auto idx_acc = indexed.last_train_accuracy();
+    EXPECT(idx_acc && *idx_acc == idx_expected);
+
+    // mse on one-hot labels is still a classification
+    auto mse_params = mlp_params();
+    mse_params["loss"] = "mse";
+    NerlWorkerTorch mse(0, "", mse_params);
+    EXPECT(mse.train_batch(wb.decoded.tensor).finite);
+    EXPECT(mse.last_train_accuracy().has_value());
+
+    // regression (one continuous output): no accuracy
+    auto reg_params = mlp_params();
+    reg_params["model_spec"] = "linear(in=4,out=8); relu(); linear(in=8,out=1)";
+    reg_params["labels_shape"] = "[32, 1]";
+    reg_params["loss"] = "mse";
+    NerlWorkerTorch reg(0, "", reg_params);
+    const TorchTensor reg_rows = torch::cat({rows.narrow(1, 0, 4), rows.narrow(1, 0, 1) * 0.37 + 0.11}, 1);
+    WireBatch rb = to_wire(reg_rows, NerlTensorType::Float);
+    EXPECT(reg.train_batch(rb.decoded.tensor).finite);
+    EXPECT(!reg.last_train_accuracy());
+
+    // binary classification with one logit (bce_logits): threshold 0
+    auto bin_params = reg_params;
+    bin_params["loss"] = "bce_logits";
+    NerlWorkerTorch bin(0, "", bin_params);
+    const TorchTensor bin_labels = rows.narrow(1, 5, 1); // class 1 indicator
+    WireBatch bb = to_wire(torch::cat({rows.narrow(1, 0, 4), bin_labels}, 1), NerlTensorType::Float);
+    const TorchTensor logits = bin.predict_batch(bb.decoded.tensor).reshape({-1});
+    const double bin_expected = (logits >= 0).eq(bin_labels.reshape({-1}) == 1).to(torch::kDouble).mean().item<double>();
+    EXPECT(bin.train_batch(bb.decoded.tensor).finite);
+    const auto bin_acc = bin.last_train_accuracy();
+    EXPECT(bin_acc && *bin_acc == bin_expected);
+
+    // mini-batches: the accuracy of the last mini-batch (whose loss is reported) stays in [0, 1]
+    auto mini_params = mlp_params();
+    mini_params["batch_size"] = "8";
+    mini_params["epochs"] = "2";
+    NerlWorkerTorch mini(0, "", mini_params);
+    EXPECT(mini.train_batch(wb.decoded.tensor).finite);
+    const auto mini_acc = mini.last_train_accuracy();
+    EXPECT(mini_acc && *mini_acc >= 0.0 && *mini_acc <= 1.0);
+    // lbfgs (closure): the first evaluation of the step
+    auto lbfgs_params = mlp_params();
+    lbfgs_params["optimizer"] = "lbfgs";
+    lbfgs_params["lr"] = "0.5";
+    NerlWorkerTorch lbfgs(0, "", lbfgs_params);
+    const double lbfgs_expected = argmax_accuracy(lbfgs.predict_batch(wb.decoded.tensor), rows.narrow(1, 4, 2));
+    EXPECT(lbfgs.train_batch(wb.decoded.tensor).finite);
+    const auto lbfgs_acc = lbfgs.last_train_accuracy();
+    EXPECT(lbfgs_acc && *lbfgs_acc == lbfgs_expected);
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -1140,6 +1265,8 @@ int main(int argc, char **argv)
         {"training_controls", test_training_controls},
         {"weights_exchange", test_weights_exchange},
         {"fedprox", test_fedprox},
+        {"train_accuracy_helper", test_train_accuracy_helper},
+        {"train_accuracy", test_train_accuracy},
         {"codec", test_codec},
         {"quantized_training", test_quantized_training},
         {"devices", test_devices},

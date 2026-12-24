@@ -67,7 +67,7 @@ lifecycle() ->
   try
     Port = wait_initiator_port(),
     %% waiting for init
-    ?assertMatch({200, #{<<"state">> := <<"waiting_init">>, <<"version">> := <<"1.7.3">>}}, get_json(Port, "/status")),
+    ?assertMatch({200, #{<<"state">> := <<"waiting_init">>, <<"version">> := <<"1.7.4">>}}, get_json(Port, "/status")),
     %% the host fields of a discovery reply (nerlDiscovery:host_info/0) and the session
     {200, Status0} = get_json(Port, "/status"),
     ?assertMatch(#{<<"hostname">> := _, <<"ips">> := _, <<"device_ip">> := <<"127.0.0.1">>, <<"http_port">> := Port,

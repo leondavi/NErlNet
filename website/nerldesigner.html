@@ -193,22 +193,34 @@ nerldesigner exp_my.json --focus exp_my.json     # start on the page that matche
           <ol class="legend-list">
             <li><span><b>Pages</b> — Design: Overview, Cluster, Configuration, Workers, Experiment; Check &amp; run: Validation (with an error/warning count bubble) and Run. <kbd>⌘1</kbd> … <kbd>⌘7</kbd> switch between them.</span></li>
             <li><span><b>Cluster toolbar</b> — Add, FL wizard, Link mode, Arrange, Fit, Routes (the routes overlay), Hosts (discover Nerlnet hosts on the LAN), Place all on one device and Auto-link (star); zoom, View and Export on the right.</span></li>
-            <li><span><b>Device box</b> — a device with its IPv4; the entities placed on it live inside the box, drawn as glassy spheres in their role colours.</span></li>
+            <li><span><b>Device box</b> — a device with its IPv4; the entities placed on it live inside the box, drawn as glassy spheres in their role colours, each with its name inside. A sphere grows to fit its name; a name too long for it sits beside the sphere in a small glass label with a dot in the sphere's colour <span class="tag tag--new">1.7.4</span>.</span></li>
             <li><span><b>Router links</b> — the connection map, drawn as tubes between entities and routers.</span></li>
             <li><span><b>Worker chips</b> — workers hosted by a client; drag a chip onto another client to re-host it, double-click to edit its model.</span></li>
             <li><span><b>Inspector</b> — properties of the selection (device, entity, worker, link or collaboration).</span></li>
-            <li><span><b>Top bar</b> — project name (● marks unsaved changes), undo/redo, <b>Save</b>, <b>Run in NerlWorld</b>, the validation badge and the theme button.</span></li>
+            <li><span><b>Top bar</b> — project name (● marks unsaved changes; <em>Example (read-only)</em> for a bundled example), undo/redo, <b>Save</b> (<b>Save a copy…</b> for an example), <b>Run in NerlWorld</b>, the validation badge and the theme button.</span></li>
             <li><span><b>Legend</b> — the LEGEND pill opens the role colours.</span></li>
           </ol>
           <h3>Opening, saving and the library</h3>
           <ul>
             <li><strong>Open a project</strong> with <kbd>⌘O</kbd>, a recent folder or a bundled example on the Overview page, or drop a folder on the window (dropping files imports them). One <code>dc_</code>, <code>conn_</code> and <code>exp_</code> file is used per folder — the first by name — plus every <code>worker_</code> file.</li>
+            <li><strong>Bundled examples stay as shipped</strong> <span class="tag tag--new">new in 1.7.4</span>. Open one from the Overview, the Library or a folder, and the top bar shows <em>Example (read-only)</em>. Explore and edit as much as you like: your first change, or <b>Save a copy…</b>, offers to keep your version as <code>&lt;example&gt;_copy</code> in your workspace (<code>~/.nerlnet/json</code>, or <em>Change…</em> for another folder). The copy still finds the example's dataset and is an ordinary project from then on. Nothing is ever written into the examples, so they are always there to start over from.</li>
+            <li><strong>New cluster…</strong> (<kbd>⇧⌘N</kbd>) <span class="tag tag--new">new in 1.7.4</span> is a short, friendly wizard for a first cluster in four steps: a name, how many devices and the first address; workers per device and one model; sources, clients, routers and an optional CSV; then a review with the validation result. The cluster it creates passes validation as it is and opens on the Cluster page. Want federated learning instead? That is the <a href="#wizard">FL wizard</a>.</li>
             <li><strong>New project</strong> (<kbd>⌘N</kbd>) starts a single-machine cluster with names that say what each thing is: device <code>device_1</code> at <code>127.0.0.1</code>, the main server on 8081 with its API endpoint on 8082, <code>router_1</code>, <code>source_1</code>, and <code>client_1</code> hosting <code>worker_1</code>. Entities you add later are numbered the same way (<code>worker_2</code>, <code>source_2</code>…).</li>
             <li><strong>The Library</strong> (<kbd>⌘L</kbd>) lists every Nerlnet file in your <em>library folders</em> — by default <code>&lt;repo&gt;/inputJsonsFiles</code> and <code>~/.nerlnet/json</code>. Add folders on its “Library folders” tab; the list is stored in <code>~/.nerlnet/settings.json</code> (<code>json_dirs</code>) and shared with NerlWorld and the Python API server.</li>
             <li><strong>Command palette</strong> (<kbd>⌘K</kbd>) — fuzzy search over pages and commands, including the FL wizard and Run in NerlWorld.</li>
           </ul>
+          <div class="split">
+            <figure class="shot">
+              <button class="shot__frame" type="button"><img src="assets/shots/nd-new-cluster.webp" width="1440" height="872" loading="lazy" decoding="async" alt="The New cluster wizard over the Overview page, step 1 of 4, Name and devices: the cluster name my_cluster, one device, the first device address 127.0.0.1 and the list of device addresses, with Cancel and Next."><span class="visually-hidden"> (enlarge)</span></button>
+              <figcaption>New cluster — four plain steps to a first cluster <span class="tag tag--new">1.7.4</span></figcaption>
+            </figure>
+            <figure class="shot">
+              <button class="shot__frame" type="button"><img src="assets/shots/nd-example-copy.webp" width="1440" height="872" loading="lazy" decoding="async" alt="The single-machine example opened read-only, with Example (read-only) and Save a copy in the top bar, and the Save a copy of this example window: the name local_single_machine_copy in ~/.nerlnet/json, a Change button, and the note that the copy keeps using the example's dataset."><span class="visually-hidden"> (enlarge)</span></button>
+              <figcaption>A bundled example stays as shipped: your edits become a copy <span class="tag tag--new">1.7.4</span></figcaption>
+            </figure>
+          </div>
           <figure class="shot">
-            <button class="shot__frame" type="button"><img src="assets/shots/nd-overview.webp" width="1440" height="872" loading="lazy" decoding="async" alt="NerlDesigner Overview page: the welcome card with New project, Open folder, Import JSON and Open cluster designer, counters for 1 device, 1 router, 2 sources, 2 clients, 4 workers, 1 distinct model and 2 phases, the project files with their status, bundled examples, and how the pages fit together."><span class="visually-hidden"> (enlarge)</span></button>
+            <button class="shot__frame" type="button"><img src="assets/shots/nd-overview.webp" width="1440" height="872" loading="lazy" decoding="async" alt="NerlDesigner Overview page: the welcome card with New cluster, New project, Open folder, Import JSON and Open cluster designer, the first-cluster checklist, counters for 1 device, 1 router, 2 sources, 2 clients, 4 workers, 1 distinct model and 2 phases, the project files with their status, bundled examples, and how the pages fit together."><span class="visually-hidden"> (enlarge)</span></button>
             <figcaption>Overview — project files, counts and bundled examples</figcaption>
           </figure>
         </div>

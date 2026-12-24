@@ -293,35 +293,94 @@ pub fn capsule_scaled(
     }
     // name and status line right of the sphere, inside the rect
     let x0 = c.x + r + 8.0;
-    let room = (rect.max.x - x0 - 2.0).max(0.0);
+    let room = capsule_text_room(size);
     let ts = (12.0 * lod_scale).clamp(10.0, 15.0) / lod_scale.max(0.01);
     let ss = (10.5 * lod_scale).clamp(9.5, 13.0) / lod_scale.max(0.01);
     if 12.0 * lod_scale >= paint::MIN_CANVAS_FONT * 0.9 {
         let (tg, _) = paint::fit_middle(p, title, egui::FontId::new(ts, fam), s.text, room);
-        let two = !subtitle.is_empty() && 10.5 * lod_scale >= paint::MIN_CANVAS_FONT;
-        let ty = if two { c.y - ts * 0.62 } else { c.y };
-        let tpos = Pos2::new(x0, ty - tg.size().y / 2.0);
+        let lines = if !subtitle.is_empty() && 10.5 * lod_scale >= paint::MIN_CANVAS_FONT {
+            let two = rect.height() >= ts * 1.25 + 2.0 * ss * 1.2 + 6.0;
+            status_lines(subtitle, ss, room, if two { 2 } else { 1 })
+        } else {
+            Vec::new()
+        };
+        // the name and its status line(s), centred on the sphere
+        let total = ts * 1.25 + lines.len() as f32 * ss * 1.2;
+        let mut y = c.y - total / 2.0;
+        let tpos = Pos2::new(x0, y + (ts * 1.25 - tg.size().y) / 2.0);
+        y += ts * 1.25;
         let mut plate = Rect::from_min_size(tpos, tg.size());
-        let sub = two.then(|| {
-            let (sg, _) = paint::fit_middle(
-                p,
-                subtitle,
-                egui::FontId::proportional(ss),
-                s.text_weak,
-                room,
-            );
-            let spos = Pos2::new(x0, c.y + ss * 0.70 - sg.size().y / 2.0);
-            plate = plate.union(Rect::from_min_size(spos, sg.size()));
-            (spos, sg)
-        });
+        let subs: Vec<(Pos2, std::sync::Arc<egui::Galley>)> = lines
+            .iter()
+            .map(|line| {
+                let (sg, _) =
+                    paint::fit_middle(p, line, egui::FontId::proportional(ss), s.text_weak, room);
+                let spos = Pos2::new(x0, y + (ss * 1.2 - sg.size().y) / 2.0);
+                y += ss * 1.2;
+                plate = plate.union(Rect::from_min_size(spos, sg.size()));
+                (spos, sg)
+            })
+            .collect();
         // a plate under the text: links never cross the labels
         paint::label_plate(p, plate.expand2(Vec2::new(4.0, 1.0)), &s);
         p.galley(tpos, tg, s.text);
-        if let Some((spos, sg)) = sub {
+        for (spos, sg) in subs {
             p.galley(spos, sg, s.text_weak);
         }
     }
     rect
+}
+
+/// Narrowest run page that shows the run's cluster map and its timeline
+/// side by side: each half then still leaves the map's capsules room for
+/// typical names and stats (`mainServer`, `15 batches dropped`) without
+/// eliding them. Narrower pages (every common window up to about 1,980
+/// points wide) give the map the full width and put the timeline below it.
+pub const MAP_SIDE_BY_SIDE_W: f32 = 1700.0;
+
+/// Capsule size on the run's four-column cluster map of `width` points:
+/// as wide as the column pitch allows (never wider: neighbours never
+/// overlap), up to 240 points.
+pub fn map_node(width: f32) -> Vec2 {
+    // 52 high: room for a name and a status line broken over two lines
+    Vec2::new(((width - 40.0) / 4.0 - 16.0).clamp(60.0, 240.0), 52.0)
+}
+
+/// The status line of a compact capsule, as at most `max_lines` lines of at
+/// most `room` points at `size`: whole when it fits, else broken at a ` · `
+/// where both lines fit (counters such as `1200 batches · 15 dropped`), or
+/// at the last one whose first line fits; a part that still does not fit is
+/// elided when drawn (the tooltip has the whole text).
+pub fn status_lines(status: &str, size: f32, room: f32, max_lines: usize) -> Vec<String> {
+    let fits = |t: &str| nerl_theme::text::text_width(t, size, false) <= room;
+    if fits(status) || max_lines < 2 {
+        return vec![status.to_string()];
+    }
+    let split = |i: usize| {
+        (
+            status[..i + " ·".len()].to_string(),
+            status[i + " · ".len()..].to_string(),
+        )
+    };
+    let cuts: Vec<(String, String)> = status.match_indices(" · ").map(|(i, _)| split(i)).collect();
+    // a break where both lines fit, else the last one whose first line fits
+    let both = cuts.iter().find(|(a, b)| fits(a) && fits(b));
+    match both.or_else(|| cuts.iter().rev().find(|(a, _)| fits(a))) {
+        Some((a, b)) => vec![a.clone(), b.clone()],
+        None => vec![status.to_string()],
+    }
+}
+
+/// Width left for the name and status line right of the sphere of a
+/// compact capsule of `size` (see [`capsule`]).
+pub fn capsule_text_room(size: Vec2) -> f32 {
+    let r = node_sphere(Rect::from_min_size(Pos2::ZERO, size)).1;
+    (size.x - 2.0 * r - 14.0).max(0.0)
+}
+
+/// Centre x of column `ci` (0..4) of the run's cluster map in `rect`.
+pub fn map_column_x(rect: Rect, node: Vec2, ci: usize) -> f32 {
+    rect.left() + 20.0 + node.x / 2.0 + ci as f32 * (rect.width() - 40.0 - node.x) / 3.0
 }
 
 /// A tube between two compact nodes (sphere to sphere); traffic dots run
@@ -402,6 +461,114 @@ pub fn hud_title(ui: &mut Ui, text: &str, accent: Color32) {
 mod tests {
     use super::*;
     use nerl_theme::{icons, palette::role};
+
+    /// The run map's capsules never overlap their neighbours and stay inside
+    /// the map at every width the run page gives it (side by side from
+    /// MAP_SIDE_BY_SIDE_W, stacked below).
+    #[test]
+    fn run_map_capsules_never_overlap() {
+        // the map's share of a run page of `page` points (glass frame margins)
+        let map_w = |page: f32| {
+            if page >= MAP_SIDE_BY_SIDE_W {
+                (page - 8.0) / 2.0 - 24.0
+            } else {
+                page - 24.0
+            }
+        };
+        for page in (700..=2600).step_by(20) {
+            let w = map_w(page as f32);
+            let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, 400.0));
+            let node = map_node(w);
+            assert!(
+                node.x >= 96.0,
+                "page {page}: capsules {} wide leave no room for names",
+                node.x
+            );
+            for ci in 0..4 {
+                let x = map_column_x(rect, node, ci);
+                assert!(
+                    x - node.x / 2.0 >= rect.left() && x + node.x / 2.0 <= rect.right(),
+                    "page {page}: column {ci} leaves the map"
+                );
+                if ci > 0 {
+                    let gap = x - map_column_x(rect, node, ci - 1) - node.x;
+                    assert!(
+                        gap >= 4.0,
+                        "page {page}: columns {} and {ci} overlap ({gap})",
+                        ci - 1
+                    );
+                }
+            }
+        }
+    }
+
+    /// At the common window sizes (the run page is the window less about 280
+    /// points of sidebar and margins), the run map's capsules show typical
+    /// names and stats whole: nothing is elided (the 1.7.3 map showed
+    /// "main…ver", "293 m…out", "15 bat…ped" at 1440x900).
+    #[test]
+    fn run_map_shows_typical_names_and_stats_whole() {
+        let names = [
+            "mainServer",
+            "router_1",
+            "router_12",
+            "client_1",
+            "client_12",
+            "source_1",
+            "worker_1",
+            "worker_12",
+            "fed_server",
+        ];
+        // the run's live counters (run/entities.rs) and states
+        let stats = [
+            "293 msgs in · 293 out",
+            "12000 msgs in · 11999 out",
+            "1200 batches · 15 dropped",
+            "250 batches · 0 dropped",
+            "91.0 batches/s",
+            "fused · 250 batches · 0 dropped",
+            "configured",
+        ];
+        for window in [1024.0f32, 1280.0, 1440.0, 1680.0, 1920.0, 2560.0] {
+            let page = window - 280.0;
+            let map_w = if page >= MAP_SIDE_BY_SIDE_W {
+                (page - 8.0) / 2.0 - 24.0
+            } else {
+                page - 24.0
+            };
+            let node = map_node(map_w);
+            let room = capsule_text_room(node);
+            // the capsule fonts at 100 %: name 12 pt semibold, status 10.5 pt
+            for n in names {
+                let w = nerl_theme::text::text_width(n, 12.0, true);
+                assert!(
+                    w <= room,
+                    "{window} pt window: {n} ({w:.0}) does not fit {room:.0}"
+                );
+            }
+            // two status lines fit the capsule's height
+            assert!(node.y >= 12.0 * 1.25 + 2.0 * 10.5 * 1.2 + 6.0);
+            for st in stats {
+                // the fuser's longer status fits on one line from 1280 points
+                // up; narrower, its tail is elided (the tooltip has it)
+                if window < 1280.0 && st.starts_with("fused") {
+                    continue;
+                }
+                let lines = status_lines(st, 10.5, room, 2);
+                for l in &lines {
+                    let w = nerl_theme::text::text_width(l, 10.5, false);
+                    assert!(
+                        w <= room,
+                        "{window} pt window: {st:?} line {l:?} ({w:.0}) does not fit {room:.0}"
+                    );
+                }
+                assert_eq!(lines.join(" "), st, "nothing is lost");
+                if window >= 1280.0 {
+                    assert_eq!(lines.len(), 1, "{window} pt window: {st} on one line");
+                }
+            }
+        }
+    }
 
     #[test]
     fn role_mapping() {

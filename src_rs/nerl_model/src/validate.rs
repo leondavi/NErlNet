@@ -124,8 +124,13 @@ pub fn quick_fix(dc: &DistributedConfig, issue: &Issue) -> Option<QuickFix> {
         return Some(QuickFix::ColocateApi);
     }
     if let Some(rest) = m.strip_prefix("nerlnetSettings.routing.ttl ") {
-        // "... must be at least the longest forwarding path (H hops: ...)"
-        let hops = rest.split_once('(')?.1.split_whitespace().next()?.parse::<i64>().ok()?;
+        // "T must be at least the longest forwarding path (H hops: ...)" (error) or
+        // "T should be at least H, the longest path with one failover detour (...)" (warning)
+        let hops = match rest.split_once(" should be at least ") {
+            Some((_, h)) => h.split(',').next()?,
+            None => rest.split_once('(')?.1.split_whitespace().next()?,
+        };
+        let hops = hops.parse::<i64>().ok()?;
         return (crate::routing::MIN_TTL..=crate::routing::MAX_TTL).contains(&hops).then_some(QuickFix::RaiseTtl(hops));
     }
     if m.ends_with("failover has no effect with transport wire legacy (frames only)") {
@@ -1174,7 +1179,11 @@ pub fn validate_collaborations(dc: &DistributedConfig, exp: Option<&Experiment>)
                 if let Some(e) = chk.error {
                     add(Error, loc(c), format!("collaboration {}: {e}", c.name));
                 }
-                for w in chk.warnings {
+                // round.mode buffered reads server_lr of fedavg / fedprox (checked with the round mode)
+                let buffered = c.get("round", "mode").is_some_and(|m| m.trim().eq_ignore_ascii_case("buffered"));
+                let read_when_buffered: Vec<String> =
+                    collab::buffered_params(&s.name).iter().map(|k| format!("strategy.params {k} is not used by {}", s.name)).collect();
+                for w in chk.warnings.into_iter().filter(|w| !(buffered && read_when_buffered.contains(w))) {
                     add(Warning, loc(c), format!("collaboration {}: {w}", c.name));
                 }
             }
@@ -1188,6 +1197,16 @@ pub fn validate_collaborations(dc: &DistributedConfig, exp: Option<&Experiment>)
         }
         if let Some(e) = c.sections.get("participation").and_then(|p| collab::check_participation(p).error) {
             add(Error, loc(c), format!("collaboration {}: {e}", c.name));
+        }
+        if let Some(e) = collab::check_topology_consensus(c).error {
+            add(Error, loc(c), format!("collaboration {}: {e}", c.name));
+        }
+        let round = collab::check_round_mode(c);
+        if let Some(e) = round.error {
+            add(Error, loc(c), format!("collaboration {}: {e}", c.name));
+        }
+        for w in round.warnings {
+            add(Warning, loc(c), format!("collaboration {}: {w}", c.name));
         }
         let r = &c.roles;
         let len = |l: &Option<Vec<String>>| l.as_ref().map(Vec::len).unwrap_or(0);
@@ -1522,6 +1541,16 @@ mod tests {
         assert_eq!(fix, QuickFix::RaiseTtl(3));
         assert!(fix.apply(&mut dc, None));
         assert!(!validate_conn(&cm, &dc).iter().any(|i| i.severity == Severity::Error));
+        // a hop limit enough for every forwarding path but not for a failover detour
+        let detour = Issue {
+            severity: Severity::Warning,
+            doc: Doc::Conn,
+            loc: Loc::Settings,
+            message: "nerlnetSettings.routing.ttl 4 should be at least 5, the longest path with one failover detour \
+                      (a \u{2192} r1 \u{2192} r4 \u{2192} r3 \u{2192} r2 \u{2192} b, detour at r1 via r4); frames on that detour would expire"
+                .into(),
+        };
+        assert_eq!(quick_fix(&dc, &detour), Some(QuickFix::RaiseTtl(5)));
         // an invalid static route is removed by its fix
         crate::routing::set_static_route(&mut cm, "router_1", "source_1", "client_1");
         let issues = validate_conn(&cm, &dc);

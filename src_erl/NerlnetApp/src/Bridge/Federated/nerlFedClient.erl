@@ -8,6 +8,9 @@
 %%%   continue - keep training
 %%%   sync     - an update was sent; wait for the global model (fl_sync state)
 %%%   resume   - the awaited global model was applied; leave fl_sync
+%%% round.mode buffered (FedBuff): updates are deltas from the last update
+%%% sent (or the newest global model) and the client keeps training after
+%%% sending; only the join and the final update wait.
 %%%
 %%% Env = #{send := fun(To, Msg), get := fun() -> Weights,
 %%%         set := fun(Weights), labels => fun() -> [Count] | undefined}
@@ -19,7 +22,7 @@
 -include("nerlFed.hrl").
 
 -export([new/4, join/2, leave/3, on_message/3, on_batch/3, on_stream_end/2, on_timeout/2]).
--export([on_wait_policy/1, buffer_limit/1, sync_timeout_ms/1, is_waiting/1, is_idle/1, wait_policy/1]).
+-export([on_wait_policy/1, buffer_limit/1, sync_timeout_ms/1, is_waiting/1, is_idle/1, wait_policy/1, measures_global/1]).
 
 %% @doc New client state. Collab is the normalized collaboration, Server the
 %% worker this client reports to (server or aggregator).
@@ -42,7 +45,8 @@ join(C = #fl_client{name = Name, token = Token, server = Server}, Env) ->
   %% unanswered and the server never answered): it would retire this client
   %% in the middle of the new phase
   C#fl_client{joined = false, awaiting = join, final_sent = false, final_pending = false,
-              steps = 0, samples = 0, residual = undefined, fresh = false, global_loss = undefined, sent = undefined}.
+              steps = 0, samples = 0, residual = undefined, fresh = false, global_loss = undefined,
+              global_accuracy = undefined, sent = undefined}.
 
 %% @doc Leave the collaboration (no final sync). A client whose fl_join is
 %% unanswered (no session yet) leaves too: the server may have registered it
@@ -66,7 +70,7 @@ on_message({?FL_JOIN_ACK, Token, Server, Sid, Version, Payload, Cfg}, C = #fl_cl
   Global = apply_global(Payload, C, Env),
   C1 = C#fl_client{server = Server, sid = Sid, version = Version, round = maps:get(round, Cfg, 0),
                    joined = true, awaiting = none, steps = 0, samples = 0, base = Global,
-                   fresh = true, global_loss = undefined, sent = undefined,
+                   fresh = true, global_loss = undefined, global_accuracy = undefined, sent = undefined,
                    selected = not maps:get(sampling, Cfg, false), sampling = maps:get(sampling, Cfg, false),
                    local_steps = maps:get(local_steps, Cfg, C#fl_client.local_steps),
                    cfg = maps:merge(C#fl_client.cfg, Cfg)},
@@ -81,6 +85,38 @@ on_message(Msg = {?FL_GLOBAL, _Sid, _Round, _Version, _Payload}, C = #fl_client{
   case on_message(Msg, C#fl_client{final_pending = false}, Env) of
     {C1 = #fl_client{awaiting = none}, _} -> send_update(C1, Env, true);
     {C1, _} -> {C1#fl_client{final_pending = true}, sync}
+  end;
+%% a downlink delta (compression.downlink delta_int8) of a version this client
+%% does not hold (a lost fl_global): not applied, the full model is requested
+%% (fl_resync); a client waiting for its fl_join_ack waits for the ack (full)
+on_message({?FL_GLOBAL, Sid, _Round, Version, {based, BaseVersion, _}},
+           C = #fl_client{version = MyVersion, base = Base, awaiting = Awaiting}, Env)
+  when Version > MyVersion, BaseVersion =/= MyVersion; Version > MyVersion, Base =:= undefined ->
+  case Awaiting of
+    join -> ok;
+    _ -> send(Env, C#fl_client.server, {?FL_RESYNC, Sid, C#fl_client.name, MyVersion})
+  end,
+  {C, continue};
+%% round.mode buffered (FedBuff): the client never waits for a round. A newer
+%% global model replaces the part of the local model already sent (it is in
+%% the server buffer, or was aggregated into this model): w = global +
+%% (w_now - w_last_sent), the batches trained since the last update stay in
+%% the model and count in the next update (a delta from the new global model).
+%% Older or repeated models change nothing. (A final update waits: awaiting =
+%% global, handled below like in sync mode.)
+on_message({?FL_GLOBAL, Sid, Round, Version, Payload}, C = #fl_client{cfg = #{round_mode := buffered}, awaiting = none,
+                                                                     version = MyVersion}, Env) ->
+  case Version > MyVersion of
+    false -> {C, continue};
+    true ->
+      Progress = C#fl_client.steps > 0,
+      Base = case Progress of
+               true -> rebase_global(Payload, C#fl_client{sent = update_ref(C)}, Env);
+               false -> apply_global(Payload, C, Env)   % nothing learned since the last update
+             end,
+      %% the next trained batch measures the new global model unless local progress is kept
+      {C#fl_client{sid = Sid, round = Round + 1, version = Version, base = Base, sent = undefined,
+                   fresh = not Progress}, continue}
   end;
 on_message({?FL_GLOBAL, Sid, Round, Version, Payload}, C = #fl_client{version = MyVersion, awaiting = Awaiting}, Env) ->
   Newer = Version > MyVersion,
@@ -117,9 +153,12 @@ on_message({?FL_GLOBAL, Sid, Round, Version, Payload}, C = #fl_client{version = 
       %% the next trained batch measures the loss of the new global model (federated
       %% evaluation on data the model has not seen); not after a rebase
       Fresh = (Newer andalso not Rebase) orelse (C#fl_client.fresh andalso not Newer),
-      C1 = C#fl_client{sid = Sid, round = Round + 1, version = Version, steps = Steps, samples = Samples,
+      %% an older model answering a pending update keeps the version of the model
+      %% held (base): a downlink delta of that version must find it
+      C1 = C#fl_client{sid = Sid, round = Round + 1, version = max(Version, MyVersion), steps = Steps, samples = Samples,
                        awaiting = NextAwaiting, base = Base, selected = Selected, sent = undefined,
-                       fresh = Fresh, global_loss = case Newer of true -> undefined; false -> C#fl_client.global_loss end},
+                       fresh = Fresh, global_loss = case Newer of true -> undefined; false -> C#fl_client.global_loss end,
+                       global_accuracy = case Newer of true -> undefined; false -> C#fl_client.global_accuracy end},
       Directive = case Awaiting of
                     global -> resume;
                     _ -> continue
@@ -132,7 +171,8 @@ on_message(Msg, C, _Env) ->
   ?LOG_WARNING("[nerlFedClient] ~p ignored message ~p", [C#fl_client.name, ?FL_MSG_TAG(Msg)]),
   {C, continue}.
 
-%% @doc A local training step finished. Meta = #{n => samples, loss => Loss}.
+%% @doc A local training step finished. Meta = #{n => samples, loss => Loss}, plus
+%% accuracy => Accuracy (classification backends) on the first batch of a new global model.
 %% Sends an update every local_steps steps. Returns {Client, continue | sync}.
 -spec on_batch(#fl_client{}, map(), map()) -> {#fl_client{}, continue | sync}.
 on_batch(C = #fl_client{joined = false}, _Meta, _Env) -> {C, continue};
@@ -225,41 +265,75 @@ count(C = #fl_client{steps = S, samples = N}, Meta) ->
   C1 = C#fl_client{steps = S + 1, samples = N + maps:get(n, Meta, 1),
                    last_loss = maps:get(loss, Meta, C#fl_client.last_loss)},
   %% the first batch trained on a new global model: its loss (computed before the
-  %% optimizer step) is the loss of the global model on a batch it never saw
+  %% optimizer step) is the loss of the global model on a batch it never saw, its
+  %% accuracy the accuracy of the same forward pass (a nan loss has neither)
   case C#fl_client.fresh of
-    true -> C1#fl_client{fresh = false, global_loss = case is_number(Loss) of true -> Loss; false -> undefined end};
+    true ->
+      Accuracy = maps:get(accuracy, Meta, undefined),
+      Valid = is_number(Loss),
+      C1#fl_client{fresh = false,
+                   global_loss = case Valid of true -> Loss; false -> undefined end,
+                   global_accuracy = case Valid andalso is_number(Accuracy) of true -> Accuracy; false -> undefined end};
     false -> C1
   end.
 
-send_update(C = #fl_client{name = Name, server = Server, cfg = Cfg, base = Base}, Env, Final) ->
+%% @doc true when the next trained batch measures the current global model (the
+%% worker then asks the backend for the accuracy of that batch's forward pass).
+-spec measures_global(#fl_client{}) -> boolean().
+measures_global(#fl_client{joined = true, fresh = true}) -> true;
+measures_global(_C) -> false.
+
+send_update(C = #fl_client{name = Name, server = Server, cfg = Cfg}, Env, Final) ->
   Weights = (maps:get(get, Env))(),
+  %% buffered mode: a delta from the last update sent (or the global model)
+  Buffered = buffered(C),
+  Base = update_ref(C),
   %% local DP noise from a secret seed: the server knows token, round and name
   Private = nerlFedPrivacy:local_update(Weights, Base, maps:get(privacy, Cfg, #{mode => none}), nerlFedPrivacy:noise_seed()),
   %% codec seed (stochastic rounding / rand-k): deterministic, distinct per client and round
-  CodecSeed = nerlFedPrivacy:seed(erlang:phash2(C#fl_client.token), C#fl_client.round, Name) bxor ?FL_CODEC_SEED_SALT,
-  {Payload, Residual} = nerlFedPayload:pack(Private, Base, maps:get(uplink, Cfg, none), maps:get(delta, Cfg, false),
+  %% (buffered mode: one client may send several updates in a round - their
+  %% reference models, the last update sent, tell them apart)
+  CodecSeed = nerlFedPrivacy:seed(erlang:phash2(C#fl_client.token), C#fl_client.round, Name) bxor ?FL_CODEC_SEED_SALT
+                bxor case Buffered of
+                       true -> erlang:phash2(Base, 1 bsl 32);
+                       false -> 0
+                     end,
+  {Payload, Residual} = nerlFedPayload:pack(Private, Base, maps:get(uplink, Cfg, none), maps:get(delta, Cfg, false) orelse Buffered,
                                             nerlFedPayload:opts(Cfg, CodecSeed, C#fl_client.residual)),
   Meta0 = #{n => C#fl_client.samples, steps => C#fl_client.steps, loss => C#fl_client.last_loss, final => Final},
-  Meta1 = case C#fl_client.global_loss of
-            undefined -> Meta0;
-            GlobalLoss -> Meta0#{global_loss => GlobalLoss}
-          end,
+  Meta1 = maps:merge(Meta0, maps:filter(fun(_K, V) -> V =/= undefined end,
+                                        #{global_loss => C#fl_client.global_loss,
+                                          global_accuracy => C#fl_client.global_accuracy})),
   Meta = case maps:get(weighting, Cfg, num_samples) of
            label_counts -> Meta1#{label_counts => labels(Env)};
            _ -> Meta1
          end,
-  Continue = not Final andalso maps:get(on_wait, Cfg, ?FL_DEFAULT_ON_WAIT) =:= continue,
+  %% buffered mode: keep training, nothing to wait for (but the final model)
+  Continue = not Final andalso (Buffered orelse maps:get(on_wait, Cfg, ?FL_DEFAULT_ON_WAIT) =:= continue),
   send(Env, Server, {?FL_UPDATE, C#fl_client.sid, C#fl_client.round, C#fl_client.version, Name, Payload, Meta}),
-  C1 = C#fl_client{awaiting = global, final_sent = Final, steps = 0, samples = 0,
-                   selected = not C#fl_client.sampling, residual = Residual, global_loss = undefined,
+  C1 = C#fl_client{awaiting = case Buffered andalso not Final of true -> none; false -> global end,
+                   final_sent = Final, steps = 0, samples = 0,
+                   selected = not C#fl_client.sampling, residual = Residual, global_loss = undefined, global_accuracy = undefined,
                    sent = case Continue of true -> Weights; false -> undefined end},
   case Continue of
     false -> {C1, sync};
     true -> {C1, continue}
   end.
 
+buffered(#fl_client{cfg = Cfg}) -> maps:get(round_mode, Cfg, ?FL_DEFAULT_ROUND_MODE) =:= buffered.
+
+%% the model the next update is a delta from: in buffered mode the weights of
+%% the last update sent since the last global model (they are in the server's
+%% buffer already), otherwise the global model
+update_ref(C = #fl_client{sent = Sent}) when Sent =/= undefined ->
+  case buffered(C) of
+    true -> Sent;
+    false -> C#fl_client.base
+  end;
+update_ref(#fl_client{base = Base}) -> Base.
+
 %% decode the global model in the model type and set it (Base is only needed
-%% for delta payloads, which the downlink never uses)
+%% for downlink deltas: compression.downlink delta_int8)
 apply_global(Payload, C, Env) ->
   Global = decode_global(Payload, C, Env),
   (maps:get(set, Env))(Global),
@@ -274,7 +348,14 @@ rebase_global(Payload, C = #fl_client{sent = Sent}, Env) ->
   (maps:get(set, Env))(nerlFedTensor:add(nerlFedTensor:convert(Global, nerlFedTensor:type(Now)), Progress)),
   Global.
 
-decode_global(Payload, #fl_client{base = Base}, Env) ->
+decode_global(Payload, #fl_client{base = Base, version = Held}, Env) ->
+  %% a downlink delta applies only to the model of its base version (raises:
+  %% the worker ignores the message, nothing is set)
+  case nerlFedPayload:base_version(Payload) of
+    none -> ok;
+    Held when Base =/= undefined -> ok;
+    Other -> erlang:error({nerlfed_payload, {base_mismatch, Other, Held}})
+  end,
   %% the model of reference: its type, and the shape a sparse payload must have
   Reference = case Base of
                 {_, _} -> Base;

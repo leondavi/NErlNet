@@ -398,7 +398,7 @@ nerlworld --sweep --quit-when-done my_experiment   # run the saved sweep unatten
             </details>
             <details class="acc">
               <summary>Can two people run on the same host at once?</summary>
-              <div class="acc__body"><p>One run per host at a time. A second run is refused with <em>busy: run X started at T from H</em>: wait, reattach to that run from <em>Runs › Remote runs</em>, or stop it.</p></div>
+              <div class="acc__body"><p>One run per host at a time. When someone else's run is already going, NerlWorld tells you who started it and when, in a <em>The main server host is busy</em> dialog, and gives you the ways forward as buttons <span class="tag tag--new">new in 1.7.4</span>: <b>Reattach to the running experiment</b> (when it was started from this workspace), <b>Stop the run on the host…</b> (it asks first), <b>Retry</b> once the other run is done, and <b>Details</b> with the exact message. The same buttons stay on the failed run's card on the Run page after you close the dialog.</p></div>
             </details>
             <details class="acc">
               <summary>Where can I read every detail?</summary>
@@ -422,8 +422,8 @@ nerlworld --sweep --quit-when-done my_experiment   # run the saved sweep unatten
               <figcaption>Machines — the local node between two runs</figcaption>
             </figure>
             <figure class="shot">
-              <button class="shot__frame" type="button"><img src="assets/shots/nw-network.webp" width="1440" height="854" loading="lazy" decoding="async" alt="NerlWorld Network map during a real run of the routing_ring example: the main server and API endpoint, router_1 to router_4 on a ring, source_1, client_1 and client_2 with their workers, live traffic dots on the links and per-link message and byte counters."><span class="visually-hidden"> (enlarge)</span></button>
-              <figcaption>Network map during a real run of the routing ring — live traffic and per-link counters</figcaption>
+              <button class="shot__frame" type="button"><img src="assets/shots/nw-network.webp" width="1440" height="854" loading="lazy" decoding="async" alt="NerlWorld Network map right after a real run of the routing_ring example: the main server and API endpoint, router_1 to router_4 on a ring, source_1, client_1 and client_2 with their workers, each sphere with its name inside, and the per-link message and byte counters of the run."><span class="visually-hidden"> (enlarge)</span></button>
+              <figcaption>Network map right after a real run of the routing ring — per-link counters</figcaption>
             </figure>
           </div>
           <ul>
@@ -448,12 +448,12 @@ nerlworld --sweep --quit-when-done my_experiment   # run the saved sweep unatten
         <div class="prose">
           <ol class="substeps">
             <li><div><b>Check “Ready to run?”</b> on the Run step, open <em>Run options</em> if needed — step mode (pause after each phase), check devices before starting, restart managed devices between sweep runs, config delivery and phase timeouts — and press <b>Run experiment</b>.</div></li>
-            <li><div><b>Follow the timeline:</b> start ApiServer → send configs to devices → for each phase: ship data to sources, set phase on clients, stream batches, collect results, communication statistics, compute metrics → export results. Tiles show elapsed time, phase, active entities, mean loss, accuracy and wire volume (plus FL round and stragglers for federated runs), next to a live cluster map, the training-loss chart and a filterable console.</div></li>
+            <li><div><b>Follow the timeline:</b> start ApiServer → send configs to devices → for each phase: ship data to sources, set phase on clients, stream batches, collect results, communication statistics, compute metrics → export results. Tiles show elapsed time, phase, active entities, mean loss, accuracy and wire volume (plus FL round and stragglers for federated runs), with a full-width live cluster map, the training-loss chart and a filterable console.</div></li>
             <li><div><b>Stop or step.</b> <em>Cancel</em> stops the run (restart Nerlnet on the devices before the next one); in step mode use <em>Run next phase</em> or <em>Finish &amp; export</em>. If devices do not answer on port 8484 before the start, choose <em>Open Cluster</em>, <em>Run anyway</em> or <em>Abort</em>.</div></li>
           </ol>
           <div class="split">
             <figure class="shot">
-              <button class="shot__frame" type="button"><img src="assets/shots/nw-run.webp" width="1440" height="854" loading="lazy" decoding="async" alt="NerlWorld Run step during a real run of the routing_ring example: running, phase 2 of 2, mean loss 0.1444, accuracy 0.925, 6.1 MB on the wire, 93 percent progress, the live cluster map and the timeline of steps."><span class="visually-hidden"> (enlarge)</span></button>
+              <button class="shot__frame" type="button"><img src="assets/shots/nw-run.webp" width="1440" height="854" loading="lazy" decoding="async" alt="NerlWorld Run step after a real run of the routing_ring example: completed, phase 2 of 2, mean loss 0.1444, accuracy 0.925, 6.0 MB on the wire, 100 percent progress and the live cluster map, with names such as mainServer and counters such as 293 msgs in, 302 out shown in full."><span class="visually-hidden"> (enlarge)</span></button>
               <figcaption>Run — a real run of the routing ring, near the end</figcaption>
             </figure>
             <figure class="shot">

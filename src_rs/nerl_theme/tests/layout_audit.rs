@@ -175,40 +175,178 @@ fn tubes_stop_inside_the_band_and_bend_around_spheres() {
     assert_eq!(paint::link_bend(a, 26.0, b, 24.0, &[(a, 26.0)], 8.0, 1.0), 0.0);
 }
 
+/// Names an audit checks: long, unicode, one character, default.
+const NAMES: [&str; 6] =
+    ["experiment_source_with_long_name_17", "client_αβγ", "s", "router_1", "mainServer", "edge_client_raspberry_pi_rack_04"];
+
 #[test]
-fn sphere_labels_stay_below_or_right_and_never_inside() {
+fn spheres_grow_to_fit_their_names_within_their_class() {
+    use paint::{size, SphereSize};
+    let classes: [SphereSize; 6] = [size::MAIN, size::ROUTER, size::CLIENT, size::SOURCE, size::WORKER, size::API];
+    for sz in classes {
+        assert!(sz.min_r < sz.max_r);
+        for n in NAMES {
+            let r = paint::fit_radius(n, sz);
+            assert!(r >= sz.min_r, "{n}: {r}");
+            // the radius it needs holds it, a smaller one does not
+            assert!(paint::name_fits(n, sz.font, r), "{n} at {r}");
+            if r > sz.min_r + 0.5 {
+                assert!(!paint::name_fits(n, sz.font, r - 0.5), "{n}: {r} is the smallest");
+            }
+        }
+        // a one-character name keeps the class's smallest radius
+        assert_eq!(paint::fit_radius("s", sz), sz.min_r);
+    }
+    // every default name fits its class; the 35-character name does not
+    assert!(paint::fit_radius("mainServer", size::MAIN) <= size::MAIN.max_r);
+    assert!(paint::fit_radius("apiServer", size::API) <= size::API.max_r);
+    for (n, sz) in [
+        ("router_12", size::ROUTER),
+        ("client_12", size::CLIENT),
+        ("source_12", size::SOURCE),
+        ("worker_12", size::WORKER),
+        ("fed_server", size::WORKER),
+        ("device_12", size::CLIENT),
+    ] {
+        assert!(paint::fit_radius(n, sz) <= sz.max_r, "{n}");
+    }
+    assert!(paint::fit_radius(NAMES[0], size::SOURCE) > size::SOURCE.max_r);
+    // one radius per role: the largest fitting name, long names ignored
+    let r = paint::group_radius(["client_1", "client_αβγ", NAMES[0]], size::CLIENT);
+    assert_eq!(r, paint::fit_radius("client_αβγ", size::CLIENT).max(paint::fit_radius("client_1", size::CLIENT)));
+    assert!(r <= size::CLIENT.max_r);
+    // short names fill their spheres (one font per role), long ones keep the class font
+    let short = paint::group_fit(["r1", "r2", "r12"], size::ROUTER);
+    assert_eq!(short.r, size::ROUTER.min_r);
+    assert!(short.font > size::ROUTER.font && short.font <= paint::SHORT_NAME_SCALE * size::ROUTER.font + 1e-3);
+    for n in ["r1", "r2", "r12"] {
+        assert!(paint::name_fits(n, short.font, short.r), "{n}");
+    }
+    // a name a little too long for the largest sphere: every name of the role
+    // a bit smaller (never under MIN_NAME_SCALE), all inside the largest sphere
+    let squeezed = paint::group_fit(["client_1", "server_client", "client_12"], size::CLIENT);
+    assert!(paint::fit_radius("server_client", size::CLIENT) > size::CLIENT.max_r);
+    assert_eq!(squeezed.r, size::CLIENT.max_r);
+    assert!(squeezed.font < size::CLIENT.font && squeezed.font >= paint::MIN_NAME_SCALE * size::CLIENT.font - 1e-3);
+    for n in ["client_1", "server_client", "client_12"] {
+        assert!(squeezed.inside(n), "{n}");
+    }
+    assert!(!paint::group_fit(["client_1", NAMES[0]], size::CLIENT).inside(NAMES[0]));
+    let mixed = paint::group_fit(["r1", "router_1", NAMES[0]], size::ROUTER);
+    assert!((mixed.font - size::ROUTER.font).abs() < 1e-3 && paint::name_fits("router_1", mixed.font, mixed.r));
+}
+
+#[test]
+fn names_inside_spheres_stay_inside_and_side_labels_beside() {
     for dark in [true, false] {
         headless(dark, |ui| {
             let p = ui.painter();
-            let c = colors(if dark { ThemeMode::Dark } else { ThemeMode::Light });
             let s = SphereStyle::for_theme(dark);
-            for zoom in [0.5f32, 0.75, 1.0, 1.4, 2.0] {
-                for (r_u, place) in [(32.0, LabelPlace::Below { radius_u: 32.0 }), (14.0, LabelPlace::Right)] {
-                    let r = r_u * zoom;
+            let sz = paint::size::CLIENT;
+            for zoom in [0.6f32, 0.8, 1.0, 1.4, 2.0] {
+                for n in NAMES {
+                    let r = paint::fit_radius(n, sz).min(sz.max_r) * zoom;
                     let center = pos2(400.0, 300.0);
-                    let n = SphereNode::new(Color32::from_rgb(0x60, 0xA5, 0xFA), nerl_theme::icons::CPU, LONG, SUB, zoom, place);
-                    let lay = paint::sphere_layout(p, center, r, &s, &n);
-                    let what = format!("zoom {zoom} r {r_u} dark {dark}");
-                    if let Some((pos, g)) = &lay.title {
-                        let tr = Rect::from_min_size(*pos, g.size());
-                        // never over the sphere
-                        let nearest = pos2(center.x.clamp(tr.min.x, tr.max.x), center.y.clamp(tr.min.y, tr.max.y));
-                        assert!((nearest - center).length() >= r, "{what}: title {tr:?} overlaps the sphere");
-                        assert!(lay.truncated, "{what}: a 68-char name cannot fit");
-                        // the trailing index survives the middle ellipsis
-                        assert!(g.text().ends_with(&LONG[LONG.len() - 3..]), "{what}: {}", g.text());
-                        assert!(lay.plate.contains_rect(tr.shrink(0.5)), "{what}: the plate covers the text");
+                    let font = sz.font * zoom;
+                    let what = format!("{n} zoom {zoom} dark {dark}");
+                    let place = if paint::name_fits(n, font, r) {
+                        LabelPlace::Inside { caption_right: false }
+                    } else {
+                        let size = paint::side_label_size(n, "", font);
+                        LabelPlace::Side {
+                            pill: Rect::from_min_size(center + vec2(r + 7.0 * zoom, -size.y / 2.0), size),
+                            caption_right: false,
+                        }
+                    };
+                    let mut node = SphereNode::new(Color32::from_rgb(0x25, 0x63, 0xEB), nerl_theme::icons::CPU, n, SUB, zoom, place);
+                    node.name_font = font;
+                    let lay = paint::sphere_layout(p, center, r, &s, &node);
+                    match place {
+                        LabelPlace::Inside { .. } => {
+                            let (pos, g) = lay.title.as_ref().expect(&what);
+                            assert_eq!(g.text(), n, "{what}: the whole name, never elided inside");
+                            // the ink band of the name inside NAME_INNER · r
+                            let ink = Rect::from_min_max(*pos + vec2(0.0, g.size().y * 0.18), *pos + vec2(g.size().x, g.size().y * 0.82));
+                            for c in [ink.left_top(), ink.right_top(), ink.left_bottom(), ink.right_bottom()] {
+                                assert!((c - center).length() <= paint::NAME_INNER * r + 0.5, "{what}: {c:?} leaves the sphere core");
+                            }
+                            assert!(lay.core >= (ink.right_top() - center).length() - 0.5, "{what}: the dense backing covers the name");
+                            assert!(lay.pill.is_none());
+                        }
+                        LabelPlace::Side { pill, .. } => {
+                            assert!(lay.title.is_none(), "{what}: the glyph inside");
+                            let sp = lay.pill.as_ref().expect(&what);
+                            let tr = Rect::from_min_size(sp.name.0, sp.name.1.size());
+                            assert!(pill.expand(0.5).contains_rect(tr), "{what}: name {tr:?} outside its side label {pill:?}");
+                            assert!(sp.name.1.text().ends_with(&n[n.len() - 3..]), "{what}: the index survives: {}", sp.name.1.text());
+                            // never over the sphere
+                            let near = pos2(center.x.clamp(pill.min.x, pill.max.x), center.y.clamp(pill.min.y, pill.max.y));
+                            assert!((near - center).length() >= r, "{what}: side label over the sphere");
+                        }
+                        LabelPlace::Hidden => unreachable!(),
                     }
-                    let _ = c;
+                    // the kind line below, clear of the sphere
+                    if let Some((pos, _)) = &lay.subtitle {
+                        assert!(pos.y >= center.y + r, "{what}: kind line over the sphere");
+                        assert!(lay.plate.is_positive());
+                    }
                 }
             }
-            // short names are not elided
-            let n = SphereNode::new(Color32::GRAY, "", "router_1", ":8086 · Router", 1.0, LabelPlace::Below { radius_u: 26.0 });
-            assert!(!paint::sphere_layout(p, pos2(0.0, 0.0), 26.0, &s, &n).truncated);
-            let n = SphereNode::new(Color32::GRAY, "", "worker_12", "torch", 1.0, LabelPlace::Right);
-            assert!(!paint::sphere_layout(p, pos2(0.0, 0.0), 14.0, &s, &n).truncated);
+            // short names: nothing is elided or hidden
+            let mut n = SphereNode::new(Color32::GRAY, "", "router_1", ":8086 · Router", 1.0, LabelPlace::Inside { caption_right: false });
+            n.name_font = paint::size::ROUTER.font;
+            let r = paint::fit_radius("router_1", paint::size::ROUTER);
+            assert!(!paint::sphere_layout(p, pos2(0.0, 0.0), r, &s, &n).truncated);
         });
     }
+}
+
+#[test]
+fn side_labels_take_the_free_side_and_avoid_everything() {
+    let c = pos2(300.0, 300.0);
+    let r = 30.0;
+    let size = vec2(160.0, 24.0);
+    let own = paint::LabelObstacles { circles: vec![(c, r)], ..Default::default() };
+    // nothing around: right of the sphere, centred on it
+    let p = paint::place_side_label(c, r, size, 7.0, None, &own, None);
+    assert_eq!(p.min.x, c.x + r + 7.0);
+    assert!((p.center().y - c.y).abs() < 1e-3);
+    // a neighbour on the right: the left side
+    let mut obs = own.clone();
+    obs.circles.push((pos2(c.x + 110.0, c.y), 28.0));
+    let p = paint::place_side_label(c, r, size, 7.0, None, &obs, None);
+    assert!(p.max.x <= c.x - r, "{p:?}");
+    assert_eq!(paint::label_collision(p, &obs, None), 0.0);
+    // a tube through the left too, and a label above: a free diagonal or below
+    obs.paths.push(vec![pos2(0.0, c.y + 4.0), pos2(c.x - r, c.y + 4.0)]);
+    obs.rects.push(Rect::from_min_size(pos2(c.x - 100.0, c.y - r - 40.0), vec2(200.0, 32.0)));
+    let p = paint::place_side_label(c, r, size, 7.0, Some(c.y + r + 22.0), &obs, None);
+    let others = paint::LabelObstacles { circles: obs.circles[1..].to_vec(), ..obs.clone() };
+    assert_eq!(paint::label_collision(p, &others, None), 0.0, "{p:?}");
+    // bounds keep it on the canvas
+    let b = Rect::from_min_max(pos2(0.0, 0.0), pos2(c.x + r + 40.0, 1000.0));
+    let p = paint::place_side_label(c, r, size, 7.0, None, &own, Some(b));
+    assert!(b.contains_rect(p), "{p:?}");
+    // every candidate keeps clear of its own sphere
+    for cand in paint::side_label_candidates(c, r, size, 7.0, Some(c.y + r + 22.0)) {
+        let near = pos2(c.x.clamp(cand.min.x, cand.max.x), c.y.clamp(cand.min.y, cand.max.y));
+        assert!((near - c).length() >= r + 4.0, "{cand:?}");
+    }
+}
+
+#[test]
+fn side_label_size_follows_the_text_and_caps_long_names() {
+    let f = 12.0;
+    let a = paint::side_label_size("router_1", "", f);
+    let b = paint::side_label_size("router_12", "", f);
+    assert!(b.x > a.x && a.y == b.y);
+    assert!(paint::side_label_size("x", "torch", f).x > paint::side_label_size("x", "", f).x);
+    let long = paint::side_label_size(&"very_long_name_".repeat(8), "", f);
+    assert!(long.x <= 21.0 * f + 1e-3, "capped: {}", long.x);
+    // pure elision for the SVG export keeps the index
+    let e = nerl_theme::text::elide_middle(NAMES[0], f, true, 120.0);
+    assert!(e.ends_with("_17") && e.contains('\u{2026}') && nerl_theme::text::text_width(&e, f, true) <= 120.0, "{e}");
+    assert_eq!(nerl_theme::text::elide_middle("router_1", f, true, 200.0), "router_1");
 }
 
 #[test]
@@ -301,4 +439,105 @@ fn sphere_kinds_distinguishable_for_colour_blind_users() {
             }
         }
     }
+}
+
+#[test]
+fn pure_text_width_matches_the_laid_out_width() {
+    headless(true, |ui| {
+        let p = ui.painter();
+        for (text, size, semi) in [
+            ("mainServer", 12.5f32, true),
+            ("router_1", 11.5, true),
+            ("experiment_source_with_long_name_17", 11.5, true),
+            ("client_αβγ", 11.5, true),
+            ("s", 11.5, true),
+            ("worker_12", 10.5, true),
+            (":8086 · Router", 10.5, false),
+        ] {
+            let fam = if semi { nerl_theme::fonts::heading_family() } else { egui::FontFamily::Proportional };
+            let g = p.layout_no_wrap(text.to_owned(), FontId::new(size, fam), Color32::WHITE);
+            let est = nerl_theme::text::text_width(text, size, semi);
+            let real = g.size().x;
+            println!("{text:40} {size:5} est {est:7.2} real {real:7.2}");
+            assert!(est >= real - 0.75 && est <= real * 1.04 + 0.75, "{text}: estimate {est} vs laid out {real}");
+        }
+    });
+}
+
+#[test]
+fn side_labels_stay_inside_the_visible_canvas() {
+    headless(false, |ui| {
+        let clip = Rect::from_min_max(pos2(0.0, 0.0), pos2(600.0, 400.0));
+        let p = ui.painter().with_clip_rect(clip);
+        let s = SphereStyle::light();
+        let font = 12.0;
+        let name = "edge_client_raspberry_pi_rack_04";
+        let size = paint::side_label_size(name, "", font);
+        for c in [pos2(560.0, 200.0), pos2(30.0, 200.0), pos2(300.0, 390.0)] {
+            let r = 30.0;
+            // placed right of the sphere, past the right edge
+            let pill = Rect::from_min_size(pos2(c.x + r + 7.0, c.y - size.y / 2.0), size);
+            let mut n =
+                SphereNode::new(Color32::GRAY, nerl_theme::icons::CPU, name, "", 1.0, LabelPlace::Side { pill, caption_right: false });
+            n.name_font = font;
+            let lay = paint::sphere_layout(&p, c, r, &s, &n);
+            let sp = lay.pill.expect("a side label");
+            assert!(clip.contains_rect(sp.rect), "{c:?}: {:?} leaves the canvas", sp.rect);
+            if c.x > 500.0 {
+                // flipped to the free left side, clear of its sphere
+                assert!(sp.rect.max.x <= c.x - r, "{:?}", sp.rect);
+            }
+            let near = pos2(c.x.clamp(sp.rect.min.x, sp.rect.max.x), c.y.clamp(sp.rect.min.y, sp.rect.max.y));
+            assert!((near - c).length() >= r, "{c:?}: side label over its own sphere");
+        }
+    });
+}
+
+/// Zoomed out (45 %), a long name near both edges of a narrow canvas: the
+/// side label (at the smallest side-label font, so larger than its place)
+/// never covers its own sphere and never leaves the canvas; it goes above or
+/// below, or narrows with its name elided (index kept), or gives way to the
+/// tooltip.
+#[test]
+fn zoomed_out_side_labels_never_cover_their_own_sphere() {
+    headless(true, |ui| {
+        let s = SphereStyle::dark();
+        let zoom = 0.45;
+        let name = "experiment_source_with_long_name_17";
+        let font = paint::size::SOURCE.font;
+        for (clip_w, clip_h, cx) in [(260.0f32, 400.0f32, 40.0f32), (260.0, 400.0, 220.0), (200.0, 90.0, 100.0), (900.0, 300.0, 20.0)] {
+            let clip = Rect::from_min_max(pos2(0.0, 0.0), pos2(clip_w, clip_h));
+            let p = ui.painter().with_clip_rect(clip);
+            let c = pos2(cx, clip_h / 2.0);
+            let r = paint::size::SOURCE.max_r * zoom;
+            for slot in 0..8 {
+                let place = paint::SidePlace { rect: Rect::NOTHING, slot };
+                let (pill, _) = place.on_screen(c, r, name, "", font, zoom, 1.0, Some(c.y + r + 20.0));
+                let mut n = SphereNode::new(
+                    Color32::GRAY,
+                    nerl_theme::icons::BROADCAST,
+                    name,
+                    ":8087 · Source",
+                    zoom,
+                    LabelPlace::Side { pill, caption_right: false },
+                );
+                n.name_font = font * zoom;
+                let lay = paint::sphere_layout(&p, c, r, &s, &n);
+                let what = format!("clip {clip_w}x{clip_h} sphere at {cx} slot {slot}");
+                match lay.pill {
+                    Some(sp) => {
+                        assert!(clip.expand(0.5).contains_rect(sp.rect), "{what}: {:?} leaves the canvas", sp.rect);
+                        let near = pos2(c.x.clamp(sp.rect.min.x, sp.rect.max.x), c.y.clamp(sp.rect.min.y, sp.rect.max.y));
+                        assert!((near - c).length() >= r, "{what}: {:?} covers its own sphere", sp.rect);
+                        let tr = Rect::from_min_size(sp.name.0, sp.name.1.size());
+                        assert!(sp.rect.expand(0.5).contains_rect(tr), "{what}: the name leaves its label");
+                        if sp.name.1.text() != name {
+                            assert!(sp.name.1.text().ends_with("_17") && lay.truncated, "{what}: elided, index kept: {}", sp.name.1.text());
+                        }
+                    }
+                    None => assert!(lay.truncated, "{what}: no room: the tooltip carries the name"),
+                }
+            }
+        }
+    });
 }

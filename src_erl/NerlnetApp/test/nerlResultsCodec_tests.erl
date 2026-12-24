@@ -89,6 +89,19 @@ legacy_json_test() ->
                jsx:decode(nerlResultsCodec:encode_legacy_json(Records), [])),
   ?assertEqual(<<"{}">>, nerlResultsCodec:encode_legacy_json([])).
 
+%% the direct encoder writes exactly the bytes jsx writes for the byte-list term
+%% (what 1.7.3 main servers sent): every byte value, empty tensors, keys that need
+%% escaping, non-ascii and invalid utf8 keys
+legacy_json_same_bytes_as_jsx_test_() ->
+  AllBytes = list_to_binary(lists:seq(0, 255)),
+  Cases = [[{<<"w1#s1#0#1#1.0#t#float">>, AllBytes}],
+           [{<<"e">>, <<>>}],
+           [{<<"a\"b\\c/d\n\t", 1, 127, "é日"/utf8>>, <<0, 255>>}, {<<"e">>, <<>>}, {<<255, 254, "x">>, <<7>>}],
+           [{<<>>, <<9>>}],
+           [{<<"k", (integer_to_binary(N))/binary>>, rand:bytes(N * 13)} || N <- lists:seq(0, 200)]],
+  [?_assertEqual(jsx:encode(nerlResultsCodec:legacy_json_term(Records)), nerlResultsCodec:encode_legacy_json(Records))
+   || Records <- Cases].
+
 negotiation_test_() ->
   [?_assertEqual(nres1, nerlResultsCodec:requested_format(<<"nres1">>)),
    ?_assertEqual(json, nerlResultsCodec:requested_format(undefined)),  % old apiServer: no header

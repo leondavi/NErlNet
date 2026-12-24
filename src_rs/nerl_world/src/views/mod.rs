@@ -17,6 +17,7 @@ pub mod monitor;
 pub mod network;
 pub mod palette;
 pub mod plan;
+pub mod remote_busy;
 pub mod results;
 pub mod run;
 pub mod runs;
@@ -43,4 +44,8 @@ pub struct UiState {
     pub confirm_stop_on_host: Option<String>,
     /// Runs › Remote runs looked at the host once by itself (runs of this workspace were pending).
     pub remote_runs_auto_checked: bool,
+    /// The run holding the main server host when the last run was refused as busy.
+    pub remote_busy: Option<remote_busy::RemoteBusy>,
+    /// The "host is busy" dialog is open (once per refused run; the Run page keeps the actions).
+    pub remote_busy_dialog: bool,
 }

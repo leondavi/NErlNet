@@ -12,6 +12,12 @@
 %%%     results.flushIntervalMs ms, the LAST chunk right before the ack that
 %%%     ends the phase
 %%%   - one legacy json message (results format json) before that ack.
+%%% Busy refusals: after every message the server publishes its control status
+%%% in its process dictionary (?CONTROL_STATUS_PD_KEY); the HTTP handlers read
+%%% it (control_status/1) and answer 409 to a clientsPhaseUpdate, startCasting
+%%% or updateCSV that busy/2 refuses, instead of a 200 for a request that would
+%%% be dropped (the apiServer would wait for its ack forever) or that would
+%%% corrupt the running phase. The server applies busy/2 again on arrival.
 %%% @end
 %%% Created : 27. Apr 2021 3:35 AM
 %%%-------------------------------------------------------------------
@@ -25,11 +31,13 @@
 
 %% API
 -export([start_link/1]).
+-export([control_status/1, busy/2]).
 
 %% gen_server callbacks
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2, code_change/3]).
 
 -define(SERVER, ?MODULE).
+-define(CONTROL_STATUS_PD_KEY, nerl_main_control_status).
 
 
 -record(main_genserver_state, {myName, state, workersMap, clients, nerlnetGraph, sourcesCastingList = [], sourcesWaitingList = [], clientsWaitingList = [], statisticsMap, total_sources=0, sources_data_ready_ctr = 0}).
@@ -76,6 +84,7 @@ init({MyName,ClientsNames,BatchSize,WorkersMap,NerlnetGraph , DeviceName}) ->
   put(nerlnet_graph, NerlnetGraph),
   put(device_name, DeviceName),
   put(active_phase, none),
+  put(curr_phase_ack, undefined),
   EtsStats = ets:new(stats , [set]),
   put(etsStats, EtsStats), %% All entities including mainServer ets tables statistics
   Entities = [digraph:vertex(NerlnetGraph,Vertex) || Vertex <- digraph:vertices(NerlnetGraph)--[?API_SERVER_ATOM]],
@@ -97,14 +106,59 @@ init({MyName,ClientsNames,BatchSize,WorkersMap,NerlnetGraph , DeviceName}) ->
   nerlTransport:set_origin(MyName),
   put(api_notifier, NotifierPid),
   init_results_state(),
-  {ok, #main_genserver_state{myName = MyNameStr , state=idle, total_sources=0, sources_data_ready_ctr = 0}}.
+  State = #main_genserver_state{myName = MyNameStr , state=idle, total_sources=0, sources_data_ready_ctr = 0},
+  publish_control_status({noreply, State}),
+  {ok, State}.
 
 
 %% Every request (messages of the entities and the apiServer): bytes_received of the
 %% main server, as clients count them; the clauses of handle_request/2 count the messages
 handle_cast(Request, State) ->
   count_received_bytes(Request),
-  handle_request(Request, State).
+  Result = handle_request(Request, State),
+  publish_control_status(Result),
+  Result.
+
+%%% ------------------------------------------------------------------
+%%% Control status (busy refusals)
+%%% ------------------------------------------------------------------
+-type control_status() :: #{state := idle | casting, sources_waiting := boolean(),
+                            clients_waiting := boolean(), phase_ack := atom()}.
+
+publish_control_status({noreply, #main_genserver_state{state = MainState, sourcesWaitingList = Sources,
+                                                       clientsWaitingList = Clients}}) ->
+  put(?CONTROL_STATUS_PD_KEY, #{state => MainState, sources_waiting => Sources =/= [],
+                                clients_waiting => Clients =/= [], phase_ack => get(curr_phase_ack)}).
+
+control_status_of(#main_genserver_state{} = State) ->
+  publish_control_status({noreply, State}),
+  get(?CONTROL_STATUS_PD_KEY).
+
+%% @doc The control status the main server Pid published (undefined: none yet,
+%% not a main server, or not alive). Never blocks on the server.
+-spec control_status(pid()) -> control_status() | undefined.
+control_status(Pid) when is_pid(Pid) ->
+  case catch erlang:process_info(Pid, {dictionary, ?CONTROL_STATUS_PD_KEY}) of
+    {{dictionary, ?CONTROL_STATUS_PD_KEY}, Status} when is_map(Status) -> Status;
+    _ -> undefined
+  end;
+control_status(_) -> undefined.
+
+%% @doc false, or {busy, Why} when the main server must refuse the request:
+%%   phase_update   while the sources are casting (it would drop the results of the
+%%                  running phase, change its results tag and move the clients)
+%%   start_casting  unless idle with no source and no client still awaited (dropped)
+%%   update_csv     unless idle (a piece is dropped while the sources are casting)
+-spec busy(phase_update | start_casting | update_csv, control_status() | undefined) -> false | {busy, binary()}.
+busy(_Kind, undefined) -> false;
+busy(phase_update, #{state := casting}) -> {busy, <<"the sources are casting a phase">>};
+busy(phase_update, _Status) -> false;
+busy(start_casting, #{state := casting}) -> {busy, <<"the sources are casting a phase">>};
+busy(start_casting, #{sources_waiting := true}) -> {busy, <<"sources are still waiting for their data">>};
+busy(start_casting, #{clients_waiting := true}) -> {busy, <<"clients have not reached the phase yet">>};
+busy(start_casting, _Status) -> false;
+busy(update_csv, #{state := casting}) -> {busy, <<"the sources are casting a phase">>};
+busy(update_csv, _Status) -> false.
 
 handle_request({initCSV, _Index, TotalSources, SourceName, WorkersList, Phase, NumOfBatches, NerlTensorType, DataCompressed}, State = #main_genserver_state{state = idle}) ->
   %% remote input: the source must be an entity of the experiment, the total a number
@@ -170,12 +224,16 @@ handle_request({clientsPhaseUpdate , Phase}, State = #main_genserver_state{}) ->
 handle_request({clientsPhaseUpdate , Phase, PhaseOpts}, State = #main_genserver_state{myName = MyName}) ->
   ?LOG_INFO("Received clientsPhaseUpdate message with phase ~p",[Phase]),
   StatsEts = get_entity_stats_ets(?MAIN_SERVER_ATOM),
-  PhaseClient = case catch iolist_to_binary(Phase) of
-                  <<"training">> -> {training, clientTraining};
-                  <<"prediction">> -> {prediction, clientPredict};
-                  _Else -> undefined
+  PhaseClient = case busy(phase_update, control_status_of(State)) of
+                  {busy, Why} -> {busy, Why};
+                  false -> phase_client(Phase)
                 end,
   case PhaseClient of
+    {busy, Reason} ->
+      %% a request that raced with the start of casting (the handler answers 409 otherwise)
+      ?LOG_ERROR("clientsPhaseUpdate ~P refused: ~s", [Phase, 4, Reason]),
+      stats:increment_bad_messages(StatsEts),
+      {noreply, State};
     undefined ->
       ?LOG_ERROR("Wrong phase was received: ~p",[Phase]),
       stats:increment_bad_messages(StatsEts),
@@ -452,6 +510,14 @@ code_change(_OldVsn, State = #main_genserver_state{}, _Extra) ->
 %%% Internal functions
 %%%===================================================================
 
+%% the phase of a clientsPhaseUpdate body and the client action of that phase
+phase_client(Phase) ->
+  case catch iolist_to_binary(Phase) of
+    <<"training">> -> {training, clientTraining};
+    <<"prediction">> -> {prediction, clientPredict};
+    _Else -> undefined
+  end.
+
 %% the internal reports of mainApiNotifier are not communication
 count_received_bytes({api_notifier_report, _Event}) -> ok;
 count_received_bytes({device_deploy_failed, _Msg}) -> ok;
@@ -524,7 +590,9 @@ start_api_notifier(NerlnetGraph, {RouterHost, RouterPort}) ->
                        end,
   MainServerPid = self(),
   StatsEts = get_entity_stats_ets(?MAIN_SERVER_ATOM), % public: the notifier counts the bytes it delivers
+  %% nerlnetApp env api_notifier_budget_ms: retry budget of a message (tests without an apiServer)
   mainApiNotifier:start_link(#{api_host => ApiHost, api_port => ApiPort,
+      budget_ms => application:get_env(nerlnetApp, api_notifier_budget_ms, ?API_NOTIFIER_BUDGET_MS),
       router_fun => fun(Action, Body) -> nerl_tools:http_router_request(RouterHost, RouterPort, [?API_SERVER_ATOM], Action, Body) end,
       report_fun => fun(Event) -> gen_server:cast(MainServerPid, {api_notifier_report, Event}) end,
       bytes_fun => fun(Bytes) -> stats:increment_bytes_sent(StatsEts, Bytes) end}).

@@ -1,0 +1,29 @@
+{
+  "about": "round.mode (sync | buffered: asynchronous buffered aggregation, FedBuff) and its keys: the same accepted values and messages in nerlFedConfig (nerlFedBuffer_tests), src_py/apiServer/collaboration_params.py (test_collaboration_params.py) and nerl_model (collab.rs). A case is a collaboration with 2 clients (paradigm default federated, strategy default fedavg); error: the message after 'collaboration <name>: ' (null: accepted); normalized: round values after parsing; normalized_params: strategy.params after parsing; warning: a warning that must be reported; no_warning: one that must not",
+  "cases": [
+    {"round": {"mode": "buffered"}, "error": null, "normalized": {"mode": "buffered", "buffer_size": 2, "max_staleness": 20, "staleness_weighting": "polynomial", "staleness_alpha": 0.5, "staleness_hinge": 4}},
+    {"round": {}, "error": null, "normalized": {"mode": "sync"}},
+    {"round": {"mode": "Buffered"}, "error": null, "normalized": {"mode": "buffered"}},
+    {"round": {"mode": "async"}, "error": "round.mode \"async\" is not one of [sync,buffered]"},
+    {"round": {"mode": "buffered", "buffer_size": 0}, "error": "round.buffer_size must be >= 1, got 0"},
+    {"round": {"mode": "buffered", "buffer_size": 1.5}, "error": "round.buffer_size must be an integer, got 1.5"},
+    {"round": {"mode": "buffered", "buffer_size": "3"}, "error": null, "normalized": {"buffer_size": 3}, "warning": "round.buffer_size (3) is larger than the number of clients (2): the buffer aggregates once every active client sent an update"},
+    {"round": {"buffer_size": 0}, "error": "round.buffer_size must be >= 1, got 0"},
+    {"round": {"mode": "buffered", "max_staleness": -1}, "error": "round.max_staleness must be >= 0, got -1"},
+    {"round": {"mode": "buffered", "max_staleness": 0}, "error": null, "normalized": {"max_staleness": 0}},
+    {"round": {"mode": "buffered", "staleness_weighting": "linear"}, "error": "round.staleness_weighting \"linear\" is not one of [polynomial,constant,hinge]"},
+    {"round": {"mode": "buffered", "staleness_weighting": "hinge", "staleness_alpha": "10", "staleness_hinge": 2.0}, "error": null, "normalized": {"staleness_weighting": "hinge", "staleness_alpha": 10.0, "staleness_hinge": 2}},
+    {"round": {"mode": "buffered", "staleness_alpha": -0.5}, "error": "round.staleness_alpha must be >= 0, got -0.5"},
+    {"round": {"mode": "buffered", "staleness_alpha": "abc"}, "error": "round.staleness_alpha must be a number, got \"abc\""},
+    {"round": {"mode": "buffered", "staleness_hinge": 1.5}, "error": "round.staleness_hinge must be an integer, got 1.5"},
+    {"paradigm": "hierarchical", "round": {"mode": "buffered"}, "error": "round.mode buffered is supported by the federated paradigm only (paradigm is hierarchical)"},
+    {"paradigm": "gossip", "round": {"mode": "buffered"}, "error": "round.mode buffered is supported by the federated paradigm only (paradigm is gossip)"},
+    {"strategy": {"name": "median"}, "round": {"mode": "buffered"}, "error": "round.mode buffered needs a linear strategy (fedavg, fedavgm, fedprox, fedadam, fedyogi, fedadagrad), got median"},
+    {"strategy": {"name": "krum", "params": {"f": 0}}, "round": {"mode": "buffered"}, "error": "round.mode buffered needs a linear strategy (fedavg, fedavgm, fedprox, fedadam, fedyogi, fedadagrad), got krum"},
+    {"strategy": {"name": "fedadam", "params": {"server_lr": 0.1}}, "round": {"mode": "buffered"}, "error": null, "normalized_params": {"server_lr": 0.1}},
+    {"strategy": {"name": "fedavg", "params": {"server_lr": 0}}, "round": {"mode": "buffered"}, "error": "strategy.params.server_lr must be > 0, got 0"},
+    {"strategy": {"name": "fedprox", "params": {"server_lr": "0.5", "mu": 0.01}}, "round": {"mode": "buffered"}, "error": null, "normalized_params": {"server_lr": 0.5, "mu": 0.01}, "no_warning": "strategy.params server_lr is not used by fedprox"},
+    {"strategy": {"name": "fedavg", "params": {"server_lr": 0.5}}, "round": {}, "error": null, "warning": "strategy.params server_lr is not used by fedavg"},
+    {"round": {"mode": "buffered"}, "participation": {"fraction": 0.5}, "error": null, "warning": "participation.fraction is ignored with round.mode buffered (every active client trains and sends updates)"}
+  ]
+}

@@ -13,12 +13,14 @@
 %%%   {fl_update, Sid, Round, BaseVersion, Client, Payload, UpdateMeta}
 %%%   {fl_global, Sid, Round, NewVersion, Payload}
 %%%   {fl_leave, Sid, Client, Reason}
+%%%   {fl_resync, Sid, Client, HeldVersion}   (a downlink delta of a base the client
+%%%                                            does not hold: answered with the full model)
 %%%   {fl_gossip, Token, Peer, Step, Payload}              (gossip paradigm)
 %%%   {fl_fusion, Token, Member, SourceName, BatchID, NT}  (fusion paradigm)
 %%% Payload = {full, NT} | {delta, NT} | {quant, WireType, {Kind, Q}} where
 %%%   NT = {Binary, Type}, Kind = full | delta and Q is a NerlTensor
 %%%   (float16 / bfloat16), an int8 block (int8) or a sparse update (sparse);
-%%%   see nerlFedPayload.
+%%%   downlink delta_int8: {based, BaseVersion, Payload}; see nerlFedPayload.
 %%% @end
 %%%-------------------------------------------------------------------
 
@@ -38,15 +40,23 @@
 -define(FL_UPDATE, fl_update).
 -define(FL_GLOBAL, fl_global).
 -define(FL_LEAVE, fl_leave).
+-define(FL_RESYNC, fl_resync).
 -define(FL_GOSSIP, fl_gossip).
 -define(FL_FUSION, fl_fusion).
+%% gossip final consensus (topology.final_consensus average, nerlFedPeer):
+%%   {fl_gossip_consensus, Token, Peer, Round, Payload}   synchronous Metropolis round
+%%   {fl_gossip_agree, Token, Leader, Payload}             the leader's model, flooded
+-define(FL_GOSSIP_CONSENSUS, fl_gossip_consensus).
+-define(FL_GOSSIP_AGREE, fl_gossip_agree).
 -define(FL_MESSAGE_TAGS, [?FL_JOIN, ?FL_JOIN_ACK, ?FL_ROUND_START, ?FL_UPDATE, ?FL_GLOBAL,
-                          ?FL_LEAVE, ?FL_GOSSIP, ?FL_FUSION]).
+                          ?FL_LEAVE, ?FL_RESYNC, ?FL_GOSSIP, ?FL_FUSION, ?FL_GOSSIP_CONSENSUS, ?FL_GOSSIP_AGREE]).
 
 %% Per round observability record sent to the apiServer (route /flRound)
 -define(FL_ROUND_REPORT_ACTION, "flRound").
 %% Info keys of a round (strategy / coordinator) copied into the round record
--define(FL_REPORT_INFO_KEYS, [closed_by, skip_reason, pseudo_gradient_norm, fallback, selected, trimmed_per_side]).
+%% (downlink_full: receivers of the round's global model sent a full model instead
+%% of the downlink delta - compression.downlink delta_int8 only)
+-define(FL_REPORT_INFO_KEYS, [closed_by, skip_reason, pseudo_gradient_norm, fallback, selected, trimmed_per_side, downlink_full] ++ ?FL_BUFFER_REPORT_KEYS).
 
 %% ---------------------------------------------------------------------------
 %% DC json keys ("collaborations" section)
@@ -78,6 +88,7 @@
 -define(FL_UPLINK_CODECS, ?COLLAB_UPLINK_CODECS).
 -define(FL_DOWNLINK_CODECS, ?COLLAB_DOWNLINK_CODECS).
 -define(FL_TOPOLOGIES, ?COLLAB_TOPOLOGIES).
+-define(FL_FINAL_CONSENSUS_MODES, ?COLLAB_FINAL_CONSENSUS_MODES).
 -define(FL_EVAL_MODELS, ?COLLAB_EVAL_MODELS).
 -define(FL_FUSION_METHODS, ?COLLAB_FUSION_METHODS).
 
@@ -105,6 +116,15 @@
 -define(FL_DEFAULT_TOPOLOGY, ring).
 -define(FL_DEFAULT_DEGREE, ?COLLAB_DEFAULT_DEGREE).
 -define(FL_DEFAULT_MIX_EVERY_STEPS, ?COLLAB_DEFAULT_MIX_EVERY_STEPS).
+%% gossip topology.final_consensus and its keys (consensus_tol: relative contraction of
+%% the peers' disagreement, consensus_timeout_ms: wait for the neighbours of one round)
+-define(FL_DEFAULT_FINAL_CONSENSUS, none).
+-define(FL_DEFAULT_CONSENSUS_TOL, ?COLLAB_DEFAULT_CONSENSUS_TOL).
+-define(FL_DEFAULT_CONSENSUS_MAX_ROUNDS, ?COLLAB_DEFAULT_CONSENSUS_MAX_ROUNDS).
+-define(FL_DEFAULT_CONSENSUS_TIMEOUT_MS, ?COLLAB_DEFAULT_CONSENSUS_TIMEOUT_MS).
+-define(FL_MIN_CONSENSUS_TIMEOUT_MS, 100).
+%% Per mix observability record of a gossip peer sent to the apiServer (route /gossipMix)
+-define(FL_GOSSIP_REPORT_ACTION, "gossipMix").
 -define(FL_DEFAULT_EVAL_MODEL, global).
 -define(FL_DEFAULT_FUSION_METHOD, sum_prob).
 -define(FL_TOKEN_LENGTH, ?COLLAB_DEFAULT_TOKEN_LENGTH).
@@ -119,6 +139,9 @@
 -define(FL_SPARSE_CODECS, [topk, randk]).
 %% codecs that always send a delta against the global model (need a base model)
 -define(FL_DELTA_ONLY_CODECS, [delta_int8, topk, randk]).
+%% Downlink codecs (compression.downlink) that send the change of the global model
+%% against a reference every in-sync receiver holds (nerlFedPayload:downlink_delta/3)
+-define(FL_DOWNLINK_DELTA_CODECS, [delta_int8]).
 %% compression.ratio: fraction of the coordinates sent by topk / randk
 -define(FL_DEFAULT_COMPRESSION_RATIO, 0.01).
 %% compression.errorFeedback default: true for topk / randk (the residual of
@@ -183,7 +206,8 @@
   bytes = 0,            % uplink payload bytes (statistics)
   norm,                 % L2 norm of the update (weights - global) | undefined;
                         % set when the server aggregates by streaming (weights = undefined)
-  global_loss           % loss of the base global model on the client's first fresh batch | undefined
+  global_loss,          % loss of the base global model on the client's first fresh batch | undefined
+  global_accuracy       % accuracy of the same forward pass (classification) | undefined
 }).
 
 %% Client protocol state (owned by the worker process of an FL client)
@@ -209,6 +233,7 @@
   residual,             % error feedback residual (topk / randk uplink) | undefined
   fresh = false,        % a global model was applied and no batch was trained on it yet
   global_loss,          % loss of the first batch trained on the current global model | undefined
+  global_accuracy,      % accuracy of that batch's forward pass (classification backends) | undefined
   sent,                 % on_wait = continue: the weights of the unanswered update | undefined
   cfg = #{}             % client configuration received in fl_join_ack
 }).
@@ -218,5 +243,19 @@
 %% largest model a sparse payload may densify to when the receiver has no model
 %% of reference (nerlFedPayload:unpack/4): 2^28 elements (1 GiB as float)
 -define(FL_MAX_SPARSE_DENSE_ELEMENTS, 268435456).
+
+%% ---------------------------------------------------------------------------
+%% round.mode buffered: asynchronous buffered aggregation (FedBuff, nerlFedBuffer)
+%% ---------------------------------------------------------------------------
+-define(FL_ROUND_MODES, ?COLLAB_ROUND_MODES).
+-define(FL_STALENESS_WEIGHTINGS, ?COLLAB_STALENESS_WEIGHTINGS).
+-define(FL_DEFAULT_ROUND_MODE, sync).
+-define(FL_DEFAULT_BUFFER_SIZE, ?COLLAB_DEFAULT_BUFFER_SIZE).
+-define(FL_DEFAULT_MAX_STALENESS, ?COLLAB_DEFAULT_MAX_STALENESS).
+-define(FL_DEFAULT_STALENESS_WEIGHTING, polynomial).
+-define(FL_DEFAULT_STALENESS_ALPHA, ?COLLAB_DEFAULT_STALENESS_ALPHA).
+-define(FL_DEFAULT_STALENESS_HINGE, ?COLLAB_DEFAULT_STALENESS_HINGE).
+%% Info keys of a buffered aggregation copied into the round record
+-define(FL_BUFFER_REPORT_KEYS, [mode, buffer_size, buffered_updates, staleness_mean, staleness_max, dropped_stale]).
 
 -endif.

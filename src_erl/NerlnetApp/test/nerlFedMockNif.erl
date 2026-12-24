@@ -11,7 +11,7 @@
 -module(nerlFedMockNif).
 -author("David Leon").
 
--export([start/0, new_model/2, get_weights_nif/1, set_weights_nif/3, train_quadratic/3, values/1]).
+-export([start/0, new_model/2, get_weights_nif/1, set_weights_nif/3, train_quadratic/3, values/1, count/2, counted/2]).
 
 -define(TABLE, nerl_fed_mock_models).
 
@@ -51,3 +51,15 @@ train_quadratic(ModelId, Target, Lr) ->
   new_model(ModelId, New).
 
 values(ModelId) -> nerlFedTensor:to_list(get_weights_nif(ModelId)).
+
+%% @doc Counts an event of a model (e.g. backend calls) in the shared table.
+count(Event, ModelId) ->
+  ets:update_counter(?TABLE, {Event, ModelId}, 1, {{Event, ModelId}, 0}),
+  ok.
+
+%% @doc Times count(Event, ModelId) was called.
+counted(Event, ModelId) ->
+  case ets:lookup(?TABLE, {Event, ModelId}) of
+    [{_, N}] -> N;
+    [] -> 0
+  end.

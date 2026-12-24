@@ -3,5 +3,6 @@
 pub mod compare;
 pub mod export;
 pub mod fl;
+pub mod gossip;
 pub mod history;
 pub mod model;

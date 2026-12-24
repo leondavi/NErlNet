@@ -29,6 +29,7 @@
 
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -77,6 +78,11 @@ public:
     /// Trains on a batch ([samples, inputs | labels]) for `epochs` passes. Throws when not trainable.
     TrainResult train_batch(const NerlTensorView &batch);
 
+    /// Accuracy of the forward pass of the last train step (trainAccuracy.h, argmax classification).
+    /// Needs a training model whose second output holds the predictions (generate_training_artifacts.py
+    /// --predictions-output); empty otherwise, for regression and after a non finite loss.
+    std::optional<double> last_train_accuracy();
+
     /// Predicts a batch. Returns the selected model output as float32 (batch first).
     OnnxRunResult predict_batch(const NerlTensorView &batch);
 
@@ -120,6 +126,7 @@ private:
     std::vector<unsigned char> gather_labels(const NerlTensorView &batch, int64_t samples, const OnnxValueInfo &declared,
                                              Shape &labels_shape);
     void record_label_counts(const NerlTensorView &batch, int64_t samples);
+    std::optional<double> step_accuracy(const NerlTensorView &batch, int64_t start, int64_t len, const std::vector<float> &predictions) const;
 
     std::mutex _mutex;
     TrainParamsMap _train_params;
@@ -132,6 +139,7 @@ private:
     std::string _training_disabled_reason;
     BatchLayout _layout;
     std::vector<float> _label_counts;
+    std::optional<double> _last_accuracy; // accuracy of the forward pass of the last train step
 };
 
 } // namespace nerlnet::onnxbridge

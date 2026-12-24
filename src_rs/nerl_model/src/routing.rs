@@ -162,7 +162,7 @@ pub struct Coverage {
 /// When the configuration parses but forwarding fails (no route, a loop, a
 /// TTL below the longest path) the tables computed so far (`next_hops`,
 /// `candidates`) are kept so a UI can show the faulty routes; `alternates`,
-/// `coverage` and `longest_path` are filled only when `ok`.
+/// `coverage`, `longest_path` and `longest_detour` are filled only when `ok`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Routing {
     pub ok: bool,
@@ -193,6 +193,10 @@ pub struct Routing {
     pub coverage: BTreeMap<String, Coverage>,
     /// Longest forwarding path: hops and path.
     pub longest_path: (usize, Vec<String>),
+    /// Longest path with one failover detour (routers with failover on, frame
+    /// wire): hops, path, the router that detours and its alternate; `None`
+    /// when no router can detour.
+    pub longest_detour: Option<(usize, Vec<String>, String, String)>,
 }
 
 impl Routing {
@@ -312,6 +316,7 @@ impl Routing {
             "alternates": alternates,
             "coverage": coverage,
             "longestPath": {"hops": self.longest_path.0, "path": self.longest_path.1},
+            "longestDetour": self.longest_detour.as_ref().map(|(hops, path, at, via)| json!({"hops": hops, "path": path, "at": at, "via": via})),
         })
     }
 
@@ -787,7 +792,7 @@ impl Engine<'_> {
             result.errors = finish(errors);
             return;
         }
-        let (hops, longest) = longest_path(n, &branches);
+        let (hops, longest, memos) = longest_path(n, &branches);
         let ttl = result.settings.ttl;
         if ttl < hops as i64 {
             let path: Vec<&str> = longest.iter().map(|&v| names[v].as_str()).collect();
@@ -836,6 +841,9 @@ impl Engine<'_> {
             .iter()
             .map(|(&s, m)| (names[s].clone(), m.iter().map(|(&d, &(v, p))| (names[d].clone(), (names[v].clone(), p))).collect()))
             .collect();
+        let failover: Vec<usize> = routers.iter().copied().filter(|r| result.settings.wire != "legacy" && options[r].failover).collect();
+        result.longest_detour = longest_detour(n, &branches, &memos, &failover, &alternates)
+            .map(|(h, path, at, via)| (h, path.iter().map(|&v| names[v].clone()).collect(), names[at].clone(), names[via].clone()));
 
         // warnings
         let mut warnings = warnings0;
@@ -863,6 +871,15 @@ impl Engine<'_> {
         for &r in routers {
             if result.settings.wire == "legacy" && options[&r].failover {
                 warnings.push(format!("router {}: failover has no effect with transport wire legacy (frames only)", names[r]));
+            }
+        }
+        if let Some((dhops, path, at, via)) = &result.longest_detour {
+            if ttl < *dhops as i64 {
+                warnings.push(format!(
+                    "nerlnetSettings.routing.ttl {ttl} should be at least {dhops}, the longest path with one failover detour \
+                     ({}, detour at {at} via {via}); frames on that detour would expire",
+                    path.join(ARROW)
+                ));
             }
         }
 
@@ -959,7 +976,8 @@ fn rotate(cycle: &[usize], start: usize) -> Vec<usize> {
 /// Longest hops from a vertex and its first branch.
 type Memo = Option<(i64, Option<usize>)>;
 
-fn longest_path(n: usize, branches: &[Vec<Vec<usize>>]) -> (usize, Vec<usize>) {
+/// Also returns the memo of every destination.
+fn longest_path(n: usize, branches: &[Vec<Vec<usize>>]) -> (usize, Vec<usize>, Vec<Vec<Memo>>) {
     fn longest_from(v: usize, d: usize, br: &[Vec<usize>], memo: &mut [Memo]) -> i64 {
         if v == d {
             memo[d] = Some((0, None));
@@ -995,18 +1013,95 @@ fn longest_path(n: usize, branches: &[Vec<Vec<usize>>]) -> (usize, Vec<usize>) {
             }
             let (h, _) = memo[o].expect("memo filled");
             if h > best_hops {
-                let mut walk = vec![o];
-                let mut v = o;
-                while v != d {
-                    v = memo[v].and_then(|(_, next)| next).expect("path to the destination");
-                    walk.push(v);
-                }
                 best_hops = h;
-                best_path = walk;
+                best_path = walk(memo, o, d);
             }
         }
     }
-    (best_hops.max(0) as usize, best_path)
+    (best_hops.max(0) as usize, best_path, memos)
+}
+
+/// Longest forwarding path from `v` to `d` following a `longest_path` memo.
+fn walk(memo: &[Memo], mut v: usize, d: usize) -> Vec<usize> {
+    let mut path = vec![v];
+    while v != d {
+        v = memo[v].and_then(|(_, next)| next).expect("path to the destination");
+        path.push(v);
+    }
+    path
+}
+
+/// Longest path with one failover detour: hops, path, router, alternate.
+///
+/// A frame towards `d` reaches router `r` (failover on, frame wire) on the
+/// longest forwarding path ending at `r`, `r` hands it to its alternate `a`
+/// (one hop, same TTL, REROUTED: never detoured again) and `a` forwards it on
+/// its longest forwarding path to `d`. Routers and destinations in byte order,
+/// ties keep the first; the path to `r` is the longest-predecessor walk (ties:
+/// smallest name), the path from `a` the longest forwarding path memo.
+fn longest_detour(
+    n: usize,
+    branches: &[Vec<Vec<usize>>],
+    memos: &[Vec<Memo>],
+    failover: &[usize],
+    alternates: &BTreeMap<usize, BTreeMap<usize, (usize, Protection)>>,
+) -> Option<(usize, Vec<usize>, usize, usize)> {
+    if failover.is_empty() {
+        return None;
+    }
+    let pres: Vec<Vec<(usize, Option<usize>)>> = (0..n).map(|d| longest_to(n, d, &branches[d])).collect();
+    let mut best: Option<(usize, Vec<usize>, usize, usize)> = None;
+    for &r in failover {
+        for (&d, &(a, _)) in &alternates[&r] {
+            let pre = &pres[d];
+            let post = memos[d][a].map_or(0, |(h, _)| h.max(0) as usize);
+            let hops = pre[r].0 + 1 + post;
+            if best.as_ref().is_none_or(|(h, ..)| hops > *h) {
+                let mut back = vec![r];
+                let mut v = r;
+                while let Some(p) = pre[v].1 {
+                    back.push(p);
+                    v = p;
+                }
+                back.reverse();
+                back.extend(walk(&memos[d], a, d));
+                best = Some((hops, back, r, a));
+            }
+        }
+    }
+    best
+}
+
+/// Longest forwarding path towards `d` ending at every vertex: hops and the
+/// predecessor on it (`None` when the vertex is the origin).
+fn longest_to(n: usize, d: usize, br: &[Vec<usize>]) -> Vec<(usize, Option<usize>)> {
+    fn visit(v: usize, preds: &[Vec<usize>], memo: &mut [Option<(usize, Option<usize>)>]) -> usize {
+        if let Some((h, _)) = memo[v] {
+            return h;
+        }
+        let mut best = (0, None);
+        for &x in &preds[v] {
+            let h = visit(x, preds, memo) + 1;
+            if h > best.0 {
+                best = (h, Some(x));
+            }
+        }
+        memo[v] = Some(best);
+        best.0
+    }
+    let mut preds = vec![Vec::new(); n];
+    for (x, hops) in br.iter().enumerate() {
+        if x != d {
+            for &nb in hops {
+                preds[nb].push(x);
+            }
+        }
+    }
+    let mut memo = vec![None; n];
+    for v in 0..n {
+        visit(v, &preds, &mut memo);
+    }
+    memo.into_iter().map(|m| m.unwrap_or((0, None))).collect()
 }
 
 /// Vertices on any forwarding path from every vertex to `d` (both included).
@@ -1799,6 +1894,160 @@ mod tests {
         assert_eq!(r.candidates_of("r2", "c2"), ["r1".to_string(), "r3".to_string()]);
         assert!(r.route_stats_enabled("r1"));
         assert_eq!(r.path("r1", "c1").unwrap().len(), 4);
+    }
+
+    fn undirected(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs.iter().flat_map(|&(a, b)| [(a.to_string(), b.to_string()), (b.to_string(), a.to_string())]).collect()
+    }
+
+    fn detour_warnings(r: &Routing) -> Vec<&str> {
+        r.warnings.iter().filter(|w| w.contains("failover detour")).map(String::as_str).collect()
+    }
+
+    fn ring4_failover(ttl: Option<i64>, wire: Option<&str>) -> Routing {
+        let conn = json!({"connectionsMap": {"r1": ["mainServer", "r2"], "r2": ["r3", "s1"], "r3": ["r4", "c1"], "r4": ["r1", "c2"]}});
+        let mut settings = Map::new();
+        if let Some(t) = ttl {
+            settings.insert("routing".into(), json!({"ttl": t}));
+        }
+        if let Some(w) = wire {
+            settings.insert("transport".into(), json!({"wire": w}));
+        }
+        let routers: Vec<Value> = ["r1", "r2", "r3", "r4"].iter().map(|r| json!({"name": r, "failover": "true"})).collect();
+        compute(&conn_edges(&conn), &json!({"routers": routers, "nerlnetSettings": settings}), &conn, None)
+    }
+
+    #[test]
+    fn failover_detour_ttl_ring() {
+        let path = |p: &[&str]| p.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let r = ring4_failover(None, None);
+        assert!(r.ok && detour_warnings(&r).is_empty());
+        assert_eq!(r.longest_path, (4, path(&["apiServer", "r1", "r2", "r3", "c1"])));
+        assert_eq!(r.longest_detour, Some((5, path(&["apiServer", "r1", "r4", "r3", "r2", "s1"]), "r1".into(), "r4".into())));
+        assert!(detour_warnings(&ring4_failover(Some(5), None)).is_empty());
+        let r4 = ring4_failover(Some(4), None);
+        assert!(r4.ok, "a TTL enough for every primary path is a warning, not an error");
+        assert_eq!(
+            detour_warnings(&r4),
+            ["nerlnetSettings.routing.ttl 4 should be at least 5, the longest path with one failover detour \
+              (apiServer → r1 → r4 → r3 → r2 → s1, detour at r1 via r4); frames on that detour would expire"]
+        );
+        let r3 = ring4_failover(Some(3), None);
+        assert!(!r3.ok && r3.errors[0].starts_with("nerlnetSettings.routing.ttl 3 must be at least the longest forwarding path"));
+        let legacy = ring4_failover(Some(4), Some("legacy"));
+        assert!(legacy.ok && legacy.longest_detour.is_none() && detour_warnings(&legacy).is_empty());
+    }
+
+    #[test]
+    fn failover_detour_line_and_failover_off() {
+        let edges = undirected(&[("c1", "r1"), ("r1", "r2"), ("r2", "r3"), ("r3", "c2")]);
+        let dc = json!({"routers": [{"name": "r1", "failover": true}, {"name": "r2", "failover": true}, {"name": "r3", "failover": true}],
+                        "nerlnetSettings": {"routing": {"ttl": 4}}});
+        let r = compute(&edges, &dc, &json!({}), None);
+        assert!(r.ok && r.longest_detour.is_none() && detour_warnings(&r).is_empty());
+        let off = json!({"routers": [{"name": "r1"}, {"name": "r2"}, {"name": "r3"}]});
+        assert!(compute(&edges, &off, &json!({}), None).longest_detour.is_none());
+    }
+
+    fn long_alternate(statics: Option<Value>) -> Routing {
+        let edges = undirected(&[("c1", "r1"), ("r1", "r2"), ("r2", "c2"), ("r1", "r3"), ("r3", "r4"), ("r4", "r5"), ("r5", "r2")]);
+        let routers: Vec<Value> = ["r1", "r2", "r3", "r4", "r5"].iter().map(|r| json!({"name": r, "failover": *r == "r1"})).collect();
+        let dc = json!({"routers": routers, "nerlnetSettings": {"routing": {"ttl": 5}}});
+        let mut routing = json!({"linkCosts": {"r1<->r3": 10}});
+        if let Some(st) = statics {
+            routing["staticRoutes"] = st;
+        }
+        compute(&edges, &dc, &json!({"routing": routing}), None)
+    }
+
+    #[test]
+    fn failover_detour_longer_than_primary_and_static_excluded() {
+        let r = long_alternate(None);
+        assert_eq!(r.alternate("r1", "r2"), Some(&("r3".to_string(), Protection::Link)));
+        assert_eq!(r.longest_path.0, 5);
+        let (hops, path, at, via) = r.longest_detour.clone().unwrap();
+        assert_eq!((hops, path.join(" "), at.as_str(), via.as_str()), (6, "c1 r1 r3 r4 r5 r2 c2".into(), "r1", "r3"));
+        assert_eq!(detour_warnings(&r).len(), 1);
+        let st = long_alternate(Some(json!({"r1": {"c2": "r2", "r2": "r2"}})));
+        assert!(st.alternate("r1", "c2").is_none() && st.alternate("r1", "r2").is_none());
+        assert!(st.longest_detour.as_ref().is_some_and(|(h, ..)| *h < 6));
+        assert!(detour_warnings(&st).is_empty());
+    }
+
+    /// The longest detour equals a brute force over every forwarding walk of every origin.
+    #[test]
+    fn failover_detour_matches_brute_force() {
+        let mut seed: u64 = 20261224;
+        let mut rnd = |m: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 33) as usize) % m
+        };
+        for _ in 0..100 {
+            let nr = 4 + rnd(6);
+            let routers: Vec<String> = (1..=nr).map(|i| format!("r{i}")).collect();
+            let mut pairs: Vec<(String, String)> = (1..nr).map(|i| (routers[rnd(i)].clone(), routers[i].clone())).collect();
+            for a in 0..nr {
+                for b in a + 1..nr {
+                    if rnd(4) == 0 {
+                        pairs.push((routers[a].clone(), routers[b].clone()));
+                    }
+                }
+            }
+            for i in 1..=1 + rnd(4) {
+                pairs.push((format!("e{i}"), routers[rnd(nr)].clone()));
+            }
+            let edges: Vec<(String, String)> = pairs.iter().flat_map(|(a, b)| [(a.clone(), b.clone()), (b.clone(), a.clone())]).collect();
+            let policy = if rnd(2) == 0 { "0" } else { "1" };
+            let failover: Vec<bool> = (0..nr).map(|_| rnd(2) == 0).collect();
+            let entries: Vec<Value> =
+                routers.iter().zip(&failover).map(|(r, f)| json!({"name": r, "policy": policy, "failover": f})).collect();
+            let r = compute(&edges, &json!({"routers": entries}), &json!({}), None);
+            assert!(r.ok);
+            let br = |x: &str, d: &str| -> Vec<String> {
+                if r.is_router(x) && policy == "1" {
+                    r.candidates_of(x, d).to_vec()
+                } else {
+                    vec![r.next_hop(x, d).unwrap().to_string()]
+                }
+            };
+            fn post(x: &str, d: &str, br: &dyn Fn(&str, &str) -> Vec<String>) -> usize {
+                if x == d {
+                    0
+                } else {
+                    1 + br(x, d).iter().map(|y| post(y, d, br)).max().unwrap()
+                }
+            }
+            fn walks(x: &str, d: &str, k: usize, br: &dyn Fn(&str, &str) -> Vec<String>, out: &mut Vec<(String, usize)>) {
+                out.push((x.to_string(), k));
+                if x != d {
+                    for y in br(x, d) {
+                        walks(&y, d, k + 1, br, out);
+                    }
+                }
+            }
+            let mut expected = 0;
+            for d in &r.vertices {
+                for o in r.vertices.iter().filter(|o| *o != d) {
+                    let mut ws = Vec::new();
+                    walks(o, d, 0, &br, &mut ws);
+                    for (x, k) in ws {
+                        let on = routers.iter().position(|rr| *rr == x).is_some_and(|i| failover[i]);
+                        if let (true, Some((a, _))) = (on, r.alternate(&x, d)) {
+                            expected = expected.max(k + 1 + post(a, d, &br));
+                        }
+                    }
+                }
+            }
+            match &r.longest_detour {
+                None => assert_eq!(expected, 0),
+                Some((hops, path, at, via)) => {
+                    assert_eq!((*hops, path.len() - 1), (expected, expected));
+                    let i = path.iter().position(|v| v == at).unwrap();
+                    assert_eq!(&path[i + 1], via);
+                    assert!(!path[i + 1..].contains(at));
+                }
+            }
+        }
     }
 
     #[test]

@@ -26,11 +26,12 @@ JSON keys that configure it, the validation messages and the statistics.
 
 ## Status in this release
 
-Everything below is implemented in 1.7.2.
+Everything below is implemented since 1.7.2; 1.7.4 adds the failover detours
+to the TTL check.
 
 | Part | Status |
 |---|---|
-| Routing engine: policies 0 / 1, link costs, static routes, tables, loop and reachability checks, TTL check, loop-free alternates (`nerlRouting.erl`) | **implemented** (unit and golden-vector tests) |
+| Routing engine: policies 0 / 1, link costs, static routes, tables, loop and reachability checks, TTL check (failover detours included), loop-free alternates (`nerlRouting.erl`) | **implemented** (unit and golden-vector tests) |
 | Runtime: routers forward by the policy tables on both wires, deploy rejects an invalid routing configuration (`invalid_routing`), `routing.ttl` applied to new frames, `router.*` / `route.*` statistics | **implemented** (full-flow ECMP variant) |
 | Router QoS (`qos` in a DC router entry) | **implemented** |
 | Failover (`failover`, `nerlnetSettings.routing.failover`) and `linksProperties.outages` | **implemented** (frame wire, the default since 1.7.2; full-flow failover variant) |
@@ -179,10 +180,34 @@ Frames carry a TTL. A forwarder drops a frame that arrives with `ttl <= 1`
 H-hop path (H − 1 forwarders) delivers with `ttl >= H`. Validation computes
 the longest forwarding path over every origin, destination and ECMP branch
 (static routes included) and rejects `nerlnetSettings.routing.ttl` below it.
-Failover detours are not part of that check: a detoured frame keeps its TTL
-on a path that can be longer (in a ring of four routers with one leaf each,
-5 hops where the longest forwarding path is 4), so with failover on keep
-`routing.ttl` above that minimum (the default 16 covers it).
+
+Failover detours are checked as well. A detoured frame keeps its TTL, and the
+path of the loop-free alternate can be longer than the primary one. When at
+least one router has `"failover": "true"` and the transport wire is the
+default `frame`, validation also computes the **longest path with one
+detour**: the longest forwarding path that reaches a failover router, the hop
+to that router's alternate, then the alternate's longest forwarding path to
+the destination. One detour per frame is counted, because a frame is detoured
+at most once (`REROUTED` flag); statically routed destinations are left out
+because they are never detoured. If `routing.ttl` covers every forwarding path
+but not this detour path, validation gives a **warning** that names the path
+and the minimum TTL:
+
+```
+nerlnetSettings.routing.ttl 4 should be at least 5, the longest path with one failover detour (apiServer → r1 → r4 → r3 → r2 → s1, detour at r1 via r4); frames on that detour would expire
+```
+
+It is a warning, not an error: the run deploys, because frames take that path
+only after a link fails. If the link does fail, frames on the detour are
+dropped as `ttl_expired`; raise `routing.ttl` to the number given (the
+NerlDesigner quick fix *Raise the frame hop limit to H* does it). In a ring of
+four routers with one leaf each and failover on, every forwarding path is at
+most 4 hops and the longest detour is 5; the default 16 covers both. With
+failover off, or with `transport.wire` set to `"legacy"`, there are no detours
+and the check is the same as before. The check is static: it assumes any
+failover router can lose its primary link (it does not read
+`linksProperties.outages`), and for ECMP routers it counts the alternate's
+longest branch, so it is an upper bound.
 New frames carry `routing.ttl` (default 16). Legacy messages have no TTL.
 
 ## Failover (loop-free alternates)
@@ -197,8 +222,9 @@ avoid the primary next hop, else *link protecting*. One detour per frame
 statically routed destinations are never detoured. `revert`: `"never"`
 (default, stay on the alternate until redeploy) or `"auto"` (probe the primary
 after `holdDownMs`). Validation reports the coverage of each router with
-failover on and warns that failover has no effect when `transport.wire` is set
-to `"legacy"`. With the default frame wire, `"failover": "true"` on a router is
+failover on, warns when `routing.ttl` is below the longest path with one
+detour (see [TTL](#ttl)) and warns that failover has no effect when
+`transport.wire` is set to `"legacy"`. With the default frame wire, `"failover": "true"` on a router is
 all that is needed.
 
 `linksProperties.<link>.outages: [[startMs, endMs], ...]` emulates a link
@@ -234,7 +260,7 @@ booleans may be `true` / `false` or `"true"` / `"false"`.
 
 | Key | Values | Default |
 |---|---|---|
-| `ttl` | integer 2..255 | `16` |
+| `ttl` | integer 2..255; at least the longest forwarding path (error) and, with failover on, the longest path with one detour (warning) | `16` |
 | `routeStats` | boolean: keep `route.<dest>.<hop>` statistics on policy 0 routers too | `false` |
 | `failover.failThreshold` | integer ≥ 1 | `3` |
 | `failover.holdDownMs` | integer ≥ 0 | `5000` |
@@ -318,6 +344,7 @@ router R: unknown policy P, using 0 (shortest path)
 router R is not in the communication graph
 route O → D passes through X; only routers forward legacy messages
 router R: failover has no effect with transport wire legacy (frames only)
+nerlnetSettings.routing.ttl T should be at least H, the longest path with one failover detour (O → … → D, detour at R via N); frames on that detour would expire
 ```
 
 Infos:

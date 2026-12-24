@@ -14,6 +14,7 @@ use crate::config::precision::human_bytes;
 use crate::results::fl::{
     by_collaboration, clients, collab_stats, percentile, series, FlRound, XAxis,
 };
+use crate::results::gossip::{self, GossipMix, MixKind};
 use crate::results::model::RunRecord;
 use egui::{CornerRadius, RichText, Sense, Ui, Vec2};
 use egui_plot::{Bar, BarChart, FilledArea, Legend, Line, Plot, PlotPoints};
@@ -304,6 +305,135 @@ pub fn dashboard(
 }
 
 /// Samples aggregated per round (bars) and the number of participants (line, right scale in the hover).
+/// Gossip collaborations: neighbours mixed, consensus distance per mix and per
+/// final consensus round, and how many peers ended on the leader's model.
+pub fn gossip_dashboard(ui: &mut Ui, mixes: &[GossipMix], collab: &mut Option<String>) {
+    let groups = gossip::by_collaboration(mixes);
+    if groups.is_empty() {
+        return;
+    }
+    let selected = collab
+        .clone()
+        .filter(|c| groups.contains_key(c))
+        .unwrap_or_else(|| groups.keys().next().cloned().unwrap_or_default());
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Gossip collaboration").strong());
+        for name in groups.keys() {
+            if ui.selectable_label(*name == selected, name).clicked() {
+                *collab = Some(name.clone());
+            }
+        }
+    });
+    let ms = &groups[&selected];
+    let st = gossip::gossip_stats(ms);
+    let async_series = gossip::mean_distance_series(ms, MixKind::Mix);
+    let consensus_series = gossip::mean_distance_series(ms, MixKind::Consensus);
+    ui.add_space(6.0);
+    ui.horizontal_wrapped(|ui| {
+        hud::hud_tile(ui, "Peers", &st.peers.to_string(), "", VIOLET, &[]);
+        hud::hud_tile(ui, "Mixes", &st.mixes.to_string(), "all peers", CYAN, &[]);
+        hud::hud_tile(
+            ui,
+            "Neighbours mixed",
+            &fmt_opt(st.mean_mixed, 2),
+            "mean per mix",
+            CYAN,
+            &[],
+        );
+        hud::hud_tile(
+            ui,
+            "Consensus distance",
+            &fmt_opt(st.last_distance, 4),
+            "last, mean over peers",
+            AMBER,
+            &async_series
+                .iter()
+                .chain(consensus_series.iter())
+                .map(|p| p[1])
+                .collect::<Vec<_>>(),
+        );
+        if st.finals > 0 {
+            hud::hud_tile(
+                ui,
+                "Final consensus",
+                &format!("{} / {}", st.agreed, st.finals),
+                &if st.late > 0 {
+                    format!(
+                        "peers on the leader's model · {} late ({} batches discarded)",
+                        st.late, st.late_batches
+                    )
+                } else {
+                    format!(
+                        "peers on the leader's model · {} rounds",
+                        st.consensus_rounds.unwrap_or(0)
+                    )
+                },
+                if st.late > 0 { AMBER } else { palette::SUCCESS },
+                &[],
+            );
+        }
+    });
+    ui.add_space(8.0);
+    let chart = |ui: &mut Ui, id: &str, title: &str, x_label: &str, points: Vec<[f64; 2]>| {
+        super::charts::series_chart(
+            ui,
+            &format!("{id}_{selected}"),
+            title,
+            x_label,
+            "‖x − mean of neighbours‖",
+            &[super::charts::Series {
+                name: "mean consensus distance".into(),
+                points,
+            }],
+            &[],
+            220.0,
+            None,
+            true,
+        );
+    };
+    match (async_series.is_empty(), consensus_series.is_empty()) {
+        (false, false) => ui.columns(2, |cols| {
+            card(&mut cols[0], None, |ui| {
+                chart(
+                    ui,
+                    "gossip_mix",
+                    "Consensus distance while training",
+                    "mix",
+                    async_series.clone(),
+                )
+            });
+            card(&mut cols[1], None, |ui| {
+                chart(
+                    ui,
+                    "gossip_cons",
+                    "Final consensus rounds",
+                    "round",
+                    consensus_series.clone(),
+                )
+            });
+        }),
+        (false, true) => card(ui, None, |ui| {
+            chart(
+                ui,
+                "gossip_mix",
+                "Consensus distance while training",
+                "mix",
+                async_series.clone(),
+            )
+        }),
+        (true, false) => card(ui, None, |ui| {
+            chart(
+                ui,
+                "gossip_cons",
+                "Final consensus rounds",
+                "round",
+                consensus_series.clone(),
+            )
+        }),
+        (true, true) => {}
+    }
+}
+
 fn samples_chart(ui: &mut Ui, rs: &[FlRound], dark: bool) {
     let bars: Vec<Bar> = rs
         .iter()

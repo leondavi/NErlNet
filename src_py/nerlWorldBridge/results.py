@@ -56,6 +56,7 @@ class PhaseResultsCollector():
             "frequencies": {},
             "batches": [],
             "fl_rounds": [],
+            "gossip_mixes": [],
             "warnings": [],
             "results_partial": partial,
             "missing_results_chunks": missing,
@@ -75,6 +76,8 @@ class PhaseResultsCollector():
             self._try("confusion matrices / model performance", self._collect_prediction)
         if hasattr(self.stats, "get_fl_rounds_df"):  # federated collaborations (newer ApiServer)
             self._try("federated rounds", self._collect_fl_rounds)
+        if hasattr(self.stats, "get_gossip_mixes_df"):  # gossip collaborations (newer ApiServer)
+            self._try("gossip mixes", self._collect_gossip_mixes)
         return to_jsonable(self.record)
 
     def _try(self, what: str, func):
@@ -108,6 +111,9 @@ class PhaseResultsCollector():
         if hasattr(self.stats, "get_fl_participation"):
             attach_participation(rounds, records_of(self.stats.get_fl_participation()))
         self.record["fl_rounds"] = rounds
+
+    def _collect_gossip_mixes(self):
+        self.record["gossip_mixes"] = records_of(self.stats.get_gossip_mixes_df())
 
     # ---- communication --------------------------------------------------
     def _collect_comm(self):
@@ -150,13 +156,18 @@ class PhaseResultsCollector():
         ]
 
 
-def records_of(table) -> list:
-    """A list of row dicts from a DataFrame, a list of dicts or None."""
+def rows_of(table) -> list:
+    """A list of row dicts from a DataFrame, a list of dicts or None (values as they are)."""
     if table is None:
         return []
     if hasattr(table, "to_dict"):
-        return to_jsonable(table.to_dict(orient="records"))
-    return to_jsonable(list(table))
+        return table.to_dict(orient="records")
+    return list(table)
+
+
+def records_of(table) -> list:
+    """A list of JSON-serialisable row dicts from a DataFrame, a list of dicts or None."""
+    return to_jsonable(rows_of(table))
 
 
 def attach_participation(rounds: list, participation: list):
@@ -183,14 +194,42 @@ def rounds_of_phase(rounds: list, phase_name: str) -> list:
     """
     if not phase_name:
         return rounds
-    return [r for r in rounds if not r.get("phase") or str(r.get("phase")) == phase_name]
+    return [r for r in rounds if _no_phase(r.get("phase")) or str(r.get("phase")) == phase_name]
 
 
-def live_fl_rounds(phase, flow=None) -> list:
+def _no_phase(phase) -> bool:
+    """A missing phase: None, "" or NaN (a DataFrame cell without a value)."""
+    return not phase or phase != phase
+
+
+def round_key(record: dict) -> tuple:
+    """Identity of a round record: (collaboration, round, server of a hierarchical aggregator)."""
+    server = record.get("server") if record.get("role") == "aggregator" else None
+    return (str(record.get("collaboration")), record.get("round"), server)
+
+
+def unsent_rounds(rounds: list, sent_keys: set) -> list:
+    """
+    The round records whose round_key() is not in sent_keys (in their order), adding their
+    keys to sent_keys: each round is emitted once, whatever position it takes in the sorted
+    table (rounds of several collaborations interleave, a late round lands before later ones).
+    """
+    fresh = []
+    for record in rounds:
+        key = round_key(record)
+        if key not in sent_keys:
+            sent_keys.add(key)
+            fresh.append(record)
+    return fresh
+
+
+def live_fl_rounds(phase, flow=None, jsonable: bool = True) -> list:
     """
     Federated round records accumulated so far, if the ApiServer exposes them:
     ExperimentPhase.get_fl_rounds() / .fl_rounds first, then the experiment-wide
     ExperimentFlow.get_fl_rounds_df(). Returns [] without federated support.
+    jsonable=False returns the rows unconverted: the live watcher converts only the
+    rounds it has not emitted yet (converting the whole table on every poll grows with the run).
     """
     for owner, names in ((phase, ("get_fl_rounds", "fl_rounds", "get_fl_rounds_df")), (flow, ("get_fl_rounds_df",))):
         if owner is None:
@@ -200,7 +239,7 @@ def live_fl_rounds(phase, flow=None) -> list:
             if source is None:
                 continue
             try:
-                rounds = records_of(source() if callable(source) else source)
+                rounds = (records_of if jsonable else rows_of)(source() if callable(source) else source)
             except Exception:
                 rounds = []
             if rounds:
@@ -236,6 +275,7 @@ def write_results(results_dir: str, run_record: dict) -> list:
         freqs = [{"source": s, "actual_frequency": f} for s, f in phase.get("frequencies", {}).items()]
         written += _write_records_csv(f"{prefix}_frequencies.csv", freqs)
         written += _write_records_csv(f"{prefix}_fl_rounds.csv", phase.get("fl_rounds", []))
+        written += _write_records_csv(f"{prefix}_gossip_mixes.csv", phase.get("gossip_mixes", []))
     return written
 
 

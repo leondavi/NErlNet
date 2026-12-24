@@ -101,6 +101,7 @@
     },
     "infos": [],
     "linkCosts": {"default": 1},
+    "longestDetour": null,
     "longestPath": {
       "hops": 4,
       "path": ["apiServer", "r1", "r2", "r3", "c1"]

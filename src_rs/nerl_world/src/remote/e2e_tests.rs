@@ -803,6 +803,19 @@ fn busy_host_kill_gc_and_fetch_elsewhere() {
         errors.contains(&format!("busy: run {a_id} started at")),
         "{errors}"
     );
+    // the Run page and its dialog read the holder from the refusal
+    let refusal = b
+        .run
+        .as_ref()
+        .unwrap()
+        .errors
+        .iter()
+        .find_map(crate::views::remote_busy::parse);
+    assert_eq!(
+        refusal.and_then(|(id, _, _)| id).as_deref(),
+        Some(a_id.as_str()),
+        "{errors}"
+    );
 
     // detach, then Stop on host: the run host is killed (verified by its start time)
     a.detach().unwrap();

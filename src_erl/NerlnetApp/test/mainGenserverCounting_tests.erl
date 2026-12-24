@@ -19,6 +19,7 @@ counting_test_() ->
    {setup, fun setup/0, fun cleanup/1, fun(P) -> ?_test(statistics_reply_counted_once(P)) end}].
 
 setup() ->
+  application:set_env(nerlnetApp, api_notifier_budget_ms, 100), % no apiServer: the acks fall back at once
   {ok, _} = application:ensure_all_started(inets),
   logger:set_primary_config(level, none),
   G = digraph:new(),
@@ -29,6 +30,7 @@ setup() ->
   Pid.
 
 cleanup(Pid) ->
+  application:unset_env(nerlnetApp, api_notifier_budget_ms),
   catch exit(Pid, kill),
   nerlTransport:reset(),
   logger:set_primary_config(level, notice).

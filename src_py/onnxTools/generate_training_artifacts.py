@@ -6,7 +6,8 @@ generate_training_artifacts.py - prepares an ONNX model for on-device training
 by Nerlnet ONNX workers (ONNX Runtime Training API).
 
     python3 src_py/onnxTools/generate_training_artifacts.py model.onnx --out-dir artifacts \\
-        --loss crossentropy --optimizer adamw [--frozen fc1.weight,...] [--requires-grad ...]
+        --loss crossentropy --optimizer adamw [--frozen fc1.weight,...] [--requires-grad ...] \\
+        [--no-predictions-output]
 
 Writes training_model.onnx, eval_model.onnx, optimizer_model.onnx and checkpoint
 into --out-dir and prints the "onnx_training_artifacts" block of the DC model
@@ -31,6 +32,12 @@ Loss choices (labels input "labels"):
     crossentropy  int64 class indices [batch]  (Nerlnet one-hot label rows are converted with argmax)
     mse | l1      float labels [batch, outputs]
     bce           float labels in [0, 1] [batch, outputs] (BCEWithLogits)
+
+The training model also outputs the model predictions (the inference model's
+first output) after the loss, so a worker can report the accuracy of the same
+forward pass as its loss (federated global_accuracy, classification models).
+Workers that only read the loss are unaffected; --no-predictions-output writes
+a training model with the loss as its only output.
 """
 from __future__ import annotations
 
@@ -66,6 +73,13 @@ def trainable_initializers(model, frozen, requires_grad):
     return trainable, [n for n in names if n in frozen]
 
 
+def predictions_output(model, disabled):
+    """Name of the model output added to the training model after the loss (None: loss only)."""
+    if disabled or not model.graph.output:
+        return None
+    return model.graph.output[0].name
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description="Generate ONNX Runtime training artifacts for Nerlnet ONNX workers.")
     p.add_argument("model", help="inference .onnx model (e.g. from export_torch_to_onnx.py)")
@@ -74,6 +88,8 @@ def main(argv=None) -> int:
     p.add_argument("--optimizer", choices=["adamw", "sgd"], default="adamw")
     p.add_argument("--frozen", default="", help="comma separated initializers that stay fixed")
     p.add_argument("--requires-grad", default="", help="comma separated initializers to train (default: all floating ones)")
+    p.add_argument("--no-predictions-output", action="store_true",
+                   help="training model outputs the loss only (default: loss, then the model predictions)")
     args = p.parse_args(argv)
 
     try:
@@ -94,8 +110,17 @@ def main(argv=None) -> int:
             "l1": artifacts.LossType.L1Loss, "bce": artifacts.LossType.BCEWithLogitsLoss}[args.loss]
     optimizer = {"adamw": artifacts.OptimType.AdamW, "sgd": artifacts.OptimType.SGD}[args.optimizer]
     os.makedirs(args.out_dir, exist_ok=True)
-    artifacts.generate_artifacts(model, requires_grad=trainable, frozen_params=fixed, loss=loss, optimizer=optimizer,
-                                 artifact_directory=args.out_dir)
+    common = dict(requires_grad=trainable, frozen_params=fixed, loss=loss, optimizer=optimizer, artifact_directory=args.out_dir)
+    predictions = predictions_output(model, args.no_predictions_output)
+    if predictions:
+        try:
+            artifacts.generate_artifacts(model, additional_output_names=[predictions], **common)
+        except TypeError:  # onnxruntime-training without additional_output_names
+            print("warning: this onnxruntime-training cannot add the predictions output; "
+                  "workers will not report a training accuracy", file=sys.stderr)
+            artifacts.generate_artifacts(model, **common)
+    else:
+        artifacts.generate_artifacts(model, **common)
 
     paths = {
         "training_model": os.path.join(args.out_dir, "training_model.onnx"),

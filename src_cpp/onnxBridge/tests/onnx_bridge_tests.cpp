@@ -31,6 +31,7 @@
 #include "OnnxRuntimeEnv.h"
 #include "OnnxTempDir.h"
 #include "OnnxTensorCodec.h"
+#include "../../common/trainAccuracy.h"
 
 using namespace nerlnet::onnxbridge;
 
@@ -205,6 +206,27 @@ void test_predict_reference()
     const NerlWorkerOnnx::Info info = w.info();
     CHECK(info.kind == "inference" && info.execution_provider == "cpu" && info.input_name == "input" && info.opset == 17);
     CHECK(info.weights_count == 75 && w.param_count() == 75);
+    CHECK(!w.last_train_accuracy()); // inference-only: no training forward pass
+}
+
+/// The accuracy the training path reports (argmax mode) on the reference model's predictions.
+void test_train_accuracy()
+{
+    const Reference ref = load_reference("mlp_5_8_3.ref.txt");
+    const std::vector<float> probs(ref.output.begin(), ref.output.end()); // 4 x 3
+    std::vector<float> indices, onehot;
+    for (size_t s = 0; s < 4; s++)
+    {
+        const auto row = probs.begin() + static_cast<long>(s * 3);
+        const auto cls = static_cast<float>(std::max_element(row, row + 3) - row);
+        const float label = s == 0 ? static_cast<float>((static_cast<int>(cls) + 1) % 3) : cls; // first sample wrong
+        indices.push_back(label);
+        for (int c = 0; c < 3; c++) onehot.push_back(static_cast<float>(c) == label ? 1.0F : 0.0F);
+    }
+    using nerlnet::AccuracyMode;
+    CHECK(nerlnet::train_accuracy(probs.data(), 4, 3, indices.data(), 1, AccuracyMode::Argmax) == 0.75);
+    CHECK(nerlnet::train_accuracy(probs.data(), 4, 3, onehot.data(), 3, AccuracyMode::Argmax) == 0.75);
+    CHECK(!nerlnet::train_accuracy(probs.data(), 12, 1, probs.data(), 1, AccuracyMode::Argmax)); // one output: regression
 }
 
 void test_dynamic_batch()
@@ -682,6 +704,7 @@ int main(int argc, char **argv)
     run("config parsing", test_config);
     run("onnx model reader", test_model_reader);
     run("predict vs numpy reference", test_predict_reference);
+    run("train accuracy (argmax)", test_train_accuracy);
     run("dynamic batch", test_dynamic_batch);
     run("labels dropped / layout", test_labels_dropped_and_layout);
     run("quantized inputs (float16, bfloat16, uint8)", test_quantized_inputs);

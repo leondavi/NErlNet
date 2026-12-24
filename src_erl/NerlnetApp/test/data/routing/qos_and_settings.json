@@ -119,6 +119,12 @@
     },
     "infos": ["router r2: failover covers 25% of destinations (2 of 8)", "router r2: nextHopWeights are not applied yet (equal weights are used)"],
     "linkCosts": {"default": 1},
+    "longestDetour": {
+      "at": "r2",
+      "hops": 4,
+      "path": ["s1", "r2", "r3", "r4", "c2"],
+      "via": "r3"
+    },
     "longestPath": {
       "hops": 4,
       "path": ["apiServer", "r1", "r2", "r3", "c1"]

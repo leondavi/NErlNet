@@ -383,6 +383,28 @@ fn image_tiles(st: &mut State) {
     st.reveal_tiles = true;
 }
 
+fn new_cluster_names(st: &mut State) {
+    st.open_new_cluster = Some(0);
+}
+
+fn new_cluster_model(st: &mut State) {
+    st.open_new_cluster = Some(1);
+}
+
+fn new_cluster_flow(st: &mut State) {
+    st.open_new_cluster = Some(2);
+}
+
+fn new_cluster_review(st: &mut State) {
+    st.open_new_cluster = Some(3);
+}
+
+/// Save on a bundled example (open one, e.g. `examples/local_single_machine`):
+/// the "Save a copy" dialog.
+fn example_copy(st: &mut State) {
+    st.request_command = Some(crate::palette_cmd::Command::Save);
+}
+
 impl Snapshots {
     pub fn from_env() -> Option<Snapshots> {
         let dir = PathBuf::from(std::env::var_os("NERLDESIGNER_SNAPSHOT")?);
@@ -429,6 +451,12 @@ impl Snapshots {
             Step { name: "35_worker_host_backends", view: View::Cluster, dark: true, prepare: worker_host_backends, wizard: false },
             Step { name: "36_image_tiles", view: View::Cluster, dark: true, prepare: image_tiles, wizard: false },
             Step { name: "37_image_tiles_light", view: View::Cluster, dark: false, prepare: image_tiles, wizard: false },
+            Step { name: "38_new_cluster", view: View::Home, dark: true, prepare: new_cluster_names, wizard: false },
+            Step { name: "39_new_cluster_model_light", view: View::Home, dark: false, prepare: new_cluster_model, wizard: false },
+            Step { name: "40_new_cluster_flow", view: View::Home, dark: true, prepare: new_cluster_flow, wizard: false },
+            Step { name: "41_new_cluster_review_light", view: View::Home, dark: false, prepare: new_cluster_review, wizard: false },
+            Step { name: "42_example_copy", view: View::Cluster, dark: true, prepare: example_copy, wizard: false },
+            Step { name: "43_example_read_only_light", view: View::Cluster, dark: false, prepare: nothing, wizard: false },
         ];
         // NERLDESIGNER_SNAPSHOT_ONLY=19,22 keeps the steps whose name starts with one of the prefixes
         let mut steps = steps;

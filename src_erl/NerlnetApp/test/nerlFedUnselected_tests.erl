@@ -162,8 +162,10 @@ start_worker(Name, ModelId, Init, Target, Collab) ->
 pump(Server, Workers) ->
   receive
     {'$gen_cast', {worker_to_worker_msg, _From, ws, {msg_with_event, fl, Msg}}} ->
+      note_final(Msg),
       nerlFedServer:deliver(Server, Msg), pump(Server, Workers);
     {to, To, Msg} ->
+      note_global(To, Msg),
       gen_statem:cast(maps:get(To, Workers), {fl, Msg}), pump(Server, Workers);
     {'$gen_cast', _ClientCast} -> pump(Server, Workers);
     {report, R} -> put(reports, [R | get_reports()]), pump(Server, Workers)
@@ -171,6 +173,22 @@ pump(Server, Workers) ->
   end.
 
 get_reports() -> case get(reports) of undefined -> []; L -> L end.
+
+%% the round of each client's final update, and the last global model the
+%% server sent to each client: {Round, Version, Weights}
+note_final({?FL_UPDATE, _Sid, Round, _Version, Client, _Payload, #{final := true}}) ->
+  put({final_round, Client}, Round);
+note_final(_Msg) -> ok.
+
+note_global(To, {?FL_GLOBAL, _Sid, Round, Version, {full, NT}}) ->
+  put({last_global, To}, {Round, Version, nerlFedTensor:to_list(NT)});
+note_global(_To, _Msg) -> ok.
+
+%% {Version, Weights} of the global model that answered the client's final update
+final_global(Client) ->
+  {Round, Version, Weights} = get({last_global, Client}),
+  ?assertEqual({Client, get({final_round, Client})}, {Client, Round}),
+  {Version, Weights}.
 
 pump_until(Server, Workers, Cond) ->
   pump_until(Server, Workers, Cond, erlang:monotonic_time(millisecond) + ?PUMP_DEADLINE_MS).
@@ -193,14 +211,22 @@ worker_test_() ->
   {setup,
    fun() -> nerlFedTensor:set_backend(erlang), nerlFedMockNif:start(), logger:set_primary_config(level, none) end,
    fun(_) -> nerlFedTensor:set_backend(auto), logger:set_primary_config(level, notice) end,
-   [{timeout, 60, fun() -> workers_run(idle) end},
-    {timeout, 60, fun() -> workers_run(discard) end}]}.
+   [{timeout, 60, fun() -> workers_run(Policy, First) end} || Policy <- [idle, discard], First <- [w1, w2]]}.
 
 %% 2 clients, one sampled per round: the phase ends (final sync of both), with
 %% idle every batch is trained (buffered while not sampled), with discard the
-%% batches that arrive while not sampled are dropped
-workers_run(Policy) ->
+%% batches that arrive while not sampled are dropped.
+%% First is the client that joins first: it alone forms round 0, and the
+%% seeded sampling picks the cohorts of the later rounds, so the join order
+%% decides how far each client gets before its stream ends. Both orders run.
+%% With w1 first (idle) w1 trains its 6 batches in rounds 0, 2, 3, sends its
+%% final update in round 4 and leaves, while w2 still has 4 buffered batches
+%% for rounds 5 and 6: final sync gives each client the model of the round
+%% its final update closed, the last client to finish ends on the server's
+%% final model.
+workers_run(Policy, First) ->
   put(reports, []),
+  [erase({K, C}) || K <- [last_global, final_round], C <- [w1, w2]],
   Collab = collab(atom_to_binary(Policy)),
   Me = self(),
   nerlFedMockNif:new_model(ws_model, [0.0, 0.0]),
@@ -213,16 +239,27 @@ workers_run(Policy) ->
   {W2, S2} = start_worker(w2, M2, [-5.0, 1.0], [0.0, 4.0], Collab),
   Workers = #{w1 => W1, w2 => W2},
   [gen_statem:cast(W, {training}) || W <- [W1, W2]],
-  [gen_statem:cast(W, {start_stream, s1}) || W <- [W1, W2]],
+  [Later] = [W || {C, W} <- maps:to_list(Workers), C =/= First],
+  gen_statem:cast(maps:get(First, Workers), {start_stream, s1}),
+  pump_until(Server, Workers, fun() -> maps:get(active, nerlFedServer:status(Server)) =:= [First] end),
+  gen_statem:cast(Later, {start_stream, s1}),
   pump_until(Server, Workers, fun() -> maps:get(active, nerlFedServer:status(Server)) =:= [w1, w2] end),
   lists:foreach(fun(I) -> [gen_statem:cast(W, batch(I)) || W <- [W1, W2]], pump(Server, Workers) end, lists:seq(1, 6)),
   [gen_statem:cast(W, {end_stream, s1}) || W <- [W1, W2]],
   pump_until(Server, Workers,
              fun() -> maps:get(state, nerlFedServer:status(Server)) =:= registering
                         andalso state(W1) =:= train andalso state(W2) =:= train end),
-  Final = nerlFedTensor:to_list(element(2, nerlFedServer:get_global(Server))),
-  ?assertEqual(Final, nerlFedMockNif:values(M1)),
-  ?assertEqual(Final, nerlFedMockNif:values(M2)),
+  {FinalVersion, FinalNT} = nerlFedServer:get_global(Server),
+  Final = nerlFedTensor:to_list(FinalNT),
+  %% final sync of both: each client holds the global model that answered its
+  %% final update (nothing is trained after it) ...
+  {V1, G1} = final_global(w1),
+  {V2, G2} = final_global(w2),
+  ?assertEqual(G1, nerlFedMockNif:values(M1)),
+  ?assertEqual(G2, nerlFedMockNif:values(M2)),
+  %% ... and the client that finished last holds the server's final model
+  ?assertEqual(FinalVersion, max(V1, V2)),
+  [?assertEqual(Final, G) || {V, G} <- [{V1, G1}, {V2, G2}], V =:= FinalVersion],
   %% one client per round
   ?assert(lists:all(fun(#{participants := P}) -> length(P) =< 1 end, get_reports())),
   Trained = counter(S1, batches_received_train) + counter(S2, batches_received_train),

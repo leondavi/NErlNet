@@ -5,6 +5,7 @@ from definitions import *
 from nerl_csv_dataset_db import *
 from decoderHttpMainServer import *
 from nerlFLDB import NerlFLDB
+from nerlGossipDB import NerlGossipDB
 from logger import *
 import threading
 import pandas as pd
@@ -41,6 +42,7 @@ class ExperimentPhase():
         self.results_bad_records = 0   # malformed results records skipped by process_experiment_phase_data
         self.network_components = network_components
         self.nerl_fl_db = NerlFLDB(self.name) # federated learning rounds reported by FL servers (/flRound)
+        self.nerl_gossip_db = NerlGossipDB(self.name) # gossip mixes reported by gossip peers (/gossipMix)
         self.partitioning_config = None # PartitioningConfig of this phase (None = contiguous)
         self.partition_summary = None # dict returned by CsvDataSet.partition_source_pieces
 
@@ -194,13 +196,25 @@ class ExperimentPhase():
             else:
                 self._skip_bad_record("json results message", TypeError(f"expected a json object, got {type(json_buffer).__name__}"))
         records.extend(nres_records)
+        del json_buffers, nres_records
+        # The model DB keeps one entry per result for the life of the experiment, so each entry is
+        # stored compactly: the tensor is copied into an array that owns its data (the decoded array
+        # is a view that keeps the record's bytes and two memoryviews alive) and the names / ids that
+        # repeat over the records (worker, source, token, a batch id cast to several workers) share
+        # one string. Records are consumed in arrival order and released as they are stored, so the
+        # copies do not add to the peak memory of the phase.
+        shared = {}
+        records.reverse()
         num_of_stored = 0
-        for record in records:
+        while records:
+            record = records.pop()
             try:
                 for decoded_data in decode_phase_result_records([record]):
                     worker_name, source_name, duration, batch_id, batch_ts, distributed_token, np_tensor = decoded_data
+                    worker_name, source_name = shared.setdefault(worker_name, worker_name), shared.setdefault(source_name, source_name)
+                    batch_id, distributed_token = shared.setdefault(batch_id, batch_id), shared.setdefault(distributed_token, distributed_token)
                     client_name = self.network_components.get_client_name_by_worker_name(worker_name)
-                    self.nerl_model_db.get_client(client_name).get_worker(worker_name).create_batch(batch_id, source_name, np_tensor, duration, distributed_token, batch_ts)
+                    self.nerl_model_db.get_client(client_name).get_worker(worker_name).create_batch(batch_id, source_name, np_tensor.copy(), duration, distributed_token, batch_ts)
                     num_of_stored += 1
             except Exception as error:
                 self._skip_bad_record(record[0] if isinstance(record, tuple) and record else record, error)
@@ -260,6 +274,13 @@ class ExperimentPhase():
 
     def get_nerl_fl_db(self) -> NerlFLDB:
         return self.nerl_fl_db
+
+    def get_nerl_gossip_db(self) -> NerlGossipDB:
+        return self.nerl_gossip_db
+
+    def get_gossip_mixes(self, collaboration: str = None) -> list:
+        """Snapshot of the gossip mix records of this phase (/gossipMix), one dict per mix (thread safe)."""
+        return [dict(row) for row in self.nerl_gossip_db.get_mixes_rows(collaboration)]
 
     def get_fl_rounds(self, collaboration: str = None) -> list:
         """

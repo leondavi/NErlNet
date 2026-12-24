@@ -21,6 +21,13 @@ strategy.params
     a parameter the strategy does not use is kept (warning)
 participation
     fraction in (0, 1], min_clients integer >= 1, deadline_ms integer >= 0, seed integer >= 0
+compression
+    uplink one of UPLINK_CODECS, downlink one of DOWNLINK_CODECS (case and spaces ignored)
+round (round.mode buffered: asynchronous buffered aggregation, FedBuff)
+    mode sync | buffered, buffer_size integer >= 1, max_staleness integer >= 0,
+    staleness_weighting polynomial | constant | hinge, staleness_alpha >= 0, staleness_hinge integer >= 0;
+    buffered: federated paradigm and a linear strategy (BUFFERED_STRATEGIES) only,
+    fedavg / fedprox take strategy.params.server_lr > 0
 
 Integers may be given as an integral float or text ("f": 1.0 or "1" -> 1); numbers as
 text are read like the Erlang side ("0.5", "1e-3"; not ".5").
@@ -36,6 +43,9 @@ import re
 STRATEGIES = ("fedavg", "fedavgm", "fedprox", "fedadam", "fedyogi", "fedadagrad",
               "median", "trimmed_mean", "krum", "multi_krum")
 FUSION = "fusion"
+# compression codecs (src_py/autogen/JsonCollaborationDefinitions.py uplink_codecs / downlink_codecs)
+UPLINK_CODECS = ("none", "float16", "bfloat16", "int8", "int8_stochastic", "topk", "randk", "delta_int8")
+DOWNLINK_CODECS = ("none", "float16", "bfloat16", "delta_int8")
 
 _ADAPTIVE = {"server_lr": ("number", ("gt", 0)), "beta1": ("number", ("range", 0, 1)),
              "beta2": ("number", ("range", 0, 1)), "tau": ("number", ("gt", 0))}
@@ -146,6 +156,161 @@ def parse_participation(participation: dict, name: str = "") -> dict:
     return parsed
 
 
+def check_compression(compression: dict, name: str = "") -> dict:
+    """compression.uplink / downlink checked against the accepted codecs (raises CollaborationParamError);
+    returns them normalized, like nerlFedConfig"""
+    compression = compression or {}
+    parsed = {}
+    for key, allowed in (("uplink", UPLINK_CODECS), ("downlink", DOWNLINK_CODECS)):
+        value = compression.get(key, "none")
+        text = (value if isinstance(value, str) else show(value)).strip().lower()
+        if text not in allowed:
+            raise CollaborationParamError(f'collaboration {name}: compression.{key} "{text}" is not one of '
+                                          f'[{",".join(allowed)}]')
+        parsed[key] = text
+    return parsed
+
+
+# round.mode (src_py/autogen/JsonCollaborationDefinitions.py round_modes / staleness_weightings)
+ROUND_MODES = ("sync", "buffered")
+STALENESS_WEIGHTINGS = ("polynomial", "constant", "hinge")
+# strategies buffered aggregation supports: the linear ones (nerlFedStrategy aggregate_mean/4)
+BUFFERED_STRATEGIES = ("fedavg", "fedavgm", "fedprox", "fedadam", "fedyogi", "fedadagrad")
+# strategy parameters only buffered mode reads (the FedBuff server learning rate)
+BUFFERED_PARAM_SPECS = {"fedavg": {"server_lr": ("number", ("gt", 0))},
+                        "fedprox": {"server_lr": ("number", ("gt", 0))}}
+
+
+def _enum(value, allowed: tuple, name: str, field: str) -> str:
+    text = (value if isinstance(value, str) else show(value)).strip().lower()
+    if text not in allowed:
+        raise CollaborationParamError(f'collaboration {name}: {field} "{text}" is not one of [{",".join(allowed)}]')
+    return text
+
+
+def parse_round(round_section: dict, name: str = "") -> dict:
+    """round.mode and the buffered aggregation keys checked and normalized, defaults filled in
+    (raises CollaborationParamError) - nerlFedConfig:parse_round_mode/2"""
+    r = round_section or {}
+    parsed = {"mode": _enum(r.get("mode", "sync"), ROUND_MODES, name, "round.mode")}
+    parsed["buffer_size"] = checked_value(r.get("buffer_size", 2), "integer", ("ge", 1), name, "round.buffer_size")
+    parsed["max_staleness"] = checked_value(r.get("max_staleness", 20), "integer", ("ge", 0), name, "round.max_staleness")
+    parsed["staleness_weighting"] = _enum(r.get("staleness_weighting", "polynomial"), STALENESS_WEIGHTINGS, name,
+                                          "round.staleness_weighting")
+    parsed["staleness_alpha"] = float(checked_value(r.get("staleness_alpha", 0.5), "number", ("ge", 0), name,
+                                                    "round.staleness_alpha"))
+    parsed["staleness_hinge"] = checked_value(r.get("staleness_hinge", 4), "integer", ("ge", 0), name, "round.staleness_hinge")
+    return parsed
+
+
+def _worker_count(workers) -> int:
+    if isinstance(workers, str):
+        return len([w for w in workers.split(",") if w.strip()])
+    return len(workers) if isinstance(workers, list) else 0
+
+
+def check_round_mode(collab: dict, parsed_round: dict, name: str = "") -> list:
+    """round.mode buffered: the paradigm, the strategy and the buffered strategy parameters
+    (raises CollaborationParamError); returns the warnings - nerlFedConfig:validate_round_mode/1"""
+    if parsed_round["mode"] != "buffered":
+        return []
+    paradigm = str(collab.get("paradigm", "federated")).strip().lower()
+    if paradigm != "federated":
+        raise CollaborationParamError(f"collaboration {name}: round.mode buffered is supported by the federated "
+                                      f"paradigm only (paradigm is {paradigm})")
+    strategy, params = _strategy_of(collab)
+    if strategy is not None and strategy not in BUFFERED_STRATEGIES:
+        raise CollaborationParamError(f"collaboration {name}: round.mode buffered needs a linear strategy "
+                                      f"({', '.join(BUFFERED_STRATEGIES)}), got {strategy}")
+    for key, (kind, bound) in BUFFERED_PARAM_SPECS.get(strategy, {}).items():
+        if key in params:
+            checked_value(params[key], kind, bound, name, f"strategy.params.{key}")
+    warnings = []
+    participation = collab.get("participation")
+    fraction = to_number(participation.get("fraction", 1.0)) if isinstance(participation, dict) else 1.0
+    if fraction is not None and fraction < 1.0:
+        warnings.append(f"collaboration {name}: participation.fraction is ignored with round.mode buffered "
+                        "(every active client trains and sends updates)")
+    roles = collab.get("roles") if isinstance(collab.get("roles"), dict) else {}
+    clients = _worker_count(roles.get("clients", []))
+    if parsed_round["buffer_size"] > clients:
+        warnings.append(f"collaboration {name}: round.buffer_size ({parsed_round['buffer_size']}) is larger than the "
+                        f"number of clients ({clients}): the buffer aggregates once every active client sent an update")
+    return warnings
+
+
+# topology.final_consensus of gossip collaborations (JsonCollaborationDefinitions.py final_consensus_modes)
+FINAL_CONSENSUS_MODES = ("none", "average")
+TOPOLOGY_CONSENSUS_DEFAULTS = {"consensus_tol": 0.001, "consensus_max_rounds": 100, "consensus_timeout_ms": 60000}
+MIN_CONSENSUS_TIMEOUT_MS = 100
+
+
+def parse_topology_consensus(topology: dict, name: str = "") -> dict:
+    """topology.final_consensus and its keys checked and normalized, defaults filled in
+    (raises CollaborationParamError) - nerlFedConfig:parse_topology/2"""
+    t = topology or {}
+    parsed = {"final_consensus": _enum(t.get("final_consensus", "none"), FINAL_CONSENSUS_MODES, name, "topology.final_consensus")}
+    raw_tol = t.get("consensus_tol", TOPOLOGY_CONSENSUS_DEFAULTS["consensus_tol"])
+    tol = to_number(raw_tol)
+    if tol is None:
+        raise CollaborationParamError(f"collaboration {name}: topology.consensus_tol must be a number, got {show(raw_tol)}")
+    if not 0 < tol < 1:
+        raise CollaborationParamError(f"collaboration {name}: topology.consensus_tol must be in (0, 1), got {show(tol)}")
+    parsed["consensus_tol"] = float(tol)
+    parsed["consensus_max_rounds"] = checked_value(t.get("consensus_max_rounds", TOPOLOGY_CONSENSUS_DEFAULTS["consensus_max_rounds"]),
+                                                   "integer", ("ge", 1), name, "topology.consensus_max_rounds")
+    parsed["consensus_timeout_ms"] = checked_value(t.get("consensus_timeout_ms", TOPOLOGY_CONSENSUS_DEFAULTS["consensus_timeout_ms"]),
+                                                   "integer", ("ge", MIN_CONSENSUS_TIMEOUT_MS), name, "topology.consensus_timeout_ms")
+    return parsed
+
+
+def _peers_of(collab: dict) -> list:
+    roles = collab.get("roles") if isinstance(collab.get("roles"), dict) else {}
+    peers = roles.get("peers", [])
+    if isinstance(peers, str):
+        return [p.strip() for p in peers.split(",") if p.strip()]
+    return [str(p) for p in peers] if isinstance(peers, list) else []
+
+
+def gossip_neighbours(peer: str, peers: list, topology: dict) -> list:
+    """neighbours of a gossip peer - nerlFedConfig:neighbours/2 (ring, full, k_regular, connection_map)"""
+    graph = str(topology.get("graph", "ring")).strip().lower()
+    if peer not in peers:
+        return []
+    if graph == "full":
+        return [p for p in peers if p != peer]
+    if graph == "connection_map":
+        connections = topology.get("connections") if isinstance(topology.get("connections"), dict) else {}
+        out = [str(p) for p in connections.get(peer, [])]
+        incoming = [str(p) for p, ns in connections.items() if peer in [str(n) for n in ns]]
+        return [p for p in sorted(set(out + incoming)) if p != peer and p in peers]
+    half = 1 if graph == "ring" else (int(to_number(topology.get("degree", 2)) or 2) + 1) // 2
+    n, i = len(peers), peers.index(peer)
+    indices = sorted({(i + off) % n for k in range(1, half + 1) for off in (k, -k)})
+    return [peers[j] for j in indices if j != i]
+
+
+def check_final_consensus(collab: dict, parsed_topology: dict, name: str = "") -> None:
+    """final_consensus average needs a connected gossip graph (raises CollaborationParamError) -
+    nerlFedConfig:validate_roles(gossip, ...)"""
+    if parsed_topology["final_consensus"] != "average" or str(collab.get("paradigm", "")).strip().lower() != "gossip":
+        return
+    peers = _peers_of(collab)
+    if not peers:
+        return
+    topology = collab.get("topology") if isinstance(collab.get("topology"), dict) else {}
+    seen, frontier = [], [peers[0]]
+    while frontier:
+        peer = frontier.pop(0)
+        if peer not in seen:
+            seen.append(peer)
+            frontier += gossip_neighbours(peer, peers, topology)
+    unreached = [p for p in peers if p not in seen]
+    if unreached:
+        raise CollaborationParamError(f"collaboration {name}: topology.final_consensus average needs a connected graph: "
+                                      f"peer(s) [{','.join(unreached)}] cannot be reached from {peers[0]}")
+
+
 def _strategy_of(collab: dict):
     strategy = collab.get("strategy") or {}
     if not isinstance(strategy, dict):
@@ -168,7 +333,7 @@ def _load(json_or_path):
 
 def validate(dc_json) -> tuple:
     """
-    (errors, warnings) of the strategy and participation parameters of every collaboration
+    (errors, warnings) of the strategy, participation, compression and round mode parameters of every collaboration
     (the first error of a collaboration, as the main server reports it). Fusion strategies
     (fusion methods) and unknown strategy names are left to the main server's validation.
     """
@@ -178,16 +343,27 @@ def validate(dc_json) -> tuple:
             continue
         name = str(collab.get("name", "")).strip()
         try:
+            round_section = collab.get("round")
+            parsed_round = parse_round(round_section if isinstance(round_section, dict) else None, name)
             if str(collab.get("paradigm", "federated")).strip().lower() != FUSION:
                 strategy, params = _strategy_of(collab)
                 if strategy is not None:
                     parsed = parse_params(strategy, params, name)
-                    known = STRATEGY_PARAM_SPECS.get(strategy, {})
+                    known = dict(STRATEGY_PARAM_SPECS.get(strategy, {}))
+                    if parsed_round["mode"] == "buffered":
+                        known.update(BUFFERED_PARAM_SPECS.get(strategy, {}))
                     warnings += [f"collaboration {name}: strategy.params {key} is not used by {strategy}"
                                  for key in sorted(parsed) if key not in known]
             participation = collab.get("participation")
             if participation is None or isinstance(participation, dict):
                 parse_participation(participation, name)
+            compression = collab.get("compression")
+            if compression is None or isinstance(compression, dict):
+                check_compression(compression, name)
+            warnings += check_round_mode(collab, parsed_round, name)
+            topology = collab.get("topology")
+            if topology is None or isinstance(topology, dict):
+                check_final_consensus(collab, parse_topology_consensus(topology, name), name)
         except CollaborationParamError as error:
             errors.append(str(error))
     return errors, warnings

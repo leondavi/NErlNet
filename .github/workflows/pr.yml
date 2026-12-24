@@ -68,7 +68,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ ubuntu-24.04, macos-14 ]
+        os: [ ubuntu-24.04, macos-15 ]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -331,8 +331,8 @@ jobs:
   # macOS (Apple Silicon): Homebrew system packages through the installer
   # ---------------------------------------------------------------------------
   macos:
-    name: macOS 14 (arm64)
-    runs-on: macos-14
+    name: macOS 15 (arm64)
+    runs-on: macos-15
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -346,6 +346,11 @@ jobs:
             ~/.local/lib/nerlnet/libtorch
             ~/.local/lib/nerlnet/onnxruntime
           key: nerlnet-deps-${{ runner.os }}-${{ runner.arch }}-t${{ env.NERLNET_TORCH_VERSION }}-o${{ env.NERLNET_ONNX_VERSION }}-${{ hashFiles('scripts/lib/checksums.txt') }}
+
+      # the runner's default python is newer than the pinned torch has wheels for
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
 
       - name: Install Nerlnet (brew system packages, per user)
         run: |

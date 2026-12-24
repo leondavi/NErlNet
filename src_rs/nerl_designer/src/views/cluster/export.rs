@@ -75,10 +75,16 @@ pub fn to_dot(dc: &DistributedConfig, conn: Option<&ConnectionMap>) -> String {
 }
 
 /// SVG of the current canvas layout, drawn like the canvas: glass spheres
-/// (the same layers as the meshes, as `radialGradient`s), tubes cut at
-/// `0.88 r`, worker combs, sync arcs, hulls and labels on plates.
+/// (the same layers as the meshes, as `radialGradient`s) with the names
+/// inside them, tubes plugged into the rims, worker combs, sync arcs, hulls,
+/// kind lines on plates and the side labels of names too long for their
+/// spheres.
 pub fn to_svg(dc: &DistributedConfig, conn: Option<&ConnectionMap>, scene: &Scene, dark: bool) -> String {
-    use nerl_theme::paint::{self, SphereStyle, TubeStyle, INK};
+    use nerl_theme::paint::{self, SphereStyle, TubeStyle};
+    // the side labels clear of the tubes, as on the canvas
+    let mut scene = scene.clone();
+    scene.place_labels(dc, conn, 1.0, None);
+    let scene = &scene;
     let s = SphereStyle::for_theme(dark);
     let t = TubeStyle::for_theme(dark);
     let c = nerl_theme::colors(if dark { nerl_theme::ThemeMode::Dark } else { nerl_theme::ThemeMode::Light });
@@ -152,8 +158,9 @@ pub fn to_svg(dc: &DistributedConfig, conn: Option<&ConnectionMap>, scene: &Scen
     // worker combs
     for cl in &dc.clients {
         if let Some((cc, cr)) = scene.sphere(&cl.name) {
-            let pts: Vec<egui::Pos2> = (0..cl.workers.len()).map(|i| super::model::worker_center(cc, cl.workers.len(), i)).collect();
-            for line in paint::comb_lines(cc, cr, &pts, super::model::WORKER_R, super::model::COMB_ROW - super::model::COMB_BUS) {
+            let comb = scene.radii.comb();
+            let pts: Vec<egui::Pos2> = (0..cl.workers.len()).map(|i| comb.worker(cc, cl.workers.len(), i)).collect();
+            for line in paint::comb_lines(cc, cr, &pts, scene.radii.worker, comb.bus_gap()) {
                 let d: Vec<String> = line.iter().map(|p| format!("{:.1},{:.1}", p.x, p.y)).collect();
                 svg.add(
                     L::Stem,
@@ -168,33 +175,48 @@ pub fn to_svg(dc: &DistributedConfig, conn: Option<&ConnectionMap>, scene: &Scen
         }
     }
     // spheres and labels
-    for ((name, _), (sc, sr)) in scene.nodes.iter().zip(&scene.spheres) {
+    for (i, ((name, _), (sc, sr))) in scene.nodes.iter().zip(&scene.spheres).enumerate() {
         let Some(kind) = dc.entity_kind(name) else { continue };
         let base = kind_sphere_color(kind);
-        svg.sphere(*sc, *sr, base, super::model::kind_icon(kind), &s);
-        let port = dc.entity_port(name).unwrap_or_default();
-        svg.label_below(*sc, *sr, name, &format!(":{port} · {}", kind.label()), &s);
+        let font = super::model::size_class(Some(kind)).font;
+        let caption = super::model::caption_of(dc, name);
+        match scene.pills[i] {
+            Some(p) => {
+                svg.sphere(*sc, *sr, base, Inner::Glyph(super::model::kind_icon(kind)), &s);
+                svg.side_label(p.rect, name, "", None, font, base, &s);
+            }
+            None => svg.sphere(*sc, *sr, base, Inner::Name(name, scene.radii.font_of_kind(Some(kind))), &s),
+        }
+        svg.caption(*sc, *sr, &caption, false, None, &s);
     }
     if let (Some((ac, ar)), true) = (scene.api_sphere, scene.sphere(defs::MAIN_SERVER).is_some()) {
-        svg.sphere(ac, ar, nerl_theme::palette::role::API_SERVER, nerl_theme::icons::PLUGS_CONNECTED, &s);
-        svg.label_right(ac, ar, defs::API_SERVER, &format!(":{}", dc.api_endpoint().port), None, &s);
+        let base = nerl_theme::palette::role::API_SERVER;
+        svg.sphere(ac, ar, base, Inner::Name(defs::API_SERVER, paint::size::API.font), &s);
+        svg.caption(ac, ar, &format!(":{}", dc.api_endpoint().port), true, None, &s);
     }
-    for (_, wname, chip) in &scene.chips {
+    for (k, (_, wname, chip)) in scene.chips.iter().enumerate() {
         let (wc, wr) = super::model::worker_sphere(*chip);
         let fl = super::model::worker_fl(dc, wname);
         let icon = if fl == Some(true) { nerl_theme::icons::TREE_STRUCTURE } else { nerl_theme::icons::BRAIN };
-        svg.sphere(wc, wr, nerl_theme::palette::role::WORKER, icon, &s);
+        let base = nerl_theme::palette::role::WORKER;
+        let font = paint::size::WORKER.font;
+        let tag = super::model::worker_tag(dc, wname);
+        let tag_col = (fl == Some(true)).then_some(s.fl_tag);
+        match scene.chip_pills[k] {
+            Some(p) => {
+                svg.sphere(wc, wr, base, Inner::Glyph(icon), &s);
+                svg.side_label(p.rect, wname, &tag, tag_col, font, base, &s);
+            }
+            None => {
+                svg.sphere(wc, wr, base, Inner::Name(wname, scene.radii.worker_font()), &s);
+                svg.caption(wc, wr, &tag, true, tag_col, &s);
+            }
+        }
         if let Some(server) = fl {
             for k in if server { vec![3.0, 6.0] } else { vec![3.0] } {
                 svg.add(L::Deco, format!("<circle cx=\"{:.1}\" cy=\"{:.1}\" r=\"{:.1}\" fill=\"none\" stroke=\"#8B5CF6\" stroke-opacity=\"0.85\" stroke-width=\"1.5\"/>", wc.x, wc.y, wr + k));
             }
         }
-        let (tag, tag_col) = if fl == Some(true) {
-            ("FL server".to_string(), Some(s.fl_tag))
-        } else {
-            (super::model::worker_backend(dc, wname).to_string(), None)
-        };
-        svg.label_right(wc, wr, wname, &tag, tag_col, &s);
     }
     // sync arcs
     for cl in &dc.collaborations {
@@ -213,8 +235,16 @@ pub fn to_svg(dc: &DistributedConfig, conn: Option<&ConnectionMap>, scene: &Scen
             }
         }
     }
-    let _ = INK;
     svg.render(b)
+}
+
+/// What is drawn inside a sphere.
+#[derive(Clone, Copy)]
+enum Inner<'a> {
+    /// A name at a font size.
+    Name(&'a str, f32),
+    /// A role glyph (its name is in a side label).
+    Glyph(&'a str),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -279,7 +309,7 @@ impl Svg {
     }
 
     /// The bubble layers 1 to 10 (see `nerl_theme::sphere`).
-    fn sphere(&mut self, c: egui::Pos2, r: f32, base: Color32, icon: &str, s: &nerl_theme::paint::SphereStyle) {
+    fn sphere(&mut self, c: egui::Pos2, r: f32, base: Color32, inner: Inner<'_>, s: &nerl_theme::paint::SphereStyle) {
         use nerl_theme::paint::INK;
         use nerl_theme::palette::mix;
         let w = Color32::WHITE;
@@ -317,9 +347,14 @@ impl Svg {
             let th = t * std::f32::consts::TAU;
             (mix(nerl_theme::paint::hue_shift(base, s.irid_deg * (2.0 * th + 0.6).sin(), 0.75), w, 0.35), s.irid_a)
         });
-        // 4. glyph backing
-        let back = self.grad(&[(0.0, base, s.core_a), (0.72, base, s.core_a), (1.0, base, 0.0)], None, None);
-        out += &format!("<circle cx=\"{:.1}\" cy=\"{:.1}\" r=\"{:.1}\" fill=\"url(#{back})\"/>", c.x, c.y, s.back_r * r);
+        // 4. glyph backing (dense under the whole name)
+        let core = match inner {
+            Inner::Name(n, f) => nerl_theme::paint::name_extent(n, f),
+            Inner::Glyph(_) => 0.0,
+        };
+        let (solid, br) = nerl_theme::paint::backing_radii(r, core, s);
+        let back = self.grad(&[(0.0, base, s.core_a), (solid / br, base, s.core_a), (1.0, base, 0.0)], None, None);
+        out += &format!("<circle cx=\"{:.1}\" cy=\"{:.1}\" r=\"{:.1}\" fill=\"url(#{back})\"/>", c.x, c.y, br);
         // 5. inner reflection
         out += &Self::arc_band(c, 0.80 * r, (0.07 * r).max(1.0), 30.0, 150.0, 16, |t| (w, s.inner_a * (std::f32::consts::PI * t).sin()));
         // 6. Fresnel rim
@@ -353,17 +388,30 @@ impl Svg {
             hex(oc),
             s.outline_a
         );
-        // 10. glyph on its backing (as on the canvas)
-        if let Some(d) = glyph_path(icon) {
-            let gc = nerl_theme::paint::glyph_color(base, s);
-            out += &format!(
-                "<path d=\"{d}\" transform=\"translate({:.2} {:.2}) scale({:.3})\" fill=\"{}\" fill-opacity=\"{:.2}\"/>",
-                c.x,
-                c.y,
-                nerl_theme::paint::GLYPH * r,
-                hex(gc),
-                gc.a() as f32 / 255.0
-            );
+        // 10. the name (or the glyph) on its backing, as on the canvas
+        let gc = nerl_theme::paint::glyph_color(base, s);
+        match inner {
+            Inner::Name(n, f) => {
+                out += &format!(
+                    "<text x=\"{:.1}\" y=\"{:.1}\" font-size=\"{f}\" font-weight=\"600\" fill=\"{}\" text-anchor=\"middle\" dominant-baseline=\"central\">{}</text>",
+                    c.x,
+                    c.y,
+                    hex(gc),
+                    esc(n)
+                );
+            }
+            Inner::Glyph(icon) => {
+                if let Some(d) = glyph_path(icon) {
+                    out += &format!(
+                        "<path d=\"{d}\" transform=\"translate({:.2} {:.2}) scale({:.3})\" fill=\"{}\" fill-opacity=\"{:.2}\"/>",
+                        c.x,
+                        c.y,
+                        nerl_theme::paint::GLYPH * r,
+                        hex(gc),
+                        gc.a() as f32 / 255.0
+                    );
+                }
+            }
         }
         self.add(L::Sphere, out);
     }
@@ -415,47 +463,83 @@ impl Svg {
         );
     }
 
-    fn label_below(&mut self, c: egui::Pos2, r: f32, name: &str, sub: &str, s: &nerl_theme::paint::SphereStyle) {
-        let top = c.y + r + 8.0;
-        let w = (name.chars().count() as f32 * 6.7).max(sub.chars().count() as f32 * 5.5) + 8.0;
+    /// The kind line below a sphere (or its tag right of it) on a soft plate.
+    fn caption(&mut self, c: egui::Pos2, r: f32, text: &str, right: bool, color: Option<Color32>, s: &nerl_theme::paint::SphereStyle) {
+        if text.is_empty() {
+            return;
+        }
+        let rect = nerl_theme::paint::caption_rect(c, r, text, right, 1.0, 1.0);
+        let size = if right { nerl_theme::paint::tag_size(1.0) } else { nerl_theme::paint::caption_size(1.0) };
+        let (x, anchor) = if right { (rect.min.x, "start") } else { (rect.center().x, "middle") };
         self.add(
             L::Label,
             format!(
-                "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{w:.1}\" height=\"30\" rx=\"4\" fill=\"{}\" fill-opacity=\"{}\" filter=\"url(#plate)\"/>\
-                 <text x=\"{:.1}\" y=\"{:.1}\" font-size=\"12\" font-weight=\"600\" fill=\"{}\" text-anchor=\"middle\">{}</text>\
-                 <text x=\"{:.1}\" y=\"{:.1}\" font-size=\"10.5\" fill=\"{}\" text-anchor=\"middle\">{}</text>",
-                c.x - w / 2.0,
-                top - 1.0,
+                "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" rx=\"4\" fill=\"{}\" fill-opacity=\"{}\" filter=\"url(#plate)\"/>\
+                 <text x=\"{x:.1}\" y=\"{:.1}\" font-size=\"{size}\" fill=\"{}\" text-anchor=\"{anchor}\" dominant-baseline=\"central\">{}</text>",
+                rect.min.x - 4.0,
+                rect.min.y - 1.0,
+                rect.width() + 8.0,
+                rect.height() + 2.0,
                 hex(s.surface),
                 s.plate_a,
-                c.x,
-                top + 11.4,
-                hex(s.text),
-                esc(name),
-                c.x,
-                top + 25.0,
-                hex(s.text_weak),
-                esc(sub)
+                rect.center().y,
+                hex(color.unwrap_or(s.text_weak)),
+                esc(text)
             ),
         );
     }
 
-    fn label_right(&mut self, c: egui::Pos2, r: f32, name: &str, tag: &str, tag_col: Option<Color32>, s: &nerl_theme::paint::SphereStyle) {
-        let x0 = c.x + r + 6.0;
-        let w = (name.chars().count() as f32 * 6.2) + (tag.chars().count() as f32 * 5.3) + 18.0;
+    /// The side label of a name too long for its sphere (as
+    /// `nerl_theme::paint::side_label`): glass pill, hue hairline and dot,
+    /// the name and an optional tag.
+    #[allow(clippy::too_many_arguments)]
+    fn side_label(
+        &mut self,
+        p: egui::Rect,
+        name: &str,
+        tag: &str,
+        tag_col: Option<Color32>,
+        font: f32,
+        base: Color32,
+        s: &nerl_theme::paint::SphereStyle,
+    ) {
+        use nerl_theme::palette::mix;
+        let h = p.height();
+        let edge = if s.dark { mix(base, Color32::WHITE, 0.35) } else { mix(base, nerl_theme::paint::INK, 0.15) };
+        let dot_x = p.min.x + 1.01 * font;
+        let x0 = p.min.x + 1.74 * font;
+        let tag_w = if tag.is_empty() { 0.0 } else { 0.55 * font + nerl_theme::text::text_width(tag, 0.88 * font, false) };
+        let name = nerl_theme::text::elide_middle(name, font, true, p.width() - 2.6 * font - tag_w);
         self.add(
             L::Label,
             format!(
-                "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{w:.1}\" height=\"16.5\" rx=\"4\" fill=\"{}\" fill-opacity=\"{}\" filter=\"url(#plate)\"/>\
-                 <text x=\"{x0:.1}\" y=\"{:.1}\" dominant-baseline=\"central\" font-size=\"11\" font-weight=\"600\" fill=\"{}\">{}<tspan font-size=\"10\" font-weight=\"400\" fill=\"{}\" dx=\"5\">{}</tspan></text>",
-                x0 - 4.0,
-                c.y - 8.25,
+                "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{h:.1}\" rx=\"{:.1}\" fill=\"{}\" fill-opacity=\"{}\" filter=\"url(#pill)\"/>\
+                 <rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{h:.1}\" rx=\"{:.1}\" fill=\"{}\" fill-opacity=\"{}\" stroke=\"{}\" stroke-opacity=\"{}\"/>\
+                 <circle cx=\"{dot_x:.1}\" cy=\"{:.1}\" r=\"{:.1}\" fill=\"{}\"/>\
+                 <text x=\"{x0:.1}\" y=\"{:.1}\" font-size=\"{font}\" font-weight=\"600\" fill=\"{}\" dominant-baseline=\"central\">{}<tspan font-size=\"{:.1}\" font-weight=\"400\" fill=\"{}\" dx=\"{:.1}\">{}</tspan></text>",
+                p.min.x,
+                p.min.y + 0.14 * h,
+                p.width(),
+                h / 2.0,
+                hex(nerl_theme::palette::mix(s.shadow_ink, base, 0.25)),
+                if s.dark { 0.55 } else { 0.16 },
+                p.min.x + 0.5,
+                p.min.y + 0.5,
+                p.width() - 1.0,
+                h / 2.0,
                 hex(s.surface),
-                s.plate_a,
-                c.y,
+                if s.dark { 0.94 } else { 0.97 },
+                hex(edge),
+                if s.dark { 0.42 } else { 0.38 },
+                p.center().y,
+                0.23 * font,
+                hex(base),
+                p.center().y,
                 hex(s.text),
-                esc(name),
+                esc(&name),
+                0.88 * font,
                 hex(tag_col.unwrap_or(s.text_weak)),
+                0.55 * font,
                 esc(tag)
             ),
         );
@@ -463,7 +547,7 @@ impl Svg {
 
     fn render(&self, b: egui::Rect) -> String {
         let mut out = format!(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"{} {} {} {}\" font-family=\"Inter, Helvetica, Arial, sans-serif\">\n<defs><filter id=\"plate\" color-interpolation-filters=\"sRGB\" x=\"-20%\" y=\"-40%\" width=\"140%\" height=\"180%\"><feGaussianBlur stdDeviation=\"1.6\"/></filter>{}</defs>\n",
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"{} {} {} {}\" font-family=\"Inter, Helvetica, Arial, sans-serif\">\n<defs><filter id=\"plate\" color-interpolation-filters=\"sRGB\" x=\"-20%\" y=\"-40%\" width=\"140%\" height=\"180%\"><feGaussianBlur stdDeviation=\"1.6\"/></filter><filter id=\"pill\" color-interpolation-filters=\"sRGB\" x=\"-20%\" y=\"-60%\" width=\"140%\" height=\"220%\"><feGaussianBlur stdDeviation=\"3\"/></filter>{}</defs>\n",
             b.min.x,
             b.min.y,
             b.width(),
@@ -526,16 +610,36 @@ mod tests {
             // every bubble: shadow, contact, body, backing, Fresnel and glint gradients
             let spheres = scene.nodes.len() + scene.chips.len() + 1;
             assert!(svg.matches("<radialGradient").count() >= spheres * 6, "{}", svg.matches("<radialGradient").count());
-            // every bubble carries its glyph as an outline (no icon font needed)
-            assert!(svg.matches(") scale(").count() >= spheres, "glyph paths: {}", svg.matches(") scale(").count());
+            // every bubble carries its name inside (or, a long name, its glyph as an
+            // outline: no icon font needed)
+            let inside = svg.matches("text-anchor=\"middle\" dominant-baseline=\"central\">").count();
+            let glyphs = svg.matches(") scale(").count() - scene.devices.len();
+            assert!(inside + glyphs >= spheres, "names {inside} + glyphs {glyphs} < {spheres}");
             assert!(svg.contains("#A90533"), "the main server is the official crimson");
             assert!(!svg.contains("#FF3366") && !svg.contains("#F472B6"), "no other reds or pinks");
-            for n in ["router_1", "client_2", "worker_4", "apiServer"] {
-                assert!(svg.contains(n), "{n}");
+            for n in ["router_1", "client_2", "worker_4", "apiServer", "mainServer"] {
+                assert!(svg.contains(&format!("dominant-baseline=\"central\">{n}</text>")), "{n} inside its sphere");
             }
             if let Ok(dir) = std::env::var("NERL_SVG_OUT") {
                 let _ = std::fs::write(std::path::Path::new(&dir).join(format!("ring_{}.svg", if dark { "dark" } else { "light" })), &svg);
             }
+        }
+    }
+
+    /// A DC with long, unicode and one-letter names (`long_names` in the
+    /// model tests): long names go to side labels in the SVG as on the canvas.
+    #[test]
+    fn svg_puts_long_names_in_side_labels() {
+        let (dc, cm) = super::super::model::tests::long_names();
+        let mut layout = LayoutStore::default();
+        super::super::layout::arrange_by_device(&dc, Some(&cm), &mut layout);
+        let scene = super::super::model::build(&dc, &layout, None);
+        let svg = to_svg(&dc, Some(&cm), &scene, false);
+        // the side label: a pill with the elided name keeping its index
+        assert!(svg.contains("url(#pill)"));
+        assert!(svg.contains("experiment_source_with_long_n") && svg.contains("\u{2026}_17"), "elided in the middle");
+        for n in ["s", "client_αβγ", "w"] {
+            assert!(svg.contains(&format!("dominant-baseline=\"central\">{n}</text>")), "{n} inside its sphere");
         }
     }
 }

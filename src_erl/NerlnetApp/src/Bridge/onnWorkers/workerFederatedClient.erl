@@ -77,8 +77,15 @@ pre_idle({_GenWorkerEts, _Data}) -> ok.
 
 %% a local step finished: maybe send an update (every local_steps batches)
 post_train({GenWorkerEts, Meta}) when is_map(Meta) ->
-  StepMeta = #{n => maps:get(n, Meta, 1), loss => loss_value(maps:get(loss, Meta, undefined))},
-  {C1, Directive} = nerlFedClient:on_batch(client(), StepMeta, env(GenWorkerEts)),
+  C = client(),
+  StepMeta0 = #{n => maps:get(n, Meta, 1), loss => loss_value(maps:get(loss, Meta, undefined))},
+  %% the first batch on a new global model: the accuracy of the forward pass whose
+  %% loss is reported (global_accuracy); the backend is only asked for that batch
+  StepMeta = case nerlFedClient:measures_global(C) of
+               true -> StepMeta0#{accuracy => train_accuracy(GenWorkerEts)};
+               false -> StepMeta0
+             end,
+  {C1, Directive} = nerlFedClient:on_batch(C, StepMeta, env(GenWorkerEts)),
   apply_directive(GenWorkerEts, C1, Directive);
 post_train({_GenWorkerEts, _Legacy}) -> train.
 
@@ -227,6 +234,12 @@ arm_timer(Kind, Ms) ->
 cancel_timer(Kind) -> erase(?TIMER_KEY(Kind)), ok.
 
 cancel_timers() -> cancel_timer(join_retry), cancel_timer(sync_timeout).
+
+%% accuracy of the last trained batch (classification backends) | undefined
+train_accuracy(GenWorkerEts) ->
+  Module = ets:lookup_element(GenWorkerEts, nif_module, ?ETS_KEYVAL_VAL_IDX),
+  ModelId = ets:lookup_element(GenWorkerEts, model_id, ?ETS_KEYVAL_VAL_IDX),
+  nerlFedModel:train_accuracy(Module, ModelId).
 
 %% scalar loss of a loss NerlTensor (undefined when unknown / nan)
 loss_value({Bin, Type}) when is_binary(Bin) ->

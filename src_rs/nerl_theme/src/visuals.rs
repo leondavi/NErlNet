@@ -1,7 +1,9 @@
 //! egui style installation.
 
 use crate::palette::{self, alpha, colors, ThemeMode};
-use egui::{CornerRadius, FontFamily, FontId, Margin, Shadow, Stroke, TextStyle};
+use egui::theme::{DefaultStyle, StyleProvider};
+use egui::widget_style::{CheckboxStyle, StyleArgs, WidgetState};
+use egui::{Color32, CornerRadius, FontFamily, FontId, Margin, Shadow, Stroke, TextStyle};
 
 /// One-time setup: fonts and image loaders for the embedded assets.
 pub fn install(ctx: &egui::Context) {
@@ -48,7 +50,9 @@ pub fn apply(ctx: &egui::Context, mode: ThemeMode) {
 
     w.inactive.bg_fill = input_bg;
     w.inactive.weak_bg_fill = input_bg;
-    w.inactive.bg_stroke = Stroke::new(1.0, c.hairline);
+    // on white the hairline vanishes: buttons, fields and radio rings get a
+    // defined edge in the light theme
+    w.inactive.bg_stroke = Stroke::new(1.0, if dark { c.hairline } else { light_edge() });
     w.inactive.fg_stroke = Stroke::new(1.0, c.text);
     w.inactive.corner_radius = r;
 
@@ -76,6 +80,7 @@ pub fn apply(ctx: &egui::Context, mode: ThemeMode) {
     let theme = if dark { egui::Theme::Dark } else { egui::Theme::Light };
     ctx.set_theme(theme);
     ctx.set_visuals_of(theme, v);
+    ctx.replace_widget_theme::<CheckboxStyle>(NerlCheckbox);
     ctx.all_styles_mut(|s| {
         s.spacing.item_spacing = egui::vec2(8.0, 8.0);
         s.spacing.button_padding = egui::vec2(12.0, 6.0);
@@ -98,4 +103,42 @@ pub fn apply(ctx: &egui::Context, mode: ThemeMode) {
         ]
         .into();
     });
+}
+
+/// Edge of inactive widgets on white (buttons, fields, radio rings).
+fn light_edge() -> Color32 {
+    Color32::from_rgba_unmultiplied(20, 24, 40, 64)
+}
+
+/// Checkbox look of both themes: a box with an edge of at least 3:1 against
+/// the panels and cards (WCAG non-text contrast) and the check mark in the
+/// accent ink, so a checked box reads at a glance in the light theme too.
+#[derive(Clone, Copy, Debug)]
+pub struct NerlCheckbox;
+
+impl NerlCheckbox {
+    /// Box fill, box edge and check-mark colour of `state` in a theme.
+    pub fn colors(dark: bool, state: WidgetState) -> (Color32, Stroke, Stroke) {
+        let c = colors(if dark { ThemeMode::Dark } else { ThemeMode::Light });
+        let edge = if dark { Color32::from_rgb(0x7C, 0x80, 0x92) } else { Color32::from_rgb(0x84, 0x89, 0x99) };
+        let fill = if dark { Color32::from_rgba_unmultiplied(255, 255, 255, 12) } else { palette::WHITE };
+        let check = Stroke::new(2.0, c.accent_ink);
+        match state {
+            WidgetState::Noninteractive => (fill, Stroke::new(1.0, alpha(edge, 120)), Stroke::new(2.0, alpha(c.accent_ink, 140))),
+            WidgetState::Inactive => (fill, Stroke::new(1.5, edge), check),
+            WidgetState::Hovered => (fill, Stroke::new(1.5, c.accent_ink), check),
+            WidgetState::Active => (c.accent_soft, Stroke::new(1.5, c.accent_ink), check),
+        }
+    }
+}
+
+impl StyleProvider<CheckboxStyle> for NerlCheckbox {
+    fn style(&mut self, args: &StyleArgs<'_>) -> CheckboxStyle {
+        let mut st: CheckboxStyle = DefaultStyle.style(args);
+        let (fill, edge, check) = NerlCheckbox::colors(args.style.visuals.dark_mode, args.state);
+        st.checkbox_frame.fill = fill;
+        st.checkbox_frame.stroke = edge;
+        st.check_stroke = check;
+        st
+    }
 }

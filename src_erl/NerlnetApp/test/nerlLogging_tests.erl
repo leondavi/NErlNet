@@ -29,6 +29,10 @@ log_level_test_() ->
 log_file_test() ->
   Saved = save(),
   {ok, Handler} = logger:get_handler_config(default),
+  %% other test modules silence the logger (primary level none); this test
+  %% needs notice to reach the file, whatever ran before it
+  #{level := PrimaryLevel} = logger:get_primary_config(),
+  ok = logger:set_primary_config(level, notice),
   Dir = nerl_test_runtime:scratch_dir("nerl-log-test"),
   File = filename:join(Dir, "nerlnet.log"),
   try
@@ -47,6 +51,7 @@ log_file_test() ->
     _ = logger:remove_handler(default),
     ok = logger:add_handler(default, maps:get(module, Handler), maps:without([id, module], Handler)),
     restore(Saved),
+    ok = logger:set_primary_config(level, PrimaryLevel),
     file:del_dir_r(Dir)
   end.
 

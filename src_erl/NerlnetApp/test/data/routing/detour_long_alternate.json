@@ -1,0 +1,124 @@
+{
+  "name": "detour_long_alternate",
+  "description": "r1 - r2 direct, r1's loop-free alternate goes around r3 r4 r5 (linkCosts r1<->r3 10), failover on r1 only, routing.ttl 5: longest forwarding path 5 hops, longest detour 6 (c1 → r1 → r3 → r4 → r5 → r2 → c2): warning.",
+  "input": {
+    "conn": {"routing": {"linkCosts": {"r1<->r3": 10}}},
+    "dc": {
+      "nerlnetSettings": {"routing": {"ttl": 5}},
+      "routers": [
+        {"failover": "true", "name": "r1", "policy": "0", "port": "8086"},
+        {"failover": "false", "name": "r2", "policy": "0", "port": "8086"},
+        {"failover": "false", "name": "r3", "policy": "0", "port": "8086"},
+        {"failover": "false", "name": "r4", "policy": "0", "port": "8086"},
+        {"failover": "false", "name": "r5", "policy": "0", "port": "8086"}
+      ]
+    },
+    "edges": [["c1", "r1"], ["r1", "c1"], ["r1", "r2"], ["r2", "r1"], ["r2", "c2"], ["c2", "r2"], ["r1", "r3"], ["r3", "r1"], ["r3", "r4"], ["r4", "r3"], ["r4", "r5"], ["r5", "r4"], ["r5", "r2"], ["r2", "r5"]],
+    "routers": ["r1", "r2", "r3", "r4", "r5"]
+  },
+  "expected": {
+    "alternates": {
+      "r1": {
+        "c2": {"protection": "link", "via": "r3"},
+        "r2": {"protection": "link", "via": "r3"},
+        "r3": {"protection": "node", "via": "r3"},
+        "r4": {"protection": "node", "via": "r3"},
+        "r5": {"protection": "node", "via": "r3"}
+      },
+      "r2": {},
+      "r3": {
+        "c1": {"protection": "node", "via": "r1"},
+        "c2": {"protection": "node", "via": "r1"},
+        "r1": {"protection": "node", "via": "r1"},
+        "r2": {"protection": "node", "via": "r1"},
+        "r4": {"protection": "link", "via": "r1"},
+        "r5": {"protection": "node", "via": "r1"}
+      },
+      "r4": {},
+      "r5": {}
+    },
+    "candidates": {
+      "r1": {"c1": ["c1"], "c2": ["r2"], "r2": ["r2"], "r3": ["r2"], "r4": ["r2"], "r5": ["r2"]},
+      "r2": {"c1": ["r1"], "c2": ["c2"], "r1": ["r1"], "r3": ["r5"], "r4": ["r5"], "r5": ["r5"]},
+      "r3": {"c1": ["r4"], "c2": ["r4"], "r1": ["r4"], "r2": ["r4"], "r4": ["r4"], "r5": ["r4"]},
+      "r4": {"c1": ["r5"], "c2": ["r5"], "r1": ["r5"], "r2": ["r5"], "r3": ["r3"], "r5": ["r5"]},
+      "r5": {"c1": ["r2"], "c2": ["r2"], "r1": ["r2"], "r2": ["r2"], "r3": ["r4"], "r4": ["r4"]}
+    },
+    "costsPresent": true,
+    "coverage": {
+      "r1": {"covered": 5, "pct": 83, "total": 6},
+      "r2": {"covered": 0, "pct": 0, "total": 6},
+      "r3": {"covered": 6, "pct": 100, "total": 6},
+      "r4": {"covered": 0, "pct": 0, "total": 6},
+      "r5": {"covered": 0, "pct": 0, "total": 6}
+    },
+    "infos": ["router r1: failover covers 83% of destinations (5 of 6)"],
+    "linkCosts": {"default": 1, "r1->r3": 10, "r3->r1": 10},
+    "longestDetour": {"at": "r1", "hops": 6, "path": ["c1", "r1", "r3", "r4", "r5", "r2", "c2"], "via": "r3"},
+    "longestPath": {"hops": 5, "path": ["c1", "r1", "r2", "r5", "r4", "r3"]},
+    "nextHopWeights": {},
+    "nextHops": {
+      "c1": {"c2": "r1", "r1": "r1", "r2": "r1", "r3": "r1", "r4": "r1", "r5": "r1"},
+      "c2": {"c1": "r2", "r1": "r2", "r2": "r2", "r3": "r2", "r4": "r2", "r5": "r2"},
+      "r1": {"c1": "c1", "c2": "r2", "r2": "r2", "r3": "r2", "r4": "r2", "r5": "r2"},
+      "r2": {"c1": "r1", "c2": "c2", "r1": "r1", "r3": "r5", "r4": "r5", "r5": "r5"},
+      "r3": {"c1": "r4", "c2": "r4", "r1": "r4", "r2": "r4", "r4": "r4", "r5": "r4"},
+      "r4": {"c1": "r5", "c2": "r5", "r1": "r5", "r2": "r5", "r3": "r3", "r5": "r5"},
+      "r5": {"c1": "r2", "c2": "r2", "r1": "r2", "r2": "r2", "r3": "r4", "r4": "r4"}
+    },
+    "policies": {"r1": 0, "r2": 0, "r3": 0, "r4": 0, "r5": 0},
+    "result": "ok",
+    "routerOptions": {
+      "r1": {
+        "failover": true,
+        "qos": {
+          "classWeights": {"bulk": 1, "control": 8, "data": 2, "fl": 4},
+          "dropPolicy": {"bulk": "tail", "data": "tail"},
+          "maxQueueDelayMs": {"bulk": 0, "data": 0}
+        }
+      },
+      "r2": {
+        "failover": false,
+        "qos": {
+          "classWeights": {"bulk": 1, "control": 8, "data": 2, "fl": 4},
+          "dropPolicy": {"bulk": "tail", "data": "tail"},
+          "maxQueueDelayMs": {"bulk": 0, "data": 0}
+        }
+      },
+      "r3": {
+        "failover": false,
+        "qos": {
+          "classWeights": {"bulk": 1, "control": 8, "data": 2, "fl": 4},
+          "dropPolicy": {"bulk": "tail", "data": "tail"},
+          "maxQueueDelayMs": {"bulk": 0, "data": 0}
+        }
+      },
+      "r4": {
+        "failover": false,
+        "qos": {
+          "classWeights": {"bulk": 1, "control": 8, "data": 2, "fl": 4},
+          "dropPolicy": {"bulk": "tail", "data": "tail"},
+          "maxQueueDelayMs": {"bulk": 0, "data": 0}
+        }
+      },
+      "r5": {
+        "failover": false,
+        "qos": {
+          "classWeights": {"bulk": 1, "control": 8, "data": 2, "fl": 4},
+          "dropPolicy": {"bulk": "tail", "data": "tail"},
+          "maxQueueDelayMs": {"bulk": 0, "data": 0}
+        }
+      }
+    },
+    "settings": {
+      "failover": {"failThreshold": 3, "holdDownMs": 5000, "revert": "never", "revertQuietMs": 1000},
+      "routeStats": false,
+      "ttl": 5,
+      "wire": "frame"
+    },
+    "static": {},
+    "warnings": [
+      "nerlnetSettings.routing.ttl 5 should be at least 6, the longest path with one failover detour (c1 → r1 → r3 → r4 → r5 → r2 → c2, detour at r1 via r3); frames on that detour would expire"
+    ]
+  }
+}

@@ -170,7 +170,13 @@ golden_expected({ok, T, Warnings, Infos}) ->
     <<"longestPath">> => begin
                            {Hops, Path} = maps:get(longest_path, T),
                            #{<<"hops">> => Hops, <<"path">> => [B(X) || X <- Path]}
-                         end}.
+                         end,
+    <<"longestDetour">> => case maps:get(longest_detour, T) of
+                             none -> null;
+                             {DHops, DPath, At, Via} ->
+                               #{<<"hops">> => DHops, <<"path">> => [B(X) || X <- DPath],
+                                 <<"at">> => B(At), <<"via">> => B(Via)}
+                           end}.
 
 %% @doc Repository root (test/ -> NerlnetApp -> src_erl -> repository).
 repo_root() ->
@@ -219,6 +225,160 @@ describe_test() ->
   ?assertMatch({_, _}, binary:match(One, <<"mainServer">>)),
   ?assertMatch({_, _}, binary:match(nerlRouting:describe(T, c1), <<"c1: policy 0 (shortest path)">>)),
   ?assert(nerlRouting:route_stats_enabled(T, r2)).
+
+%%% ==================================================================
+%%% TTL and failover detours
+%%% ==================================================================
+
+dc_failover(Routers, Ttl, Wire) ->
+  Routing = case Ttl of
+              default -> #{};
+              _ -> #{<<"routing">> => #{<<"ttl">> => Ttl}}
+            end,
+  Transport = case Wire of
+                frame -> #{};
+                legacy -> #{<<"transport">> => #{<<"wire">> => <<"legacy">>}}
+              end,
+  #{<<"routers">> => [#{<<"name">> => atom_to_binary(R), <<"failover">> => <<"true">>} || R <- Routers],
+    <<"nerlnetSettings">> => maps:merge(Routing, Transport)}.
+
+detour_warnings(W) -> [M || M <- W, binary:match(M, <<"failover detour">>) =/= nomatch].
+
+%% ring of four routers with one leaf each: the longest forwarding path has 4
+%% hops, the longest detour 5 (r1 loses r2 and hands s1 to r4, whose path
+%% avoids r1: apiServer → r1 → r4 → r3 → r2 → s1)
+ring_failover_detour_test() ->
+  Conn = ring4_conn(),
+  Edges = nerlRouting:conn_edges(Conn),
+  Compute = fun(Ttl, Wire) -> nerlRouting:compute(#{graph => Edges, conn => Conn,
+                                                    dc => dc_failover([r1, r2, r3, r4], Ttl, Wire)}) end,
+  {ok, T, W16, _} = Compute(default, frame),
+  ?assertEqual({4, [apiServer, r1, r2, r3, c1]}, maps:get(longest_path, T)),
+  ?assertEqual({5, [apiServer, r1, r4, r3, r2, s1], r1, r4}, maps:get(longest_detour, T)),
+  ?assertEqual([], detour_warnings(W16)),
+  {ok, _, W5, _} = Compute(5, frame),
+  ?assertEqual([], detour_warnings(W5)),
+  {ok, T4, W4, _} = Compute(4, frame),
+  ?assertEqual(maps:get(longest_detour, T), maps:get(longest_detour, T4)),
+  ?assertEqual([<<"nerlnetSettings.routing.ttl 4 should be at least 5, the longest path with one failover "
+                  "detour (apiServer → r1 → r4 → r3 → r2 → s1, detour at r1 via r4); frames on that "
+                  "detour would expire"/utf8>>], detour_warnings(W4)),
+  %% below the primary paths it is still an error
+  ?assertMatch({error, [<<"nerlnetSettings.routing.ttl 3 must be at least the longest forwarding path", _/binary>>]},
+               Compute(3, frame)),
+  %% legacy wire: no detours (failover has no effect)
+  {ok, TL, WL, _} = Compute(4, legacy),
+  ?assertEqual(none, maps:get(longest_detour, TL)),
+  ?assertEqual([], detour_warnings(WL)).
+
+failover_off_keeps_the_primary_check_test() ->
+  Conn = ring4_conn(),
+  DC = (dc_routers([r1, r2, r3, r4], <<"0">>))#{<<"nerlnetSettings">> => #{<<"routing">> => #{<<"ttl">> => 4}}},
+  {ok, T, [], []} = nerlRouting:compute(#{graph => nerlRouting:conn_edges(Conn), conn => Conn, dc => DC}),
+  ?assertEqual(none, maps:get(longest_detour, T)).
+
+%% a line has no loop-free alternate: nothing to detour
+line_without_alternate_test() ->
+  Edges = lists:append([[{A, B}, {B, A}] || {A, B} <- [{c1, r1}, {r1, r2}, {r2, r3}, {r3, c2}]]),
+  {ok, T, W, _} = nerlRouting:compute(#{graph => Edges, dc => dc_failover([r1, r2, r3], 4, frame)}),
+  ?assertEqual({4, [c1, r1, r2, r3, c2]}, maps:get(longest_path, T)),
+  ?assertEqual(none, maps:get(longest_detour, T)),
+  ?assertEqual([], detour_warnings(W)).
+
+%% the alternate path is much longer than the primary: r1 - r2 direct, the
+%% loop-free alternate of r1 goes around r3 r4 r5 (r3 - r1 costs 10, so r3
+%% never routes back through r1); only r1 has failover
+long_alternate_graph() ->
+  Und = [{c1, r1}, {r1, r2}, {r2, c2}, {r1, r3}, {r3, r4}, {r4, r5}, {r5, r2}],
+  lists:append([[{A, B}, {B, A}] || {A, B} <- Und]).
+
+long_alternate_dc() ->
+  #{<<"routers">> => [#{<<"name">> => atom_to_binary(R), <<"failover">> => atom_to_binary(R =:= r1)}
+                      || R <- [r1, r2, r3, r4, r5]],
+    <<"nerlnetSettings">> => #{<<"routing">> => #{<<"ttl">> => 5}}}.
+
+long_alternate_routing(Static) ->
+  #{<<"routing">> => maps:merge(#{<<"linkCosts">> => #{<<"r1<->r3">> => 10}}, Static)}.
+
+long_alternate_test() ->
+  {ok, T, W, _} = nerlRouting:compute(#{graph => long_alternate_graph(), dc => long_alternate_dc(),
+                                        conn => long_alternate_routing(#{})}),
+  ?assertEqual({r3, link}, nerlRouting:alternate(T, r1, r2)),
+  ?assertEqual({r3, link}, nerlRouting:alternate(T, r1, c2)), % r3 reaches c2 through r2
+  ?assertEqual({5, [c1, r1, r2, r5, r4, r3]}, maps:get(longest_path, T)),
+  ?assertEqual({6, [c1, r1, r3, r4, r5, r2, c2], r1, r3}, maps:get(longest_detour, T)),
+  ?assertEqual([<<"nerlnetSettings.routing.ttl 5 should be at least 6, the longest path with one failover "
+                  "detour (c1 → r1 → r3 → r4 → r5 → r2 → c2, detour at r1 via r3); frames on that "
+                  "detour would expire"/utf8>>], detour_warnings(W)).
+
+%% a static route at the failover router is never detoured: with r1's routes
+%% to r2 and c2 pinned the long detours of long_alternate_test disappear
+static_routes_are_not_detoured_test() ->
+  Static = #{<<"staticRoutes">> => #{<<"r1">> => #{<<"c2">> => <<"r2">>, <<"r2">> => <<"r2">>}}},
+  {ok, T, W, _} = nerlRouting:compute(#{graph => long_alternate_graph(), dc => long_alternate_dc(),
+                                        conn => long_alternate_routing(Static)}),
+  ?assertEqual(none, nerlRouting:alternate(T, r1, c2)),
+  ?assertEqual(none, nerlRouting:alternate(T, r1, r2)),
+  ?assertMatch({H, _, r1, r3} when H < 6, maps:get(longest_detour, T)),
+  ?assertEqual([], detour_warnings(W)).
+
+%% every detour path is a real walk: a forwarding path to the router, one
+%% hop to its alternate, a forwarding path to the destination, never back
+%% through the router after the detour
+random_detour_paths_test_() ->
+  {timeout, 120,
+   fun() ->
+       rand:seed(exsss, {2026, 12, 24}),
+       [random_detour_case() || _ <- lists:seq(1, 100)]
+   end}.
+
+random_detour_case() ->
+  NR = 3 + rand:uniform(6),
+  Routers = [list_to_atom("r" ++ integer_to_list(N)) || N <- lists:seq(1, NR)],
+  Und = tree(Routers) ++ extra(Routers) ++
+        [{list_to_atom("e" ++ integer_to_list(N)), lists:nth(rand:uniform(NR), Routers)}
+         || N <- lists:seq(1, 1 + rand:uniform(4))],
+  Edges = lists:append([[{X, Y}, {Y, X}] || {X, Y} <- shuffle(Und)]),
+  Policy = lists:nth(rand:uniform(2), [<<"0">>, <<"1">>]),
+  Failover = [R || R <- Routers, rand:uniform(2) =:= 1],
+  DC = #{<<"routers">> => [#{<<"name">> => atom_to_binary(R), <<"policy">> => Policy,
+                             <<"failover">> => atom_to_binary(lists:member(R, Failover))} || R <- Routers]},
+  {ok, T, _, _} = nerlRouting:compute(#{graph => Edges, dc => DC}),
+  Br = fun(X, D) ->
+           case lists:member(X, Routers) andalso Policy =:= <<"1">> of
+             true -> nerlRouting:candidates(T, X, D);
+             false -> [nerlRouting:next_hop(T, X, D)]
+           end
+       end,
+  Expected = brute_force_detour(T, Br, Failover),
+  case maps:get(longest_detour, T) of
+    none -> ?assertEqual(0, Expected);
+    {H, Path, At, Via} ->
+      ?assertEqual(Expected, H),
+      ?assertEqual(H, length(Path) - 1),
+      D = lists:last(Path),
+      {Before, [At, Via | After]} = lists:splitwith(fun(X) -> X =/= At end, Path),
+      ?assert(lists:member(At, Failover)),
+      ?assertMatch({Via, _}, nerlRouting:alternate(T, At, D)),
+      Walk = fun(W) -> lists:all(fun({X, Y}) -> lists:member(Y, Br(X, D)) end,
+                                 lists:zip(lists:droplast(W), tl(W))) end,
+      ?assert(Walk(Before ++ [At])),
+      ?assert(Walk([Via | After])),
+      ?assertNot(lists:member(At, After))
+  end.
+
+%% longest detour by enumerating every forwarding walk of every origin
+brute_force_detour(T, Br, Failover) ->
+  Vs = maps:get(vertices, maps:get(graph, T)),
+  Post = fun Post(X, D) when X =:= D -> 0;
+             Post(X, D) -> 1 + lists:max([Post(Y, D) || Y <- Br(X, D)])
+         end,
+  Walks = fun Walks(X, D, K) when X =:= D -> [{D, K}];
+              Walks(X, D, K) -> [{X, K} | lists:append([Walks(Y, D, K + 1) || Y <- Br(X, D)])]
+          end,
+  lists:max([0 | [K + 1 + Post(N, D)
+                  || D <- Vs, O <- Vs, O =/= D, {R, K} <- Walks(O, D, 0), lists:member(R, Failover),
+                     {N, _} <- [nerlRouting:alternate(T, R, D)]]]).
 
 %%% ==================================================================
 %%% Graph forms and defaults

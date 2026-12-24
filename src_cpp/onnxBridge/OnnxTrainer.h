@@ -53,8 +53,13 @@ public:
      * One optimization step on a mini-batch. Buffers hold elements of the
      * declared input types. Returns the loss; when it is not finite the
      * optimizer step is skipped (gradients reset) and finite is set to false.
+     * predictions (optional): filled with the training model's second output
+     * as float32 (the model outputs of the same forward pass, present when the
+     * artifacts were generated with the predictions as an additional output),
+     * left empty when the training model only outputs the loss.
      */
-    float train_step(const void *features, const Shape &features_shape, const void *labels, const Shape &labels_shape, bool &finite);
+    float train_step(const void *features, const Shape &features_shape, const void *labels, const Shape &labels_shape, bool &finite,
+                     std::vector<float> *predictions = nullptr, Shape *predictions_shape = nullptr);
 
     void set_learning_rate(double lr);
     double learning_rate() const;
