@@ -30,11 +30,28 @@ Routes:
                  CheckpointReports); always answered 200 when it is a report.
   /terminate     TERMINATE event, then the receiver stops.
 
-The server is a werkzeug make_server() running in a daemon thread:
+The server is a werkzeug threaded server running in a daemon thread:
 start_receiver() raises the real OSError when the address cannot be bound
-and stop_receiver() shuts it down (the port is released).
+and stop_receiver() shuts it down (the port is released, open connections are closed).
+HTTP/1.1 keep-alive (KeepAliveRequestHandler): werkzeug answers every request with
+"Connection: close", so each message of the main server (one at a time) used a new TCP
+connection - a connect and a thread per message, and a TIME_WAIT socket each: a main server
+on the same host runs out of ports after ~16k messages within the TIME_WAIT period (macOS).
+The handler reads the whole body of a request with a Content-Length first, so the connection
+can serve the next request; other requests (chunked, Expect, HTTP/1.0) keep werkzeug's close.
+An idle connection is closed after KEEP_ALIVE_IDLE_TIMEOUT_S, longer than httpc's
+keep_alive_timeout (120 s), so the client closes an idle connection first.
 A request handler never raises: errors are logged and answered with 4xx/5xx.
+
+Allowed hosts (opt-in): NERLNET_RECEIVER_ALLOWED_HOSTS limits the hosts the receiver accepts
+requests from; any other host is answered 403 (an ack such as main_server_error or /terminate
+from a stranger would otherwise abort or stop a run). Unset or empty = every host (as before).
+A comma separated list of: "devices" (the device IPs of the dc file of the current
+initialization - the main server, its router fallback and the clients always post from a
+device), IP addresses and networks (10.0.4.0/24). Loopback is always allowed when the list is set.
 """
+import io
+import ipaddress
 import json
 import logging
 import os
@@ -43,7 +60,7 @@ import threading
 from collections import OrderedDict
 from flask import Flask, request
 from flask_restful import Api, Resource
-from werkzeug.serving import make_server
+from werkzeug.serving import ThreadedWSGIServer, WSGIRequestHandler
 from globalVars import *
 import globalVars as globe
 from workerResult import *
@@ -66,6 +83,11 @@ NERL_ACK_SEQ_HEADER = "x-nerl-ack-seq"
 ACK_SEQ_HISTORY = 4096            # ack-seqs remembered for de-duplication
 STOP_JOIN_TIMEOUT_S = 5
 LISTEN_BACKLOG = 128
+KEEP_ALIVE_IDLE_TIMEOUT_S = 300          # > httpc keep_alive_timeout (120 s)
+KEEP_ALIVE_MAX_BODY_BYTES = 1024 ** 3    # larger bodies: werkzeug's own handling (connection closed)
+RECEIVER_ALLOWED_HOSTS_ENV = "NERLNET_RECEIVER_ALLOWED_HOSTS"
+ALLOWED_HOSTS_DEVICES = "devices"
+REJECTED_HOSTS_LOGGED = 64               # a rejected host is logged once (up to this many hosts)
 
 receiver = Flask(__name__)
 api = Api(receiver)
@@ -77,6 +99,190 @@ logging.getLogger('werkzeug').disabled = True
 _server_lock = threading.Lock()
 _server = None
 _server_thread = None
+
+
+# ---------------------------------------------------------------------------
+# HTTP server: werkzeug threaded server with keep-alive connections
+# ---------------------------------------------------------------------------
+class KeepAliveRequestHandler(WSGIRequestHandler):
+    """
+    werkzeug's request handler without its "Connection: close" for requests whose body is
+    delimited by Content-Length: the body is read completely before the application runs
+    (werkzeug closes because it cannot tell where a request that the application did not
+    read ends), so the connection is positioned at the next request.
+    """
+    protocol_version = "HTTP/1.1"
+    timeout = KEEP_ALIVE_IDLE_TIMEOUT_S # socket timeout: idle keep-alive connections end
+    _keep_alive = False
+
+    def setup(self):
+        super().setup()
+        # werkzeug writes the headers and the body of a response in two sends: on a connection that
+        # stays open, Nagle holds the body until the client's delayed ACK (40 ms per request on Linux)
+        try:
+            self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except (OSError, AttributeError): # not a TCP socket
+            pass
+        track = getattr(self.server, 'track_connection', None)
+        if callable(track):
+            track(self.connection, True)
+
+    def finish(self):
+        try:
+            super().finish()
+        finally:
+            track = getattr(self.server, 'track_connection', None)
+            if callable(track):
+                track(self.connection, False)
+
+    def keep_alive_body_length(self):
+        """Content-Length of a request that may stay on its connection, None for werkzeug's handling."""
+        if self.close_connection or self.request_version != "HTTP/1.1":
+            return None
+        if self.headers.get("Transfer-Encoding") is not None or self.headers.get("Expect") is not None:
+            return None
+        values = self.headers.get_all("Content-Length") or []
+        if not values:
+            return 0
+        if len(set(values)) != 1:
+            return None
+        try:
+            length = int(values[0])
+        except ValueError:
+            return None
+        return length if 0 <= length <= KEEP_ALIVE_MAX_BODY_BYTES else None
+
+    def run_wsgi(self):
+        length = self.keep_alive_body_length()
+        if length is None:
+            return super().run_wsgi()
+        body = self.rfile.read(length) if length else b""
+        if len(body) != length: # the client closed the connection within the body
+            self.close_connection = True
+            return None
+        socket_reader = self.rfile
+        self.rfile = io.BytesIO(body) # werkzeug's drain after the response reads this, not the next request
+        self._keep_alive = True
+        try:
+            return super().run_wsgi()
+        finally:
+            self.rfile = socket_reader
+            self._keep_alive = False
+
+    def send_header(self, keyword, value):
+        if self._keep_alive and keyword.lower() == "connection" and str(value).strip().lower() == "close":
+            return
+        super().send_header(keyword, value)
+
+
+class ReceiverWSGIServer(ThreadedWSGIServer):
+    """ThreadedWSGIServer that knows its open connections: close_connections() ends the keep-alive ones."""
+    def __init__(self, *args, **kwargs):
+        self._connections = set()
+        self._connections_lock = threading.Lock()
+        super().__init__(*args, **kwargs)
+
+    def track_connection(self, connection, is_open: bool):
+        with self._connections_lock:
+            if is_open:
+                self._connections.add(connection)
+            else:
+                self._connections.discard(connection)
+
+    def open_connections(self) -> int:
+        with self._connections_lock:
+            return len(self._connections)
+
+    def close_connections(self):
+        with self._connections_lock:
+            connections = list(self._connections)
+        for connection in connections:
+            try:
+                connection.shutdown(socket.SHUT_RDWR) # its handler thread sees the end of the stream and exits
+            except OSError:
+                pass
+
+
+# ---------------------------------------------------------------------------
+# Allowed hosts (NERLNET_RECEIVER_ALLOWED_HOSTS, see the module doc)
+# ---------------------------------------------------------------------------
+class AllowedHosts():
+    """Parsed NERLNET_RECEIVER_ALLOWED_HOSTS: allows(peer, device_ips) -> bool."""
+    def __init__(self, spec: str):
+        self.spec = spec
+        self.devices = False
+        self.networks = []
+        for entry in (item.strip() for item in spec.split(',')):
+            if not entry:
+                continue
+            if entry.lower() == ALLOWED_HOSTS_DEVICES:
+                self.devices = True
+                continue
+            try:
+                self.networks.append(ipaddress.ip_network(entry, strict=False))
+            except ValueError:
+                raise ValueError(f"{RECEIVER_ALLOWED_HOSTS_ENV}: '{entry}' is not '{ALLOWED_HOSTS_DEVICES}', "
+                                 f"an IP address or a network (e.g. 10.0.4.0/24)") from None
+        if not self.devices and not self.networks:
+            raise ValueError(f"{RECEIVER_ALLOWED_HOSTS_ENV}='{spec}' names no host")
+
+    @staticmethod
+    def _address(value):
+        try:
+            address = ipaddress.ip_address(str(value).strip())
+        except ValueError:
+            return None
+        mapped = getattr(address, 'ipv4_mapped', None)
+        return mapped if mapped is not None else address
+
+    def allows(self, peer, device_ips = ()) -> bool:
+        address = self._address(peer)
+        if address is None:
+            return False
+        if address.is_loopback:
+            return True
+        if any(address.version == network.version and address in network for network in self.networks):
+            return True
+        return self.devices and any(self._address(device) == address for device in device_ips)
+
+
+_allowed_hosts_cache = {}       # spec -> AllowedHosts | ValueError
+_rejected_hosts_logged = set()
+
+def _allowed_hosts(spec: str):
+    parsed = _allowed_hosts_cache.get(spec)
+    if parsed is None:
+        try:
+            parsed = AllowedHosts(spec)
+        except ValueError as error:
+            LOG_ERROR(f"{error} - every request is refused until it is fixed")
+            parsed = error
+        _allowed_hosts_cache[spec] = parsed
+    return parsed
+
+def check_peer(peer, environ = os.environ, components = None):
+    """None when the peer may post to the receiver, else (403 text, reason)."""
+    spec = (environ.get(RECEIVER_ALLOWED_HOSTS_ENV) or "").strip()
+    if not spec:
+        return None
+    allowed_hosts = _allowed_hosts(spec)
+    if isinstance(allowed_hosts, ValueError):
+        return "FORBIDDEN", f"invalid {RECEIVER_ALLOWED_HOSTS_ENV}"
+    device_ips = getattr(components, 'devicesIp', None) or ()
+    if allowed_hosts.allows(peer, device_ips):
+        return None
+    return "FORBIDDEN", f"{peer} is not in {RECEIVER_ALLOWED_HOSTS_ENV}"
+
+@receiver.before_request
+def _refuse_hosts_not_allowed():
+    refused = check_peer(request.remote_addr, os.environ, globe.components)
+    if refused is None:
+        return None
+    text, reason = refused
+    if request.remote_addr not in _rejected_hosts_logged and len(_rejected_hosts_logged) < REJECTED_HOSTS_LOGGED:
+        _rejected_hosts_logged.add(request.remote_addr)
+        LOG_WARNING(f"Receiver refused {request.method} {request.path}: {reason}")
+    return text, 403
 
 
 # ---------------------------------------------------------------------------
@@ -103,7 +309,7 @@ def start_receiver(globe_components, transmitter, apiserver_event_sync, host: st
         listen_socket = _bind_listen_socket(host, port) # raises OSError (address in use / not available)
         try:
             # werkzeug exits the process when it fails to bind: give it a bound socket instead
-            server = make_server(host, port, receiver, threaded=True, fd=listen_socket.fileno())
+            server = ReceiverWSGIServer(host, port, receiver, KeepAliveRequestHandler, fd=listen_socket.fileno())
         finally:
             listen_socket.close() # werkzeug works on a duplicate of the descriptor
         server_thread = threading.Thread(target=server.serve_forever, name="nerlnet-receiver", daemon=True)
@@ -135,6 +341,7 @@ def stop_receiver(timeout: float = STOP_JOIN_TIMEOUT_S) -> bool:
         return False
     server.shutdown()
     server.server_close()
+    server.close_connections()
     if server_thread is not None and server_thread is not threading.current_thread():
         server_thread.join(timeout)
     LOG_INFO("Receiver stopped")
