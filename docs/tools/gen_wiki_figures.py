@@ -1,18 +1,23 @@
 #!/usr/bin/env python3
-"""Generate the figures of the Nerlnet GitHub wiki (light + dark SVG).
+"""Generate the figures of the Nerlnet GitHub wiki (light + dark).
 
 Usage:
-    python3 docs/tools/gen_wiki_figures.py <wiki>/images/figures [name-filter ...]
+    python3 docs/tools/gen_wiki_figures.py <wiki>/images/figures [--svg-dir DIR] [--svg-only] [name-filter ...]
 
-Every figure is drawn once (theme-neutral) and written as
-<slug>-light.svg and <slug>-dark.svg. The visual language lives in
-nerl_figure_style.py; facts (entity names, messages, states) follow the code
-of release 1.7.2.
+Every figure is drawn once (theme-neutral) as SVG and rendered to a 2x PNG
+(1920 px wide, sRGB) for the wiki: <slug>-light.png and <slug>-dark.png.
+PNG rendering uses rsvg-convert; pngquant and oxipng shrink the files when
+they are installed. The SVG sources go to --svg-dir (default: a temporary
+directory). The visual language lives in nerl_figure_style.py; facts (entity
+names, messages, states) follow the code of release 1.7.2.
 
 Author: David Leon
 """
 import os
+import shutil
+import subprocess
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from nerl_figure_style import Figure, text_width, rounded_path, fmt  # noqa: E402
@@ -27,12 +32,14 @@ def figure(fn):
 
 # ====================================================================== shared pieces
 def api_card(f, x, y, w=150, h=74, sub="NerlWorld · Jupyter", title="API endpoint"):
+    w = max(w, 56 + 16 + max(text_width(title, 15, bold=True), *(text_width(t, 13.5) for t in sub.split("\n"))))
     f.card(x, y, w, h)
     f.icon_chip("api", x + 12, y + 14, 34, "R")
     f.text(x + 56, y + 31, title, "h3")
     f.text(x + 56, y + 49, sub.split("\n")[0], "small")
     if "\n" in sub:
         f.text(x + 56, y + 64, sub.split("\n")[1], "small")
+    return w
 
 
 def mid_arrow(f, x1, y1, x2, y2, r1, r2, cls="dat", gap=6):
@@ -47,16 +54,16 @@ def mid_arrow(f, x1, y1, x2, y2, r1, r2, cls="dat", gap=6):
 
 def local_cluster(f, top, variant):
     """The cluster of examples/local_single_machine (one device, one router, two sources, two clients)."""
-    X0, X1 = 208, 932
-    Y0, Y1 = top, top + 360
+    X0, X1 = 224, 932
+    Y0, Y1 = top, top + 384
     f.rect(X0, Y0, X1 - X0, Y1 - Y0, "panel", rx=18, layer="bg")
     f.icon("server", X0 + 16, Y0 + 14, 18, "icM", "bg")
     f.rich(X0 + 42, Y0 + 28, [("device ", "cap"), ("local", "mono"), ("  ·  127.0.0.1", "monoS")], "small", layer="bg")
     if variant == "examples":
         f.text(X1 - 16, Y0 + 28, "1 device · 1 router · 2 sources · 2 clients · 4 workers", "faint", "end", layer="bg")
     f.plate = "plateP"
-    MS = (300, Y0 + 96)
-    S1, S2 = (300, Y0 + 210), (300, Y0 + 300)
+    MS = (336, Y0 + 96)
+    S1, S2 = (336, Y0 + 200), (336, Y0 + 308)
     R = (486, Y0 + 210)
     C1, C2 = (676, Y0 + 140), (676, Y0 + 280)
     W = {"worker_1": (836, Y0 + 104), "worker_2": (836, Y0 + 170), "worker_3": (836, Y0 + 246), "worker_4": (836, Y0 + 312)}
@@ -76,18 +83,18 @@ def local_cluster(f, top, variant):
     mid_arrow(f, *R, *C1, rr, rb)
     mid_arrow(f, *R, *C2, rr, rb)
     # API endpoint (outside the device in the drawing: it is how you drive the cluster)
-    api_card(f, 28, MS[1] - 37, 166, 74, "NerlWorld, Jupyter\nor a script" if variant != "roles" else "NerlWorld, Jupyter\nPython ApiServer")
-    f.arrow([(196, MS[1] - 7), (MS[0] - rb - 6, MS[1] - 7)], "ctl", layer="over")
-    f.arrow([(MS[0] - rb - 6, MS[1] + 7), (196, MS[1] + 7)], "res", layer="over")
+    aw = api_card(f, 18, MS[1] - 37, 150, 74, "NerlWorld, Jupyter\nor a script" if variant != "roles" else "NerlWorld, Jupyter\nPython ApiServer")
+    f.arrow([(20 + aw, MS[1] - 7), (MS[0] - rb - 6, MS[1] - 7)], "ctl", layer="over")
+    f.arrow([(MS[0] - rb - 6, MS[1] + 7), (20 + aw, MS[1] + 7)], "res", layer="over")
     # bubbles
     f.bubble(*MS, rb, "main", "mainServer", "conductor" if variant == "roles" else "orchestrates", label="right")
     f.bubble(*R, rr, "router", "router_1", "post office" if variant == "roles" else "forwards every message", label="below")
     if variant == "roles":
-        f.bubble(*S1, rb, "source", "source_1", "data feeder", label="left")
-        f.bubble(*S2, rb, "source", "source_2", "data feeder", label="left")
+        f.bubble(*S1, rb, "source", "source_1", "data feeder", label="below")
+        f.bubble(*S2, rb, "source", "source_2", "data feeder", label="below")
     else:
-        f.bubble(*S1, rb, "source", "source_1", "round robin", label="left", tag_cls="tagT")
-        f.bubble(*S2, rb, "source", "source_2", "broadcast", label="left", tag_cls="tagT")
+        f.bubble(*S1, rb, "source", "source_1", "round robin", label="below", tag_cls="tagT")
+        f.bubble(*S2, rb, "source", "source_2", "broadcast", label="below", tag_cls="tagT")
     f.bubble(*C1, rb, "client", "client_1", "hosts workers" if variant == "roles" else None, label="below")
     f.bubble(*C2, rb, "client", "client_2", "hosts workers" if variant == "roles" else None, label="below")
     for wn, wp in W.items():
@@ -106,7 +113,7 @@ def quick_start_1():
                "(NerlWorld, Jupyter or a script) drives mainServer. mainServer, the sources source_1 and source_2 and the "
                "clients client_1 and client_2 are all connected through router_1. source_1 deals its batches round robin "
                "to worker_1 and worker_2 on client_1, so they train on different batches; source_2 broadcasts to worker_3 "
-               "and worker_4 on client_2, so both receive identical batches.", 960, 560)
+               "and worker_4 on client_2, so both receive identical batches.", 960, 584)
     f.frame("Quick start", "The example cluster: one machine, every entity",
             legend=[("ctl", "Control"), ("res", "Results"), ("dat", "Data batches"), ("lnk", "Link")])
     *_, yb = local_cluster(f, 92, "policies")
@@ -127,7 +134,7 @@ def examples_1():
                "Everything runs on this computer, device local at 127.0.0.1: mainServer, router_1, two CSV sources and two "
                "clients hosting four libtorch workers that share one model. The ApiServer, in a notebook or behind NerlWorld, "
                "talks to mainServer. source_1 deals round robin to worker_1 and worker_2 on client_1; source_2 broadcasts to "
-               "worker_3 and worker_4 on client_2.", 960, 476)
+               "worker_3 and worker_4 on client_2.", 960, 500)
     f.frame("examples/local_single_machine", "Single-machine baseline",
             legend=[("ctl", "Control"), ("res", "Results"), ("dat", "Data batches"), ("lnk", "Link")])
     local_cluster(f, 92, "examples")
@@ -139,7 +146,7 @@ def distributed_machine_learning_explained_2():
     f = Figure("distributed-machine-learning-explained-2", "How Nerlnet models a distributed system",
                "The entities of the single-machine example: the API endpoint (NerlWorld or Jupyter) talks to mainServer, the "
                "conductor. router_1, the post office, connects mainServer, the data feeders source_1 and source_2 and the clients "
-               "client_1 and client_2, which host the learners worker_1 to worker_4. All entities run on one device.", 960, 476)
+               "client_1 and client_2, which host the learners worker_1 to worker_4. All entities run on one device.", 960, 500)
     f.frame("Entities", "Five building blocks, one device",
             legend=[("ctl", "Control"), ("res", "Results"), ("dat", "Data batches"), ("lnk", "Link")])
     local_cluster(f, 92, "roles")
@@ -159,6 +166,42 @@ def link_fed(f, a, b, ra, rb, both=True, cls="fed"):
     f.arrow([p, q], cls, both=both, layer="links")
 
 
+def device_node(f, cx, cy, dev, kind, name, tag=None, r=22, dw=72, tag_cls="tag", icon=None, label=True):
+    """A model on a device: the bubble floats just above a device silhouette, the label sits below it."""
+    f.device(dev, cx, cy + r + 4, dw)
+    f.bubble(cx, cy, r, kind, icon=icon)
+    if label:
+        dh = {"laptop": .64, "board": .62, "edge": .6, "phone": .72, "camera": .62, "sensor": .68, "server": .7, "gateway": .56}[dev]
+        y = cy + r + 4 + dw * dh + 20
+        f.plate_text(cx, y, name, "h3", "middle", size=15, bold=True, pad=3)
+        if tag:
+            f.plate_text(cx, y + 18, tag, tag_cls, "middle", size=13, pad=3)
+
+
+def exchange(f, a, b, ra, rb, bow=0.0, chips=True, t_up=.3, t_down=.62, spread=7):
+    """A model exchange between a client a and a server b: the update rises (dashed), the global model returns (solid)."""
+    import math
+    (x1, y1), (x2, y2) = a, b
+    d = math.hypot(x2 - x1, y2 - y1)
+    ux, uy = (x2 - x1) / d, (y2 - y1) / d
+    nx, ny = -uy * spread, ux * spread
+    pa = (x1 + ux * (ra + 7), y1 + uy * (ra + 7))
+    pb = (x2 - ux * (rb + 7), y2 - uy * (rb + 7))
+    mid = ((pa[0] + pb[0]) / 2 - uy * bow, (pa[1] + pb[1]) / 2 + ux * bow)
+    up = f"M{pa[0] + nx:.1f} {pa[1] + ny:.1f}Q{mid[0] + nx:.1f} {mid[1] + ny:.1f} {pb[0] + nx:.1f} {pb[1] + ny:.1f}"
+    dn = f"M{pb[0] - nx:.1f} {pb[1] - ny:.1f}Q{mid[0] - nx:.1f} {mid[1] - ny:.1f} {pa[0] - nx:.1f} {pa[1] - ny:.1f}"
+    f.curve(up, "fedD")
+    f.curve(dn, "fed")
+
+    def q(p0, c, p1, t):
+        return ((1 - t) ** 2 * p0[0] + 2 * (1 - t) * t * c[0] + t * t * p1[0], (1 - t) ** 2 * p0[1] + 2 * (1 - t) * t * c[1] + t * t * p1[1])
+    pu = q((pa[0] + nx, pa[1] + ny), (mid[0] + nx, mid[1] + ny), (pb[0] + nx, pb[1] + ny), t_up)
+    pd = q((pb[0] - nx, pb[1] - ny), (mid[0] - nx, mid[1] - ny), (pa[0] - nx, pa[1] - ny), t_down)
+    if chips:
+        f.model_chip(pu[0] + nx * 1.8, pu[1] + ny * 1.8, "V", w=38, h=24)
+    f.spark(pd[0], pd[1], "V", 2.6)
+
+
 @figure
 def distributed_machine_learning_explained_1():
     f = Figure("distributed-machine-learning-explained-1", "The main ways to split the work",
@@ -166,40 +209,39 @@ def distributed_machine_learning_explained_1():
                "nothing is exchanged between workers. Federated: clients send weights or updates to a server, which returns a "
                "global model. Hierarchical: updates go to local aggregators, then to a global server. Gossip: peers exchange "
                "models with their neighbours, without a server. Fusion: members send predictions to a fuser, which combines "
-               "them. Model-parallel or split learning is not implemented.", 960, 430)
+               "them. Model-parallel or split learning is not implemented.", 960, 450)
     f.frame("Distributed learning", "Five ways to split the work, all available in Nerlnet",
-            legend=[("dat", "Data"), ("fed", "Models, updates"), ("res", "Predictions")])
-    pw, gap, top, ph = 171.2, 12, 88, 300
-    specs = [("Independent", "plain workers", "the data stream", "nothing between workers"),
-             ("Federated", "federated", "the data", "weights via a server"),
-             ("Hierarchical", "hierarchical", "the data, by site", "updates via aggregators"),
-             ("Gossip", "gossip", "the data", "models between neighbours"),
-             ("Fusion", "fusion", "the data", "predictions, to a fuser")]
+            legend=[("dat", "Data"), ("fed", "Models"), ("res", "Predictions")])
+    pw, gap, top, ph = 171.2, 12, 92, 316
+    specs = [("Independent", "plain workers", "the data stream", "nothing"),
+             ("Federated", "federated", "the data", "weights, via a server"),
+             ("Hierarchical", "hierarchical", "the data, by site", "updates, per site"),
+             ("Gossip", "gossip", "the data", "models, peer to peer"),
+             ("Fusion", "fusion", "the data", "predictions")]
     for i, (name, para, splits, exch) in enumerate(specs):
         x = 28 + i * (pw + gap)
         cx = x + pw / 2
-        f.rect(x, top, pw, ph, "panel", rx=16, layer="bg")
-        f.text(x + 14, top + 26, name, "h2", layer="bg")
-        f.pill(x + 14, top + 36, para, "chipV" if i else "chip", "tagV" if i else "tag", mono=bool(i), layer="bg")
-        cy = top + 140
+        f.card(x, top, pw, ph, layer="bg")
+        f.text(x + 16, top + 30, name, "h2", layer="bg")
+        f.pill(x + 16, top + 40, para, "chipV" if i else "chip", "tagV" if i else "tag", mono=bool(i), layer="bg")
+        cy = top + 150
         if i == 0:
             for dx in (-36, 36):
-                f.arrow([(cx + dx, cy - 70), (cx + dx, cy - 24)], "dat")
+                f.arrow([(cx + dx, cy - 70), (cx + dx, cy - 26)], "dat")
                 f.packet(cx + dx, cy - 56)
                 f.bubble(cx + dx, cy, 18, "worker")
             f.path(f"M{cx} {cy - 30}V{cy + 30}", "hairD")
-            f.text(cx, cy + 46, "each learns alone", "faint", "middle")
         elif i == 1:
-            S = (cx, cy - 46)
-            cl = [(cx - 52, cy + 34), (cx, cy + 40), (cx + 52, cy + 34)]
-            for c in cl:
-                link_fed(f, S, c, 19, 15)
-                f.bubble(*c, 15, "worker")
-            f.bubble(*S, 19, "fed", "server", label="right", name_cls="tagV")
+            S = (cx, cy - 48)
+            for c_ in [(cx - 52, cy + 36), (cx, cy + 42), (cx + 52, cy + 36)]:
+                link_fed(f, S, c_, 19, 15)
+                f.bubble(*c_, 15, "worker")
+            f.bubble(*S, 19, "fed")
+            f.spark(cx - 26, cy - 6, "V", 2.2)
         elif i == 2:
-            G = (cx, cy - 56)
+            G = (cx, cy - 58)
             A = [(cx - 40, cy), (cx + 40, cy)]
-            Wk = [(cx - 62, cy + 52), (cx - 20, cy + 54), (cx + 20, cy + 54), (cx + 62, cy + 52)]
+            Wk = [(cx - 62, cy + 54), (cx - 20, cy + 56), (cx + 20, cy + 56), (cx + 62, cy + 54)]
             for j, a in enumerate(A):
                 link_fed(f, G, a, 17, 14)
                 for w in Wk[2 * j:2 * j + 2]:
@@ -210,130 +252,134 @@ def distributed_machine_learning_explained_1():
                 f.bubble(*a, 14, "fed")
             f.bubble(*G, 17, "fed")
         elif i == 3:
-            P = [(cx, cy - 50), (cx + 50, cy), (cx, cy + 50), (cx - 50, cy)]
+            P = [(cx, cy - 52), (cx + 52, cy), (cx, cy + 52), (cx - 52, cy)]
             for j in range(4):
                 link_fed(f, P[j], P[(j + 1) % 4], 16, 16)
             for p_ in P:
                 f.bubble(*p_, 16, "worker")
+            f.spark(cx + 26, cy - 26, "V", 2.2)
         else:
-            M = [(cx - 50, cy - 48), (cx - 50, cy), (cx - 50, cy + 48)]
-            F = (cx + 22, cy)
+            M = [(cx - 50, cy - 50), (cx - 50, cy), (cx - 50, cy + 50)]
+            F = (cx + 24, cy)
             for m in M:
-                link_fed(f, m, F, 14, 18, both=False, cls="res")
+                link_fed(f, m, F, 14, 19, both=False, cls="res")
                 f.bubble(*m, 14, "worker")
-            f.bubble(*F, 18, "fed", icon="merge")
-            f.arrow([(F[0] + 24, cy), (x + pw - 14, cy)], "res")
-        fy = top + ph - 62
-        f.path(f"M{x + 14} {fy - 18}H{x + pw - 14}", "hair", "bg")
-        f.text(x + 14, fy, "SPLITS", "cap")
-        f.text(x + 14, fy + 16, splits, "small")
-        f.text(x + 14, fy + 38, "EXCHANGES", "cap")
-        f.text(x + 14, fy + 54, exch, "small")
-    f.text(28, top + ph + 30, "Model parallel / split learning (the layers of one model split across devices) is not implemented; "
-                              "it is on the roadmap.", "faint")
+            f.bubble(*F, 19, "fed", icon="merge")
+            f.arrow([(F[0] + 25, cy), (x + pw - 12, cy)], "res")
+        fy = top + ph - 70
+        f.path(f"M{x + 16} {fy - 22}H{x + pw - 16}", "hair", "bg")
+        f.text(x + 16, fy, "SPLITS", "cap")
+        f.text(x + 16, fy + 18, splits, "small")
+        f.text(x + 16, fy + 42, "EXCHANGES", "cap")
+        f.text(x + 16, fy + 60, exch, "small")
+    f.text(28, top + ph + 32, "Model parallel / split learning (one model's layers split across devices) is not implemented yet; it is on the roadmap.",
+           "faint")
     return f
 
 
 @figure
 def federated_learning_explained_1():
     f = Figure("federated-learning-explained-1", "One federated round",
-               "The server worker sends global model version 1 to the client workers worker_1 and worker_2. Each client trains on its own "
-               "batches for local_steps batches, then sends its update to the server. The server aggregates the updates, for "
-               "example with a weighted average (FedAvg), and sends global model version 2 to every client, which starts the "
-               "next round.", 960, 580)
+               "The server worker sends global model version 1 to the client workers worker_1 and worker_2. Each client trains on "
+               "its own batches for local_steps batches, then sends its update to the server. The server aggregates the updates, "
+               "for example with a weighted average (FedAvg), and sends global model version 2 to every client, which starts the "
+               "next round.", 960, 600)
     f.frame("Federated learning", "One round: broadcast, train locally, aggregate",
             legend=[("fed", "Global model"), ("fedD", "Client update"), ("dat", "Local batches")])
     xs = {"S": 250, "A": 560, "B": 820}
-    top, bot = 112, 560
+    top, bot = 116, 584
     for x in xs.values():
         f.lifeline(x, top + 30, bot - 10)
     f.bubble(xs["S"], top, 24, "fed", "Server worker", "aggregates", label="right", tag_cls="tagV")
     f.bubble(xs["A"], top, 24, "worker", "worker_1", "client", label="right")
     f.bubble(xs["B"], top, 24, "worker", "worker_2", "client", label="right")
-    # round bracket
-    f.path(f"M60 190V448", "neu", "under")
-    f.path(f"M60 190h8M60 448h8", "neu", "under")
-    f.text(48, 322, "round 1", "capV", "middle", extra=' transform="rotate(-90 48 322)"')
-    f.message(xs["S"], xs["A"], 196, "global model · version 1", "fed")
-    f.message(xs["S"], xs["B"], 228, "global model · version 1", "fed")
-    # local training
-    f.rect(xs["A"] - 70, 254, xs["B"] - xs["A"] + 140, 72, "noteT", rx=12, layer="under")
+    f.path("M60 196V462M60 196h8M60 462h8", "neu", "under")
+    f.text(48, 330, "round 1", "capV", "middle", extra=' transform="rotate(-90 48 330)"')
+    f.message(xs["S"], xs["A"], 204, "global model · version 1", "fed")
+    f.message(xs["S"], xs["B"], 240, "global model · version 1", "fed")
+    f.model_chip(xs["A"] - 46, 204, "V")
+    f.rect(xs["A"] - 76, 266, xs["B"] - xs["A"] + 152, 76, "noteT", rx=14, layer="under")
     for x in (xs["A"], xs["B"]):
         for j in range(3):
-            f.packet(x - 30 + j * 30, 276, layer="over")
-    f.text((xs["A"] + xs["B"]) / 2, 312, "each client trains on its own batches for local_steps batches", "small", "middle")
-    f.message(xs["A"], xs["S"], 360, "update from worker_1", "fedD")
-    f.message(xs["B"], xs["S"], 392, "update from worker_2", "fedD")
-    f.rect(xs["S"] - 120, 412, 240, 50, "noteV", rx=12, layer="over")
-    f.text(xs["S"], 432, "aggregate", "lblV", "middle", layer="top")
-    f.text(xs["S"], 450, "e.g. FedAvg: a weighted average", "small", "middle", layer="top")
-    f.message(xs["S"], xs["A"], 488, "global model · version 2", "fed")
-    f.message(xs["S"], xs["B"], 520, "global model · version 2", "fed")
-    f.text(48, 506, "round 2", "capV", "middle", extra=' transform="rotate(-90 48 506)"')
-    f.path(f"M60 478V548M60 478h8", "neu", "under")
+            f.packet(x - 30 + j * 30, 290, layer="over")
+    f.text((xs["A"] + xs["B"]) / 2, 328, "each client trains on its own batches for local_steps batches", "small", "middle")
+    f.message(xs["A"], xs["S"], 378, "update from worker_1", "fedD")
+    f.message(xs["B"], xs["S"], 414, "update from worker_2", "fedD")
+    f.model_chip(xs["S"] + 50, 378, "V")
+    f.rect(xs["S"] - 124, 434, 248, 56, "noteV", rx=14, layer="over")
+    f.text(xs["S"], 456, "aggregate", "lblV", "middle", layer="top")
+    f.text(xs["S"], 476, "e.g. FedAvg: a weighted average", "small", "middle", layer="top")
+    f.message(xs["S"], xs["A"], 520, "global model · version 2", "fed")
+    f.message(xs["S"], xs["B"], 556, "global model · version 2", "fed")
+    f.text(48, 540, "round 2", "capV", "middle", extra=' transform="rotate(-90 48 540)"')
+    f.path("M60 506V580M60 506h8", "neu", "under")
     return f
 
 
 @figure
 def models_collaborating_on_the_edge_1():
     f = Figure("models-collaborating-on-the-edge-1", "Pattern 1: the federated star",
-               "The server worker ws exchanges models with four client workers w1 to w4: each client sends its update to ws "
-               "and receives the global model back. The server holds the global model.", 960, 380)
+               "The server worker ws runs on a server and holds the global model. Four client workers, w1 on a single-board "
+               "computer, w2 on a phone, w3 on a laptop and w4 on an edge board, train on their own data. Every round each client "
+               "sends its update (model weights) up to ws, ws aggregates them and sends the new global model back down to every "
+               "client. Names as in the JSON of this pattern.", 960, 500)
     f.frame("Pattern 1 · federated", "The federated star",
-            legend=[("fedD", "Update (uplink)"), ("fed", "Global model (downlink)")])
-    S = (480, 150)
-    cl = [(210, 300), (390, 316), (570, 316), (750, 300)]
-    import math
-    for c in cl:
-        d = math.hypot(c[0] - S[0], c[1] - S[1]); ux, uy = (c[0] - S[0]) / d, (c[1] - S[1]) / d
-        nx, ny = -uy * 6, ux * 6
-        f.arrow([(S[0] + ux * 38 + nx, S[1] + uy * 38 + ny), (c[0] - ux * 30 + nx, c[1] - uy * 30 + ny)], "fed")
-        f.arrow([(c[0] - ux * 30 - nx, c[1] - uy * 30 - ny), (S[0] + ux * 38 - nx, S[1] + uy * 38 - ny)], "fedD")
-    f.bubble(*S, 32, "fed", "ws", "server worker · global model", label="right", tag_cls="tagV")
-    for i, c in enumerate(cl):
-        f.bubble(*c, 24, "worker", f"w{i + 1}", "client", label="below")
-    f.note(28, 96, 214, ["Every client trains locally and", "sends an update every round;", "ws averages them (fedavg)."],
-           title="ROUNDS", title_cls="capV", tone="noteV")
+            legend=[("fedD", "Update, up"), ("fed", "Global model, down")])
+    S = (480, 146)
+    cl = [(170, 336, "board", "w1"), (370, 352, "phone", "w2"), (590, 352, "laptop", "w3"), (790, 336, "edge", "w4")]
+    for x, y, dev, n in cl:
+        exchange(f, (x, y), S, 22, 32, bow=0, t_up=.28, t_down=.55)
+    f.bubble(*S, 34, "fed")
+    f.ring_progress(*S, 48, .7)
+    f.text(S[0] + 64, S[1] - 18, "ws", "h2 mn")
+    f.text(S[0] + 64, S[1] + 2, "server worker", "tagV")
+    f.text(S[0] + 64, S[1] + 20, "holds the global model", "small")
+    f.text(S[0] - 64, S[1] - 34, "round r", "capV", "end")
+    for x, y, dev, n in cl:
+        device_node(f, x, y, dev, "worker", n, "client", r=22, dw=64)
+    f.note(28, 96, 236, ["Each client trains on its own data", "and sends its update every round;", "ws averages them (fedavg) and",
+                          "sends the new model to all."], title="EVERY ROUND", title_cls="capV", tone="noteV")
     return f
 
 
 @figure
 def models_collaborating_on_the_edge_2():
     f = Figure("models-collaborating-on-the-edge-2", "Pattern 2: the hierarchy",
-               "The global server wg exchanges models with two aggregators, aggA and aggB. aggA serves the workers w1 and w2, "
-               "aggB serves w3 and w4. Each aggregator sends one sample-weighted update per site to wg and forwards the global "
-               "model back down. In the example, client c1 hosts w1, w2 and aggA, and client c2 hosts w3, w4 and aggB, so "
-               "traffic inside a site never touches the network.", 960, 470)
+               "Three tiers. In the core, the global server wg. At the edge, two aggregators: aggA on a gateway of site A and aggB "
+               "on a gateway of site B. On the devices, w1 and w2 at site A and w3 and w4 at site B. Updates rise tier by tier, "
+               "each aggregator sending one sample-weighted update for its site, and the global model comes back down the same "
+               "way. In the example file, client c1 hosts w1, w2 and aggA, and client c2 hosts w3, w4 and aggB, so traffic "
+               "inside a site never touches the network. Names as in the JSON of this pattern.", 960, 600)
     f.frame("Pattern 2 · hierarchical", "The hierarchy: edge aggregators",
-            legend=[("fedD", "Update (uplink)"), ("fed", "Global model (downlink)")])
+            legend=[("fedD", "Update, up"), ("fed", "Global model, down")])
+    tiers = [(150, "CORE"), (318, "EDGE"), (486, "DEVICES")]
+    for y, lab in tiers:
+        f.add(f'<path d="M150 {y - 26}H870L830 {y + 30}H110Z" class="tier"/>', "bg")
+        f.text(40, y + 6, lab, "cap", layer="bg")
+    for x0, lab in ((150, "site A · client c1"), (510, "site B · client c2")):
+        f.rect(x0, 264, 300, 300, "siteBand", rx=22, layer="bg")
+        f.text(x0 + 300 - 16, 556, lab, "capV", "end", layer="bg")
     G = (480, 130)
-    A, B = (300, 262), (660, 262)
-    W = [(210, 384), (390, 384), (570, 384), (750, 384)]
-    import math
-
-    def pair(p, q, rp, rq):
-        d = math.hypot(q[0] - p[0], q[1] - p[1]); ux, uy = (q[0] - p[0]) / d, (q[1] - p[1]) / d
-        nx, ny = -uy * 5.5, ux * 5.5
-        f.arrow([(p[0] + ux * (rp + 6) + nx, p[1] + uy * (rp + 6) + ny), (q[0] - ux * (rq + 6) + nx, q[1] - uy * (rq + 6) + ny)], "fed")
-        f.arrow([(q[0] - ux * (rq + 6) - nx, q[1] - uy * (rq + 6) - ny), (p[0] + ux * (rp + 6) - nx, p[1] + uy * (rp + 6) - ny)], "fedD")
-    # sites
-    for x0, lab in ((150, "client c1 · site A"), (510, "client c2 · site B")):
-        f.rect(x0, 218, 300, 228, "panel", rx=18, layer="bg")
-        f.text(x0 + 16, 434, lab, "cap", layer="bg")
-    f.plate = "plateP"
-    pair(G, A, 30, 26)
-    pair(G, B, 30, 26)
-    for i, w in enumerate(W):
-        pair(A if i < 2 else B, w, 26, 21)
-    f.plate = "plate"
-    f.bubble(*G, 30, "fed", "wg", "global server", label="right", tag_cls="tagV")
-    f.plate = "plateP"
-    f.bubble(*A, 26, "fed", "aggA", "aggregator", label="right", tag_cls="tagV")
-    f.bubble(*B, 26, "fed", "aggB", "aggregator", label="right", tag_cls="tagV")
-    for i, w in enumerate(W):
-        f.bubble(*w, 21, "worker", f"w{i + 1}", label="right")
-    f.plate = "plate"
-    f.note(28, 96, 236, ["One aggregated update per site", "crosses the core; messages inside", "a client never touch the network."],
+    A, B = (300, 296), (660, 296)
+    W = [(220, 462, "board"), (380, 462, "phone"), (580, 462, "laptop"), (740, 462, "edge")]
+    exchange(f, A, G, 24, 30, t_up=.35, t_down=.55)
+    exchange(f, B, G, 24, 30, t_up=.35, t_down=.55)
+    for i, (x, y, dev) in enumerate(W):
+        exchange(f, (x, y), A if i < 2 else B, 20, 24, chips=False, t_down=.5, spread=6)
+    f.device("server", G[0], G[1] + 34, 52)
+    f.bubble(*G, 30, "fed")
+    f.text(G[0] + 46, G[1] - 4, "wg", "h2 mn")
+    f.text(G[0] + 46, G[1] + 16, "global server", "tagV")
+    for (x, y), n in ((A, "aggA"), (B, "aggB")):
+        f.device("gateway", x, y + 28, 58)
+        f.bubble(x, y, 24, "fed")
+        f.text(x + 40, y - 2, n, "h3 mn")
+        f.text(x + 40, y + 16, "aggregator", "tagV")
+    for i, (x, y, dev) in enumerate(W):
+        f.device(dev, x, y + 24, 54)
+        f.bubble(x, y, 20, "worker")
+        f.text(x + 34, y + 5, f"w{i + 1}", "h3 mn")
+    f.note(640, 92, 292, ["One aggregated update per site crosses", "the core; messages inside a client", "never touch the network."],
            title="WHY IT SAVES BANDWIDTH", title_cls="capV", tone="noteV")
     return f
 
@@ -341,71 +387,108 @@ def models_collaborating_on_the_edge_2():
 @figure
 def models_collaborating_on_the_edge_3():
     f = Figure("models-collaborating-on-the-edge-3", "Pattern 3: gossip",
-               "Four peers p1 to p4 in a ring, with no server. Every mix_every_steps local batches, each peer sends its model to "
-               "its neighbours and blends its own model with the latest models it heard from them (Metropolis weights, "
-               "asynchronous).", 960, 400)
+               "Four peers in a ring, with no server: p1 on a single-board computer, p2 on a phone, p3 on a laptop and p4 on an "
+               "edge board. Every mix_every_steps local batches, each peer sends its model to its neighbours and blends its own "
+               "model with the latest models it heard from them (Metropolis weights, asynchronous), so knowledge spreads one hop "
+               "per exchange. Names as in the JSON of this pattern.", 960, 520)
     f.frame("Pattern 3 · gossip", "Gossip: no server at all", legend=[("fed", "Model to a neighbour")])
-    C = (360, 228)
-    P = [(C[0], C[1] - 112), (C[0] + 170, C[1]), (C[0], C[1] + 112), (C[0] - 170, C[1])]
     import math
+    C = (320, 282)
+    rx, ry = 222, 128
+    f.add(f'<ellipse cx="{C[0]}" cy="{C[1]}" rx="{rx}" ry="{ry}" class="ringPath"/>', "under")
+    ang = [-90, 0, 90, 180]
+    P = [(C[0] + rx * math.cos(math.radians(a)), C[1] + ry * math.sin(math.radians(a))) for a in ang]
+    devs = ["board", "phone", "laptop", "edge"]
     for j in range(4):
-        p, q = P[j], P[(j + 1) % 4]
-        d = math.hypot(q[0] - p[0], q[1] - p[1]); ux, uy = (q[0] - p[0]) / d, (q[1] - p[1]) / d
-        nx, ny = -uy * 5.5, ux * 5.5
-        f.arrow([(p[0] + ux * 32 + nx, p[1] + uy * 32 + ny), (q[0] - ux * 32 + nx, q[1] - uy * 32 + ny)], "fed")
-        f.arrow([(q[0] - ux * 32 - nx, q[1] - uy * 32 - ny), (p[0] + ux * 32 - nx, p[1] + uy * 32 - ny)], "fed")
-    labels = ["right", "right", "right", "left"]
-    for i, p in enumerate(P):
-        f.bubble(*p, 26, "worker", f"p{i + 1}", "peer", label=labels[i])
-    f.plate_text(C[0], C[1] + 5, "ring", "capV", size=11)
-    x = 620
-    f.card(x, 110, 312, 236)
-    f.text(x + 18, 138, "EVERY mix_every_steps BATCHES", "capV")
-    rows = [("1", "send my model to my neighbours"), ("2", "blend it with the latest models"), ("", "heard from them (Metropolis weights)"),
-            ("3", "keep training; a slow peer"), ("", "never blocks a fast one")]
-    y = 168
+        a0, a1 = ang[j], ang[(j + 1) % 4] + (360 if j == 3 else 0)
+        for k, off in enumerate((-9, 9)):
+            pts = []
+            for t in [i / 24 for i in range(25)]:
+                a = math.radians(a0 + (a1 - a0) * (.2 + .6 * t))
+                pts.append((C[0] + (rx + off) * math.cos(a), C[1] + (ry + off * .6) * math.sin(a)))
+            if k == 1:
+                pts = pts[::-1]
+            d = "M" + "L".join(f"{x:.1f} {y:.1f}" for x, y in pts)
+            f.curve(d, "fed")
+            mx, my = pts[12]
+            if k == 0:
+                f.model_chip(mx + (mx - C[0]) * .12, my + (my - C[1]) * .2, "V", w=38, h=24)
+            else:
+                f.spark(*pts[17], "V", 2.4)
+    f.add(f'<circle cx="{C[0]}" cy="{C[1]}" r="38" class="hairD"/>', "under")
+    f.text(C[0], C[1] - 2, "no server", "faint", "middle")
+    f.text(C[0], C[1] + 15, "mix with neighbours", "faint", "middle")
+    for i, (p_, dev) in enumerate(zip(P, devs)):
+        f.device(dev, p_[0], p_[1] + 26, 52)
+        f.bubble(p_[0], p_[1], 22, "worker")
+        lx = p_[0] + (34 if i != 3 else -34)
+        an = "start" if i != 3 else "end"
+        f.text(lx, p_[1] - 2, f"p{i + 1}", "h3 mn", an)
+        f.text(lx, p_[1] + 16, "peer", "tag", an)
+    x = 656
+    f.card(x, 110, 276, 260)
+    f.text(x + 20, 140, "EVERY mix_every_steps BATCHES", "capV")
+    rows = [("1", "send my model to my neighbours"), ("2", "blend it with the latest models"), ("", "heard from them (Metropolis)"),
+            ("3", "keep training: a slow peer"), ("", "never blocks a fast one")]
+    y = 176
     for n, t in rows:
         if n:
-            f.badge(x + 28, y - 4, n, r=10, cls="badgeN")
-        f.text(x + 48, y, t, "body")
-        y += 24 if n else 30
-    f.text(x + 18, 330, "topology.graph: ring · full · k_regular · connection_map", "faint")
+            f.badge(x + 30, y - 5, n, r=11, cls="badgeN")
+        f.text(x + 52, y, t, "body")
+        y += 26 if n else 34
+    f.text(x + 20, 352, "ring · full · k_regular · connection_map", "faint")
     return f
+
+
+def pred_chip(f, x, y, vals, tone="T", w=46, h=30, layer="over"):
+    """A prediction travelling: a small card with class-probability bars."""
+    f.rect(x - w / 2, y - h / 2, w, h, "card", rx=6, layer=layer, extra=f' filter="url(#{f.uid}-sh)"')
+    bw = (w - 10) / len(vals)
+    for i, v in enumerate(vals):
+        bh = (h - 9) * v
+        f.rect(x - w / 2 + 5 + i * bw + bw * .18, y + h / 2 - 4.5 - bh, bw * .64, bh, "barT" if v == max(vals) else "barN", rx=1, layer=layer)
 
 
 @figure
 def models_collaborating_on_the_edge_4():
     f = Figure("models-collaborating-on-the-edge-4", "Pattern 4: prediction fusion",
-               "Three members m1 to m3 train independently. At prediction time each member sends its prediction of every batch "
-               "to the fuser f, which combines the predictions of the same batch (sum_prob averages them, majority takes a "
-               "per-sample vote) and reports one fused prediction per batch. With image tiles, the source cuts every image into "
-               "a grid and sends each member only its own tile, so the fuser sees the whole image.", 960, 450)
+               "Three members m1 to m3, each on its own camera, train independently. At prediction time every member sends its "
+               "prediction of each batch to the fuser f, which combines the predictions of the same batch (sum_prob averages them, "
+               "majority takes a per-sample vote) and reports one fused prediction per batch. With image tiles, the source cuts "
+               "every image into a grid and sends each member only its tile. Names as in the JSON of this pattern.", 960, 500)
     f.frame("Pattern 4 · fusion", "Prediction fusion: a panel of experts",
-            legend=[("dat", "Batch or tile"), ("res", "Prediction")])
-    # optional tiles inset: a 1 x 3 grid, one tile per member
-    tx, ty = 40, 122
-    f.text(tx, ty - 14, "WITH IMAGE TILES (OPTIONAL)", "capT")
-    f.rect(tx, ty, 138, 138, "card", rx=10)
+            legend=[("dat", "Tile"), ("res", "Prediction")])
+    tx, ty, tw, th = 40, 150, 150, 150
+    f.text(tx, ty - 18, "ONE IMAGE · 1 × 3 TILES", "capT")
+    f.card(tx, ty, tw, th)
+    f.icon("image", tx + 40, ty + 40, 70, "icT")
     for k in range(3):
-        f.rect(tx + 8 + k * 42, ty + 8, 38, 122, "tileB" if k == 1 else "tileA", rx=6)
-        f.text(tx + 27 + k * 42, ty + 74, str(k), "tag", "middle")
-    f.text(tx + 69, ty + 158, "image cut in a 1 × 3 grid;", "small", "middle")
-    f.text(tx + 69, ty + 174, "member k gets tile k", "small", "middle")
-    M = [(330, 140), (330, 240), (330, 340)]
-    F = (590, 240)
-    for k, m in enumerate(M):
-        f.arrow([(tx + 146, ty + 30 + k * 39), (m[0] - 32, m[1])], "dat")
-        f.arrow([(m[0] + 32, m[1]), (F[0] - 38, F[1] + (k - 1) * 14)], "res")
-    for i, m in enumerate(M):
-        f.bubble(*m, 24, "worker", f"m{i + 1}", "member", label="below")
-    f.bubble(*F, 32, "fed", "f", "fuser", label="below", icon="merge", tag_cls="tagV")
-    f.arrow([(F[0] + 38, F[1]), (712, F[1])], "res")
-    f.card(718, 190, 214, 100)
-    f.text(734, 216, "fused prediction", "h3")
-    f.text(734, 236, "one per batch, reported like", "small")
-    f.text(734, 252, "a regular worker's", "small")
-    f.pill(734, 262, "sum_prob · majority", "chipV", "tagV", h=20, mono=True)
-    f.text(620, 424, "members never exchange weights; only predictions travel, only at prediction time", "faint", "middle")
+        f.rect(tx + 8 + k * 45, ty + 8, 43, th - 16, "tileB" if k == 1 else "tileA", rx=7)
+        f.text(tx + 29.5 + k * 45, ty + th - 16, str(k), "tag", "middle")
+    ys = [140, 258, 376]
+    MX = 400
+    for k, y in enumerate(ys):
+        f.arrow([(tx + tw + 4, ty + 34 + k * 41), (MX - 74, y + 6)], "dat")
+    F = (690, 258)
+    vals = [[.2, .7, .1], [.3, .5, .2], [.15, .75, .1]]
+    for k, y in enumerate(ys):
+        f.device("camera", MX - 40, y - 14, 46)
+        f.bubble(MX + 18, y, 22, "worker")
+        f.text(MX + 18, y + 40, f"m{k + 1}", "h3 mn", "middle")
+        f.arrow([(MX + 44, y), (F[0] - 40, F[1] + (k - 1) * 16)], "res")
+        pred_chip(f, MX + 44 + (F[0] - 40 - MX - 44) * .5, y + (F[1] + (k - 1) * 16 - y) * .5 - 2, vals[k])
+    f.device("edge", F[0], F[1] + 38, 60)
+    f.bubble(*F, 34, "fed", icon="merge")
+    f.text(F[0], F[1] + 100, "f · fuser", "h3", "middle")
+    f.text(F[0], F[1] + 118, "sum_prob · majority", "tagV", "middle")
+    f.arrow([(F[0] + 40, F[1]), (790, F[1])], "res")
+    f.card(796, 196, 136, 124)
+    f.text(864, 222, "fused prediction", "tag", "middle")
+    for k, v in enumerate([.22, .66, .12]):
+        hgt = 60 * v
+        f.rect(830 + k * 24, 290 - hgt, 16, hgt, "barT" if k == 1 else "barN", rx=2)
+    f.text(864, 310, "one per batch", "faint", "middle")
+    f.text(480, 478, "members never exchange weights: only predictions travel, and only at prediction time", "faint", "middle")
     return f
 
 
@@ -415,7 +498,7 @@ def quantization_and_wire_precision_1():
                "Three independent choices. 1: the source sends data batches in a wire type (nerltensorType: float 4 bytes per "
                "value, float16 or bfloat16 2 bytes, uint8 or int8 1 byte). 2: the worker trains and predicts in its compute "
                "precision (model_dtype). 3: collaborating workers encode federated updates (uplink) and global models "
-               "(downlink) with the collaboration's compression setting.", 960, 380)
+               "(downlink) with the collaboration's compression setting.", 960, 404)
     f.frame("Precision", "Three precision choices, set independently",
             legend=[("dat", "Data batches"), ("fed", "Model exchange")])
     S, W, V = (170, 150), (480, 150), (790, 150)
@@ -439,14 +522,14 @@ def quantization_and_wire_precision_1():
               ["uplink and downlink codecs", "none · float16 · bfloat16 · int8", "delta_int8 · topk · randk"])]
     for x, n, t, key, where, lines in cards:
         y = 228
-        f.card(x, y, 270, 128)
+        f.card(x, y, 270, 154)
         f.badge(x + 22, y + 24, n)
         f.text(x + 42, y + 29, t, "h3")
         f.text(x + 16, y + 54, key, "monoR")
-        f.text(x + 16 + text_width(key, 12, mono=True) + 8, y + 54, where, "small")
+        f.text(x + 16, y + 72, where, "faint")
         for j, ln in enumerate(lines):
-            f.circle(x + 20, y + 76 + j * 18 - 4, 2.4, "dot")
-            f.text(x + 30, y + 76 + j * 18, ln, "small")
+            f.circle(x + 20, y + 96 + j * 19 - 4.5, 2.4, "dot")
+            f.text(x + 30, y + 96 + j * 19, ln, "small")
     return f
 
 
@@ -485,7 +568,7 @@ def nerlnet_app_flow_1():
 
     def wid(st):
         _, tl, c = st
-        return max(max(text_width(t, 13.5, bold=True) for t in tl), text_width(c, 11, mono=True) + 16) + 32
+        return max(max(text_width(t, 15, bold=True) for t in tl), text_width(c, 13, mono=True) + 14) + 20
 
     def draw(x, y, w, st, h=112):
         n, tl, c = st
@@ -493,9 +576,9 @@ def nerlnet_app_flow_1():
         f.badge(x + 24, y + 24, n)
         for j, t in enumerate(tl):
             f.text(x + 14, y + 58 + j * 17, t, "h3")
-        cw = text_width(c, 11, mono=True) + 16
-        f.rect(x + 12, y + h - 30, cw, 20, "chip", rx=6)
-        f.text(x + 20, y + h - 16, c, "monoS")
+        cw = text_width(c, 13, mono=True) + 14
+        f.rect(x + 12, y + h - 32, cw, 22, "chip", rx=6)
+        f.text(x + 19, y + h - 16.5, c, "monoS")
     xa = 28
     boxes_a = []
     for st in steps_a:
@@ -506,7 +589,7 @@ def nerlnet_app_flow_1():
     f.arrow([(boxes_a[0][0] + boxes_a[0][1] + 4, 166), (boxes_a[1][0] - 4, 166)], "neu")
     ws = [wid(st) for st in steps_b]
     gap = (904 - sum(ws)) / 4
-    assert gap >= 10, gap
+    assert gap >= 8, gap
     x = 28
     boxes = []
     for st, w in zip(steps_b, ws):
@@ -583,7 +666,7 @@ def nerlnet_app_flow_3():
                "main server returns the statistics of every entity.", 960, 1000)
     f.frame("Phase", "One phase, message by message",
             legend=[("ctl", "Command"), ("res", "Acknowledgement, results"), ("dat", "Data batches")])
-    xs = [250, 460, 670, 870]
+    xs = [240, 450, 660, 860]
     top = 92
     head_card(f, xs[0], top, "API endpoint", "ApiServer", "api", "R")
     f.bubble(xs[1], top + 24, 22, "main", "mainServer", label="right")
@@ -630,42 +713,42 @@ def statistics_and_results_1():
                "through the routers to the main server. The main server streams them to the API endpoint as NRES chunks; the "
                "last chunk comes right before the phase-done acknowledgement. After the phase, the API endpoint requests "
                "statistics; every entity reports its counters to the main server, which returns the statistics of every "
-               "entity. The ApiServer turns each phase into a Stats object.", 960, 470)
+               "entity. The ApiServer turns each phase into a Stats object.", 960, 486)
     f.frame("Results", "How results and statistics reach you",
             legend=[("res", "Results"), ("ctl", "Request")])
     f.text(28, 108, "DURING THE PHASE", "cap")
     f.text(28, 286, "AFTER THE PHASE", "cap")
     y1 = 176
-    W, C, M = (90, y1), (256, y1), (430, y1)
+    W, C, M = (62, y1), (226, y1), (384, y1)
     f.bubble(*W, 26, "worker", "Workers", label="below")
     f.bubble(*C, 26, "client", "Clients", label="below")
     f.bubble(*M, 30, "main", "mainServer", label="below")
 
     def api_stats(y, sub):
-        api_card(f, 600, y - 37, 150, 74, "ApiServer")
-        f.card(790, y - 37, 142, 74)
-        f.icon_chip("chart", 802, y - 17, 34, "N")
-        f.text(846, y - 2, "Stats", "h3")
-        f.text(846, y + 16, sub, "small")
-        f.arrow([(754, y), (786, y)], "res")
+        aw = api_card(f, 566, y - 37, 150, 74, "ApiServer")
+        f.card(772, y - 37, 160, 74)
+        f.icon_chip("chart", 784, y - 17, 34, "N")
+        f.text(828, y - 2, "Stats", "h3")
+        f.text(828, y + 16, sub, "small")
+        f.arrow([(566 + aw + 3, y), (768, y)], "res")
     api_stats(y1, "one per phase")
     f.message(W[0] + 26, C[0] - 26, y1, "loss · predictions", "res")
     f.message(C[0] + 26, M[0] - 30, y1, "batched reports", "res", sub="via the routers")
-    f.message(M[0] + 30, 600, y1, "NRES chunks", "res", sub="until phase done")
+    f.message(M[0] + 30, 566, y1, "NRES chunks", "res", sub="until phase done")
     y2 = 360
     M2 = (M[0], y2)
     f.bubble(*M2, 30, "main", "mainServer", label="below")
-    f.message(600, M2[0] + 30, y2 - 12, "statistics request", "ctlS")
-    f.message(M2[0] + 30, 600, y2 + 16, "statistics of every entity", "res")
-    f.rect(28, y2 - 46, 318, 92, "note", rx=12)
-    f.text(44, y2 - 22, "every entity and every link reports", "small")
-    f.text(44, y2 - 4, "its counters to the main server:", "small")
-    f.text(44, y2 + 15, "messages · bytes · drops · retries", "bodyI")
-    f.text(44, y2 + 33, "plus CPU, memory and compute time", "small")
-    f.arrow([(350, y2), (M2[0] - 36, y2)], "res")
+    f.message(566, M2[0] + 30, y2 - 12, "statistics request", "ctlS")
+    f.message(M2[0] + 30, 566, y2 + 18, "statistics of every entity", "res")
+    f.rect(20, y2 - 50, 270, 100, "note", rx=12)
+    f.text(36, y2 - 25, "every entity and link reports", "small")
+    f.text(36, y2 - 6, "its counters to the main server:", "small")
+    f.text(36, y2 + 15, "messages · bytes · drops", "bodyI")
+    f.text(36, y2 + 35, "plus CPU, memory, compute time", "small")
+    f.arrow([(294, y2), (M2[0] - 36, y2)], "res")
     api_stats(y2, "communication")
-    f.text(28, 452, "NRES v1: a chunk every results.chunkBytes (4 MiB) or results.flushIntervalMs (2 s). A lost chunk marks the phase "
-                    "partial (stats.results_partial).", "faint")
+    f.text(28, 448, "NRES v1: a chunk every results.chunkBytes (4 MiB) or results.flushIntervalMs (2 s).", "faint")
+    f.text(28, 466, "A lost chunk marks the phase partial (stats.results_partial).", "faint")
     return f
 
 
@@ -723,7 +806,7 @@ def nerlnet_nif_implementation_1():
         f.text(x + 12, y + 37, sub, "small")
     eng(x1, 466, hw, "libtorch", "CPU · CUDA · Apple MPS")
     eng(x1 + hw + 12, 466, hw, "ONNX Runtime", "CPU · CoreML · CUDA")
-    eng(x2, 466, w2, "CSV parser · drivers", "TCP · UDP · HTTP · plugin · camera")
+    eng(x2, 466, w2, "CSV parser · drivers", "TCP · UDP · HTTP · camera")
     eng(x3, 466, w3, "tensor kernels", "quantize · aggregate · compress")
     # codec bar
     f.rect(40, 536, 880, 32, "chipT", rx=10)
@@ -749,7 +832,7 @@ def nerlnet_nif_implementation_2():
                "with the batch timer armed. The negotiator calls nerlTorchNIF:train_nif/3 on a dirty CPU scheduler, which runs "
                "NerlWorkerTorch in libtorch: decode the NerlTensor, split inputs and labels, forward, loss, backward, optimizer "
                "step. The loss tensor and the time come back as {nerlnif, LossBinary, float, TimeUs}; the negotiator casts "
-               "{loss, ...} to the worker, which runs its post_train hook and moves to its next state.", 960, 610)
+               "{loss, ...} to the worker, which runs its post_train hook and moves to its next state.", 960, 624)
     f.frame("Train call", "From a batch to a loss value",
             legend=[("ctlS", "Call"), ("res", "Return, cast")])
     xs = [140, 380, 620, 845]
@@ -771,8 +854,8 @@ def nerlnet_nif_implementation_2():
     f.activation(xs[2], y - 12, y + 116)
     f.message(xs[2], xs[3], y, "run one step", "ctlS")
     f.activation(xs[3], y - 6, y + 64)
-    f.note(xs[3] - 92, y + 16, 184, ["decode NerlTensor", "inputs and labels · forward", "loss · backward · step"], tone="note")
-    y += 98
+    f.note(xs[3] - 100, y + 14, 200, ["decode NerlTensor", "inputs and labels · forward", "loss · backward · step"], tone="note")
+    y += 112
     f.message(xs[3], xs[2], y, "loss tensor, time", "res")
     y += 48
     f.message(xs[2], xs[1], y, "{nerlnif, LossBinary, float, TimeUs}", "res", mono=True)
@@ -792,13 +875,13 @@ def nerlnet_design_1():
                "the main server and source_1 connect to router_1, router_1 connects to router_2, and router_2 connects to "
                "client_1, which hosts worker_1 and worker_2. Every link works in both directions.", 960, 420)
     f.frame("Entities", "Control and cluster", legend=[("ctl", "Control"), ("res", "Results"), ("lnk", "Link (both directions)")])
-    f.rect(20, 86, 186, 314, "panel", rx=18, layer="bg")
+    f.rect(20, 86, 216, 314, "panel", rx=18, layer="bg")
     f.text(38, 112, "CONTROL", "cap", layer="bg")
-    f.rect(222, 86, 718, 314, "panel", rx=18, layer="bg")
-    f.text(240, 112, "CLUSTER", "cap", layer="bg")
-    api_card(f, 32, 160, 162, 74, "Python ApiServer")
+    f.rect(248, 86, 692, 314, "panel", rx=18, layer="bg")
+    f.text(266, 112, "CLUSTER", "cap", layer="bg")
+    aw = api_card(f, 30, 160, 150, 74, "Python ApiServer")
     f.plate = "plateP"
-    MS, S1 = (318, 197), (318, 320)
+    MS, S1 = (346, 197), (346, 320)
     R1, R2 = (500, 258), (668, 258)
     C1 = (836, 190)
     W1, W2 = (790, 318), (882, 318)
@@ -808,10 +891,10 @@ def nerlnet_design_1():
     f.tube(*R2, *C1, 30, 28)
     for w in (W1, W2):
         f.path(f"M{C1[0]} {C1[1] + 16}C{C1[0]} {C1[1] + 60} {w[0]} {w[1] - 60} {w[0]} {w[1] - 12}", "hair")
-    f.arrow([(198, MS[1] - 7), (MS[0] - 34, MS[1] - 7)], "ctl", layer="over")
-    f.arrow([(MS[0] - 34, MS[1] + 7), (198, MS[1] + 7)], "res", layer="over")
+    f.arrow([(32 + aw, MS[1] - 7), (MS[0] - 34, MS[1] - 7)], "ctl", layer="over")
+    f.arrow([(MS[0] - 34, MS[1] + 7), (32 + aw, MS[1] + 7)], "res", layer="over")
     f.bubble(*MS, 28, "main", "mainServer", "deploys · phases · results", label="above")
-    f.bubble(*S1, 28, "source", "source_1", "streams batches", label="right")
+    f.bubble(*S1, 28, "source", "source_1", "streams batches", label="below")
     f.bubble(*R1, 30, "router", "router_1", "forwards", label="below")
     f.bubble(*R2, 30, "router", "router_2", "forwards", label="below")
     f.bubble(*C1, 28, "client", "client_1", "hosts workers", label="left")
@@ -849,7 +932,7 @@ def nerlnet_design_2():
         return tx, mids, y
     RW = 320
     node(480 - RW / 2, 88, RW, "nerlnetApp_sup", "supervisor · rest_for_one", "top of the application", "tagR")
-    cols = [(28, 212), (256, 224), (496, 210), (722, 210)]
+    cols = [(20, 228), (256, 236), (502, 208), (722, 210)]
     kids = [("nerlTransportSup", "rest_for_one", "transport", "tagR"), ("nerlnetEntitiesSup", "one_for_one", "entities", "tagR"),
             ("nerlnetInitiator", "gen_server", "HTTP :8484", "tag"), ("nerlDiscovery", "gen_server", "UDP :8484", "tag")]
     f.path(f"M480 138V162", "neu")
@@ -869,9 +952,9 @@ def nerlnet_design_2():
     tx, mids, y_end = branch(cols[1][0], 258, [("mainGenserver", "gen_server", None, "tag"), ("routerGenserver", "gen_server", None, "tag"),
                                                ("sourceStatem", "gen_statem", None, "tag"), ("clientStatem", "gen_statem", None, "tag")])
     f.path(f"M{cols[1][0] + 18} 238V{mids[-1]}" + "".join(f"M{cols[1][0] + 18} {m}H{cols[1][0] + 33}" for m in mids), "neu")
-    tx2, mids2, yy = branch(cols[1][0], y_end, [("workerGeneric", "gen_statem", "one per worker", "tagV")], indent=30)
+    tx2, mids2, yy = branch(cols[1][0], y_end, [("workerGeneric", "gen_statem", "per worker", "tagV")], indent=30)
     f.arrow([(tx2, mids[-1] + 25), (tx2, mids2[0]), (cols[1][0] + 62, mids2[0])], "fedD", radius=8)
-    f.note(496, 258, 436, ["rest_for_one: when a child dies, the children started after it",
+    f.note(502, 258, 430, ["rest_for_one: when a child dies, the children started after it",
                            "restart too (if the entities supervisor dies, the initiator",
                            "restarts as well: its deployment is gone).",
                            "Only the entities hosted on this device are started; a client",
@@ -886,10 +969,10 @@ def network_and_experiment_configuration_json_files_1():
                "dc_*.json describes devices, entities, models and collaborations; conn_*.json the wiring, link emulation and "
                "routing. Both are read by the ApiServer (or NerlWorld) and sent to every device of the Nerlnet cluster. "
                "exp_*.json describes the dataset and the phases; only the ApiServer and NerlWorld read it, and devices never see "
-               "it: the ApiServer turns it into data pieces and phase commands.", 960, 380)
+               "it: the ApiServer turns it into data pieces and phase commands.", 960, 404)
     f.frame("Configuration", "Three files: two for the devices, one for the run",
             legend=[("ctl", "Sent at deployment"), ("dat", "Data and phase commands")])
-    files = [("dc_*.json", "devices · entities · models · collaborations", "every device"),
+    files = [("dc_*.json", "devices · entities · models", "every device"),
              ("conn_*.json", "wiring · link emulation · routing", "every device"),
              ("exp_*.json", "dataset · phases · source pieces", "ApiServer and NerlWorld only")]
     for i, (n, d, who) in enumerate(files):
@@ -919,7 +1002,7 @@ def network_and_experiment_configuration_json_files_1():
     f.plate_text(620, 212, "dc + conn", "lblR", size=12.5, bold=True)
     f.arrow([(562, 252), (680, 252)], "dat")
     f.plate_text(620, 276, "data, phases", "lblT", size=12.5, bold=True)
-    f.text(28, 362, "exp_*.json stays on your side: the ApiServer cuts the dataset into pieces and drives the phases.", "faint")
+    f.text(28, 384, "exp_*.json stays on your side: the ApiServer cuts the dataset into pieces and drives the phases.", "faint")
     return f
 
 
@@ -979,16 +1062,16 @@ def router_policies_1():
                "client_1 and client_2 on router_3, two hops away from router_1 in both directions. With policy 0 (shortest "
                "path) router_1 sends the batches for both clients through router_2 and the router_1 to router_4 link carries "
                "no data. With policy 1 (ECMP) router_1 sends client_1's batches through router_2 and client_2's through "
-               "router_4, so both halves of the ring carry data. Each destination keeps one fixed next hop.", 960, 500)
+               "router_4, so both halves of the ring carry data. Each destination keeps one fixed next hop.", 960, 516)
     f.frame("Router policies", "Same ring, two policies at router_1",
             legend=[("dat", "to client_1"), ("datD", "to client_2"), ("lnk", "Link")])
     for i, (title, sub) in enumerate((("Policy 0 · shortest path", "one next hop per destination"),
                                       ("Policy 1 · ECMP", "destinations spread over equal-cost paths"))):
         x0 = 20 + i * 464
-        f.rect(x0, 84, 456, 396, "panel", rx=18, layer="bg")
+        f.rect(x0, 84, 456, 412, "panel", rx=18, layer="bg")
         f.text(x0 + 18, 110, title, "h2", layer="bg")
         f.text(x0 + 18, 128, sub, "small", layer="bg")
-        ox, oy = x0 + 50, 166
+        ox, oy = x0 + 50, 184
         s = 0.8
         P, R = ring(f, ox, oy, s)
         r1, r2, r3, r4 = P["router_1"], P["router_2"], P["router_3"], P["router_4"]
@@ -1002,7 +1085,7 @@ def router_policies_1():
             f.arrow([(r1[0] + o, r1[1] + 30), (r4[0] + o, r4[1] - o), (r3[0] - 30, r3[1] - o)], "datD", layer="over")
         draw_ring_bubbles(f, P, R, RING_LABELS)
         nh = ("router_2", "router_2") if i == 0 else ("router_2", "router_4")
-        y = 434
+        y = 452
         f.text(x0 + 18, y, "NEXT HOP AT router_1", "cap")
         f.rich(x0 + 18, y + 22, [("client_1 → ", "small"), (nh[0], "mono"), ("     client_2 → ", "small"), (nh[1], "mono")])
     return f
@@ -1056,8 +1139,8 @@ def transport_layer_explained_1():
     f.circle(mx, my, 14, "chip", "over")
     f.text(mx, my + 4, "WRR", "tag", "middle")
     f.arrow([(mx + 15, my), (x0 + w0 - 16, my)], "dat", layer="over")
-    f.text(mx + 22, my - 10, "keep-alive HTTP/1.1", "small")
-    f.text(x0 + 16, y0 + 136, "control and fl are never dropped · data applies back-pressure · bulk carries large items", "faint")
+    f.text(mx + 20, my - 10, "keep-alive HTTP", "small")
+    f.text(x0 + 16, y0 + 136, "control and fl never dropped · data applies back-pressure", "faint")
     return f
 
 
@@ -1079,10 +1162,10 @@ def sensors_and_data_sources_1():
     f.text(90, 301, "or any program", "small")
     f.rect(270, 92, 432, 290, "panel", rx=18, layer="bg")
     f.text(288, 116, "SOURCE DEVICE", "cap", layer="bg")
-    f.card(300, 254, 146, 66)
-    f.icon_chip("cpu", 312, 268, 34, "N")
-    f.text(354, 282, "Sensor driver", "h3")
-    f.text(354, 301, "native thread", "small")
+    f.card(296, 254, 160, 66)
+    f.icon_chip("cpu", 308, 268, 34, "N")
+    f.text(350, 282, "Sensor driver", "h3")
+    f.text(350, 301, "native thread", "small")
     f.card(478, 262, 100, 50)
     for k in range(5):
         f.rect(490 + k * 16, 276, 12, 22, "chipT" if k < 3 else "chip", rx=3)
@@ -1093,7 +1176,7 @@ def sensors_and_data_sources_1():
     f.arrow([(240, 287), (296, 287)], "dat")
     f.plate_text(268, 276, "NRLS", "lblT", size=12, bold=True)
     f.text(140, 342, "frames over tcp · udp · http · plugin", "faint", "middle")
-    f.arrow([(448, 287), (474, 287)], "neu")
+    f.arrow([(458, 287), (474, 287)], "neu")
     f.arrow([(580, 287), (SRC[0], 287), (SRC[0], SRC[1] + 36)], "neu")
     f.bubble(*SRC, 30, "source", "Source", "batches in the wire type", label="left", tag_cls="tagT")
     f.plate = "plate"
@@ -1184,7 +1267,7 @@ def state_clientstatem():
                "last one has answered the client sends clientReady to the main server and enters training or predict (or idle "
                "when the command was {idle}). In training and predict the client relays samples, stream starts and ends, loss "
                "values and predictions. {idle} after the sources are done takes it back through waitforWorkers to idle once "
-               "every worker stream has ended. Going from training to predict directly is refused.", 960, 560)
+               "every worker stream has ended. Going from training to predict directly is refused.", 960, 584)
     f.frame("State machine · clientStatem", "Client: keeps every worker in step with the phase", legend=SM_LEGEND, legend_y=34)
     f.initial(46, 300)
     I = f.state(140, 300, "idle", kind="client")
@@ -1211,7 +1294,7 @@ def state_clientstatem():
     elabel(f, 712, 346, "{idle}", "every worker stream ended")
     # self loops
     loop(f, 780, T[1], "top", reach=48)
-    elabel(f, 780, 104, "{sample} · {start_stream} · {end_stream} · {loss}", "relays batches · losses go to mainServer in batches", cls="lbl")
+    elabel(f, 760, 100, "{sample} · {loss} · stream events", "relays batches · losses go to mainServer", cls="lbl")
     loop(f, 780, P[1] + P[3], "bottom", reach=48)
     elabel(f, 780, 500, "{sample} · {predictRes}", "predictions forwarded to mainServer", cls="lbl")
     loop(f, 440, W[1], "top", reach=40)
@@ -1278,14 +1361,14 @@ def state_workergeneric():
                "instead. Stream starts and ends and federated messages can also send train to fl_sync (joining a federation, the "
                "final sync). In fl_sync the worker waits for a global model or the join acknowledgement ({fl, ...}) or for its "
                "sync timeout, then resumes training. If the batch timer fires, the worker continues in degraded mode and drops new "
-               "batches until the late result arrives. {idle} returns train or predict to idle.", 960, 620)
+               "batches until the late result arrives. {idle} returns train or predict to idle.", 960, 644)
     f.frame("State machine · workerGeneric", "Worker: one batch at a time, in step with its controller", legend=SM_LEGEND[:4], legend_y=34)
     f.initial(40, 340)
     I = f.state(122, 340, "idle", kind="worker", w=104)
     T = f.state(400, 220, "train", kind="worker", w=116)
     P = f.state(400, 470, "predict", kind="worker", w=126)
-    Wt = f.state(700, 345, "wait", main=False, sub="backend busy", w=136)
-    F = f.state(700, 132, "fl_sync", main=False, sub="waiting for the model", w=168)
+    Wt = f.state(680, 345, "wait", main=False, sub="backend busy", w=136)
+    F = f.state(690, 132, "fl_sync", main=False, sub="waiting for the model", w=180)
     f.arrow([(47, 340), (I[0] - 4, 340)], "neu")
     # idle <-> train / predict
     f.curve(f"M122 {I[1] - 1}C122 260 250 214 {T[0] - 3} 214", "ctlS")
@@ -1311,7 +1394,7 @@ def state_workergeneric():
     elabel(f, Wt[0] + Wt[2] - 22, 262, "{loss, …}", "post_train: sync", cls="lblG", anchor="start")
     # train -> fl_sync, fl_sync -> train
     f.curve(f"M{T[0] + T[2] - 20} {T[1] - 1}C{T[0] + T[2] + 20} 160 {F[0] - 70} 150 {F[0] - 3} 146", "ctlS")
-    elabel(f, 500, 160, "{start_stream} · {end_stream} · {fl, …}", "controller returns fl_sync", cls="lblR")
+    elabel(f, 404, 154, "{start_stream} · {end_stream} · {fl, …}", "controller returns fl_sync", cls="lblR")
     f.curve(f"M{F[0] - 3} 118C{F[0] - 120} 104 {T[0] + 10} 104 {T[0] + 30} {T[1] - 3}", "res")
     elabel(f, 470, 100, "{fl, fl_global | fl_join_ack}", "resume · or {fl_timer, sync_timeout}", cls="lblG")
     # wait self-loop and timeout
@@ -1324,7 +1407,7 @@ def state_workergeneric():
                                            "new batches are dropped until the late result"], tone="note")
     f.text(Wt[0] + Wt[2] + 10, 160, "{idle} · {predict}: postponed", "faint")
     f.text(Wt[0] + Wt[2] + 10, 176, "{training}: dropped", "faint")
-    f.text(28, 600, "Every exit from idle tells the client {stateChange}. workerBatchTimeoutMs: 120000 by default, 0 disables it.",
+    f.text(28, 624, "Every exit from idle tells the client {stateChange}. workerBatchTimeoutMs: 120000 by default, 0 disables it.",
            "faint")
     return f
 
@@ -1459,7 +1542,7 @@ def state_maingenserver():
     f.arrow([(800, C[1] + C[3] + 2), (800, K[1] - 3)], "res")
     elabel(f, 812, 346, "last sourceDone", "clientIdle to every client", cls="lblG", anchor="start")
     f.curve(f"M{K[0] - 3} 466C{K[0] - 80} 466 {I[0] + I[2] + 40} 400 {I[0] + I[2] - 30} {I[1] + I[3] + 3}", "res")
-    elabel(f, 650, 452, "last clientReady", "last chunk · start_casting_done", cls="lblG")
+    elabel(f, 612, 446, "last clientReady", "last chunk · start_casting_done", cls="lblG")
     return f
 
 
@@ -1477,7 +1560,7 @@ def state_nerllinksender():
     f.initial(40, 290)
     U = f.state(130, 290, "up", kind="router", w=96)
     Dn = f.state(470, 170, "down", main=False, sub="no detour")
-    Dr = f.state(470, 410, "draining", main=False, sub="in-flight requests")
+    Dr = f.state(450, 410, "draining", main=False, sub="in-flight requests")
     Sh = f.state(800, 410, "shim", kind="router", sub="frames detoured", w=170)
     Pr = f.state(800, 236, "probe", main=False, sub="revert = auto")
     f.arrow([(47, 290), (U[0] - 4, 290)], "neu")
@@ -1488,7 +1571,7 @@ def state_nerllinksender():
     f.curve(f"M{U[0] + U[2] - 10} {U[1] + U[3] + 1}C{U[0] + U[2] + 30} 404 {Dr[0] - 90} 416 {Dr[0] - 3} 416", "err")
     elabel(f, 300, 414, "failThreshold hard failures", "failover on · frame wire", cls="lblR")
     f.arrow([(Dr[0] + Dr[2] + 2, 410), (Sh[0] - 3, 410)], "ctlS")
-    elabel(f, 640, 400, "no requests in flight", "held and queued items detoured")
+    elabel(f, 612, 388, "no requests in flight", "queued items detoured")
     f.arrow([(786, Sh[1] - 3), (786, Pr[1] + Pr[3] + 2)], "tmo")
     elabel(f, 774, 340, "info probe", "every holdDownMs", cls="lblM", anchor="end")
     f.arrow([(814, Pr[1] + Pr[3] + 2), (814, Sh[1] - 3)], "err")
@@ -1546,7 +1629,7 @@ def state_overview():
     f.frame("State machines together", "One training phase, entity by entity",
             legend=[("state", "State"), ("tstate", "Transient state")])
     lanes = [("mainServer", "main"), ("Source", "source"), ("Client", "client"), ("Worker", "worker")]
-    X0, X1 = 160, 932
+    X0, X1 = 178, 932
     ys = [150, 230, 310, 390]
     events = [(250, "clientsPhaseUpdate", 104), (400, "clientReady", 88), (500, "startCasting", 104),
               (720, "last sourceDone", 88), (840, "phase done", 104)]
@@ -1608,7 +1691,7 @@ def whats_new_1():
              ("Router policies", "shortest path or ECMP, costs, failover", "ring"),
              ("Image tiles with fusion", "each member sees one tile", "tiles"),
              ("Correct results", "metrics match the textbook definitions", "results"),
-             ("Redesigned apps", "bubble spheres in NerlDesigner and NerlWorld", "apps")]
+             ("Redesigned apps", "bubble spheres in both apps", "apps")]
     for i, (t, d, kind) in enumerate(tiles):
         x = 28 + (i % 3) * (tw + gx)
         y = 84 + (i // 3) * (th + gy)
@@ -1618,11 +1701,11 @@ def whats_new_1():
         f.text(x + 18, y + 184, d, "small")
         cx, cy = x + tw / 2, y + 72
         if kind == "curl":
-            f.rect(x + 24, cy - 34, tw - 48, 68, "card", rx=10)
+            f.rect(x + 18, cy - 34, tw - 36, 68, "card", rx=10)
             for k, col in enumerate(("dotR", "dot", "dot")):
                 f.circle(x + 42 + k * 12, cy - 22, 3.5, col)
-            f.text(x + 38, cy + 2, "curl -fsSL …/install.sh | bash", "monoS")
-            f.text(x + 38, cy + 22, "libtorch + MPS · ONNX Runtime + CoreML", "faint")
+            f.text(x + 32, cy + 2, "curl …/install.sh | bash", "monoS")
+            f.text(x + 32, cy + 22, "detects CPU, GPU, boards", "faint")
         elif kind == "sessions":
             for k, lab in enumerate(("no_session", "deployed")):
                 f.state(cx - 62 + k * 124, cy - 14, lab, w=112, h=30, kind="main", size=12, dot=False)
@@ -1828,9 +1911,8 @@ def nerlworld_2():
     cx, cy = 28 + pw / 2, 270
     for r_ in (34, 58, 82):
         f.path(f"M{cx - r_ * 0.8} {cy - r_ * 0.6}A{r_} {r_} 0 0 1 {cx + r_ * 0.8} {cy - r_ * 0.6}", "fed" if r_ == 34 else "fedD")
-    f.rect(cx - 40, cy - 20, 80, 50, "card", rx=6)
-    f.rect(cx - 52, cy + 30, 104, 8, "chip", rx=4)
-    f.icon("globe", cx - 13, cy - 8, 26, "icV")
+    f.device("laptop", cx, cy - 22, 110, layer="main")
+    f.icon("globe", cx - 13, cy - 10, 26, "icV")
     f.text(cx, cy + 62, "your laptop · NerlWorld", "small", "middle")
     # 2: hosts
     hosts = [("lab-pc-1", "192.168.1.21", "1.7.2 · running"), ("lab-pc-2", "192.168.1.22", "1.7.2 · waiting_init"),
@@ -1846,18 +1928,19 @@ def nerlworld_2():
         f.arrow([(x2 + 6, y + 32), (x2 - gap + 2, y + 32)], "res", layer="over")
     # 3: mapping table
     x3 = 28 + 2 * (pw + gap)
-    f.card(x3 + 14, 156, pw - 28, 168)
+    f.card(x3 + 14, 156, pw - 28, 178)
     f.text(x3 + 26, 178, "DC DEVICE", "cap")
-    f.text(x3 + 134, 178, "ADDRESS FOR RUNS", "cap")
+    f.text(x3 + 134, 178, "RUN ADDRESS", "cap")
     rows = [("device_1", "192.168.1.21"), ("device_2", "192.168.1.22"), ("device_3", "192.168.1.30")]
     for i, (dv, ip) in enumerate(rows):
         y = 206 + i * 36
         f.path(f"M{x3 + 26} {y - 16}H{x3 + pw - 26}", "hair")
         f.text(x3 + 26, y + 4, dv, "mono")
         f.text(x3 + 134, y + 4, ip, "monoT")
-    f.text(x3 + 26, 312, "run copy of the DC · host_map in nerlworld.json", "faint")
-    f.icon("lock", x3 + 24, 344, 18, "icM")
-    f.text(x3 + 48, 358, "dc_*.json is not changed", "small")
+    f.text(x3 + 26, 304, "in the run's copy of the DC;", "faint")
+    f.text(x3 + 26, 320, "saved as host_map", "faint")
+    f.icon("lock", x3 + 24, 350, 18, "icM")
+    f.text(x3 + 48, 364, "dc_*.json is not changed", "small")
     return f
 
 
@@ -1920,23 +2003,51 @@ def examples_2():
 
 
 # ====================================================================== main
+def to_png(svg_path, png_path, width=1920):
+    """Render an SVG to an optimised PNG of the given width."""
+    subprocess.run(["rsvg-convert", "-w", str(width), svg_path, "-o", png_path], check=True)
+    if shutil.which("pngquant"):
+        subprocess.run(["pngquant", "--force", "--skip-if-larger", "--quality", "80-98", "--speed", "1",
+                        "--output", png_path, png_path], check=False)
+    if shutil.which("oxipng"):
+        subprocess.run(["oxipng", "-q", "-o", "3", "--strip", "safe", png_path], check=False)
+
+
 def main(argv):
-    if len(argv) < 2:
+    args = argv[1:]
+    if not args:
         print(__doc__)
         return 2
-    out = argv[1]
-    filt = argv[2:]
+    out = args.pop(0)
+    svg_dir, svg_only = None, False
+    if "--svg-dir" in args:
+        i = args.index("--svg-dir")
+        svg_dir = args[i + 1]
+        del args[i:i + 2]
+    if "--svg-only" in args:
+        args.remove("--svg-only")
+        svg_only = True
+    filt = args
     os.makedirs(out, exist_ok=True)
+    tmp = None
+    if svg_dir is None:
+        tmp = svg_dir = tempfile.mkdtemp(prefix="nerl-figures-")
+    os.makedirs(svg_dir, exist_ok=True)
     n = 0
     for fn in FIGURES:
         fig = fn()
         if filt and not any(s in fig.slug for s in filt):
             continue
         for theme in ("light", "dark"):
-            with open(os.path.join(out, f"{fig.slug}-{theme}.svg"), "w") as fh:
+            svg = os.path.join(svg_dir, f"{fig.slug}-{theme}.svg")
+            with open(svg, "w") as fh:
                 fh.write(fig.render(theme))
+            if not svg_only:
+                to_png(svg, os.path.join(out, f"{fig.slug}-{theme}.png"))
         n += 1
-    print(f"wrote {n} figures (x2 themes) to {out}")
+    if tmp:
+        shutil.rmtree(tmp)
+    print(f"wrote {n} figures (x2 themes) to {out}" + ("" if svg_only else " as PNG"))
     return 0
 
 

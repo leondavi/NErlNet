@@ -30,9 +30,11 @@ THEMES = {
         violet="#6D28D9", violet_tint="#F1ECFD", violet_tint_stroke="#D8CCF7",
         result="#3A3D45", tube="#DDE0E6", tube_sheen="#FFFFFF",
         muted="#9DA0A8", plate="#FFFFFF",
-        shadow="#141828", shadow_op="0.07", bub_shadow_op="0.16",
+        shadow="#141828", shadow_op="0.10", bub_shadow_op="0.16",
         body_c="0.18", body_m="0.26", body_e="0.55", fres_a="0", irid_a="0.30",
         window_a="0.95", glint_a="0.70", core_a="0.92", outline_a="0.62",
+        bg_top="#FFFFFF", bg_bot="#F5F6F9", vig="#8A97AB", vig_a="0.10", grid_dot="#C9CED8", grid_a="0.55",
+        bloom_a="0.22", glow_a="0.28", card_hi="#FFFFFF", card_hi_a="0.9", dev="#9AA7B8",
     ),
     "dark": dict(
         dark=True,
@@ -47,6 +49,8 @@ THEMES = {
         shadow="#000000", shadow_op="0.35", bub_shadow_op="0.50",
         body_c="0.24", body_m="0.32", body_e="0.62", fres_a="0.55", irid_a="0.34",
         window_a="0.85", glint_a="0.55", core_a="0.90", outline_a="0.70",
+        bg_top="#121722", bg_bot="#0B0E14", vig="#000000", vig_a="0.45", grid_dot="#2A3142", grid_a="0.6",
+        bloom_a="0.38", glow_a="0.45", card_hi="#FFFFFF", card_hi_a="0.07", dev="#56637A",
     ),
 }
 
@@ -211,7 +215,11 @@ class Figure:
 
     # ------------------------------------------------------------ frame & header
     def frame(self, eyebrow=None, title=None, legend=None, legend_y=None):
-        self.add(f'<rect x="0.5" y="0.5" width="{self.w - 1}" height="__H1__" rx="18" class="bg"/>', "bg")
+        u = self.uid
+        self.add(f'<rect x="0.5" y="0.5" width="{self.w - 1}" height="__H1__" rx="18" fill="url(#{u}-bgg)"/>'
+                 f'<rect x="0.5" y="0.5" width="{self.w - 1}" height="__H1__" rx="18" fill="url(#{u}-dots)"/>'
+                 f'<rect x="0.5" y="0.5" width="{self.w - 1}" height="__H1__" rx="18" fill="url(#{u}-vig)"/>'
+                 f'<rect x="0.5" y="0.5" width="{self.w - 1}" height="__H1__" rx="18" class="bgline"/>', "bg")
         if eyebrow:
             self.text(28, 36, eyebrow.upper(), "eyebrow")
         if title:
@@ -221,7 +229,7 @@ class Figure:
 
     def legend(self, items, right, y, anchor="end"):
         """items: (kind, label); kinds are the arrow classes, 'lnk', 'state', 'tstate', 'init', 'final'."""
-        ws = [36 + text_width(s, 12) + 18 for _, s in items]
+        ws = [36 + text_width(s, 13.5) + 18 for _, s in items]
         x = right - sum(ws) + 18 if anchor == "end" else right
         g = []
         for (k, s), wd in zip(items, ws):
@@ -244,16 +252,19 @@ class Figure:
     # ------------------------------------------------------------ building blocks
     def card(self, x, y, w, h, cls="card", rx=14, shadow=True, layer="main"):
         self.rect(x, y, w, h, cls, rx, layer, extra=f' filter="url(#{self.uid}-sh)"' if shadow else "")
+        if cls == "card":  # a glass edge along the top
+            self.add(f'<path d="M{fmt(x + rx)} {fmt(y + .8)}H{fmt(x + w - rx)}" stroke="@card_hi@" stroke-opacity="@card_hi_a@" '
+                     f'stroke-width="1.2"/>', layer)
 
-    def pill(self, x, y, s, cls="chip", tcls="tag", h=20, pad=9, anchor="start", layer="main", mono=False):
+    def pill(self, x, y, s, cls="chip", tcls="tag", h=22, pad=10, anchor="start", layer="main", mono=False):
         """A chip with text, (x, y) its top-left (or top-centre / top-right). Returns its width."""
-        w = text_width(s, 11.5, bold=not mono, mono=mono) + 2 * pad
+        w = text_width(s, 13, bold=not mono, mono=mono) + 2 * pad
         x0 = x - w / 2 if anchor == "middle" else (x - w if anchor == "end" else x)
         self.rect(x0, y, w, h, cls, rx=h / 2, layer=layer)
-        self.text(x0 + w / 2, y + h / 2 + 4, s, tcls, "middle", layer=layer)
+        self.text(x0 + w / 2, y + h / 2 + 4.5, s, tcls, "middle", layer=layer)
         return w
 
-    def plate_text(self, x, y, s, cls="lbl", anchor="middle", size=12.5, bold=False, mono=False, pad=4,
+    def plate_text(self, x, y, s, cls="lbl", anchor="middle", size=14, bold=False, mono=False, pad=4,
                    layer="labels", plate=None):
         """Text on a background plate (keeps labels readable where lines pass)."""
         w = text_width(s, size, bold=bold, mono=mono)
@@ -284,6 +295,7 @@ class Figure:
         k = KINDS[kind]
         u = self.uid
         g = ['<g>',
+             f'<circle cx="{fmt(cx)}" cy="{fmt(cy)}" r="{fmt(r * 2.2)}" fill="url(#{u}-bloom-{kind})" opacity="@bloom_a@"/>',
              f'<ellipse cx="{fmt(cx)}" cy="{fmt(cy + r * 0.98)}" rx="{fmt(r * 0.8)}" ry="{fmt(r * 0.18)}" fill="@shadow@" '
              f'opacity="@bub_shadow_op@" filter="url(#{u}-blur)"/>',
              f'<circle cx="{fmt(cx)}" cy="{fmt(cy)}" r="{fmt(r)}" class="bubBase"/>',
@@ -307,19 +319,19 @@ class Figure:
             return
         ncls = name_cls + (" mn" if mono_name else "")
         if label == "below":
-            self.plate_text(cx, cy + r + 19, name, ncls, "middle", size=13.5, bold=True, mono=mono_name, pad=3)
+            self.plate_text(cx, cy + r + 21, name, ncls, "middle", size=15, bold=True, mono=mono_name, pad=3)
             if tag:
-                self.plate_text(cx, cy + r + 35, tag, tag_cls, "middle", size=12, pad=3)
+                self.plate_text(cx, cy + r + 38, tag, tag_cls, "middle", size=13, pad=3)
         elif label == "above":
-            self.plate_text(cx, cy - r - (26 if tag else 10), name, ncls, "middle", size=13.5, bold=True, mono=mono_name, pad=3)
+            self.plate_text(cx, cy - r - (28 if tag else 11), name, ncls, "middle", size=15, bold=True, mono=mono_name, pad=3)
             if tag:
-                self.plate_text(cx, cy - r - 10, tag, tag_cls, "middle", size=12, pad=3)
+                self.plate_text(cx, cy - r - 11, tag, tag_cls, "middle", size=13, pad=3)
         elif label in ("right", "left"):
             sx = cx + r + 10 if label == "right" else cx - r - 10
             an = "start" if label == "right" else "end"
             self.text(sx, cy + (-2 if tag else 5), name, ncls, an)
             if tag:
-                self.text(sx, cy + 14, tag, tag_cls, an)
+                self.text(sx, cy + 15, tag, tag_cls, an)
 
     def tube(self, x1, y1, x2, y2, r1=0, r2=0, layer="links"):
         """Neutral connection (a conn_*.json link) between two bubbles, ending at the core discs."""
@@ -338,6 +350,9 @@ class Figure:
         self.curve(rounded_path(pts, radius), cls, both, layer, marker)
 
     def curve(self, d, cls="dat", both=False, layer="links", marker=True):
+        if cls in ("dat", "datD", "fed", "fedD"):
+            g = "glowT" if cls.startswith("dat") else "glowV"
+            self.add(f'<path d="{d}" class="{g}" filter="url(#{self.uid}-glow)"/>', layer)
         mk = MARKERS.get(cls, "aN")
         m = f' marker-end="url(#{self.uid}-{mk})"' if marker else ""
         s = f' marker-start="url(#{self.uid}-{mk})"' if both else ""
@@ -349,13 +364,70 @@ class Figure:
                  f'<rect x="5" y="4" width="2.4" height="8" rx="1" class="pktbar"/><rect x="9.8" y="4" width="2.4" height="8" rx="1" class="pktbar"/>'
                  f'<rect x="14.6" y="4" width="2.4" height="8" rx="1" class="pktbar"/></g>', layer)
 
+    # ------------------------------------------------------------ illustration helpers
+    def spark(self, x, y, tone="T", r=3.2, layer="over"):
+        """A data pulse: a bright core with a soft bloom (tone T teal, V violet, R crimson)."""
+        kind = {"T": "source", "V": "fed", "R": "main"}[tone]
+        col = {"T": "@teal@", "V": "@violet@", "R": "@crimson@"}[tone]
+        self.add(f'<circle cx="{fmt(x)}" cy="{fmt(y)}" r="{fmt(r * 4.2)}" fill="url(#{self.uid}-bloom-{kind})" opacity=".55"/>'
+                 f'<circle cx="{fmt(x)}" cy="{fmt(y)}" r="{fmt(r)}" fill="{col}"/>'
+                 f'<circle cx="{fmt(x - r * .25)}" cy="{fmt(y - r * .25)}" r="{fmt(r * .42)}" fill="#FFFFFF" opacity=".9"/>', layer)
+
+    def model_chip(self, x, y, tone="V", w=34, h=22, layer="over"):
+        """What travels between models: a small card with a neural-net glyph (weights)."""
+        cls = {"V": "chipV", "T": "chipT", "N": "chip", "R": "chipR"}[tone]
+        stroke = {"V": "@violet@", "T": "@teal@", "N": "@ink2@", "R": "@crimson_text@"}[tone]
+        x0, y0 = x - w / 2, y - h / 2
+        self.rect(x0, y0, w, h, cls, rx=6, layer=layer, extra=f' filter="url(#{self.uid}-sh)"')
+        L = [(x0 + 8, y0 + 6), (x0 + 8, y0 + h / 2), (x0 + 8, y0 + h - 6)]
+        M = [(x0 + w / 2, y0 + 8.5), (x0 + w / 2, y0 + h - 8.5)]
+        R = [(x0 + w - 8, y0 + h / 2)]
+        d = "".join(f"M{fmt(a[0])} {fmt(a[1])}L{fmt(b[0])} {fmt(b[1])}" for A, B in ((L, M), (M, R)) for a in A for b in B)
+        dots = "".join(f'<circle cx="{fmt(p[0])}" cy="{fmt(p[1])}" r="1.7" fill="{stroke}"/>' for p in L + M + R)
+        self.add(f'<path d="{d}" stroke="{stroke}" stroke-width=".8" opacity=".75"/>{dots}', layer)
+
+    def device(self, kind, cx, top, w, layer="under", opacity=1.0):
+        """Refined line-art device silhouette (laptop, board, phone, camera, edge, sensor, server, gateway), top-centred."""
+        s = w / 100
+        art = {
+            "laptop": '<rect x="14" y="4" width="72" height="46" rx="5"/><rect x="20" y="10" width="60" height="34" rx="2"/>'
+                      '<path d="M4 56h92l-6 8H10z"/>',
+            "board": '<rect x="4" y="4" width="92" height="58" rx="6"/><rect x="38" y="20" width="24" height="24" rx="2"/>'
+                     '<path d="M10 10h40M10 15h40" stroke-dasharray="2 2.6"/><rect x="72" y="14" width="18" height="12" rx="1.5"/>'
+                     '<rect x="72" y="36" width="18" height="16" rx="1.5"/><circle cx="11" cy="56" r="2.2"/><circle cx="89" cy="56" r="2.2"/>',
+            "edge": '<rect x="10" y="10" width="80" height="50" rx="7"/><path d="M18 10v-6M30 10v-6M42 10v-6M54 10v-6M66 10v-6M78 10v-6"/>'
+                    '<rect x="30" y="22" width="40" height="26" rx="3"/><path d="M36 28h28M36 34h28M36 40h18"/>',
+            "phone": '<rect x="31" y="2" width="38" height="70" rx="8"/><path d="M44 8h12"/><rect x="35" y="13" width="30" height="48" rx="2"/>',
+            "camera": '<rect x="16" y="6" width="56" height="34" rx="6"/><path d="M72 16l18-9v32l-18-9"/><circle cx="44" cy="23" r="10"/>'
+                      '<circle cx="44" cy="23" r="4"/><path d="M38 40l-8 22M50 40l8 22M26 62h36"/>',
+            "sensor": '<rect x="26" y="28" width="48" height="40" rx="6"/><path d="M50 28V4M42 10q8-8 16 0M36 4q14-13 28 0"/>'
+                      '<circle cx="40" cy="50" r="4"/><path d="M52 46h14M52 54h14"/>',
+            "server": '<rect x="18" y="2" width="64" height="20" rx="4"/><rect x="18" y="26" width="64" height="20" rx="4"/>'
+                      '<rect x="18" y="50" width="64" height="20" rx="4"/><path d="M26 12h.01M26 36h.01M26 60h.01M40 12h30M40 36h30M40 60h30"/>',
+            "gateway": '<rect x="10" y="30" width="80" height="26" rx="6"/><path d="M26 30V8M74 30V8M20 43h.01M30 43h.01M44 43h36"/>',
+        }[kind]
+        self.add(f'<g class="dev" transform="translate({fmt(cx - 50 * s)} {fmt(top)}) scale({s:.4f})" stroke-width="{fmt(1.5 / s)}" '
+                 f'opacity="{fmt(opacity)}">{art}</g>', layer)
+
+    def ring_progress(self, cx, cy, r, frac, tone="V", layer="over"):
+        """A thin progress ring (a round in progress), with tick marks."""
+        col = {"V": "@violet@", "T": "@teal@", "R": "@crimson_text@"}[tone]
+        a0 = -math.pi / 2
+        a1 = a0 + 2 * math.pi * frac
+        large = 1 if frac > .5 else 0
+        ticks = "".join(f"M{fmt(cx + math.cos(a) * (r + 3))} {fmt(cy + math.sin(a) * (r + 3))}L{fmt(cx + math.cos(a) * (r + 5.5))} "
+                        f"{fmt(cy + math.sin(a) * (r + 5.5))}" for a in [i * math.pi / 6 for i in range(12)])
+        self.add(f'<circle cx="{fmt(cx)}" cy="{fmt(cy)}" r="{fmt(r)}" class="hair"/><path d="{ticks}" class="hair"/>'
+                 f'<path d="M{fmt(cx)} {fmt(cy - r)}A{fmt(r)} {fmt(r)} 0 {large} 1 {fmt(cx + math.cos(a1) * r)} {fmt(cy + math.sin(a1) * r)}" '
+                 f'fill="none" stroke="{col}" stroke-width="2.2" stroke-linecap="round"/>', layer)
+
     # ------------------------------------------------------------ state machine nodes
     def state(self, cx, cy, name, w=None, h=42, main=True, sub=None, kind="client", mono=True, layer="main", dot=True, size=14):
         """A state: a glassy bubble pill for main states, a dashed outline pill for transient ones.
         Returns the box (x0, y0, w, h)."""
-        tw = text_width(name, 14, bold=True, mono=mono)
+        tw = text_width(name, 15.5, bold=True, mono=mono)
         if sub:
-            tw = max(tw, text_width(sub, 11.5, bold=True))
+            tw = max(tw, text_width(sub, 13, bold=True))
         w = w or tw + (46 if main else 32)
         x0, y0 = cx - w / 2, cy - h / 2
         rr = h / 2
@@ -395,18 +467,23 @@ class Figure:
 
     def note(self, x, y, w, lines, layer="main", tone="note", title=None, title_cls="cap"):
         """A soft note card with lines of small text."""
-        h = 14 + (18 if title else 0) + 16 * len(lines)
-        self.rect(x, y, w, h, tone, rx=10, layer=layer)
-        yy = y + 20
+        h = 16 + (20 if title else 0) + 18 * len(lines)
+        need = max([text_width("".join(p[0] for p in ln) if isinstance(ln, tuple) else ln, 13.5) for ln in lines] +
+                   [text_width(title, 12, bold=True, spacing=1.3) if title else 0]) + 30
+        if need > w:  # grow to fit the text, staying inside the canvas
+            w = need
+            x = min(x, self.w - 20 - w)
+        self.rect(x, y, w, h, tone, rx=12, layer=layer)
+        yy = y + 22
         if title:
-            self.text(x + 12, yy, title, title_cls, layer=layer)
-            yy += 18
+            self.text(x + 14, yy, title, title_cls, layer=layer)
+            yy += 20
         for ln in lines:
             if isinstance(ln, tuple):
-                self.rich(x + 12, yy, list(ln), "small", layer=layer)
+                self.rich(x + 14, yy, list(ln), "small", layer=layer)
             else:
-                self.text(x + 12, yy, ln, "small", layer=layer)
-            yy += 16
+                self.text(x + 14, yy, ln, "small", layer=layer)
+            yy += 18
         return h
 
     # ------------------------------------------------------------ sequence diagrams
@@ -421,19 +498,19 @@ class Figure:
                 "fedD": "lblV", "neu": "lbl"}.get(cls, "lbl")
         if mono:
             tcls += " m"
-        self.plate_text(mx, y - 8, label, tcls, "middle", size=12.5, mono=mono, bold=not mono, pad=4)
+        self.plate_text(mx, y - 9, label, tcls, "middle", size=14, mono=mono, bold=not mono, pad=4)
         if sub:
-            self.plate_text(mx, y + 18, sub, "small", "middle", size=12, pad=3)
+            self.plate_text(mx, y + 20, sub, "small", "middle", size=13.5, pad=3)
 
     def activation(self, x, y0, y1, layer="main"):
         self.rect(x - 5, y0, 10, y1 - y0, "act", rx=3, layer=layer)
 
     def selfnote(self, x, y, s, side="right", layer="over", cls="small"):
         """A short action on one lifeline (a rounded tag beside it)."""
-        w = text_width(s, 12) + 18
+        w = text_width(s, 13.5) + 20
         x0 = x + 12 if side == "right" else x - 12 - w
-        self.rect(x0, y - 13, w, 22, "chip", rx=11, layer=layer)
-        self.text(x0 + w / 2, y + 2, s, cls, "middle", layer=layer)
+        self.rect(x0, y - 14, w, 24, "chip", rx=12, layer=layer)
+        self.text(x0 + w / 2, y + 3, s, cls, "middle", layer=layer)
 
     # ------------------------------------------------------------ render
     def defs(self, c, used=""):
@@ -443,8 +520,16 @@ class Figure:
                          ("aV", c["violet"]), ("aM", c["muted"])):
             o.append(f'<marker id="{u}-{mid}" viewBox="0 0 10 10" refX="8.6" refY="5" markerWidth="8.5" markerHeight="8.5" '
                      f'orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M1 1.3L9.2 5 1 8.7 3 5z" fill="{col}"/></marker>')
-        o.append(f'<filter id="{u}-sh" x="-10%" y="-10%" width="120%" height="135%"><feDropShadow dx="0" dy="2" stdDeviation="3" '
-                 f'flood-color="#000" flood-opacity="{c["shadow_op"]}"/></filter>')
+        o.append(f'<filter id="{u}-sh" x="-15%" y="-20%" width="130%" height="160%"><feDropShadow dx="0" dy="3" stdDeviation="6" '
+                 f'flood-color="#0A0F1E" flood-opacity="{c["shadow_op"]}"/></filter>')
+        o.append(f'<filter id="{u}-glow" filterUnits="userSpaceOnUse" x="-50" y="-50" width="{self.w + 100}" height="{self.h + 100}">'
+                 f'<feGaussianBlur stdDeviation="3"/></filter>')
+        o.append(f'<linearGradient id="{u}-bgg" x1="0" y1="0" x2=".35" y2="1"><stop offset="0" stop-color="{c["bg_top"]}"/>'
+                 f'<stop offset="1" stop-color="{c["bg_bot"]}"/></linearGradient>')
+        o.append(f'<radialGradient id="{u}-vig" cx=".5" cy=".45" r=".75"><stop offset=".6" stop-color="{c["vig"]}" stop-opacity="0"/>'
+                 f'<stop offset="1" stop-color="{c["vig"]}" stop-opacity="{c["vig_a"]}"/></radialGradient>')
+        o.append(f'<pattern id="{u}-dots" width="18" height="18" patternUnits="userSpaceOnUse"><circle cx="9" cy="9" r=".75" '
+                 f'fill="{c["grid_dot"]}" opacity="{c["grid_a"]}"/></pattern>')
         o.append(f'<filter id="{u}-blur" x="-50%" y="-100%" width="200%" height="300%"><feGaussianBlur stdDeviation="3.2"/></filter>')
         o.append(f'<radialGradient id="{u}-fres" cx=".5" cy=".5" r=".5"><stop offset=".72" stop-color="#FFFFFF" stop-opacity="0"/>'
                  f'<stop offset=".95" stop-color="#FFFFFF" stop-opacity="{c["fres_a"]}"/>'
@@ -459,6 +544,8 @@ class Figure:
             col = k["col"]
             rim = mix(col, "#FFFFFF", 0.38) if c["dark"] else mix(col, "#0A0B10", 0.3)
             oa = float(c["outline_a"])
+            o.append(f'<radialGradient id="{u}-bloom-{kind}" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="{col}" stop-opacity=".9"/>'
+                     f'<stop offset=".35" stop-color="{col}" stop-opacity=".35"/><stop offset="1" stop-color="{col}" stop-opacity="0"/></radialGradient>')
             o.append(f'<radialGradient id="{u}-body-{kind}" cx=".5" cy=".5" r=".5">'
                      f'<stop offset="0" stop-color="{col}" stop-opacity="{c["body_c"]}"/>'
                      f'<stop offset=".7" stop-color="{col}" stop-opacity="{c["body_m"]}"/>'
@@ -484,6 +571,10 @@ class Figure:
         stroke = "stroke-linecap:round;stroke-linejoin:round"
         css = {
             ".bg": f"fill:{c['bg']};stroke:{c['bg_stroke']};stroke-width:1",
+            ".bgline": f"fill:none;stroke:{c['bg_stroke']};stroke-width:1",
+            ".glowT": f"fill:none;stroke:{c['teal']};stroke-width:6;opacity:{c['glow_a']};stroke-linecap:round",
+            ".glowV": f"fill:none;stroke:{c['violet']};stroke-width:6;opacity:{c['glow_a']};stroke-linecap:round",
+            ".dev": f"fill:none;stroke:{c['dev']};stroke-linecap:round;stroke-linejoin:round",
             ".panel": f"fill:{c['panel']};stroke:{c['panel_stroke']};stroke-width:1",
             ".panelD": f"fill:none;stroke:{c['card_stroke']};stroke-width:1.2;stroke-dasharray:5 5",
             ".card": f"fill:{c['card']};stroke:{c['card_stroke']};stroke-width:1",
@@ -507,6 +598,9 @@ class Figure:
             ".destRing": f"fill:none;stroke:{c['teal']};stroke-width:1.6;stroke-dasharray:3 3",
             ".warnB": "fill:#F59E0B;stroke:#FFFFFF;stroke-width:1.5",
             ".warnT": "font-size:11px;font-weight:800;fill:#0A0B10",
+            ".tier": f"fill:{c['panel']};stroke:{c['panel_stroke']};stroke-width:1",
+            ".siteBand": f"fill:{c['violet_tint']};fill-opacity:.35;stroke:{c['violet_tint_stroke']};stroke-width:1;stroke-dasharray:4 4",
+            ".ringPath": f"fill:none;stroke:{c['violet_tint_stroke']};stroke-width:14;opacity:.35",
             ".act": f"fill:{c['chip']};stroke:{c['card_stroke']};stroke-width:1",
             ".plate": f"fill:{c['plate']};fill-opacity:.94",
             ".plateC": f"fill:{c['card']};fill-opacity:.96",
@@ -519,41 +613,41 @@ class Figure:
             ".icT": f"fill:none;stroke:{c['teal']};stroke-width:1.7;{stroke}",
             ".icV": f"fill:none;stroke:{c['violet']};stroke-width:1.7;{stroke}",
             ".glyph": f"fill:none;stroke-width:2;{stroke}",
-            ".eyebrow": f"font-size:11.5px;font-weight:700;letter-spacing:1.6px;fill:{ct}",
-            ".h1": f"font-size:19px;font-weight:700;fill:{c['ink']};letter-spacing:-.2px",
-            ".h2": f"font-size:15px;font-weight:650;fill:{c['ink']}",
-            ".h3": f"font-size:13.5px;font-weight:650;fill:{c['ink']}",
-            ".body": f"font-size:13px;fill:{c['ink2']}",
-            ".bodyI": f"font-size:13px;fill:{c['ink']}",
-            ".small": f"font-size:12px;fill:{c['ink2']}",
-            ".faint": f"font-size:12px;fill:{c['ink3']}",
-            ".cap": f"font-size:11px;font-weight:700;letter-spacing:1.3px;fill:{c['ink3']}",
-            ".capR": f"font-size:11px;font-weight:700;letter-spacing:1.3px;fill:{ct}",
-            ".capT": f"font-size:11px;font-weight:700;letter-spacing:1.3px;fill:{c['teal']}",
-            ".capV": f"font-size:11px;font-weight:700;letter-spacing:1.3px;fill:{c['violet']}",
-            ".mono": f"font-family:{MONO};font-size:12.5px;font-weight:600;fill:{c['ink']}",
-            ".monoS": f"font-family:{MONO};font-size:11.5px;fill:{c['ink2']}",
-            ".monoR": f"font-family:{MONO};font-size:12px;font-weight:600;fill:{ct}",
-            ".monoT": f"font-family:{MONO};font-size:12px;font-weight:600;fill:{c['teal']}",
-            ".monoV": f"font-family:{MONO};font-size:12px;font-weight:600;fill:{c['violet']}",
+            ".eyebrow": f"font-size:12.5px;font-weight:700;letter-spacing:1.6px;fill:{ct}",
+            ".h1": f"font-size:22px;font-weight:700;fill:{c['ink']};letter-spacing:-.2px",
+            ".h2": f"font-size:17px;font-weight:650;fill:{c['ink']}",
+            ".h3": f"font-size:15px;font-weight:650;fill:{c['ink']}",
+            ".body": f"font-size:14.5px;fill:{c['ink2']}",
+            ".bodyI": f"font-size:14.5px;fill:{c['ink']}",
+            ".small": f"font-size:13.5px;fill:{c['ink2']}",
+            ".faint": f"font-size:13px;fill:{c['ink3']}",
+            ".cap": f"font-size:12px;font-weight:700;letter-spacing:1.3px;fill:{c['ink3']}",
+            ".capR": f"font-size:12px;font-weight:700;letter-spacing:1.3px;fill:{ct}",
+            ".capT": f"font-size:12px;font-weight:700;letter-spacing:1.3px;fill:{c['teal']}",
+            ".capV": f"font-size:12px;font-weight:700;letter-spacing:1.3px;fill:{c['violet']}",
+            ".mono": f"font-family:{MONO};font-size:14px;font-weight:600;fill:{c['ink']}",
+            ".monoS": f"font-family:{MONO};font-size:13px;fill:{c['ink2']}",
+            ".monoR": f"font-family:{MONO};font-size:13.5px;font-weight:600;fill:{ct}",
+            ".monoT": f"font-family:{MONO};font-size:13.5px;font-weight:600;fill:{c['teal']}",
+            ".monoV": f"font-family:{MONO};font-size:13.5px;font-weight:600;fill:{c['violet']}",
             ".mn": f"font-family:{MONO}",
-            ".tag": f"font-size:11.5px;font-weight:600;fill:{c['ink2']}",
-            ".tagR": f"font-size:11.5px;font-weight:600;fill:{ct}",
-            ".tagT": f"font-size:11.5px;font-weight:600;fill:{c['teal']}",
-            ".tagV": f"font-size:11.5px;font-weight:600;fill:{c['violet']}",
-            ".lbl": f"font-size:12.5px;fill:{c['ink2']}",
-            ".lblR": f"font-size:12.5px;font-weight:600;fill:{ct}",
-            ".lblT": f"font-size:12.5px;font-weight:600;fill:{c['teal']}",
-            ".lblG": f"font-size:12.5px;font-weight:600;fill:{c['result']}",
-            ".lblV": f"font-size:12.5px;font-weight:600;fill:{c['violet']}",
-            ".lblM": f"font-size:12px;fill:{c['ink3']}",
-            ".m": f"font-family:{MONO};font-size:12px;font-weight:600",
-            ".num": "font-size:12px;font-weight:700;fill:#FFFFFF",
+            ".tag": f"font-size:13px;font-weight:600;fill:{c['ink2']}",
+            ".tagR": f"font-size:13px;font-weight:600;fill:{ct}",
+            ".tagT": f"font-size:13px;font-weight:600;fill:{c['teal']}",
+            ".tagV": f"font-size:13px;font-weight:600;fill:{c['violet']}",
+            ".lbl": f"font-size:14px;fill:{c['ink2']}",
+            ".lblR": f"font-size:14px;font-weight:600;fill:{ct}",
+            ".lblT": f"font-size:14px;font-weight:600;fill:{c['teal']}",
+            ".lblG": f"font-size:14px;font-weight:600;fill:{c['result']}",
+            ".lblV": f"font-size:14px;font-weight:600;fill:{c['violet']}",
+            ".lblM": f"font-size:13px;fill:{c['ink3']}",
+            ".m": f"font-family:{MONO};font-size:13.5px;font-weight:600",
+            ".num": "font-size:13px;font-weight:700;fill:#FFFFFF",
             ".badge": f"fill:{c['crimson']}",
             ".badgeN": f"fill:{c['ink3']}",
-            ".stateN": f"font-family:{MONO};font-size:14px;font-weight:700;fill:{c['ink']}",
-            ".stateS": f"font-size:14px;font-weight:650;fill:{c['ink']}",
-            ".st12": "font-size:12px",
+            ".stateN": f"font-family:{MONO};font-size:15.5px;font-weight:700;fill:{c['ink']}",
+            ".stateS": f"font-size:15.5px;font-weight:650;fill:{c['ink']}",
+            ".st12": "font-size:13px",
             ".tstate": f"fill:{c['card']};stroke:{c['ink3']};stroke-width:1.2;stroke-dasharray:4 3",
             ".init": f"fill:{c['ink']}",
             ".finO": f"fill:none;stroke:{c['ink']};stroke-width:1.5",
