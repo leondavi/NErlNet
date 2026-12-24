@@ -284,7 +284,11 @@ pub fn show(ui: &mut Ui, st: &mut State, idx: usize) {
     ui.add_space(6.0);
     tw::caption(ui, "Rounds & policies");
     for s in collab::sections_for(&c.paradigm) {
-        section_editor(ui, &format!("sec{idx}"), s, &mut c.sections);
+        if s == nerl_model::tiles::KEY {
+            super::tiles_panel::editor(ui, idx, c);
+        } else {
+            section_editor(ui, &format!("sec{idx}"), s, &mut c.sections);
+        }
     }
     ui.add_space(10.0);
     if ui.button(RichText::new("\u{E4A6} Delete collaboration").color(palette::ERROR)).clicked() {

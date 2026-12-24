@@ -3,6 +3,7 @@
 mod canvas;
 pub mod collab_panel;
 pub mod discover_panel;
+pub mod tiles_panel;
 mod export;
 pub mod inspector;
 mod layout;
@@ -304,6 +305,21 @@ impl ClusterView {
         let legacy = st.project.dc.as_ref().is_some_and(|d| {
             d.workers.iter().any(|w| matches!(w.model.distributed_system_type.as_str(), "1" | "2" | "3" | "4" | "5" | "6"))
         });
+        let legacy_tiles = st.project.dc.as_ref().is_some_and(|d| d.workers.iter().any(|w| w.model.distributed_system_type.trim() == "7"));
+        if legacy_tiles
+            && ui
+                .button(RichText::new("Convert legacy tiles → fusion with tiles").color(palette::ink(nerl_theme::ThemeMode::of_ui(ui), palette::WARNING)))
+                .on_hover_text("Each legacy tile group (workers of the old tiles type that share a token) becomes a fusion collaboration that votes, with a generated fuser worker")
+                .clicked()
+        {
+            if let Some(dc) = st.project.dc.as_mut() {
+                let notes = collab::convert_legacy_tiles(dc);
+                st.toasts.success(format!("Created {}", nerl_theme::text::plural(notes.len(), "fusion collaboration")));
+                for n in notes.iter().take(4) {
+                    st.toasts.info(n.clone());
+                }
+            }
+        }
         if legacy && ui.button(RichText::new("Convert legacy FL → collaborations").color(palette::WARNING)).clicked() {
             if let Some(dc) = st.project.dc.as_mut() {
                 let n = collab::convert_legacy(dc);

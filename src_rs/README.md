@@ -83,6 +83,13 @@ Pages (⌘1 … ⌘7, ⌘K opens the command palette):
   star / two-level router tree, ports) → data partitioning with a label-mix preview →
   one shared model → rounds, participation, privacy, compression → validated diff
   preview → apply.
+* **Image tiles** (`docs/ImageTiles.md`): a fusion collaboration's inspector has an
+  "Image tiles" group (image C×H×W, grid rows×cols, overlap, the tile of every member)
+  with a live preview of the tiles over the image; validation uses the rules and messages
+  of `src_py/apiServer/tiles.py` (geometry checked against the shared golden vectors),
+  the planner counts the tile bytes a source sends to members, the wizard has an
+  "Image tiles · fusion" recipe, and legacy `distributedSystemType` 7 groups convert to
+  voting fusion collaborations with a generated `fuser` worker (toolbar).
 * **Configuration** — every field of the DC as forms (settings, servers, devices,
   routers with policy and failover, sources incl. sensor driver arguments, clients,
   workers, `model_sha`, collaborations, unknown keys) plus a JSON preview; the advanced
