@@ -144,11 +144,14 @@ impl PhaseResults {
         w
     }
 
-    /// Accuracy of one worker over all its samples: ΣTP / Σ(TP + FN) over the
-    /// classes (each sample is a positive of exactly one class). The per-class
+    /// Accuracy of one worker over all its samples. With several classes:
+    /// ΣTP / Σ(TP + FN) over the classes (each sample is a positive of exactly
+    /// one class). With a single class (one binary label column) the negatives
+    /// are samples too: (TP + TN) / (TP + TN + FP + FN). The per-class
     /// "Accuracy" column is one-vs-rest – its mean overstates a multi-class
     /// result (≈ 0.95 for a model that classifies 92 % right with 3 classes) –
     /// so it is only the fallback when TP / FN are missing.
+    /// Same numbers as `accuracy_per_worker` in `src_py/apiServer/stats.py`.
     pub fn worker_accuracy(&self, worker: &str) -> Option<f64> {
         let rows: Vec<_> = self
             .performance
@@ -156,6 +159,14 @@ impl PhaseResults {
             .filter(|r| r.get("Worker").and_then(Value::as_str) == Some(worker))
             .collect();
         let count = |r: &IndexMap<String, Value>, k: &str| r.get(k).and_then(Value::as_f64);
+        if let [row] = rows.as_slice() {
+            if let (Some(tn), Some(fp), Some(fn_), Some(tp)) =
+                (count(row, "TN"), count(row, "FP"), count(row, "FN"), count(row, "TP"))
+            {
+                let n = tn + fp + fn_ + tp;
+                return (n > 0.0).then(|| (tp + tn) / n);
+            }
+        }
         let counts: Option<Vec<(f64, f64)>> = rows
             .iter()
             .map(|r| Some((count(r, "TP")?, count(r, "FN")?)))
@@ -514,6 +525,20 @@ mod tests {
         // the one-vs-rest mean is higher than the real accuracy
         assert!(p.mean_metric("Accuracy").unwrap() > 0.89);
         assert_eq!(p.performance_workers(), vec!["w1", "w2"]);
+    }
+
+    #[test]
+    fn binary_accuracy_counts_true_negatives() {
+        // one binary label column: TP 9, FN 3, TN 4, FP 4 -> 13 / 20 (the recall would be 9 / 12)
+        let p: PhaseResults = serde_json::from_str(
+            r#"{"index": 1, "name": "p", "phase_type": "prediction", "performance": [
+                {"Worker": "w1", "Class": "label", "TN": 4, "FP": 4, "FN": 3, "TP": 9, "Accuracy": 0.65},
+                {"Worker": "w2", "Class": "label", "TN": 0, "FP": 0, "FN": 0, "TP": 0, "Accuracy": 0}]}"#,
+        )
+        .unwrap();
+        assert!((p.worker_accuracy("w1").unwrap() - 0.65).abs() < 1e-9);
+        assert_eq!(p.worker_accuracy("w2"), None); // no samples
+        assert!((p.accuracy().unwrap() - 0.65).abs() < 1e-9);
     }
 
     #[test]
