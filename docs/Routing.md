@@ -179,8 +179,7 @@ Frames carry a TTL. A forwarder drops a frame that arrives with `ttl <= 1`
 H-hop path (H − 1 forwarders) delivers with `ttl >= H`. Validation computes
 the longest forwarding path over every origin, destination and ECMP branch
 (static routes included) and rejects `nerlnetSettings.routing.ttl` below it.
-The default is 16; frames are created with TTL 16 until the runtime wiring
-applies `routing.ttl`. Legacy messages have no TTL.
+New frames carry `routing.ttl` (default 16). Legacy messages have no TTL.
 
 ## Failover (loop-free alternates)
 
@@ -346,8 +345,9 @@ keys are 0; unknown keys become extra columns).
 | `link.<peer>.dropped_head`, `.dropped_stale` | QoS drops (`dropPolicy: "head"`, `maxQueueDelayMs`) | `get_link_stats()` |
 | `link.<peer>.detoured` | items handed to an alternate | `get_link_stats()` |
 
-Except `ttl_expired`, these keys are reported once the runtime wiring, QoS and
-failover land; until then the methods return empty frames or zero columns.
+`router.detours`, `router.detour_dropped` and `router.failover_coverage_pct`
+exist only on routers with failover on; a missing key reads as 0 (for example
+from a device older than 1.7.2).
 
 Reading `route.*`: with ECMP every destination has exactly one row per router
 (one fixed next hop). Summing `messages` per (entity, hop) shows how a router

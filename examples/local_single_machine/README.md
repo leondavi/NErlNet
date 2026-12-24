@@ -48,9 +48,9 @@ little, so a good model reaches about 92-94 % accuracy - not a trivial 100 %.
 ### 1. Install and build (once, no sudo)
 
 ```bash
-./NerlnetInstall.sh          # per-user install: libtorch, Python venv, `nerlnet` command (see docs/Install.md)
-nerlnet build            # Erlang application + native workers
+./NerlnetInstall.sh          # guided per-user install, ends by building Nerlnet (see docs/Install.md)
 nerlnet doctor               # checks the installation
+# later, after pulling changes: nerlnet build
 ```
 
 ### 2. Start Nerlnet as device `127.0.0.1`

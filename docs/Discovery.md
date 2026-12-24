@@ -7,7 +7,7 @@ without restarting `NerlnetRun.sh` in between.
 * [Discovery](#discovery): `nerlnet discover`, `ApiServer.discover()`, protocol v1
 * [Sessions](#sessions): every deployment is a session; `POST /session/end` gets a device ready for the next one
 * [Security model](#security-model) and [firewall notes](#firewall-notes)
-* [UI integration (planned)](#ui-integration-planned)
+* [In the desktop apps](#in-the-desktop-apps)
 
 ---
 
@@ -277,28 +277,26 @@ tools never change firewall settings.
 
 ---
 
-## UI integration (planned)
+## In the desktop apps
 
-PHASE 2 brings discovery and sessions into the desktop apps (src_rs); the protocol above is the
-contract, the Rust side implements the client natively (no Python needed) or uses the bridge
-commands.
+Both desktop apps use the protocol above directly (no Python needed for discovery).
 
 **NerlDesigner** (cluster architecture)
 
-* A "Discover devices" panel next to the existing LAN ping scanner: UDP broadcast (protocol v1)
-  with the sweep fallback, a table of hosts (hostname, IP, version/release, state, session,
-  backends, OS/arch), refresh, and a warning for version mismatches.
-* Add a discovered host as a device of the DC (name from the hostname, `ipv4` from `ip`; a choice
-  among `ips` for multi-homed hosts) or assign it to an existing device; devices whose IP answers
-  are marked online, busy (a session runs) or offline.
-* Backends of the host shown when assigning workers (torch/onnx availability).
+* The **Discover hosts** panel next to the LAN ping scanner sends the UDP broadcast (protocol v1)
+  with the sweep fallback and lists the hosts that answer (hostname, IP, version/release, state,
+  session, backends, OS/arch), with refresh and a warning for version mismatches.
+* A discovered host can be added as a device of the DC (name from the hostname, `ipv4` from `ip`,
+  a choice among `ips` for multi-homed hosts) or assigned to an existing device; devices whose IP
+  answers are marked online, busy (a session runs) or offline.
+* The host's backends (torch / onnx) are shown when assigning workers.
 
 **NerlWorld** (running experiments)
 
-* Before a run: map every DC device to a discovered host (pre-filled by IP, editable), edit the IPs
-  of the run's copy of the DC, check reachability and version, and warn when a device runs another
-  session.
-* Session controls per cluster: **New session** (send JSONs), **End session** (`end_session`),
-  **Reset** (`/reset`), with the session state per device (`device_sessions`, refreshed while idle).
-* Sweeps and repeated runs use `end_session_after_run` (or `end_session` between runs) instead of
-  restarting the daemons; the daemon restart stays as a recovery action.
+* **Discover & map**: before a run, every DC device is mapped to a discovered host (pre-filled by
+  IP, editable); the mapping changes only the run's copy of the DC (`host_map` in the workspace),
+  with reachability and version checks and a warning when a device runs another session.
+* Session controls per cluster: **New session** (send JSONs), **End session** (`end_session`) and
+  **Reset** (`/reset`), with the session state of every device (`device_sessions`).
+* Sweeps and repeated runs end the session after each run (`end_session_after_run`) instead of
+  restarting the daemons; restarting the daemons stays as a recovery action.

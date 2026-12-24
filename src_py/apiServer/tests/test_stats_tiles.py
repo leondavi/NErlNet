@@ -258,3 +258,23 @@ def test_tiles_performance_class_absent_from_labels(tmp_path, csv_path, stats_mo
     perf = tiles_stats.get_model_performence_stats_tiles({("t", "c9"): np.array([[8, 0], [0, 0]])})
     row = perf.iloc[0]
     assert row["Balanced Accuracy"] == 1.0 and row["Informedness"] == 1.0 and row["Accuracy"] == 1.0
+
+
+def test_soft_voting_uses_the_fixed_implementation(tmp_path, csv_path, stats_module):
+    # a stale second definition of get_confusion_matrices_tiles_new used to shadow the fixed one:
+    # it took no source_groups / threshold and mis-grouped descriptive source names
+    pieces = [piece("source_1", 0, "w1"), piece("source_2", 8, "w2"), piece("source_3", 16, "w3")]
+    phase = build_phase(tmp_path, csv_path, pieces, ["w1", "w2", "w3"])
+    for worker, source, classes in (("w1", "source_1", W1), ("w2", "source_2", W2), ("w3", "source_3", W3)):
+        add_predictions(phase, worker, source, "t", classes)
+    tiles = stats_module.StatsTiles(phase)
+    _, plain = tiles.get_confusion_matrices_tiles_new()
+    _, grouped = tiles.get_confusion_matrices_tiles_new(
+        source_groups={"source_1": "img", "source_2": "img", "source_3": "img"}, threshold=0.5)
+    probs = sum(one_hot_probs(c) for c in (W1, W2, W3))
+    predicted = probs.argmax(axis=1)
+    for matrices in (plain, grouped):
+        for k, name in enumerate(CLASSES):
+            actual, pred = LABELS == k, predicted == k
+            assert matrices[("t", name)].tolist() == [[int((~actual & ~pred).sum()), int((~actual & pred).sum())],
+                                                      [int((actual & ~pred).sum()), int((actual & pred).sum())]]

@@ -76,18 +76,45 @@ Oxytocin, Vasopressin, Endorphins, Neuropeptide, Dopamine). The release name is 
   macOS): detection and recommendation table with fake inputs, sudo consent through a
   pseudo-terminal, dry-run, and `install.sh` against a local repository.
 
-- **Router policies** (first step, [Routing.md](Routing.md)): policy `"1"` (ECMP — destinations
-  balanced deterministically over equal-cost next hops, one fixed path per destination so
-  per-destination order holds), conn `routing.linkCosts` / `staticRoutes`,
-  `nerlnetSettings.routing` (`ttl`, `routeStats`, `failover`), router `failover` / `qos` keys and
-  `linksProperties.outages`. This step adds the routing engine and validation: tables, loop and
-  reachability checks, TTL check (`ttl` ≥ longest forwarding path in hops), loop-free alternates,
-  the same messages in Erlang and Python (`ApiServer.validate_jsons()`, run by
-  `initialization()`; CLI `src_py/apiServer/router_policies.py`), shared golden vectors and
-  `Stats.get_router_stats()` / `get_route_stats()`. Routers still forward by shortest path in
-  hops until the runtime wiring, QoS and failover land. Examples: `examples/routing_ring/`,
-  `conn_4Router4Client4S_routing.json`. `conn_2R4C1S_health_david.json` fixed (r1 listed itself
-  instead of r2; the cluster could not be deployed).
+- **Router policies** ([Routing.md](Routing.md)): routers forward by policy tables — policy `"0"`
+  (shortest path, as before) or `"1"` (ECMP: destinations balanced deterministically over equal-cost
+  next hops, one fixed path per destination so per-destination order holds) — with conn
+  `routing.linkCosts` / `staticRoutes` and `nerlnetSettings.routing` (`ttl` applied to new frames,
+  `routeStats`, `failover`). Router `qos` (class weights, drop-oldest, staleness deadline) and
+  failover to loop-free alternates when a link goes down (revert `never` / `auto`);
+  `linksProperties.outages` emulates link failures. Deploy rejects an invalid routing configuration;
+  validation gives the same messages in Erlang and Python (`ApiServer.validate_jsons()`, CLI
+  `src_py/apiServer/router_policies.py`), with shared golden vectors. New statistics `router.*`,
+  `route.<dest>.<hop>` and `link.<peer>.down` / `dropped_head` / `dropped_stale` / `detoured`
+  (`Stats.get_router_stats()`, `get_route_stats()`, `get_link_stats()`). `nextHopWeights` is validated
+  but not applied yet. Examples: `examples/routing_ring/`, `conn_4Router4Client4S_routing.json`.
+  `conn_2R4C1S_health_david.json` fixed (r1 listed itself instead of r2; the cluster could not be
+  deployed).
+- **LAN discovery and sessions** ([Discovery.md](Discovery.md)): every node answers
+  `NERLNET-DISCOVER` on UDP 8484 (private networks only, rate limited) with its version, hostname,
+  addresses, state, session and backends; `nerlnet discover` and Python `nerl_discovery`, with a
+  `/status` sweep fallback. Every `/sendJsons` starts a session and `POST /session/end` tears the
+  experiment down while keeping the node ready for the next one (`ApiServer.end_session()`,
+  `auto_end_session`); NerlWorld sweeps end the session after each run instead of restarting the
+  daemons. NerlDesigner has a Discover hosts panel and NerlWorld a Discover & map step.
+- **Transport performance**: a held request is no longer re-examined on every enqueue (flood
+  throughput 66k → 287k messages/s, control p99 18 → 5 ms in the benchmark), responses are parsed
+  in-process, link sockets use a 64 KiB buffer, legacy routers forward bodies without re-encoding them.
+- **Reliability**: 36 validated defects fixed across the Erlang runtime, each with a regression test —
+  malformed or unexpected messages no longer crash sources, clients, workers, federated roles or the
+  main server; duplicate acks and retried messages are counted once; retries keep their order on
+  emulated links; failover keeps frames held in link emulation; federated join floods and non-finite
+  updates are handled; memory sampling and monitor processes no longer outlive their phase or client;
+  the node returns to the same process and table count after every session.
+- **Desktop apps**: entities drawn as half-transparent bubble spheres joined by tubes, live traffic
+  particles and route overlays (ECMP paths) in NerlWorld, live router statistics, router inspector,
+  the API endpoint drawn as part of the main server; UI polish (text fits its shapes, contrast, focus
+  rings, plain-language labels); NerlWorld binary accuracy fixed (it showed recall).
+- **Readable names**: the beginner examples and new NerlDesigner entities use `router_1`,
+  `source_1`, `client_1`, `worker_1`, `fed_server`; files with short names load unchanged.
+- **Website and documentation**: redrawn logo and website (plain-language tour, multi-router
+  examples), new architecture figure (NerlWorld, four routers, worker → NIF bridge → C++ engine),
+  refreshed wiki.
 
 ## 1.7.1 — 2026-12-23
 
