@@ -59,9 +59,16 @@ def result_workers_names_of(source_piece_inst, workers_model_db_list) -> list:
     targets = target_workers_names_of(source_piece_inst)
     source_name = source_piece_inst.get_source_name()
     reporters = [worker_db.get_worker_name() for worker_db in workers_model_db_list
-                 if worker_db.get_worker_name() not in targets
-                 and any(key[0] == source_name for key in getattr(worker_db, "batches_dict", {}))]
+                 if worker_db.get_worker_name() not in targets and _reported_source(worker_db, source_name)]
     return targets + reporters
+
+
+def _reported_source(worker_db, source_name) -> bool:
+    """True when the worker has a result of the source (O(1) with WorkerModelDB.has_source)."""
+    has_source = getattr(worker_db, "has_source", None)
+    if callable(has_source):
+        return has_source(source_name)
+    return any(key[0] == source_name for key in getattr(worker_db, "batches_dict", {}))
 
 
 def target_workers_names_of(source_piece_inst) -> list:
@@ -114,6 +121,23 @@ def actual_class_indices(label_values) -> np.ndarray:
     if values.shape[1] == 1:
         has_class = ~np.isnan(values[:, 0])
     return np.where(has_class, indices, -1)
+
+
+def binary_confusion_matrix(actual, predicted) -> np.ndarray:
+    """
+    [[TN, FP], [FN, TP]] (int64) of 0/1 actual / predicted labels: the same matrix as
+    sklearn.metrics.confusion_matrix(actual, predicted, labels=[0, 1]) (samples with a label
+    other than 0 / 1 are left out), counted with one bincount instead of sklearn's validation
+    and label encoding (get_confusion_matrices builds one matrix per source, worker and class).
+    """
+    actual = np.asarray(actual).astype(np.int64, copy=False).ravel()
+    predicted = np.asarray(predicted).astype(np.int64, copy=False).ravel()
+    if actual.shape != predicted.shape:
+        raise ValueError(f"{actual.size} actual labels and {predicted.size} predicted labels")
+    valid = ((actual == 0) | (actual == 1)) & ((predicted == 0) | (predicted == 1))
+    if not valid.all():
+        actual, predicted = actual[valid], predicted[valid]
+    return np.bincount(actual * 2 + predicted, minlength=4).astype(np.int64, copy=False).reshape(2, 2)
 
 
 def binary_rates(tn: int, fp: int, fn: int, tp: int) -> tuple:
@@ -464,8 +488,8 @@ class Stats():
         confusion_matrix_worker_dict = {}
 
         def add_matrix(source_name, worker_name, class_name, class_actual_list, class_predict_list):
-            # labels=[0, 1] keeps the matrix 2x2 even when all samples belong to one class
-            confusion_matrix = metrics.confusion_matrix(class_actual_list, class_predict_list, labels=[0, 1])
+            # always 2x2, also when all samples belong to one class
+            confusion_matrix = binary_confusion_matrix(class_actual_list, class_predict_list)
             confusion_matrix_source_dict[(source_name, worker_name, class_name)] = confusion_matrix
             if (worker_name, class_name) not in confusion_matrix_worker_dict:
                 confusion_matrix_worker_dict[(worker_name, class_name)] = confusion_matrix.copy() # accumulated in place below

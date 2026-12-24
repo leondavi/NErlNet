@@ -196,13 +196,25 @@ class ExperimentPhase():
             else:
                 self._skip_bad_record("json results message", TypeError(f"expected a json object, got {type(json_buffer).__name__}"))
         records.extend(nres_records)
+        del json_buffers, nres_records
+        # The model DB keeps one entry per result for the life of the experiment, so each entry is
+        # stored compactly: the tensor is copied into an array that owns its data (the decoded array
+        # is a view that keeps the record's bytes and two memoryviews alive) and the names / ids that
+        # repeat over the records (worker, source, token, a batch id cast to several workers) share
+        # one string. Records are consumed in arrival order and released as they are stored, so the
+        # copies do not add to the peak memory of the phase.
+        shared = {}
+        records.reverse()
         num_of_stored = 0
-        for record in records:
+        while records:
+            record = records.pop()
             try:
                 for decoded_data in decode_phase_result_records([record]):
                     worker_name, source_name, duration, batch_id, batch_ts, distributed_token, np_tensor = decoded_data
+                    worker_name, source_name = shared.setdefault(worker_name, worker_name), shared.setdefault(source_name, source_name)
+                    batch_id, distributed_token = shared.setdefault(batch_id, batch_id), shared.setdefault(distributed_token, distributed_token)
                     client_name = self.network_components.get_client_name_by_worker_name(worker_name)
-                    self.nerl_model_db.get_client(client_name).get_worker(worker_name).create_batch(batch_id, source_name, np_tensor, duration, distributed_token, batch_ts)
+                    self.nerl_model_db.get_client(client_name).get_worker(worker_name).create_batch(batch_id, source_name, np_tensor.copy(), duration, distributed_token, batch_ts)
                     num_of_stored += 1
             except Exception as error:
                 self._skip_bad_record(record[0] if isinstance(record, tuple) and record else record, error)

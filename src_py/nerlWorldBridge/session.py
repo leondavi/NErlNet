@@ -20,7 +20,8 @@ import threading
 import time
 from datetime import datetime
 
-from results import PhaseResultsCollector, live_fl_rounds, rounds_of_phase, write_results
+from protocol import to_jsonable
+from results import PhaseResultsCollector, live_fl_rounds, rounds_of_phase, unsent_rounds, write_results
 
 
 def default_results_dir(experiment_name: str) -> str:
@@ -103,7 +104,7 @@ class FlRoundWatcher():
         self.flow = flow
         self.phase_index = phase_index
         self.phase_name = phase_name_of(phase)
-        self.sent = 0
+        self.sent_keys = set()  # round_key() of the rounds already emitted
         self.poll_lock = threading.Lock()  # stop() flushes while the watcher thread may be polling
         self.stop_event = threading.Event()
         self.thread = threading.Thread(target=self._loop, name="nerlworld-fl-watcher", daemon=True)
@@ -117,10 +118,11 @@ class FlRoundWatcher():
 
     def poll(self):
         with self.poll_lock:
-            rounds = rounds_of_phase(live_fl_rounds(self.phase, self.flow), self.phase_name)
-            for record in rounds[self.sent:]:
-                self.emitter.emit("fl_round", phase=self.phase_index, round=record)
-            self.sent = max(self.sent, len(rounds))
+            rounds = rounds_of_phase(live_fl_rounds(self.phase, self.flow, jsonable=False), self.phase_name)
+            # by key, not by position: the rounds come sorted by (collaboration, round), so a round
+            # of one collaboration lands before rounds of another that were already emitted
+            for record in unsent_rounds(rounds, self.sent_keys):
+                self.emitter.emit("fl_round", phase=self.phase_index, round=to_jsonable(record))
 
     def _loop(self):
         while not self.stop_event.wait(FL_POLL_INTERVAL_S):

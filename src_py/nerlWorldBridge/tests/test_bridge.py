@@ -505,7 +505,7 @@ class FlRoundWatcherTest(unittest.TestCase):
 
         emitter = Emitter()
         original = (session.live_fl_rounds, session.FL_POLL_INTERVAL_S)
-        session.live_fl_rounds = lambda phase, flow: [{"collaboration": "fl1", "round": 1}]
+        session.live_fl_rounds = lambda phase, flow, **options: [{"collaboration": "fl1", "round": 1}]
         session.FL_POLL_INTERVAL_S = 0.01
         try:
             watcher = session.FlRoundWatcher(emitter, phase=None, phase_index=0)

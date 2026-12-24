@@ -22,6 +22,8 @@ encoded with round to nearest even, exactly as float_to_bfloat16() in C++.
 Integer targets round to nearest (ties to even) and saturate, as in C++.
 """
 
+import struct
+
 import numpy as np
 
 NERLTENSOR_DIMS = 3
@@ -47,6 +49,15 @@ _TYPE_ALIASES = {
     'bf16': 'bfloat16',
 }
 
+# little endian (X, Y, Z) header of each type: legacy types store the dims as 3 elements of the type
+# itself, compact types as 3 x u32 (sizes equal header_size())
+_DIMS_STRUCTS = {
+    'float': struct.Struct('<3f'), 'double': struct.Struct('<3d'),
+    'int32': struct.Struct('<3i'), 'int16': struct.Struct('<3h'),
+    'float16': struct.Struct('<3I'), 'bfloat16': struct.Struct('<3I'),
+    'uint8': struct.Struct('<3I'), 'int8': struct.Struct('<3I'),
+}
+
 LEGACY_TYPES = ('float', 'double', 'int32', 'int16')
 COMPACT_TYPES = ('float16', 'bfloat16', 'uint8', 'int8')
 NERLTENSOR_TYPES = LEGACY_TYPES + COMPACT_TYPES # same order as all_tensor_type_names() in C++
@@ -56,11 +67,20 @@ class NerltensorCodecError(ValueError):
     """Malformed NerlTensor binary or unsupported type (CodecError in C++)."""
 
 
+_NORMALIZED_NAMES = {} # type name as received (str) -> normalized name: decode() runs once per result record
+
+
 def normalize_type_name(type_name: str) -> str:
+    if isinstance(type_name, str):
+        cached = _NORMALIZED_NAMES.get(type_name)
+        if cached is not None:
+            return cached
     name = str(type_name).strip().lower()
     name = _TYPE_ALIASES.get(name, name)
     if name not in _WIRE_DTYPES:
         raise NerltensorCodecError(f"unsupported nerltensor type '{type_name}' ({'|'.join(NERLTENSOR_TYPES)})")
+    if isinstance(type_name, str) and len(_NORMALIZED_NAMES) < 64:
+        _NORMALIZED_NAMES[type_name] = name
     return name
 
 
@@ -103,18 +123,17 @@ def read_dims(buf, type_name: str) -> tuple:
     """Read and validate the (X, Y, Z) dims of a NerlTensor binary (read_dims() in C++)."""
     name = normalize_type_name(type_name)
     data = memoryview(buf).cast('B')
-    hdr = header_size(name)
+    dims_struct = _DIMS_STRUCTS[name]
+    hdr = dims_struct.size
     if len(data) < hdr:
         raise NerltensorCodecError("nerltensor binary shorter than its header")
-    if name in COMPACT_TYPES:
-        dims = [int(d) for d in np.frombuffer(data, dtype=COMPACT_DIMS_DTYPE, count=NERLTENSOR_DIMS)]
-    else:
-        raw_dims = np.frombuffer(data, dtype=_WIRE_DTYPES[name], count=NERLTENSOR_DIMS).astype(np.float64)
-        dims = []
-        for i, d in enumerate(raw_dims):
-            if not (d >= 1.0) or d != np.floor(d) or d > MAX_DIM:
+    # struct instead of numpy: the header is 3 values, read once per result record
+    dims = list(dims_struct.unpack_from(data, 0))
+    if name not in COMPACT_TYPES: # legacy: dims stored in the element type (float / double / int32 / int16)
+        for i, d in enumerate(dims):
+            if not (d >= 1.0) or d > MAX_DIM or d != int(d):
                 raise NerltensorCodecError(f"nerltensor dimension {i} is not a positive integer")
-            dims.append(int(d))
+            dims[i] = int(d)
     for i, d in enumerate(dims):
         if d == 0:
             raise NerltensorCodecError(f"nerltensor dimension {i} is zero")
@@ -133,7 +152,7 @@ def decode(buf, type_name: str) -> np.ndarray:
     """
     name = normalize_type_name(type_name)
     dims = read_dims(buf, name)
-    values = np.frombuffer(memoryview(buf).cast('B'), dtype=_WIRE_DTYPES[name], offset=header_size(name))
+    values = np.frombuffer(memoryview(buf).cast('B'), dtype=_WIRE_DTYPES[name], offset=_DIMS_STRUCTS[name].size)
     if name == 'bfloat16':
         values = bfloat16_bits_to_float32(values)
     else:
