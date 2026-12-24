@@ -12,6 +12,10 @@
 %%% x-nerl-results-tag (decimal u32, not 0) names the phase run: it is written
 %%% into every NRES chunk of the phase and echoed in the reply; absent means
 %%% tag 0 (older apiServer), any other value is refused (400).
+%%% clientsPhaseUpdate and startCasting are answered 409 (body "Busy: <why>")
+%%% when the main server would refuse them (mainGenserver:busy/2): a phase
+%%% update while the sources cast, a startCasting the server would drop. The
+%%% requester gets an error at once instead of waiting for an ack that never comes.
 %%% @end
 %%% Created : 31. Dec 2020 4:41 AM
 %%%-------------------------------------------------------------------
@@ -46,7 +50,8 @@ init(Req0, State = [clientsPhaseUpdate, MainGenserverPid]) ->
                                              ?NERL_RESULTS_HEADER_BIN => atom_to_binary(Format)}, <<"OK">>, Req1);
           {error, Reason} ->
             ?LOG_WARNING("Main server action clientsPhaseUpdate rejected: ~p", [Reason]),
-            cowboy_req:reply(400, #{<<"content-type">> => <<"text/plain">>}, reply_body(400), Req1)
+            Code = error_code(Reason),
+            cowboy_req:reply(Code, #{<<"content-type">> => <<"text/plain">>}, reply_body(Code, Reason), Req1)
         end,
   {ok, Req, MainGenserverPid};
 
@@ -61,13 +66,13 @@ init(Req0, State) -> action(Req0, State).
 
 action(Req0, State = [Action, MainGenserverPid]) ->
   {Req1, Body} = nerl_tools:read_full_body(Req0), % no 8 MB truncation
-  Code = case dispatch(Action, Body, State) of
-           ok -> 200;
-           {error, Reason} ->
-             ?LOG_WARNING("Main server action ~p rejected: ~p", [Action, Reason]),
-             400
-         end,
-  Req = cowboy_req:reply(Code, #{<<"content-type">> => <<"text/plain">>}, reply_body(Code), Req1),
+  {Code, ReplyBody} = case dispatch(Action, Body, State) of
+                        ok -> {200, reply_body(200, ok)};
+                        {error, Reason} ->
+                          ?LOG_WARNING("Main server action ~p rejected: ~p", [Action, Reason]),
+                          {error_code(Reason), reply_body(error_code(Reason), Reason)}
+                      end,
+  Req = cowboy_req:reply(Code, #{<<"content-type">> => <<"text/plain">>}, ReplyBody, Req1),
   {ok, Req, MainGenserverPid}.
 
 -spec dispatch(atom(), binary(), list()) -> ok | {error, term()}.
@@ -78,7 +83,7 @@ dispatch(Action, Body, [_Action, Pid]) ->
                              startCasting, stopCasting, restart, saveModels, loadModels, modelsCheckpointDone]) of
     true ->
       case valid_body(Action, Body) of
-        true -> gen_server:cast(Pid, {Action, Body});
+        true -> cast_unless_busy(Action, Pid, {Action, Body});
         false -> {error, {bad_body, Action}}
       end;
     false -> {error, {unknown_action, Action}}
@@ -88,7 +93,7 @@ dispatch(Action, Body, [_Action, Pid]) ->
 %% (a remote request must not create atoms nor leave the apiServer waiting for
 %% an update_phase_done that never comes).
 phase_update(Body, PhaseOpts, [_Action, Pid]) when Body =:= ?PHASE_TRAINING_BIN; Body =:= ?PHASE_PREDICTION_BIN ->
-  gen_server:cast(Pid, {clientsPhaseUpdate, Body, PhaseOpts});
+  cast_unless_busy(clientsPhaseUpdate, Pid, {clientsPhaseUpdate, Body, PhaseOpts});
 phase_update(_Body, _PhaseOpts, _State) ->
   {error, {bad_body, clientsPhaseUpdate}}.
 
@@ -139,8 +144,24 @@ is_existing_atom(Name) ->
   catch error:badarg -> false
   end.
 
-reply_body(200) -> <<"OK">>;
-reply_body(_) -> <<"Bad request">>.
+%% requests the main server refuses while busy (mainGenserver:busy/2): 409
+cast_unless_busy(Action, Pid, Msg) ->
+  Kind = case Action of
+           clientsPhaseUpdate -> phase_update;
+           startCasting -> start_casting;
+           _ -> none
+         end,
+  case Kind =/= none andalso mainGenserver:busy(Kind, mainGenserver:control_status(Pid)) of
+    {busy, Why} -> {error, {busy, Why}};
+    _ -> gen_server:cast(Pid, Msg)
+  end.
+
+error_code({busy, _Why}) -> 409;
+error_code(_Reason) -> 400.
+
+reply_body(200, _) -> <<"OK">>;
+reply_body(409, {busy, Why}) -> <<"Busy: main server refused the request, ", Why/binary>>;
+reply_body(_, _) -> <<"Bad request">>.
 
 start(_StartType, _StartArgs) ->
   erlang:error(not_implemented).

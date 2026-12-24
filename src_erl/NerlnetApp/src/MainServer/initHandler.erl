@@ -12,7 +12,9 @@
 %%% The v1 body is inflated with a size bound (?V1_MAX_INFLATED_BYTES,
 %%% nerl_tools:bounded_inflate/2): a small remote body cannot expand into
 %%% gigabytes (zip bomb).
-%%% Replies 200 when the piece was handed to mainGenserver, 400 otherwise.
+%%% Replies 200 when the piece was handed to mainGenserver, 409 while the
+%%% sources are casting (mainGenserver:busy/2: the piece would be dropped and the
+%%% apiServer would wait for update_csv_done), 400 otherwise.
 %%% @end
 %%% Created : 02. Jan 2021 4:05 AM
 %%%-------------------------------------------------------------------
@@ -36,14 +38,16 @@ init(Req0, State = [MainGenServerPid]) ->
              ?UPDATE_CSV_V2 -> dispatch_v2(Qs, Body, State);
              _ -> dispatch(updateCSV, Body, State)
            end,
-  Code = case Result of
-           ok -> 200;
-           {error, Reason} ->
-             ?LOG_ERROR("updateCSV rejected: ~p", [Reason]),
-             400
-         end,
-  Req = cowboy_req:reply(Code, #{<<"content-type">> => <<"text/plain">>},
-                         case Code of 200 -> <<"OK">>; _ -> <<"Bad request">> end, Req1),
+  {Code, ReplyBody} = case Result of
+                        ok -> {200, <<"OK">>};
+                        {error, {busy, Why}} ->
+                          ?LOG_ERROR("updateCSV refused: ~s", [Why]),
+                          {409, <<"Busy: main server refused the request, ", Why/binary>>};
+                        {error, Reason} ->
+                          ?LOG_ERROR("updateCSV rejected: ~p", [Reason]),
+                          {400, <<"Bad request">>}
+                      end,
+  Req = cowboy_req:reply(Code, #{<<"content-type">> => <<"text/plain">>}, ReplyBody, Req1),
   {ok, Req, MainGenServerPid}.
 
 %% @doc v1 body.
@@ -66,7 +70,11 @@ dispatch_v2(Qs, Body, [MainGenServerPid]) ->
 
 cast_init_csv(Pid, Fields = {Index, TotalSources, SourceName, WorkersStr, Phase, NumOfBatches, NerlTensorType}, DataCompressed) ->
   case validate_fields(Fields) of
-    ok -> gen_server:cast(Pid, {initCSV, Index, TotalSources, SourceName, WorkersStr, Phase, NumOfBatches, NerlTensorType, DataCompressed});
+    ok ->
+      case mainGenserver:busy(update_csv, mainGenserver:control_status(Pid)) of
+        {busy, Why} -> {error, {busy, Why}};
+        false -> gen_server:cast(Pid, {initCSV, Index, TotalSources, SourceName, WorkersStr, Phase, NumOfBatches, NerlTensorType, DataCompressed})
+      end;
     Error -> Error
   end.
 

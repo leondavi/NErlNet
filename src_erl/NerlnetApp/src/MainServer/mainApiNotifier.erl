@@ -12,10 +12,19 @@
 %%% vertex of the communication graph) with the headers
 %%%   x-nerl-proto: 2
 %%%   x-nerl-ack-seq: <u32>   (acks only; the same value on every retry)
-%%% Delivery: ?API_NOTIFIER_ATTEMPTS attempts, backoff base*factor^(n-1) ms
-%%% between them. 2xx = delivered. 4xx = rejected by the apiServer (not
+%%% Delivery: up to ?API_NOTIFIER_ATTEMPTS attempts, backoff
+%%% min(base*factor^(n-1), max) ms between them, and no attempt starts once
+%%% ?API_NOTIFIER_BUDGET_MS passed since the first one (an apiServer that
+%%% restarts within the budget loses nothing; a hung one costs one request
+%%% timeout). 2xx = delivered. 4xx = rejected by the apiServer (not
 %%% retried). After the last failed attempt the message is sent once through
 %%% the router of the main server (legacy path, no headers).
+%%% Direct path down: once a message went through the router because its
+%%% attempts failed, the next messages are POSTed once (no retry, no backoff)
+%%% before they go through the router, until an attempt is answered (2xx/4xx)
+%%% again. An unreachable or hung apiServer then costs one attempt per message
+%%% instead of every attempt plus the backoffs, so the messages behind it
+%%% (the ack that ends a phase) are not held for seconds each.
 %%%
 %%% The ack-seq starts at a random value so that the sequence of a restarted
 %%% main server does not collide with the one the apiServer de-duplicates.
@@ -30,7 +39,8 @@
 %%%                        size of the body of a router fallback
 %%%   http_fun             fun(Url, Headers, ContentType, Body, HttpOptions) ->
 %%%                            {ok, StatusCode, RespBody} | {error, Reason}   (default httpc)
-%%%   attempts, backoff_base_ms, backoff_factor, connect_timeout_ms, timeout_ms, first_seq
+%%%   attempts, backoff_base_ms, backoff_factor, backoff_max_ms, budget_ms,
+%%%   connect_timeout_ms, timeout_ms, first_seq
 %%% @end
 %%%-------------------------------------------------------------------
 -module(mainApiNotifier).
@@ -47,9 +57,10 @@
 
 -record(notifier_state, {api_url = undefined :: string() | undefined,
                          http_fun, router_fun, report_fun, bytes_fun,
-                         attempts, backoff_base_ms, backoff_factor,
+                         attempts, backoff_base_ms, backoff_factor, backoff_max_ms, budget_ms,
                          connect_timeout_ms, timeout_ms,
-                         seq :: non_neg_integer()}).
+                         seq :: non_neg_integer(),
+                         direct_down = false :: boolean()}). % last message failed every direct attempt
 
 %%% ------------------------------------------------------------------
 %%% API
@@ -120,6 +131,8 @@ init(Opts) ->
                        attempts = maps:get(attempts, Opts, ?API_NOTIFIER_ATTEMPTS),
                        backoff_base_ms = maps:get(backoff_base_ms, Opts, ?API_NOTIFIER_BACKOFF_BASE_MS),
                        backoff_factor = maps:get(backoff_factor, Opts, ?API_NOTIFIER_BACKOFF_FACTOR),
+                       backoff_max_ms = maps:get(backoff_max_ms, Opts, ?API_NOTIFIER_BACKOFF_MAX_MS),
+                       budget_ms = maps:get(budget_ms, Opts, ?API_NOTIFIER_BUDGET_MS),
                        connect_timeout_ms = maps:get(connect_timeout_ms, Opts, ?API_NOTIFIER_CONNECT_TIMEOUT_MS),
                        timeout_ms = maps:get(timeout_ms, Opts, ?API_NOTIFIER_TIMEOUT_MS),
                        seq = FirstSeq rem ?NERL_ACK_SEQ_MODULO}}.
@@ -133,22 +146,20 @@ handle_call(_Request, _From, State) ->
 
 handle_cast({ack, Body}, State = #notifier_state{seq = Seq}) ->
   Headers = [{?NERL_PROTO_HEADER, ?NERL_PROTO_VERSION}, {?NERL_ACK_SEQ_HEADER, integer_to_list(Seq)}],
-  deliver(ack, ?API_SERVER_ACTION_ACK, Headers, ?CONTENT_TYPE_TEXT, Body, fun() -> Body end, State),
-  {noreply, State#notifier_state{seq = (Seq + 1) rem ?NERL_ACK_SEQ_MODULO}};
+  State1 = deliver(ack, ?API_SERVER_ACTION_ACK, Headers, ?CONTENT_TYPE_TEXT, Body, fun() -> Body end, State),
+  {noreply, State1#notifier_state{seq = (Seq + 1) rem ?NERL_ACK_SEQ_MODULO}};
 
 handle_cast({results_chunk, Header, Records}, State) ->
   Body = iolist_to_binary(nerlResultsCodec:encode_chunk(Header, Records)),
   Headers = [{?NERL_PROTO_HEADER, ?NERL_PROTO_VERSION}],
-  deliver(results_chunk, ?API_SERVER_ACTION_PHASE_RESULTS, Headers, ?CONTENT_TYPE_NRES, Body, fun() -> Body end, State),
-  {noreply, State};
+  {noreply, deliver(results_chunk, ?API_SERVER_ACTION_PHASE_RESULTS, Headers, ?CONTENT_TYPE_NRES, Body, fun() -> Body end, State)};
 
 handle_cast({legacy_results, Action, Records}, State) ->
   Body = nerlResultsCodec:encode_legacy_json(Records),
   Headers = [{?NERL_PROTO_HEADER, ?NERL_PROTO_VERSION}],
   %% the router encodes {json, Term} itself (application/json towards the apiServer)
   RouterBody = fun() -> {json, nerlResultsCodec:legacy_json_term(Records)} end,
-  deliver(legacy_results, Action, Headers, ?HTTP_CONTENT_TYPE_JSON, Body, RouterBody, State),
-  {noreply, State};
+  {noreply, deliver(legacy_results, Action, Headers, ?HTTP_CONTENT_TYPE_JSON, Body, RouterBody, State)};
 
 handle_cast(Request, State) ->
   ?LOG_WARNING("~p ignored cast ~p", [?MODULE, Request]),
@@ -163,35 +174,60 @@ terminate(_Reason, _State) ->
 %%% ------------------------------------------------------------------
 %%% Delivery
 %%% ------------------------------------------------------------------
+%% Returns the state (direct_down follows the outcome of the direct attempts).
 deliver(Kind, Action, _Headers, _ContentType, _Body, RouterBodyFun, State = #notifier_state{api_url = undefined}) ->
-  legacy_send(Kind, Action, RouterBodyFun, no_api_server_address, State);
-deliver(Kind, Action, Headers, ContentType, Body, RouterBodyFun, State = #notifier_state{api_url = ApiUrl}) ->
+  legacy_send(Kind, Action, RouterBodyFun, no_api_server_address, State),
+  State;
+deliver(Kind, Action, Headers, ContentType, Body, RouterBodyFun,
+        State = #notifier_state{api_url = ApiUrl, attempts = MaxAttempts, direct_down = Down}) ->
   Url = ApiUrl ++ Action,
-  case post_with_retries(Url, Headers, ContentType, Body, 1, State) of
+  Attempts = case Down of
+               true -> 1; % the direct path failed the last message: one try, then the router
+               false -> MaxAttempts
+             end,
+  Deadline = erlang:monotonic_time(millisecond) + State#notifier_state.budget_ms,
+  case post_with_retries(Url, Headers, ContentType, Body, {1, Attempts, Deadline}, State) of
     ok ->
       count_bytes(State, body_size(Body)),
-      report(State, {sent, Kind});
+      report(State, {sent, Kind}),
+      direct_up(Down, Url, State);
     {rejected, Code} ->
       ?LOG_ERROR("apiServer rejected ~p (~s) with HTTP ~p: ~P", [Kind, Url, Code, Body, 20]),
-      report(State, {rejected, Kind, Code});
-    {failed, Why} ->
+      report(State, {rejected, Kind, Code}),
+      direct_up(Down, Url, State);
+    {failed, {Made, Why}} ->
       ?LOG_ERROR("Delivery of ~p to ~s failed after ~p attempts (~p) - sending through the router",
-                 [Kind, Url, State#notifier_state.attempts, Why]),
-      legacy_send(Kind, Action, RouterBodyFun, Why, State)
+                 [Kind, Url, Made, Why]),
+      case Down of
+        true -> ok;
+        false -> ?LOG_WARNING("apiServer at ~s is not reachable directly: the next messages are tried once "
+                              "before the router, until it answers again", [ApiUrl])
+      end,
+      legacy_send(Kind, Action, RouterBodyFun, Why, State),
+      State#notifier_state{direct_down = true}
   end.
 
-post_with_retries(Url, Headers, ContentType, Body, Attempt,
-                  State = #notifier_state{attempts = Attempts, backoff_base_ms = Base, backoff_factor = Factor}) ->
+direct_up(false, _Url, State) -> State;
+direct_up(true, Url, State) ->
+  ?LOG_NOTICE("apiServer answered at ~s again: direct delivery with retries resumes", [Url]),
+  State#notifier_state{direct_down = false}.
+
+%% Budget = {Attempt, Attempts, Deadline}: a retry starts only before Deadline
+post_with_retries(Url, Headers, ContentType, Body, {Attempt, Attempts, Deadline},
+                  State = #notifier_state{backoff_base_ms = Base, backoff_factor = Factor, backoff_max_ms = MaxWait}) ->
   case http_post(Url, Headers, ContentType, Body, State) of
     {ok, Code, _RespBody} when Code >= 200, Code < 300 -> ok;
     {ok, Code, _RespBody} when Code >= 400, Code < 500 -> {rejected, Code};
-    Other when Attempt < Attempts ->
-      Wait = backoff_ms(Attempt, Base, Factor),
-      ?LOG_WARNING("POST ~s attempt ~p/~p failed (~p) - retrying in ~p ms", [Url, Attempt, Attempts, Other, Wait]),
-      timer:sleep(Wait),
-      post_with_retries(Url, Headers, ContentType, Body, Attempt + 1, State);
     Other ->
-      {failed, Other}
+      Wait = min(backoff_ms(Attempt, Base, Factor), MaxWait),
+      case Attempt < Attempts andalso erlang:monotonic_time(millisecond) + Wait < Deadline of
+        true ->
+          ?LOG_WARNING("POST ~s attempt ~p/~p failed (~p) - retrying in ~p ms", [Url, Attempt, Attempts, Other, Wait]),
+          timer:sleep(Wait),
+          post_with_retries(Url, Headers, ContentType, Body, {Attempt + 1, Attempts, Deadline}, State);
+        false ->
+          {failed, {Attempt, Other}}
+      end
   end.
 
 http_post(Url, Headers, ContentType, Body, #notifier_state{http_fun = HttpFun, connect_timeout_ms = ConnectTimeout, timeout_ms = Timeout}) ->

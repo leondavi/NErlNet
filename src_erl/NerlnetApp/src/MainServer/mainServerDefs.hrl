@@ -42,10 +42,15 @@
 -define(CONTENT_TYPE_TEXT, "text/plain").
 -define(CONTENT_TYPE_NRES, "application/x-nerl-results").
 
-%% delivery: attempts, backoff = base * factor^(attempt-1) ms between attempts
--define(API_NOTIFIER_ATTEMPTS, 3).
+%% delivery: attempts, backoff = min(base * factor^(attempt-1), max) ms between
+%% attempts; no attempt starts once ?API_NOTIFIER_BUDGET_MS passed since the first
+%% one (refused connections: ~15 s of retries, enough for an apiServer restart;
+%% a hung apiServer: one attempt, its request timeout is longer than the budget)
+-define(API_NOTIFIER_ATTEMPTS, 7).
 -define(API_NOTIFIER_BACKOFF_BASE_MS, 250).
--define(API_NOTIFIER_BACKOFF_FACTOR, 4).
+-define(API_NOTIFIER_BACKOFF_FACTOR, 2).
+-define(API_NOTIFIER_BACKOFF_MAX_MS, 4000).
+-define(API_NOTIFIER_BUDGET_MS, 15000).
 -define(API_NOTIFIER_CONNECT_TIMEOUT_MS, 3000).
 -define(API_NOTIFIER_TIMEOUT_MS, 30000).
 -define(API_NOTIFIER_SYNC_TIMEOUT_MS, 120000).
