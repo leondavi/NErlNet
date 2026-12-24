@@ -7,7 +7,7 @@ use super::widgets::c;
 use crate::chart_style::{on_sequential, sequential_color, series_color};
 use crate::results::model::PhaseResults;
 use egui::{CornerRadius, RichText, Sense, Ui, Vec2};
-use egui_plot::{Bar, BarChart, Legend, Line, Plot, PlotPoints};
+use egui_plot::{Bar, BarChart, Line, Plot, PlotPoints};
 
 /// Options of the loss chart.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -89,7 +89,7 @@ pub fn loss_plot(ui: &mut Ui, id: &str, phase: &PhaseResults, opts: &LossOptions
         (height - KEY_MAX_H - 8.0).max(140.0)
     });
     if inline_legend {
-        plot = plot.legend(Legend::default());
+        plot = plot.legend(crate::chart_style::legend());
     }
     plot.x_axis_label("Batch")
         .y_axis_label(if log { "log₁₀ loss" } else { "Loss" })
@@ -214,7 +214,7 @@ pub fn grouped_bars(
     let width = 0.8 / n;
     Plot::new(id)
         .height(height)
-        .legend(Legend::default())
+        .legend(crate::chart_style::legend())
         .y_axis_label(y_label)
         .allow_scroll(false)
         .allow_zoom(false)
@@ -728,7 +728,7 @@ pub fn series_chart(
             })
         });
     if inline_legend {
-        plot = plot.legend(Legend::default());
+        plot = plot.legend(crate::chart_style::legend());
     }
     if reset {
         plot = plot.reset();

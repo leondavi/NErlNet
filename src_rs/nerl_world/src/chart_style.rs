@@ -6,7 +6,8 @@
 //! participation) use a single-hue crimson ramp from the surface to the
 //! Nerlnet brand colour.
 
-/// Categorical slots on light surfaces (blue, orange, aqua, yellow, magenta, green, violet, red).
+/// Categorical slots on light surfaces (blue, orange, aqua, yellow, magenta, green, violet, crimson).
+/// The only red is the Nerlnet crimson (#A90533; a tint of it on dark surfaces).
 pub const SERIES_LIGHT: [[u8; 3]; 8] = [
     [0x25, 0x7d, 0xe0],
     [0xf4, 0x72, 0x30],
@@ -15,7 +16,7 @@ pub const SERIES_LIGHT: [[u8; 3]; 8] = [
     [0xee, 0x7f, 0xac],
     [0x00, 0x8a, 0x17],
     [0x6a, 0x4c, 0xe2],
-    [0xec, 0x46, 0x47],
+    [0xa9, 0x05, 0x33],
 ];
 
 /// Same hues stepped for dark surfaces.
@@ -27,7 +28,7 @@ pub const SERIES_DARK: [[u8; 3]; 8] = [
     [0xe2, 0x4d, 0x8b],
     [0x0a, 0xac, 0x23],
     [0x98, 0x87, 0xef],
-    [0xeb, 0x62, 0x63],
+    [0xcb, 0x69, 0x85],
 ];
 
 /// Neutral used once the eight slots are exhausted ("other").
@@ -44,6 +45,12 @@ pub fn series_color(i: usize, dark: bool) -> egui::Color32 {
     egui::Color32::from_rgb(r, g, b)
 }
 
+/// The legend drawn inside a plot: an almost opaque background so the
+/// labels stay readable over the curves.
+pub fn legend() -> egui_plot::Legend {
+    egui_plot::Legend::default().background_alpha(0.92).follow_insertion_order(true)
+}
+
 pub fn hex(rgb: [u8; 3]) -> String {
     format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2])
 }
@@ -57,7 +64,7 @@ pub fn sequential_rgb(t: f64, dark: bool) -> [u8; 3] {
         [0xfb, 0xe9, 0xee]
     };
     let high: [u8; 3] = if dark {
-        [0xe0, 0x3a, 0x66]
+        [0xcb, 0x69, 0x85]
     } else {
         [0xa9, 0x05, 0x33]
     };
