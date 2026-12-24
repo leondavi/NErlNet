@@ -48,6 +48,7 @@ transport_test_() ->
          {"after the peer closed an idle connection nothing is lost and order is kept", fun idle_close_resend/0},
          {"a 5xx on control: later control to the same destination stays behind it", fun retry_keeps_order/0},
          {"the same on an emulated link (latency): the retry is not overtaken", fun retry_keeps_order_emulated/0},
+         {"control survives a burst of failures longer than 300 ms (clientIdle lost = run hangs)", fun control_retry_burst/0},
          {"pipelining 2 and connection: close: unanswered requests re-sent in order", fun pipelined_close_order/0},
          {"window 2: a 5xx on a data post never reorders a later control message", fun data_5xx_keeps_control_order/0},
          {"control is never issued while a retryable request is in flight", fun control_waits_for_retryable/0},
@@ -709,6 +710,18 @@ idle_close_resend() ->
 
 %% a control message answered 500 is retried after a backoff: control messages
 %% sent after it to the same destination must not overtake it
+%% A control message whose loss hangs the experiment (clientIdle, sourceDone) must outlive a
+%% short burst of failed requests (seen: ephemeral port exhaustion, eaddrnotavail for a moment):
+%% 6 failures in a row (100+200+..+600 ms of backoff) are retried, the message is delivered.
+control_retry_burst() ->
+  {G, Stats, _Port} = script_setup(kburst, 2),
+  script(kburst, c1, lists:duplicate(6, {500, keep})),
+  send_k(kburst, "clientIdle", c1),
+  ?assertEqual([c1], rx_ok(kburst, 1)),
+  ?assertEqual(6, stat(Stats, <<"kburst">>, retries)),
+  ?assertEqual(0, stat(Stats, <<"kburst">>, failed)),
+  script_teardown(kburst, G).
+
 retry_keeps_order() ->
   {G, Stats, _Port} = script_setup(kretry, 2),
   script(kretry, c1, [{500, keep}]),

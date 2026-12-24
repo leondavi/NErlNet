@@ -384,6 +384,73 @@ class ApiServer(metaclass=Singleton):
         threading.Thread(target=watch, name="nerl-main-device-watch", daemon=True).start()
         return stop
 
+    # GET /status of the devices of the session while a phase runs (seconds): a session that ends
+    # (end_session, device /reset, a newer send_jsons_to_devices) or a node that stops leaves nobody
+    # to send start_casting_done - the phase fails at once instead of waiting forever
+    PHASE_WATCH_INTERVAL_S = 2.0
+    PHASE_WATCH_UNREACHABLE_S = 60.0   # a device that answered before and stops answering this long
+
+    @staticmethod
+    def phase_session_problem(ip: str, status, session_id: str):
+        """
+        Why session_id no longer runs on the device ip, from its GET /status (None = it is not known
+        to have ended: running, unreachable, or a device without sessions).
+        """
+        session = (status or {}).get("session")
+        if not isinstance(session, dict) or "state" not in session:
+            return None
+        state, current = session.get("state"), session.get("id")
+        if state == "no_session":
+            last = session.get("last") or {}
+            if last.get("id") == session_id:
+                return f"the session ended on device {ip} ({last.get('end_reason') or 'no reason reported'})"
+            return f"device {ip} runs no session (session {session_id} was ended)"
+        if current and current != session_id:
+            return f"device {ip} runs another session ({current}): session {session_id} was replaced"
+        return None
+
+    def _watch_session_during_phase(self, session_id: str, events_sync_inst) -> threading.Event:
+        """
+        Poll GET /status of every device of the dc file while a phase runs; signal_error on
+        events_sync_inst (the waits of the phase raise NerlnetMainServerError) when the session
+        ended or was replaced on one of them, or when a device that answered stops answering for
+        PHASE_WATCH_UNREACHABLE_S. Devices that never answer (no route to their port) and devices
+        without sessions (older releases) are ignored. Returns the event that stops the watch.
+        """
+        stop = threading.Event()
+        components = getattr(globe, 'components', None)
+        devices = list(dict.fromkeys(str(d) for d in (getattr(components, 'devicesIp', None) or []) if d))
+        if not session_id or not devices:
+            return stop
+        port, interval = self.MAIN_DEVICE_WATCH_PORT, self.PHASE_WATCH_INTERVAL_S
+        unreachable_s = self.PHASE_WATCH_UNREACHABLE_S
+        timeout = min(3.0, max(interval, 0.5))
+
+        def watch():
+            from concurrent.futures import ThreadPoolExecutor
+            last_seen = {}  # ip -> monotonic time of its last answer
+            with ThreadPoolExecutor(max_workers=min(16, len(devices))) as pool:
+                wait_s = 0 # first poll at once: a device that answers it and then dies is caught
+                while not stop.wait(wait_s):
+                    wait_s = interval
+                    statuses = list(pool.map(lambda ip: (ip, nerl_discovery.fetch_status(ip, port, timeout=timeout)), devices))
+                    if stop.is_set():
+                        return
+                    now = time.monotonic()
+                    for ip, status in statuses:
+                        problem = self.phase_session_problem(ip, status, session_id)
+                        if status is not None:
+                            last_seen[ip] = now
+                        elif ip in last_seen and now - last_seen[ip] >= unreachable_s:
+                            problem = f"device {ip} stopped answering (no GET /status for {unreachable_s:.0f} s)"
+                        if problem:
+                            LOG_ERROR(f"Phase aborted: {problem}")
+                            events_sync_inst.signal_error(problem)
+                            return
+
+        threading.Thread(target=watch, name="nerl-phase-session-watch", daemon=True).start()
+        return stop
+
     @staticmethod
     def _with_session_field(stack: ExitStack, dc_stream, session_id: str, session_name):
         """The dc stream with "nerlnetSession": {"id", "name"}; the stream as is when it is not a JSON object."""
@@ -635,44 +702,50 @@ class ApiServer(metaclass=Singleton):
             send_jsons_event = self.apiserver_event_sync.get_event_status(EventSync.SEND_JSONS)
             assert send_jsons_event == EventSync.DONE, "Jsons not sent to devices yet"
 
-            self.send_data_to_sources(csv_dataset_inst, current_exp_phase, events_sync_inst)
+            # the session ending on a device (end_session, device reset, a newer deployment) or its node
+            # stopping fails the waits of the phase instead of leaving them waiting forever
+            stop_watch = self._watch_session_during_phase(getattr(self, 'session_id', None), events_sync_inst)
+            try:
+                self.send_data_to_sources(csv_dataset_inst, current_exp_phase, events_sync_inst)
 
-            _arm_event(events_sync_inst, EventSync.UPDATE_PHASE)
-            # a fresh results tag per phase run: the main server writes it into every NRES chunk of this
-            # phase, so chunks of another run (an earlier phase, a restarted main server) are recognised
-            results_tag = new_results_tag()
-            if hasattr(current_exp_phase, 'set_expected_results_tag'):
-                current_exp_phase.set_expected_results_tag(results_tag)
-            results_format = self.transmitter.clients_set_phase(current_exp_phase.get_phase_type(), results_tag)
-            results_format = results_format if results_format in (RESULTS_FORMAT_NRES1, RESULTS_FORMAT_JSON) else RESULTS_FORMAT_JSON
-            if not hasattr(current_exp_phase, 'results_complete'): # phase objects without NRES support
-                results_format = RESULTS_FORMAT_JSON
-            if hasattr(current_exp_phase, 'set_results_format'):
-                current_exp_phase.set_results_format(results_format)
-            if results_format == RESULTS_FORMAT_NRES1:
-                _arm_event(events_sync_inst, EventSync.RESULTS) # completed by the LAST results chunk
-            events_sync_inst.sync_on_event(EventSync.UPDATE_PHASE)
+                _arm_event(events_sync_inst, EventSync.UPDATE_PHASE)
+                # a fresh results tag per phase run: the main server writes it into every NRES chunk of this
+                # phase, so chunks of another run (an earlier phase, a restarted main server) are recognised
+                results_tag = new_results_tag()
+                if hasattr(current_exp_phase, 'set_expected_results_tag'):
+                    current_exp_phase.set_expected_results_tag(results_tag)
+                results_format = self.transmitter.clients_set_phase(current_exp_phase.get_phase_type(), results_tag)
+                results_format = results_format if results_format in (RESULTS_FORMAT_NRES1, RESULTS_FORMAT_JSON) else RESULTS_FORMAT_JSON
+                if not hasattr(current_exp_phase, 'results_complete'): # phase objects without NRES support
+                    results_format = RESULTS_FORMAT_JSON
+                if hasattr(current_exp_phase, 'set_results_format'):
+                    current_exp_phase.set_results_format(results_format)
+                if results_format == RESULTS_FORMAT_NRES1:
+                    _arm_event(events_sync_inst, EventSync.RESULTS) # completed by the LAST results chunk
+                events_sync_inst.sync_on_event(EventSync.UPDATE_PHASE)
 
-            _arm_event(events_sync_inst, EventSync.START_CASTING)
-            self.transmitter.start_casting(current_exp_phase) # Source start sending data to workers
-            events_sync_inst.sync_on_event(EventSync.START_CASTING)
-            if results_format == RESULTS_FORMAT_NRES1 and not current_exp_phase.results_complete():
-                # the main server sends the LAST chunk before start_casting_done; it can only be late
-                # when it was re-sent through the router
-                LOG_INFO("Waiting for the last results chunk of the phase")
-                try:
-                    events_sync_inst.sync_on_event(EventSync.RESULTS)
-                except NerlnetTimeoutError as error:
-                    self._mark_results_partial(current_exp_phase, error)
+                _arm_event(events_sync_inst, EventSync.START_CASTING)
+                self.transmitter.start_casting(current_exp_phase) # Source start sending data to workers
+                events_sync_inst.sync_on_event(EventSync.START_CASTING)
+                if results_format == RESULTS_FORMAT_NRES1 and not current_exp_phase.results_complete():
+                    # the main server sends the LAST chunk before start_casting_done; it can only be late
+                    # when it was re-sent through the router
+                    LOG_INFO("Waiting for the last results chunk of the phase")
+                    try:
+                        events_sync_inst.sync_on_event(EventSync.RESULTS)
+                    except NerlnetTimeoutError as error:
+                        self._mark_results_partial(current_exp_phase, error)
 
-            LOG_INFO(f"Processing experiment phase data")
-            current_exp_phase.process_experiment_phase_data()
-            LOG_INFO(f"Processing experiment phase data completed")
+                LOG_INFO(f"Processing experiment phase data")
+                current_exp_phase.process_experiment_phase_data()
+                LOG_INFO(f"Processing experiment phase data completed")
 
-            LOG_INFO(f"Start generating communication statistics for {current_exp_phase.get_name()} of type {current_exp_phase.get_phase_type()}")
-            self.communication_stats()
+                LOG_INFO(f"Start generating communication statistics for {current_exp_phase.get_name()} of type {current_exp_phase.get_phase_type()}")
+                self.communication_stats()
 
-            LOG_INFO(f"Phase of {current_exp_phase.get_name()} {current_exp_phase.get_phase_type()} completed")
+                LOG_INFO(f"Phase of {current_exp_phase.get_name()} {current_exp_phase.get_phase_type()} completed")
+            finally:
+                stop_watch.set()
             
             self.next_expertiment_phase_exist = False  
 
