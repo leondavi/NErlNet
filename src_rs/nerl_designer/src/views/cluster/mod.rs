@@ -132,9 +132,11 @@ impl ClusterView {
                     );
                     // one button row high, on the first row of the toolbar
                     let h = ui.spacing().interact_size.y;
-                    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), h), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        self.toolbar_right(ui, st)
-                    });
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(ui.available_width(), h),
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| self.toolbar_right(ui, st),
+                    );
                 });
             },
         );

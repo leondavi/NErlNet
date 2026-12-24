@@ -184,7 +184,9 @@ fn delivery_text(env: &Env, e: &Experiment, pi: usize, si: usize) -> (String, Co
     let _ = e;
     let t = match d.policy {
         Policy::Broadcast if d.targets == 1 => format!("the worker gets all {} batches{epochs}", int(d.batches * d.epochs)),
-        Policy::Broadcast => format!("each of {} gets all {} batches{epochs}", nerl_theme::text::plural(d.targets, "worker"), int(d.batches * d.epochs)),
+        Policy::Broadcast => {
+            format!("each of {} gets all {} batches{epochs}", nerl_theme::text::plural(d.targets, "worker"), int(d.batches * d.epochs))
+        }
         Policy::RoundRobin => format!("{} batches per worker (split in turn)", common::count(d.per_worker)),
         Policy::Random => format!("{} batches per worker on average", common::count(d.per_worker)),
     };

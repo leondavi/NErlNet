@@ -278,9 +278,7 @@ fn files_tab(app: &mut NerlWorldApp, ui: &mut Ui) {
                 super::widgets::field_label(ui, "csvFilePath");
                 ui.horizontal(|ui| {
                     changed |= ui
-                        .add(
-                            egui::TextEdit::singleline(&mut exp.csv_file_path).desired_width(wide),
-                        )
+                        .add(egui::TextEdit::singleline(&mut exp.csv_file_path).desired_width(wide))
                         .changed();
                     if ui.button("Browse…").clicked() {
                         if let Some(p) = rfd::FileDialog::new()
@@ -310,11 +308,18 @@ fn files_tab(app: &mut NerlWorldApp, ui: &mut Ui) {
                 ui.end_row();
                 super::widgets::field_label(ui, "experimentType");
                 egui::ComboBox::from_id_salt("exp_type")
-                    .selected_text(nerl_model::labels::value("experimentType", &exp.experiment_type))
+                    .selected_text(nerl_model::labels::value(
+                        "experimentType",
+                        &exp.experiment_type,
+                    ))
                     .show_ui(ui, |ui| {
                         for t in EXPERIMENT_TYPES {
                             if ui
-                                .selectable_value(&mut exp.experiment_type, t.to_string(), nerl_model::labels::value("experimentType", t))
+                                .selectable_value(
+                                    &mut exp.experiment_type,
+                                    t.to_string(),
+                                    nerl_model::labels::value("experimentType", t),
+                                )
                                 .clicked()
                             {
                                 exp.has_experiment_type = true;
@@ -1132,9 +1137,11 @@ fn validation_panel(app: &mut NerlWorldApp, ui: &mut Ui) {
         }
     });
     ui.label(
-        RichText::new("Checks the files and what the run needs on this machine (dataset, model files).")
-            .size(11.0)
-            .color(col.text_faint),
+        RichText::new(
+            "Checks the files and what the run needs on this machine (dataset, model files).",
+        )
+        .size(11.0)
+        .color(col.text_faint),
     );
     ui.add_space(6.0);
     egui::ScrollArea::vertical()

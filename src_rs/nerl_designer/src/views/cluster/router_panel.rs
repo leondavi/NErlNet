@@ -178,20 +178,27 @@ impl RouterPanel {
                         Some(v) => format!("? {v}"),
                     };
                     let text = if valid { RichText::new(shown) } else { RichText::new(shown).color(palette::ERROR) };
-                    egui::ComboBox::from_id_salt(("drop", name, *class)).selected_text(text).width(ui.available_width().min(200.0)).truncate().show_ui(ui, |ui| {
-                        if ui.selectable_label(cur.is_none(), format!("Default ({})", labels::value("qos.dropPolicy", "tail"))).clicked() {
-                            routing::set_qos(x, "dropPolicy", class, "");
-                        }
-                        for p in routing::DROP_POLICIES {
+                    egui::ComboBox::from_id_salt(("drop", name, *class))
+                        .selected_text(text)
+                        .width(ui.available_width().min(200.0))
+                        .truncate()
+                        .show_ui(ui, |ui| {
                             if ui
-                                .selectable_label(cur.as_deref() == Some(*p), labels::value("qos.dropPolicy", p))
-                                .on_hover_text(format!("JSON value: {p}"))
+                                .selectable_label(cur.is_none(), format!("Default ({})", labels::value("qos.dropPolicy", "tail")))
                                 .clicked()
                             {
-                                routing::set_qos(x, "dropPolicy", class, p);
+                                routing::set_qos(x, "dropPolicy", class, "");
                             }
-                        }
-                    });
+                            for p in routing::DROP_POLICIES {
+                                if ui
+                                    .selectable_label(cur.as_deref() == Some(*p), labels::value("qos.dropPolicy", p))
+                                    .on_hover_text(format!("JSON value: {p}"))
+                                    .clicked()
+                                {
+                                    routing::set_qos(x, "dropPolicy", class, p);
+                                }
+                            }
+                        });
                     ui.end_row();
                 }
                 ui.label(RichText::new(labels::title("qos.maxQueueDelayMs")).strong())
@@ -242,11 +249,15 @@ impl RouterPanel {
                         let mut choice = hop.clone();
                         let valid = hops_for(dest).contains(hop);
                         let text = if valid { RichText::new(hop) } else { RichText::new(format!("? {hop}")).color(palette::ERROR) };
-                        egui::ComboBox::from_id_salt(("sr-hop", name, dest)).selected_text(text).width(ui.available_width().min(130.0)).truncate().show_ui(ui, |ui| {
-                            for n in hops_for(dest) {
-                                ui.selectable_value(&mut choice, n.clone(), n);
-                            }
-                        });
+                        egui::ComboBox::from_id_salt(("sr-hop", name, dest))
+                            .selected_text(text)
+                            .width(ui.available_width().min(130.0))
+                            .truncate()
+                            .show_ui(ui, |ui| {
+                                for n in hops_for(dest) {
+                                    ui.selectable_value(&mut choice, n.clone(), n);
+                                }
+                            });
                         if &choice != hop {
                             edits.push((dest.clone(), choice));
                         }
@@ -265,14 +276,18 @@ impl RouterPanel {
             }
             ui.horizontal_wrapped(|ui| {
                 let shown = if self.new_dest.is_empty() { "destination…".to_string() } else { self.new_dest.clone() };
-                egui::ComboBox::from_id_salt(("sr-new-dest", name)).selected_text(shown).width(ui.available_width().min(130.0)).truncate().show_ui(ui, |ui| {
-                    for d in &dests {
-                        if ui.selectable_label(self.new_dest == *d, d).clicked() {
-                            self.new_dest = d.clone();
-                            self.new_hop = r.next_hop(name, d).map(str::to_string).unwrap_or_default();
+                egui::ComboBox::from_id_salt(("sr-new-dest", name))
+                    .selected_text(shown)
+                    .width(ui.available_width().min(130.0))
+                    .truncate()
+                    .show_ui(ui, |ui| {
+                        for d in &dests {
+                            if ui.selectable_label(self.new_dest == *d, d).clicked() {
+                                self.new_dest = d.clone();
+                                self.new_hop = r.next_hop(name, d).map(str::to_string).unwrap_or_default();
+                            }
                         }
-                    }
-                });
+                    });
                 ui.label(icons::ARROW_RIGHT);
                 let hops = if self.new_dest.is_empty() { Vec::new() } else { hops_for(&self.new_dest) };
                 if !hops.contains(&self.new_hop) {
@@ -280,11 +295,15 @@ impl RouterPanel {
                 }
                 let shown = if self.new_hop.is_empty() { "next hop…".to_string() } else { self.new_hop.clone() };
                 ui.add_enabled_ui(!hops.is_empty(), |ui| {
-                    egui::ComboBox::from_id_salt(("sr-new-hop", name)).selected_text(shown).width(ui.available_width().min(130.0)).truncate().show_ui(ui, |ui| {
-                        for n in &hops {
-                            ui.selectable_value(&mut self.new_hop, n.clone(), n);
-                        }
-                    });
+                    egui::ComboBox::from_id_salt(("sr-new-hop", name))
+                        .selected_text(shown)
+                        .width(ui.available_width().min(130.0))
+                        .truncate()
+                        .show_ui(ui, |ui| {
+                            for n in &hops {
+                                ui.selectable_value(&mut self.new_hop, n.clone(), n);
+                            }
+                        });
                 });
                 let ready = !self.new_dest.is_empty() && !self.new_hop.is_empty();
                 if ui.add_enabled(ready, egui::Button::new(format!("{} Pin", icons::PLUS))).on_hover_text("Add the static route").clicked()

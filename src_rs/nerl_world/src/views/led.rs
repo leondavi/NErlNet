@@ -314,7 +314,13 @@ fn prepare_details(
         let summary: Vec<String> = by_doc
             .iter()
             .filter(|(_, e, w)| e + w > 0)
-            .map(|(d, e, w)| format!("{d}: {}, {}", nerl_theme::text::plural(*e, "error"), nerl_theme::text::plural(*w, "warning")))
+            .map(|(d, e, w)| {
+                format!(
+                    "{d}: {}, {}",
+                    nerl_theme::text::plural(*e, "error"),
+                    nerl_theme::text::plural(*w, "warning")
+                )
+            })
             .collect();
         ui.label(RichText::new("Configuration").strong().size(12.0));
         if summary.is_empty() {

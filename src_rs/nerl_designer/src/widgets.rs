@@ -95,11 +95,13 @@ pub fn narrow_col_width(available: f32) -> f32 {
 pub fn row_label(ui: &mut Ui, text: &str, tooltip: &str) {
     let label = egui::Label::new(RichText::new(text).color(ui.visuals().widgets.noninteractive.fg_stroke.color));
     let r = match narrow_form_col(ui) {
-        Some(w) => ui.scope(|ui| {
-            ui.set_max_width(w);
-            ui.add(label.wrap())
-        })
-        .inner,
+        Some(w) => {
+            ui.scope(|ui| {
+                ui.set_max_width(w);
+                ui.add(label.wrap())
+            })
+            .inner
+        }
         None => ui.add(label.extend()),
     };
     if !tooltip.is_empty() {
@@ -331,4 +333,3 @@ mod layout_tests {
         assert!(w <= 312.5, "collaboration sections are {w} wide in a 312-point inspector");
     }
 }
-

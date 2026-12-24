@@ -302,9 +302,14 @@ fn hud_row(app: &mut NerlWorldApp, ui: &mut Ui) {
                 .map(|s| (s.state.clone(), s.version.clone()))
         });
         match status {
-            Some((state, version)) => {
-                hud::hud_tile(ui, "Start-up service", &state, &version, palette::role::ROUTER, &[])
-            }
+            Some((state, version)) => hud::hud_tile(
+                ui,
+                "Start-up service",
+                &state,
+                &version,
+                palette::role::ROUTER,
+                &[],
+            ),
             None => hud::hud_tile(
                 ui,
                 "Start-up service",

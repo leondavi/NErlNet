@@ -218,59 +218,65 @@ impl TorchEditor {
         tw::caption(ui, "Layer palette");
         ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("\u{E30C} search layers…").desired_width(f32::INFINITY));
         let q = self.search.to_lowercase();
-        egui::ScrollArea::vertical().id_salt("palette").max_height(ui.available_height().clamp(160.0, 420.0)).auto_shrink([false, true]).show(ui, |ui| {
-            for cat in Category::ALL {
-                let items: Vec<_> = CATALOG
-                    .iter()
-                    .filter(|d| d.category == cat && (q.is_empty() || d.name.contains(&q) || d.help.to_lowercase().contains(&q)))
-                    .collect();
-                if items.is_empty() {
-                    continue;
-                }
-                egui::CollapsingHeader::new(
-                    RichText::new(cat.label()).strong().color(palette::ink(nerl_theme::ThemeMode::of_ui(ui), diagram::torch_color(cat))),
-                )
-                .id_salt(("cat", cat.label()))
-                .default_open(!q.is_empty() || matches!(cat, Category::Linear | Category::Activation | Category::Convolution))
-                .show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        let row_w = ui.available_width();
-                        for d in items {
-                            let id = ui.scope_id().with(("pal", d.name));
-                            let title = nerl_model::labels::layer(d.name);
-                            // a chip keeps its natural one-line width so the row wraps
-                            // before it; only a chip wider than the column is truncated
-                            let natural = ui.fonts_mut(|f| {
-                                f.layout_no_wrap(title.to_string(), egui::TextStyle::Small.resolve(ui.style()), egui::Color32::WHITE)
-                                    .size()
-                                    .x
-                            }) + 2.0 * ui.spacing().button_padding.x;
-                            let mode = if natural > row_w { egui::TextWrapMode::Truncate } else { egui::TextWrapMode::Extend };
-                            // the drag source is a child scope, which the wrapping layout
-                            // cannot measure in advance: start a new row ourselves
-                            if natural.min(row_w) > ui.available_size_before_wrap().x {
-                                ui.end_row();
+        egui::ScrollArea::vertical()
+            .id_salt("palette")
+            .max_height(ui.available_height().clamp(160.0, 420.0))
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                for cat in Category::ALL {
+                    let items: Vec<_> = CATALOG
+                        .iter()
+                        .filter(|d| d.category == cat && (q.is_empty() || d.name.contains(&q) || d.help.to_lowercase().contains(&q)))
+                        .collect();
+                    if items.is_empty() {
+                        continue;
+                    }
+                    egui::CollapsingHeader::new(
+                        RichText::new(cat.label())
+                            .strong()
+                            .color(palette::ink(nerl_theme::ThemeMode::of_ui(ui), diagram::torch_color(cat))),
+                    )
+                    .id_salt(("cat", cat.label()))
+                    .default_open(!q.is_empty() || matches!(cat, Category::Linear | Category::Activation | Category::Convolution))
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            let row_w = ui.available_width();
+                            for d in items {
+                                let id = ui.scope_id().with(("pal", d.name));
+                                let title = nerl_model::labels::layer(d.name);
+                                // a chip keeps its natural one-line width so the row wraps
+                                // before it; only a chip wider than the column is truncated
+                                let natural = ui.fonts_mut(|f| {
+                                    f.layout_no_wrap(title.to_string(), egui::TextStyle::Small.resolve(ui.style()), egui::Color32::WHITE)
+                                        .size()
+                                        .x
+                                }) + 2.0 * ui.spacing().button_padding.x;
+                                let mode = if natural > row_w { egui::TextWrapMode::Truncate } else { egui::TextWrapMode::Extend };
+                                // the drag source is a child scope, which the wrapping layout
+                                // cannot measure in advance: start a new row ourselves
+                                if natural.min(row_w) > ui.available_size_before_wrap().x {
+                                    ui.end_row();
+                                }
+                                let r = ui.dnd_drag_source(id, Dnd::New(d.name), |ui| {
+                                    ui.add_sized(
+                                        [natural.min(row_w), ui.spacing().interact_size.y],
+                                        egui::Button::new(RichText::new(title).small()).wrap_mode(mode).corner_radius(8),
+                                    );
+                                });
+                                let r = r.response.on_hover_text(format!(
+                                    "{}\n{}\nclick or drag into the list\nDSL name: {}",
+                                    nerl_model::labels::layer(d.name),
+                                    d.help,
+                                    d.name
+                                ));
+                                if r.clicked() {
+                                    layers.push(TorchLayer::new(d.name));
+                                }
                             }
-                            let r = ui.dnd_drag_source(id, Dnd::New(d.name), |ui| {
-                                ui.add_sized(
-                                    [natural.min(row_w), ui.spacing().interact_size.y],
-                                    egui::Button::new(RichText::new(title).small()).wrap_mode(mode).corner_radius(8),
-                                );
-                            });
-                            let r = r.response.on_hover_text(format!(
-                                "{}\n{}\nclick or drag into the list\nDSL name: {}",
-                                nerl_model::labels::layer(d.name),
-                                d.help,
-                                d.name
-                            ));
-                            if r.clicked() {
-                                layers.push(TorchLayer::new(d.name));
-                            }
-                        }
+                        });
                     });
-                });
-            }
-        });
+                }
+            });
     }
 
     fn layer_list(&mut self, ui: &mut Ui, layers: &mut Vec<TorchLayer>, shapes: &[torch_spec::LayerShape]) {

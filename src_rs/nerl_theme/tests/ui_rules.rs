@@ -39,10 +39,7 @@ fn name(p: &Path) -> String {
 /// Code lines only: `//` comments and `#[cfg(test)]` modules removed.
 fn code_lines(text: &str) -> Vec<(usize, String)> {
     let body = text.split("#[cfg(test)]").next().unwrap_or(text);
-    body.lines()
-        .enumerate()
-        .map(|(i, l)| (i + 1, l.split("//").next().unwrap_or("").to_string()))
-        .collect()
+    body.lines().enumerate().map(|(i, l)| (i + 1, l.split("//").next().unwrap_or("").to_string())).collect()
 }
 
 /// Every `0xRR, 0xGG, 0xBB` triple in a line.

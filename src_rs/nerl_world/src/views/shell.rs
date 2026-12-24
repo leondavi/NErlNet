@@ -377,14 +377,7 @@ fn step_bar(app: &mut NerlWorldApp, ui: &mut Ui) {
             circle.center(),
             12.0,
             fill,
-            Stroke::new(
-                1.5,
-                if current {
-                    col.accent_ink
-                } else {
-                    col.border
-                },
-            ),
+            Stroke::new(1.5, if current { col.accent_ink } else { col.border }),
         );
         let label = if state.led.is_done() && !current {
             nerl_theme::icons::CHECK.to_string()
@@ -744,6 +737,10 @@ mod tests {
     #[test]
     fn step_titles_keep_clear_of_the_status_light() {
         let glow_reach = 12.0 + 3.5 * 2.6;
-        assert!(STEP_LED_ROOM >= glow_reach + 6.0, "STEP_LED_ROOM {STEP_LED_ROOM} < {}", glow_reach + 6.0);
+        assert!(
+            STEP_LED_ROOM >= glow_reach + 6.0,
+            "STEP_LED_ROOM {STEP_LED_ROOM} < {}",
+            glow_reach + 6.0
+        );
     }
 }

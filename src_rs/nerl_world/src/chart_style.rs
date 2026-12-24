@@ -48,7 +48,9 @@ pub fn series_color(i: usize, dark: bool) -> egui::Color32 {
 /// The legend drawn inside a plot: an almost opaque background so the
 /// labels stay readable over the curves.
 pub fn legend() -> egui_plot::Legend {
-    egui_plot::Legend::default().background_alpha(0.92).follow_insertion_order(true)
+    egui_plot::Legend::default()
+        .background_alpha(0.92)
+        .follow_insertion_order(true)
 }
 
 pub fn hex(rgb: [u8; 3]) -> String {

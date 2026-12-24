@@ -277,8 +277,11 @@ impl WorkersView {
             }
             ui.separator();
             if sharing.len() > 1 {
-                ui.checkbox(&mut self.scope_all, format!("apply edits to all {} sharing this model", nerl_theme::text::plural(sharing.len(), "worker")))
-                    .on_hover_text(sharing.join(", "));
+                ui.checkbox(
+                    &mut self.scope_all,
+                    format!("apply edits to all {} sharing this model", nerl_theme::text::plural(sharing.len(), "worker")),
+                )
+                .on_hover_text(sharing.join(", "));
             }
             if ui.button("\u{E198} Templates…").clicked() {
                 self.show_presets = true;

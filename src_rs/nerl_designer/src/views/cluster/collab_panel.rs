@@ -40,10 +40,7 @@ pub fn section_editor(ui: &mut Ui, id: &str, name: &str, sections: &mut IndexMap
     } else {
         format!("{}  ·  runtime defaults", collab::section_title(name))
     };
-    egui::CollapsingHeader::new(RichText::new(title).strong())
-        .id_salt((id, name))
-        .default_open(present)
-        .show(ui, |ui| {
+    egui::CollapsingHeader::new(RichText::new(title).strong()).id_salt((id, name)).default_open(present).show(ui, |ui| {
         ui.label(RichText::new(format!("JSON section “{name}”")).small().weak());
         form_grid(ui, (id, name, "g"), |ui| {
             for f in fields {
@@ -94,7 +91,9 @@ pub fn section_editor(ui: &mut Ui, id: &str, name: &str, sections: &mut IndexMap
                 ui.end_row();
             }
         });
-        if present && ui.small_button("Use the runtime defaults").on_hover_text(format!("Remove the “{name}” section from the file")).clicked() {
+        if present
+            && ui.small_button("Use the runtime defaults").on_hover_text(format!("Remove the “{name}” section from the file")).clicked()
+        {
             sections.shift_remove(name);
         }
     });
@@ -106,9 +105,11 @@ pub fn strategy_editor(ui: &mut Ui, id: &str, paradigm: &str, strategy: &mut Opt
     let s = strategy.get_or_insert_with(|| Strategy { name: options[0].into(), ..Default::default() });
     form_grid(ui, (id, "strategy"), |ui| {
         row_label(ui, "Strategy", "How the server combines client updates");
-        egui::ComboBox::from_id_salt((id, "strat")).selected_text(nerl_model::labels::value("strategy", &s.name)).width(ui.available_width().min(180.0)).truncate().show_ui(
-            ui,
-            |ui| {
+        egui::ComboBox::from_id_salt((id, "strat"))
+            .selected_text(nerl_model::labels::value("strategy", &s.name))
+            .width(ui.available_width().min(180.0))
+            .truncate()
+            .show_ui(ui, |ui| {
                 for n in options {
                     if ui
                         .selectable_label(s.name == *n, nerl_model::labels::value("strategy", n))
@@ -118,8 +119,7 @@ pub fn strategy_editor(ui: &mut Ui, id: &str, paradigm: &str, strategy: &mut Opt
                         s.name = n.to_string();
                     }
                 }
-            },
-        );
+            });
         ui.end_row();
         for (k, d, h) in collab::strategy_params(&s.name) {
             let _ = h;
@@ -193,7 +193,11 @@ pub fn show(ui: &mut Ui, st: &mut State, idx: usize) {
             }
         }
         ui.end_row();
-        row_label(ui, "Group id", "Tags the messages of this collaboration (JSON key token). Default: the first 5 hex characters of sha256(name)");
+        row_label(
+            ui,
+            "Group id",
+            "Tags the messages of this collaboration (JSON key token). Default: the first 5 hex characters of sha256(name)",
+        );
         let mut t = c.token.clone().unwrap_or_default();
         if ui.add(egui::TextEdit::singleline(&mut t).desired_width(110.0).hint_text(format!("{} (auto)", default_token(&c.name)))).changed()
         {

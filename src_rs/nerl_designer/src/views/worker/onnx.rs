@@ -81,11 +81,8 @@ impl OnnxEditor {
                 {
                     self.inspected = w.onnx_path.clone();
                     let path = resolve(&w.onnx_path);
-                    self.info = Some(if path.exists() {
-                        onnx_info::inspect_file(&path)
-                    } else {
-                        Err(missing_model_text(&w.onnx_path, root))
-                    });
+                    self.info =
+                        Some(if path.exists() { onnx_info::inspect_file(&path) } else { Err(missing_model_text(&w.onnx_path, root)) });
                 }
                 ui.label(RichText::new("Reads opset, inputs and outputs directly from the file.").small().weak());
             });

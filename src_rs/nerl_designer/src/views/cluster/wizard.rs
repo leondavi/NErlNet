@@ -271,7 +271,16 @@ impl Wizard {
         let workers = clients * wpc
             + matches!(self.spec.paradigm.as_str(), "federated" | "hierarchical" | "fusion") as u32
             + if self.spec.paradigm == "hierarchical" { aggs } else { 0 };
-        ui.label(RichText::new(format!("→ {} · {} · {} · {}", nerl_theme::text::plural(devs as usize, "device"), nerl_theme::text::plural(clients as usize, "client"), nerl_theme::text::plural(clients as usize, "source"), nerl_theme::text::plural(workers as usize, "worker"))).weak());
+        ui.label(
+            RichText::new(format!(
+                "→ {} · {} · {} · {}",
+                nerl_theme::text::plural(devs as usize, "device"),
+                nerl_theme::text::plural(clients as usize, "client"),
+                nerl_theme::text::plural(clients as usize, "source"),
+                nerl_theme::text::plural(workers as usize, "worker")
+            ))
+            .weak(),
+        );
     }
 
     fn step_data(&mut self, ui: &mut Ui) {

@@ -362,7 +362,11 @@ pub fn torch_training(ui: &mut Ui, w: &mut Worker, dc_batch: Option<&str>) {
             nerl_theme::paint::sparkline(ui.painter(), rect, &pts, palette::CYAN);
             let peak = pts.iter().cloned().fold(0.0f32, f32::max);
             let note = if sc.kind == "plateau" { " · reduces when the training loss stops improving" } else { "" };
-            ui.label(RichText::new(format!("Preview over {n} {unit} · peak {}{note}", nerl_theme::text::plain_number(peak as f64))).small().weak());
+            ui.label(
+                RichText::new(format!("Preview over {n} {unit} · peak {}{note}", nerl_theme::text::plain_number(peak as f64)))
+                    .small()
+                    .weak(),
+            );
         });
     }));
     cards.push(Box::new(|ui, w| {

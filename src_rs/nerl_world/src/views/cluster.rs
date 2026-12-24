@@ -179,7 +179,11 @@ pub fn session_summary(views: &[(String, String, SessionView)]) -> (String, egui
     }
     let mut text = match active.len() {
         0 => "No session runs: the devices wait for configs".to_string(),
-        1 => format!("Session {} on {running} of {}", active[0].1, nerl_theme::text::plural(total, "device")),
+        1 => format!(
+            "Session {} on {running} of {}",
+            active[0].1,
+            nerl_theme::text::plural(total, "device")
+        ),
         n => format!("{n} different sessions run on the devices"),
     };
     if !unsupported.is_empty() {

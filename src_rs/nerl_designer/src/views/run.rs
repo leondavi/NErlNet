@@ -123,7 +123,10 @@ impl RunView {
                     if ui.button("\u{E80E} Build Nerlnet").on_hover_text("Runs ./NerlnetInstall.sh build in the Nerlnet folder").clicked() {
                         self.launch(st, "Build", "NerlnetInstall.sh", &["build"]);
                     }
-                    if tw::primary_button(ui, "\u{E3D0} Start Nerlnet").on_hover_text("Runs ./NerlnetRun.sh with this project's files").clicked() {
+                    if tw::primary_button(ui, "\u{E3D0} Start Nerlnet")
+                        .on_hover_text("Runs ./NerlnetRun.sh with this project's files")
+                        .clicked()
+                    {
                         self.launch(st, "Nerlnet", "NerlnetRun.sh", &[]);
                     }
                     if ui.button("\u{E34E} Launch JupyterLab").on_hover_text("Runs ./NerlnetJupyterLaunch.sh").clicked() {
@@ -137,7 +140,9 @@ impl RunView {
                         if let Some(root) = Self::root(st) {
                             let dir = root.join("inputJsonsFiles").join(st.project_name().replace(' ', "_"));
                             match st.project.save_to_dir(&dir, st.settings.documentation) {
-                                Ok(w) => st.toasts.success(format!("Wrote {} to {}", nerl_theme::text::plural(w.len(), "file"), dir.display())),
+                                Ok(w) => {
+                                    st.toasts.success(format!("Wrote {} to {}", nerl_theme::text::plural(w.len(), "file"), dir.display()))
+                                }
                                 Err(e) => st.toasts.error(e.to_string()),
                             }
                         }
@@ -162,7 +167,13 @@ impl RunView {
                     self.probe(st);
                 }
                 if self.probes.lock().map(|p| p.is_empty()).unwrap_or(true) {
-                    ui.label(RichText::new("Checks from this machine that every entity's port answers (device address : port). Start Nerlnet first.").small().weak());
+                    ui.label(
+                        RichText::new(
+                            "Checks from this machine that every entity's port answers (device address : port). Start Nerlnet first.",
+                        )
+                        .small()
+                        .weak(),
+                    );
                 }
                 let probes = self.probes.lock().map(|p| p.clone()).unwrap_or_default();
                 if probes.iter().any(|p| p.ok.is_none()) {

@@ -28,6 +28,9 @@ fn rebuild(app: &mut NerlWorldApp) {
 /// A per-round value of a federated round (charted against the x axis).
 type RoundMetric = fn(&crate::results::fl::FlRound) -> Option<f64>;
 
+/// Title, plot id, values, y-axis unit and value format of a comparison bar chart.
+type BarChartSpec<'a> = (&'a str, &'a str, &'a [f64], &'a str, fn(f64) -> String);
+
 pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
     let col = c(ui);
     if app.compare.dirty {
@@ -203,7 +206,7 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
         let acc: Vec<f64> = rows.iter().map(|r| r.accuracy.unwrap_or(0.0)).collect();
         let bytes: Vec<f64> = rows.iter().map(|r| r.bytes().0).collect();
         let dur: Vec<f64> = rows.iter().map(|r| r.duration_s).collect();
-        let charts: [(&str, &str, &[f64], &str, fn(f64) -> String); 3] = [
+        let charts: [BarChartSpec; 3] = [
             ("Accuracy", "cmp_acc", &acc, "accuracy", |v| format!("{v:.2}")),
             ("Bytes on the wire", "cmp_bytes", &bytes, "bytes", crate::config::precision::human_bytes),
             ("Duration", "cmp_dur", &dur, "seconds", |v| format!("{v:.0}")),

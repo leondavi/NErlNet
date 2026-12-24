@@ -505,7 +505,13 @@ pub fn section_led(section: Section, f: &NavFacts) -> LedState {
             } else if f.selected_partial {
                 led(Led::Amber, "Partial results only")
             } else if f.runs_total > 0 {
-                led(Led::Off, format!("{} – open one to see its results", plural(f.runs_total, "run")))
+                led(
+                    Led::Off,
+                    format!(
+                        "{} – open one to see its results",
+                        plural(f.runs_total, "run")
+                    ),
+                )
             } else {
                 led(Led::Off, "No results yet")
             }
@@ -677,17 +683,28 @@ mod tests {
 
     #[test]
     fn monitor_is_not_done_while_no_machine_answers() {
-        let down = NavFacts { machines_probed: true, machines_up: 0, ..ready() };
+        let down = NavFacts {
+            machines_probed: true,
+            machines_up: 0,
+            ..ready()
+        };
         let m = step_led(Page::Monitor, &down);
         assert_eq!(m.led, Led::Off);
         assert!(!m.led.is_done());
-        let up = NavFacts { machines_probed: true, machines_up: 1, ..ready() };
+        let up = NavFacts {
+            machines_probed: true,
+            machines_up: 1,
+            ..ready()
+        };
         assert_eq!(step_led(Page::Monitor, &up).led, Led::Green);
     }
 
     #[test]
     fn results_card_counts_the_runs_when_none_is_selected() {
-        let f = NavFacts { runs_total: 3, ..ready() };
+        let f = NavFacts {
+            runs_total: 3,
+            ..ready()
+        };
         let s = section_led(Section::Results, &f);
         assert!(s.tip.contains("3 runs"), "{}", s.tip);
         assert!(!s.tip.contains("No results"), "{}", s.tip);
