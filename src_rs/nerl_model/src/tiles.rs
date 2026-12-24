@@ -218,7 +218,10 @@ pub fn parse(tiles: &Value, members: &[String], name: &str) -> Result<TilesSpec,
             let mut not_members: Vec<String> = out.keys().filter(|m| !members.contains(m)).cloned().collect();
             not_members.sort();
             if !not_members.is_empty() {
-                return Err(format!("collaboration {name}: tiles.assignment names worker(s) {} that are not members", py_list(&not_members)));
+                return Err(format!(
+                    "collaboration {name}: tiles.assignment names worker(s) {} that are not members",
+                    py_list(&not_members)
+                ));
             }
             let missing: Vec<String> = members.iter().filter(|m| !out.contains_key(*m)).cloned().collect();
             if !missing.is_empty() {
@@ -249,16 +252,22 @@ pub fn shape_list(v: &Value) -> Option<Vec<u64>> {
     }
 }
 
+/// (collaboration, message)
+pub type Finding = (String, String);
+
 /// Errors and warnings of the `tiles` sections of a distributed config, as
 /// (collaboration, message) pairs: the rules of `tiles.validate`.
-pub fn validate(dc: &DistributedConfig) -> (Vec<(String, String)>, Vec<(String, String)>) {
+pub fn validate(dc: &DistributedConfig) -> (Vec<Finding>, Vec<Finding>) {
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
     for c in &dc.collaborations {
         let Some(t) = c.tiles() else { continue };
         let name = c.name.clone();
         if c.paradigm != "fusion" {
-            errors.push((name.clone(), format!("collaboration {name}: tiles are supported by the fusion paradigm only (paradigm is {})", c.paradigm)));
+            errors.push((
+                name.clone(),
+                format!("collaboration {name}: tiles are supported by the fusion paradigm only (paradigm is {})", c.paradigm),
+            ));
             continue;
         }
         let members = c.roles.members.clone().unwrap_or_default();
@@ -378,7 +387,9 @@ mod tests {
         let l = parse(&json!({"image": [28, 28], "grid": [2, 2], "overlap": "1"}), &members(4), "q").unwrap();
         assert_eq!(l.image, [1, 28, 28]);
         assert_eq!(l.tile(), (15, 15));
-        let shared = parse(&json!({"image": "1x8x8", "grid": "1x2", "assignment": {"tile_0": 0, "tile_1": 1, "tile_2": 1}}), &members(3), "q").unwrap();
+        let shared =
+            parse(&json!({"image": "1x8x8", "grid": "1x2", "assignment": {"tile_0": 0, "tile_1": 1, "tile_2": 1}}), &members(3), "q")
+                .unwrap();
         assert_eq!(shared.members_of_tile(1), vec!["tile_1", "tile_2"]);
     }
 
@@ -391,7 +402,10 @@ mod tests {
         );
         assert_eq!(e(json!({"image": "1x4x4", "grid": "8x8"}), 64), "collaboration q: tiles.grid 8x8 has more tiles than image pixels 4x4");
         assert_eq!(e(json!({"image": "1x4x4", "grid": "1x1", "overlap": 1}), 1), "collaboration q: tiles.overlap needs more than one tile");
-        assert_eq!(e(json!({"image": "1x4x4", "grid": "2x2", "size": 3}), 4), "collaboration q: unknown key(s) ['size'] in tiles (expected ['image', 'grid', 'overlap', 'assignment'])");
+        assert_eq!(
+            e(json!({"image": "1x4x4", "grid": "2x2", "size": 3}), 4),
+            "collaboration q: unknown key(s) ['size'] in tiles (expected ['image', 'grid', 'overlap', 'assignment'])"
+        );
         assert_eq!(e(json!({"grid": "2x2"}), 4), "collaboration q: tiles.image is missing");
         assert_eq!(e(json!({"image": "1x0x4", "grid": "2x2"}), 4), "collaboration q: tiles.image must hold positive integers, got '0'");
         assert_eq!(
@@ -406,12 +420,16 @@ mod tests {
             e(json!({"image": "1x4x4", "grid": "1x2", "assignment": {"tile_0": 0}}), 2),
             "collaboration q: tiles.assignment has no tile for member(s) ['tile_1']"
         );
-        assert_eq!(e(json!({"image": "1x4x4x4x4", "grid": "1x2"}), 2), "collaboration q: tiles.image must be CxHxW or HxW, got [1, 4, 4, 4, 4]");
+        assert_eq!(
+            e(json!({"image": "1x4x4x4x4", "grid": "1x2"}), 2),
+            "collaboration q: tiles.image must be CxHxW or HxW, got [1, 4, 4, 4, 4]"
+        );
     }
 
     #[test]
     fn the_example_project_validates() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiles_fusion_synthetic/dc_tiles_fusion_s1_w5.json");
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiles_fusion_synthetic/dc_tiles_fusion_s1_w5.json");
         let (dc, _) = DistributedConfig::from_json_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         let (errors, warnings) = validate(&dc);
         assert!(errors.is_empty(), "{errors:?}");

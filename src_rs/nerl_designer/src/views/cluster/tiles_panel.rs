@@ -69,9 +69,14 @@ pub fn editor(ui: &mut Ui, idx: usize, c: &mut Collaboration) {
         let num = tile_count(sec);
         let custom = sec.contains_key("assignment");
         let mut use_custom = custom;
-        if ui.checkbox(&mut use_custom, "Choose the tile of every member").on_hover_text("Off: member i takes tile i (JSON key assignment)").changed() {
+        if ui
+            .checkbox(&mut use_custom, "Choose the tile of every member")
+            .on_hover_text("Off: member i takes tile i (JSON key assignment)")
+            .changed()
+        {
             if use_custom {
-                let a: serde_json::Map<String, Value> = members.iter().enumerate().map(|(i, m)| (m.clone(), Value::from(i.min(num.saturating_sub(1))))).collect();
+                let a: serde_json::Map<String, Value> =
+                    members.iter().enumerate().map(|(i, m)| (m.clone(), Value::from(i.min(num.saturating_sub(1))))).collect();
                 sec.insert("assignment".into(), Value::Object(a));
             } else {
                 sec.shift_remove("assignment");
@@ -129,7 +134,7 @@ pub fn editor(ui: &mut Ui, idx: usize, c: &mut Collaboration) {
 /// A grid of at least `n` tiles, as square as possible (rows ≤ cols).
 pub fn grid_for(n: u32) -> (u32, u32) {
     let r = (n as f64).sqrt().floor().max(1.0) as u32;
-    let r = (1..=r).rev().find(|r| n % r == 0).unwrap_or(1);
+    let r = (1..=r).rev().find(|r| n.is_multiple_of(*r)).unwrap_or(1);
     (r, n / r)
 }
 
@@ -177,10 +182,19 @@ fn preview(ui: &mut Ui, spec: &TilesSpec) {
     p.rect(img, CornerRadius::same(4), c.raised, Stroke::new(1.0, c.border), egui::StrokeKind::Inside);
     let tile_col = palette::role::FED_CLIENT;
     for (i, r) in spec.rects.iter().enumerate() {
-        let tr = Rect::from_min_size(pos2(img.min.x + r.x0 as f32 * scale, img.min.y + r.y0 as f32 * scale), vec2(r.w as f32 * scale, r.h as f32 * scale));
+        let tr = Rect::from_min_size(
+            pos2(img.min.x + r.x0 as f32 * scale, img.min.y + r.y0 as f32 * scale),
+            vec2(r.w as f32 * scale, r.h as f32 * scale),
+        );
         let members = spec.members_of_tile(i);
         let colr = if members.is_empty() { palette::WARNING } else { tile_col };
-        p.rect(tr.shrink(1.0), CornerRadius::same(3), palette::alpha(colr, 36), Stroke::new(1.2, palette::alpha(colr, 200)), egui::StrokeKind::Inside);
+        p.rect(
+            tr.shrink(1.0),
+            CornerRadius::same(3),
+            palette::alpha(colr, 36),
+            Stroke::new(1.2, palette::alpha(colr, 200)),
+            egui::StrokeKind::Inside,
+        );
         let label = if members.is_empty() { format!("{i}: no member") } else { format!("{i}: {}", members.join(", ")) };
         let ink = palette::ink(mode, colr);
         let fitted = nerl_theme::text::fit_galley(&p, &label, FontId::proportional(10.5), ink, (tr.width() - 6.0).max(10.0));

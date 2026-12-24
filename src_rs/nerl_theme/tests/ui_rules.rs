@@ -193,7 +193,7 @@ fn labels_on_solid_fills_are_readable() {
 // ----- A-04: one red ----------------------------------------------------------
 
 /// Files still being redesigned (spheres); they join the rule once that work lands.
-const RED_EXEMPT: &[&str] = &["views/network.rs"];
+const RED_EXEMPT: &[&str] = &[];
 
 fn hsv(r: u8, g: u8, b: u8) -> (f32, f32, f32) {
     let (r, g, b) = (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);

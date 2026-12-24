@@ -1191,7 +1191,10 @@ mod tests {
     #[test]
     fn machines_list_the_api_with_the_main_server() {
         let mut dc = DistributedConfig::new_default();
-        assert_eq!(hosted_entities(&dc, 0), "client_1, router_1, source_1, mainServer + API");
+        assert_eq!(
+            hosted_entities(&dc, 0),
+            "client_1, router_1, source_1, mainServer + API"
+        );
         dc.devices.push(Device {
             name: "pc2".into(),
             ipv4: "10.0.0.2".into(),
@@ -1199,7 +1202,10 @@ mod tests {
         });
         dc.devices[0].entities.retain(|e| e != API_SERVER);
         dc.devices[1].entities.push(API_SERVER.into());
-        assert_eq!(hosted_entities(&dc, 0), "client_1, router_1, source_1, mainServer");
+        assert_eq!(
+            hosted_entities(&dc, 0),
+            "client_1, router_1, source_1, mainServer"
+        );
         assert!(hosted_entities(&dc, 1).starts_with("API endpoint of the main server"));
     }
 }

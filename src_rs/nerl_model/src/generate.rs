@@ -459,7 +459,8 @@ mod tests {
     fn generated_names_are_readable() {
         let readable = |n: &str| {
             let numbered = |prefix: &str| {
-                n.strip_prefix(prefix).is_some_and(|rest| !rest.is_empty() && rest.split('_').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())))
+                n.strip_prefix(prefix)
+                    .is_some_and(|rest| !rest.is_empty() && rest.split('_').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())))
             };
             ["device_", "router_", "source_", "client_", "worker_", "aggregator_client_", "aggregator_"].iter().any(|p| numbered(p))
                 || ["server_client", "fed_server", "global_server", "fuser", "mainServer", "apiServer"].contains(&n)

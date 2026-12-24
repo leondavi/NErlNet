@@ -3,13 +3,13 @@
 mod canvas;
 pub mod collab_panel;
 pub mod discover_panel;
-pub mod tiles_panel;
 mod export;
 pub mod inspector;
 mod layout;
 mod link_props;
 mod model;
 mod router_panel;
+pub mod tiles_panel;
 mod wizard;
 
 use crate::state::{Selection, State};

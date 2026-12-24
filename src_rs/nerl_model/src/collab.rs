@@ -715,7 +715,8 @@ mod tests {
     /// Legacy type-7 tile groups become voting fusion collaborations with a fuser.
     #[test]
     fn legacy_tile_groups_become_fusion_with_tiles() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiles3_mnist_example/dc_12w_12c_13d_4s_4r_tiles_rr.json");
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiles3_mnist_example/dc_12w_12c_13d_4s_4r_tiles_rr.json");
         let (mut dc, _) = DistributedConfig::from_json_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         let before = dc.workers.len();
         let notes = convert_legacy_tiles(&mut dc);
@@ -731,7 +732,10 @@ mod tests {
         // the fuser sits with the first member and the result validates
         let fuser_client = dc.clients.iter().find(|cl| cl.workers.contains(&"fuser".to_string())).unwrap();
         assert!(fuser_client.workers.contains(&c.roles.members.as_ref().unwrap()[0]));
-        let errors: Vec<_> = crate::validate::validate_collaborations(&dc, None).into_iter().filter(|i| i.severity == crate::validate::Severity::Error).collect();
+        let errors: Vec<_> = crate::validate::validate_collaborations(&dc, None)
+            .into_iter()
+            .filter(|i| i.severity == crate::validate::Severity::Error)
+            .collect();
         assert!(errors.is_empty(), "{errors:#?}");
         // and the converted file loads again
         let text = dc.to_json_string(true);

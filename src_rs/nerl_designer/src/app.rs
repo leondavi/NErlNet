@@ -450,7 +450,7 @@ impl DesignerApp {
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                 ui.add_space(8.0);
                 ui.label(RichText::new(format!("Nerlnet v{VERSION}")).small().color(c.text_faint));
-                // original colours (on its white card in dark mode), smaller rather than dimmed
+                // the logo asset as it is (original colours), smaller rather than dimmed
                 ui.add(nerl_theme::assets::logo(self.mode()).fit_to_exact_size(egui::vec2(96.0, 86.0)));
             });
         });

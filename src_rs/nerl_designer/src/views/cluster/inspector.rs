@@ -70,7 +70,9 @@ pub fn api_endpoint_editor(ui: &mut Ui, id: &str, dc: &mut DistributedConfig) {
         checked_field(ui, &mut dc.api_endpoint_mut().port, 120.0, valid_port, "port");
         ui.end_row();
         crate::widgets::field_label(ui, "api.args");
-        ui.add(egui::TextEdit::singleline(&mut dc.api_endpoint_mut().args).desired_width(ui.spacing().text_edit_width).hint_text("optional"));
+        ui.add(
+            egui::TextEdit::singleline(&mut dc.api_endpoint_mut().args).desired_width(ui.spacing().text_edit_width).hint_text("optional"),
+        );
         ui.end_row();
     });
 }

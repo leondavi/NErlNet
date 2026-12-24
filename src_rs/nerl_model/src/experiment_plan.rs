@@ -471,7 +471,15 @@ pub fn tile_values(dc: Option<&DistributedConfig>) -> HashMap<String, u64> {
 
 /// Bytes of all the sends of a piece: tile members receive their tile (plus
 /// the labels in training), other targets the whole row.
-fn piece_bytes(e: &Experiment, training: bool, targets: &[String], tiles: &HashMap<String, u64>, bs: u64, ty: &str, sends: u64) -> Option<u64> {
+fn piece_bytes(
+    e: &Experiment,
+    training: bool,
+    targets: &[String],
+    tiles: &HashMap<String, u64>,
+    bs: u64,
+    ty: &str,
+    sends: u64,
+) -> Option<u64> {
     let full = values_per_sample(e, training);
     let labels = if training { parse_u64(&e.num_of_labels).unwrap_or(0) } else { 0 };
     let per_target: Vec<u64> = targets.iter().map(|w| tiles.get(w).map(|t| t + labels).unwrap_or(full)).collect();
@@ -967,7 +975,10 @@ mod tests {
         let mut dc = DistributedConfig::new_default();
         dc.sources[0].frequency = "50".into();
         dc.sources[0].epochs = "2".into();
-        let e = exp(vec![("training", vec![piece("source_1", 0, 100, "worker_1")]), ("prediction", vec![piece("source_1", 5_000, 10, "worker_1")])]);
+        let e = exp(vec![
+            ("training", vec![piece("source_1", 0, 100, "worker_1")]),
+            ("prediction", vec![piece("source_1", 5_000, 10, "worker_1")]),
+        ]);
         let st = piece_stats(&e, Some(&dc));
         assert_eq!(st[0].delivery.sends, 200); // 2 epochs in training
         assert_eq!(st[0].duration, Some(4.0));

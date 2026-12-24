@@ -1465,7 +1465,9 @@ mod tests {
         crate::links::set_number(&mut cm, "client_1->source_1", "latencyMs", "5");
         let errs: Vec<Issue> = validate_conn(&cm, &dc).into_iter().filter(|i| i.severity == Severity::Error).collect();
         assert_eq!(errs.len(), 2, "{errs:?}");
-        assert!(errs.iter().any(|i| i.loc == Loc::Link("router_1".into(), "client_1".into()) && i.message.contains("lossPct must be <= 100")));
+        assert!(errs
+            .iter()
+            .any(|i| i.loc == Loc::Link("router_1".into(), "client_1".into()) && i.message.contains("lossPct must be <= 100")));
         assert!(errs.iter().any(|i| i.message.contains("client_1 and source_1 are not adjacent")));
         // removing the link removes its properties
         cm.disconnect("client_1", "router_1");
@@ -1484,7 +1486,7 @@ mod tests {
         cm.connect("router_1", "r2", |n| n.starts_with('r')).unwrap();
         cm.connect("r2", "r3", |n| n.starts_with('r')).unwrap();
         cm.disconnect("router_1", "r3"); // a chain r1 - r2 - r3: c1 reaches r3 in 3 hops
-                                   // the DC reports the policy once
+                                         // the DC reports the policy once
         let dc_issues = validate_dc(&dc);
         let unknown =
             dc_issues.iter().find(|i| i.message == "router r2: unknown policy 7, using 0 (shortest path)").expect("policy warning");

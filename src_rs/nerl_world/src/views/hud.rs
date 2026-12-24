@@ -160,7 +160,8 @@ pub fn radial_gauge(
         size / 2.0 - 10.0,
         fraction,
         color,
-        c.border,
+        // a visible track (about 3:1 against the page), so an empty gauge still reads as a gauge
+        nerl_theme::palette::alpha(c.text_faint, 170),
         center,
         c.text,
     );

@@ -400,7 +400,8 @@ fn slices(v: &mut ExperimentView, ui: &mut Ui, e: &mut Experiment, env: &Env, pi
                 .response
                 .on_hover_text(src_name);
             let oor = notes.iter().find(|n| n.0 == Severity::Error).map(|n| n.1.clone());
-            common::int_field(ui, &mut sp.starting_sample, 0, if compact { 72.0 } else { 96.0 }, None).on_hover_text(common::tip("startingSample"));
+            common::int_field(ui, &mut sp.starting_sample, 0, if compact { 72.0 } else { 96.0 }, None)
+                .on_hover_text(common::tip("startingSample"));
             ui.horizontal(|ui| {
                 common::int_field(ui, &mut sp.num_of_batches, 1, if compact { 60.0 } else { 80.0 }, oor.as_deref());
                 if let (Some(t), Some(r)) = (total, plan::piece_range(sp, bs)) {
@@ -426,7 +427,8 @@ fn slices(v: &mut ExperimentView, ui: &mut Ui, e: &mut Experiment, env: &Env, pi
                         let samples = format!("{} samples{share}", int(r.len()));
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
-                            let rows = ui.label(RichText::new(format!("rows {} – {}", int(r.start), int(r.last()))).size(12.5).color(c.text));
+                            let rows =
+                                ui.label(RichText::new(format!("rows {} – {}", int(r.start), int(r.last()))).size(12.5).color(c.text));
                             if compact {
                                 rows.on_hover_text(samples);
                             } else {
