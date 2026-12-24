@@ -226,11 +226,11 @@ mod tests {
         let dc = DistributedConfig::new_default();
         let mut cm = ConnectionMap::star(&dc);
         assert!(cm.unreachable_from_main(&dc).is_empty());
-        cm.disconnect("r1", "s1");
-        assert_eq!(cm.unreachable_from_main(&dc), vec!["s1".to_string()]);
+        cm.disconnect("router_1", "source_1");
+        assert_eq!(cm.unreachable_from_main(&dc), vec!["source_1".to_string()]);
         let is_router = |n: &str| n.starts_with('r');
-        assert!(cm.connect("c1", "s1", is_router).is_err());
-        cm.connect("s1", "r1", is_router).unwrap();
+        assert!(cm.connect("client_1", "source_1", is_router).is_err());
+        cm.connect("source_1", "router_1", is_router).unwrap();
         assert!(cm.unreachable_from_main(&dc).is_empty());
     }
 

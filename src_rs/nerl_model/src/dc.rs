@@ -186,20 +186,22 @@ fn extend(m: &mut Map<String, Value>, extras: &Extras) {
 
 impl DistributedConfig {
     /// A minimal, valid single-device cluster.
+    /// A single-machine cluster with readable names: device_1 on 127.0.0.1
+    /// with the main server, router_1, source_1 and client_1 hosting worker_1.
     pub fn new_default() -> DistributedConfig {
         DistributedConfig {
             settings: Settings { frequency: "100".into(), batch_size: "50".into(), ..Default::default() },
             main_server: ServerCfg { port: "8081".into(), ..Default::default() },
             api_server: ServerCfg { port: "8082".into(), ..Default::default() },
             devices: vec![Device {
-                name: "pc1".into(),
+                name: "device_1".into(),
                 ipv4: "127.0.0.1".into(),
-                entities: ["c1", "r1", "s1", defs::API_SERVER, defs::MAIN_SERVER].iter().map(|s| s.to_string()).collect(),
+                entities: ["client_1", "router_1", "source_1", defs::API_SERVER, defs::MAIN_SERVER].iter().map(|s| s.to_string()).collect(),
                 ..Default::default()
             }],
-            routers: vec![Router { name: "r1".into(), port: "8086".into(), policy: "0".into(), ..Default::default() }],
+            routers: vec![Router { name: "router_1".into(), port: "8086".into(), policy: "0".into(), ..Default::default() }],
             sources: vec![Source {
-                name: "s1".into(),
+                name: "source_1".into(),
                 port: "8085".into(),
                 frequency: "100".into(),
                 policy: "0".into(),
@@ -207,8 +209,8 @@ impl DistributedConfig {
                 source_type: "0".into(),
                 ..Default::default()
             }],
-            clients: vec![Client { name: "c1".into(), port: "8083".into(), workers: vec!["w1".into()], ..Default::default() }],
-            workers: vec![DcWorker { name: "w1".into(), model: Worker::new_torch_default(), ..Default::default() }],
+            clients: vec![Client { name: "client_1".into(), port: "8083".into(), workers: vec!["worker_1".into()], ..Default::default() }],
+            workers: vec![DcWorker { name: "worker_1".into(), model: Worker::new_torch_default(), ..Default::default() }],
             ..Default::default()
         }
     }
@@ -808,10 +810,10 @@ mod tests {
     #[test]
     fn rename_and_names() {
         let mut dc = DistributedConfig::new_default();
-        assert_eq!(dc.next_free_name("r"), "r2");
-        dc.rename("c1", "client_a");
+        assert_eq!(dc.next_free_name("router_"), "router_2");
+        dc.rename("client_1", "client_a");
         assert_eq!(dc.devices[0].entities[0], "client_a");
-        assert_eq!(dc.owner_client("w1"), Some(0));
+        assert_eq!(dc.owner_client("worker_1"), Some(0));
         assert_eq!(dc.next_free_port(8081), "8084");
     }
 
@@ -860,7 +862,7 @@ mod tests {
         assert_eq!(dc.entity_port(defs::API_SERVER).as_deref(), Some("9000"));
         assert_eq!(dc.api_endpoint_mut().args, "--x");
         assert_eq!(display_name(defs::API_SERVER), "the main server's API endpoint");
-        assert_eq!(display_name("r1"), "r1");
+        assert_eq!(display_name("router_1"), "router_1");
     }
 
     #[test]
@@ -892,16 +894,16 @@ mod tests {
         assert!(dc.port_conflicts(0).is_empty());
         dc.routers[0].port = dc.clients[0].port.clone(); // r1 and c1 on 8083
         let c = dc.port_conflicts(0);
-        assert_eq!(c, vec![PortConflict { port: "8083".into(), entities: vec!["c1".into(), "r1".into()] }]);
-        assert_eq!(dc.port_conflict_of("r1").map(|c| c.port), Some("8083".into()));
-        assert!(dc.port_conflict_of("s1").is_none());
+        assert_eq!(c, vec![PortConflict { port: "8083".into(), entities: vec!["client_1".into(), "router_1".into()] }]);
+        assert_eq!(dc.port_conflict_of("router_1").map(|c| c.port), Some("8083".into()));
+        assert!(dc.port_conflict_of("source_1").is_none());
         // the fix picks a port nobody uses (8084 is free, 8085 is s1)
-        assert_eq!(dc.use_free_port("r1").as_deref(), Some("8084"));
+        assert_eq!(dc.use_free_port("router_1").as_deref(), Some("8084"));
         assert!(dc.port_conflicts(0).is_empty());
         assert!(dc.port_conflicts(7).is_empty());
         // the same port on two different devices is not a conflict
         dc.devices.push(Device { name: "pc2".into(), ipv4: "10.0.0.2".into(), ..Default::default() });
-        dc.assign_entity("s1", 1);
+        dc.assign_entity("source_1", 1);
         dc.sources[0].port = dc.clients[0].port.clone();
         assert!(dc.port_conflicts(0).is_empty() && dc.port_conflicts(1).is_empty());
         assert!(!dc.set_entity_port("nope", "1"));

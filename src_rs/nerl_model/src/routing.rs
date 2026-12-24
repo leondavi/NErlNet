@@ -1818,28 +1818,28 @@ mod tests {
     fn project_routing_and_editing_helpers() {
         let mut dc = DistributedConfig::new_default();
         dc.routers.push(crate::dc::Router { name: "r2".into(), port: "8090".into(), policy: "1".into(), ..Default::default() });
-        let mut cm = ConnectionMap::from_value(&json!({"connectionsMap": {"r1": ["mainServer", "r2"], "r2": ["c1"]}})).unwrap();
+        let mut cm = ConnectionMap::from_value(&json!({"connectionsMap": {"router_1": ["mainServer", "r2"], "r2": ["client_1"]}})).unwrap();
         let r = for_project(&dc, &cm);
         assert!(r.ok, "{:?}", r.errors);
-        assert_eq!(r.next_hop("r1", "c1"), Some("r2"));
-        assert!(set_link_cost(&mut cm, "r1<->r2", "3"));
-        assert!(set_static_route(&mut cm, "r1", "c1", "r2"));
-        assert_eq!(static_routes_of(&cm, "r1"), vec![("c1".to_string(), "r2".to_string())]);
-        assert_eq!(link_cost_text(&cm, "r1<->r2").as_deref(), Some("3"));
+        assert_eq!(r.next_hop("router_1", "client_1"), Some("r2"));
+        assert!(set_link_cost(&mut cm, "router_1<->r2", "3"));
+        assert!(set_static_route(&mut cm, "router_1", "client_1", "r2"));
+        assert_eq!(static_routes_of(&cm, "router_1"), vec![("client_1".to_string(), "r2".to_string())]);
+        assert_eq!(link_cost_text(&cm, "router_1<->r2").as_deref(), Some("3"));
         let r = for_project(&dc, &cm);
         assert!(r.ok, "{:?}", r.errors);
-        assert_eq!(r.cost("r1", "r2"), 3);
-        assert!(r.is_static("r1", "c1"));
+        assert_eq!(r.cost("router_1", "r2"), 3);
+        assert!(r.is_static("router_1", "client_1"));
         rename_in_routing(&mut cm, "r2", "router2");
-        assert_eq!(static_routes_of(&cm, "r1"), vec![("c1".to_string(), "router2".to_string())]);
-        assert_eq!(link_cost_keys_for(&cm, "r1", "router2"), vec!["r1<->router2".to_string()]);
-        remove_link_from_routing(&mut cm, "r1", "router2");
+        assert_eq!(static_routes_of(&cm, "router_1"), vec![("client_1".to_string(), "router2".to_string())]);
+        assert_eq!(link_cost_keys_for(&cm, "router_1", "router2"), vec!["router_1<->router2".to_string()]);
+        remove_link_from_routing(&mut cm, "router_1", "router2");
         assert!(routing_section(&cm).is_none(), "an empty routing section is removed");
-        set_static_route(&mut cm, "r1", "c1", "r2");
-        set_static_route(&mut cm, "r1", "c1", "");
+        set_static_route(&mut cm, "router_1", "client_1", "r2");
+        set_static_route(&mut cm, "router_1", "client_1", "");
         assert!(routing_section(&cm).is_none());
         set_link_cost(&mut cm, "default", "2");
-        remove_from_routing(&mut cm, "c1");
+        remove_from_routing(&mut cm, "client_1");
         assert_eq!(link_cost_text(&cm, "default").as_deref(), Some("2"));
     }
 

@@ -280,6 +280,6 @@ mod tests {
         let dc = DistributedConfig::new_default();
         let e = Experiment::generate_from_dc(&dc, "10");
         assert_eq!(e.phases.len(), 2);
-        assert_eq!(e.phases[0].pieces[0].workers, "w1");
+        assert_eq!(e.phases[0].pieces[0].workers, "worker_1");
     }
 }
