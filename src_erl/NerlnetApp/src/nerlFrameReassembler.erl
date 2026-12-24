@@ -6,14 +6,16 @@
 %%% add/2 runs in the calling process (the HTTP handler that received the
 %%% chunk, or a link sender that must convert a forwarded message to legacy):
 %%% chunks are stored in ?REASSEMBLY_ETS as {{part, Key, Idx}, Payload} next to
-%%% a {{meta, Key}, Received, Count, FirstSeenMs, Owner} row; the chunk that
+%%% a {{meta, Key}, Received, Count, LastChunkMs, Owner} row; the chunk that
 %%% completes the message gets the whole payload back. Chunks may arrive in any
 %%% order and duplicates are ignored. Key identifies the message at the
 %%% receiver, e.g. {Entity, Src, MsgId}.
 %%%
-%%% This process owns the table and drops messages that stayed incomplete for
-%%% longer than the timeout (counted as reassembly_timeouts in the transport
-%%% counters and in the stats of the receiving entity when Owner is one).
+%%% This process owns the table and drops incomplete messages that received
+%%% no chunk for longer than the timeout (counted as reassembly_timeouts in the
+%%% transport counters and in the stats of the receiving entity when Owner is
+%%% one). A message still arriving is kept however long its transfer takes (a
+%%% large model on a slow or busy link).
 %%% @end
 %%%-------------------------------------------------------------------
 -module(nerlFrameReassembler).
@@ -64,25 +66,28 @@ add_part(Key, #nerl_frame{chunk_idx = Idx, chunk_cnt = Cnt, flags = Flags, paylo
     false -> incomplete; % duplicate chunk
     true ->
       MetaKey = {meta, Key},
-      Received = ets:update_counter(?REASSEMBLY_ETS, MetaKey, {2, 1},
-                                    {MetaKey, 0, Cnt, erlang:monotonic_time(millisecond), Owner}),
+      Now = erlang:monotonic_time(millisecond),
+      Received = ets:update_counter(?REASSEMBLY_ETS, MetaKey, {2, 1}, {MetaKey, 0, Cnt, Now, Owner}),
       case Received >= Cnt of
-        false -> incomplete;
+        false ->
+          %% still arriving: the timeout runs from the latest chunk
+          ets:update_element(?REASSEMBLY_ETS, MetaKey, {4, Now}),
+          incomplete;
         true ->
-          Parts = [take_part(Key, I) || I <- lists:seq(0, Cnt - 1)],
+          Parts = [ets:take(?REASSEMBLY_ETS, {part, Key, I}) || I <- lists:seq(0, Cnt - 1)],
           ets:delete(?REASSEMBLY_ETS, MetaKey),
-          case nerlFrame:maybe_inflate(Flags, iolist_to_binary(Parts)) of
-            {ok, Whole} -> {complete, Whole};
-            {error, Reason} -> {error, {inflate_failed, Reason}}
+          case lists:member([], Parts) of
+            true -> {error, missing_chunks}; % a chunk deleted by a sweep racing with this message
+            false ->
+              case nerlFrame:maybe_inflate(Flags, iolist_to_binary([P || [{_, P}] <- Parts])) of
+                {ok, Whole} -> {complete, Whole};
+                {error, Reason} -> {error, {inflate_failed, Reason}}
+              end
           end
       end
   end.
 
-take_part(Key, Idx) ->
-  [{_, Payload}] = ets:take(?REASSEMBLY_ETS, {part, Key, Idx}),
-  Payload.
-
-%% @doc Drops the incomplete messages older than the timeout now.
+%% @doc Drops now the incomplete messages without a chunk for longer than the timeout.
 -spec sweep() -> non_neg_integer().
 sweep() -> gen_server:call(?SERVER, sweep).
 

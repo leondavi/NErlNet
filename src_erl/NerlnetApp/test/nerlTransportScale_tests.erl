@@ -12,6 +12,8 @@
 -include_lib("eunit/include/eunit.hrl").
 -include("../src/nerlTransport.hrl").
 
+-export([dispatch/3]).
+
 -define(T, nerlRouterPolicies_tests).
 
 transport_scale_test_() ->
@@ -25,7 +27,8 @@ transport_scale_test_() ->
           {"a detour does not copy the routing tables", fun detour_without_tables_copy/0},
           {"forwarding paths follow the route cache", fun forwarding_path_route_cache/0},
           {"linksProperties are not part of the config row", fun links_properties_row/0},
-          {"an idle link sender hibernates", fun idle_link_hibernates/0}]]}
+          {"an idle link sender hibernates", fun idle_link_hibernates/0},
+          {"an idle frame deliverer releases the messages it delivered", fun idle_deliverer_releases/0}]]}
    end}.
 
 frame_settings() -> #{<<"transport">> => #{<<"wire">> => <<"frame">>}}.
@@ -141,3 +144,23 @@ idle_link_hibernates() ->
   ?assertMatch(#{queue_lens := [0, 0, 0, 0]}, nerlLinkSender:info(Pid)), % wakes up and answers
   gen_tcp:close(Listen),
   nerlTransport:reset().
+
+%% bug: the frame deliverer of an entity kept the last messages it delivered
+%% (their payload binaries stay referenced from its heap until a collection,
+%% and an idle process is never collected): 8 MB per entity after a model
+%% or a large batch
+idle_deliverer_releases() ->
+  ?T:configure(frame_settings(), #{}),
+  {ok, Pid} = nerlLinkRegistry:deliverer(kidle),
+  Big = binary:copy(<<7>>, 8 * 1024 * 1024),
+  F = nerlFrame:new(?CLASS_DATA, 1, <<"batch">>, <<"s">>, [<<"kidle">>], Big),
+  Ref = make_ref(),
+  Pid ! {deliver, [F], kidle, #{actions => #{}, default => {?MODULE, #{}}}, {self(), Ref}},
+  receive {Ref, delivered} -> ok after 5000 -> error(not_delivered) end,
+  timer:sleep(?LINK_HIBERNATE_AFTER_MS + 500),
+  {binary, Bins} = process_info(Pid, binary),
+  ?assertEqual(0, lists:sum([Size || {_, Size, _} <- Bins])),
+  nerlTransport:reset().
+
+%% handler of the deliverer test
+dispatch(_Action, _Payload, _State) -> ok.

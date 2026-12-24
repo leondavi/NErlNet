@@ -126,9 +126,12 @@ handle_body(Body, State = #{entity := Self}) ->
       %% once, as on the legacy path); bytes: payload bytes of the frames (the
       %% payload of a whole message is term_to_binary(Body), what the legacy
       %% path counts as the external size of the message; the chunks of a
-      %% message add up to it)
-      nerlTransport:count_entity(Self, messages_received, length([x || #nerl_frame{chunk_idx = 0} <- Remote])),
-      nerlTransport:count_entity(Self, bytes_received, lists:sum([iolist_size(P) || #nerl_frame{payload = P} <- Remote])),
+      %% message add up to it). A frame also addressed to this entity is
+      %% counted once, by the entity handling its part (a router counts a
+      %% /broadcast it handles and forwards once as well).
+      Fwd = forward_only(Frames, Self),
+      nerlTransport:count_entity(Self, messages_received, length([x || #nerl_frame{chunk_idx = 0} <- Fwd])),
+      nerlTransport:count_entity(Self, bytes_received, lists:sum([iolist_size(P) || #nerl_frame{payload = P} <- Fwd])),
       {ok, N, Bytes} = nerlTransport:forward_frames(Self, Remote, {wait, ?LINK_FORWARD_ADMISSION_MS}),
       nerlTransport:count_entity(Self, messages_sent, N),
       nerlTransport:count_entity(Self, bytes_sent, Bytes)
@@ -158,7 +161,10 @@ deliver_ordered(Frames, Self, State) ->
     {error, _} -> lists:foreach(fun(F) -> deliver(F, Self, State) end, Frames)
   end.
 
-%% @private deliverer process (started by nerlLinkRegistry:deliverer/1)
+%% @private deliverer process (started by nerlLinkRegistry:deliverer/1). An
+%% idle deliverer hibernates like an idle link sender: its heap still
+%% references the payloads it delivered last (a model, a large batch), which
+%% are released only by a collection.
 deliverer_loop() ->
   receive
     {deliver, Frames, Self, State, ReplyTo} ->
@@ -169,6 +175,8 @@ deliverer_loop() ->
       end,
       deliverer_loop();
     stop -> ok
+  after ?LINK_HIBERNATE_AFTER_MS ->
+    erlang:hibernate(?MODULE, deliverer_loop, [])
   end.
 
 %% frames (or parts of their destination lists) for this entity / for others
@@ -186,6 +194,11 @@ split(Frames, Self) ->
                       end
                   end
               end, {[], []}, Frames).
+
+%% frames none of whose destinations is this entity
+forward_only(Frames, Self) ->
+  SelfBin = atom_to_binary(Self),
+  [F || F = #nerl_frame{dsts = Dsts} <- Frames, not lists:member(SelfBin, Dsts)].
 
 deliver(F = #nerl_frame{src = Src, msg_id = Id, flags = Flags}, Self, State) ->
   case nerlFrame:is_chunk(F) of
