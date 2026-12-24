@@ -107,7 +107,7 @@ pub fn dashboard(
         }
         hud::hud_tile(
             ui,
-            "Round p50 / p95",
+            "Round time (median / slowest)",
             &format!(
                 "{} / {}",
                 fmt_opt(st.duration_p50, 2),

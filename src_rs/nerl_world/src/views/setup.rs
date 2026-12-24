@@ -1132,7 +1132,7 @@ fn validation_panel(app: &mut NerlWorldApp, ui: &mut Ui) {
         }
     });
     ui.label(
-        RichText::new("Structure (nerl_model) + execution checks (this host, dataset, artifacts).")
+        RichText::new("Checks the files and what the run needs on this machine (dataset, model files).")
             .size(11.0)
             .color(col.text_faint),
     );

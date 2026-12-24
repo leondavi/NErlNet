@@ -193,7 +193,7 @@ pub fn show(ui: &mut Ui, st: &mut State, idx: usize) {
             }
         }
         ui.end_row();
-        row_label(ui, "Token", "Groups messages of this collaboration. Default: first 5 hex chars of sha256(name)");
+        row_label(ui, "Group id", "Tags the messages of this collaboration (JSON key token). Default: the first 5 hex characters of sha256(name)");
         let mut t = c.token.clone().unwrap_or_default();
         if ui.add(egui::TextEdit::singleline(&mut t).desired_width(110.0).hint_text(format!("{} (auto)", default_token(&c.name)))).changed()
         {

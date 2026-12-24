@@ -223,7 +223,7 @@ fn card(
                 let st = step_led(p, &f);
                 ui.horizontal(|ui| {
                     row_led(ui, st.led);
-                    if link(ui, &format!("{}. {} — {}", p.step(), p.title(), st.tip)) {
+                    if link(ui, &format!("{}. {}: {}", p.step(), p.title(), st.tip)) {
                         action = Some(CardAction::Go(p));
                     }
                 });
@@ -372,7 +372,7 @@ fn prepare_details(
                     crate::doctor::CheckStatus::Fail => ("✗", palette::ERROR),
                 };
                 ui.label(RichText::new(sym).color(color).strong());
-                if link(ui, &format!("{} — {}", chk.title, chk.detail)) {
+                if link(ui, &format!("{}: {}", chk.title, chk.detail)) {
                     action = Some(CardAction::Go(Page::Doctor));
                 }
             });
@@ -408,16 +408,17 @@ fn execution_details(ui: &mut Ui, app: &NerlWorldApp) -> Option<CardAction> {
         };
         ui.horizontal(|ui| {
             row_led(ui, led);
-            let lat = d
-                .latency_ms
-                .map(|l| format!("{l:.1} ms"))
-                .unwrap_or_else(|| "—".into());
             let state = d
                 .init
                 .as_ref()
                 .map(|s| s.state.clone())
                 .unwrap_or_else(|| d.health.label().to_string());
-            if link(ui, &format!("{} · {} · {lat} · {state}", d.name, d.ip)) {
+            // the latency only when there is one (no "—" placeholder in a sentence)
+            let text = match d.latency_ms {
+                Some(l) => format!("{} · {} · {state} · {l:.1} ms", d.name, d.ip),
+                None => format!("{} · {} · {state}", d.name, d.ip),
+            };
+            if link(ui, &text) {
                 action = Some(CardAction::Logs(d.name.clone()));
             }
         });

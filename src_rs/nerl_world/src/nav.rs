@@ -297,7 +297,7 @@ pub fn step_led(page: Page, f: &NavFacts) -> LedState {
                 led(
                     Led::Red,
                     format!(
-                        "{} in Setup — click to fix",
+                        "{} in Setup. Click to fix",
                         plural(f.config_errors, "validation error")
                     ),
                 )
@@ -329,7 +329,7 @@ pub fn step_led(page: Page, f: &NavFacts) -> LedState {
                 led(
                     Led::Red,
                     format!(
-                        "{} — see the fix commands",
+                        "{}. See the fix commands",
                         plural(f.doctor_fail, "environment problem")
                     ),
                 )
@@ -357,7 +357,7 @@ pub fn step_led(page: Page, f: &NavFacts) -> LedState {
                 led(
                     Led::Red,
                     format!(
-                        "Nerlnet failed on {} — open the log",
+                        "Nerlnet failed on {}. Open the log",
                         plural(f.devices_failed, "device")
                     ),
                 )
@@ -367,12 +367,12 @@ pub fn step_led(page: Page, f: &NavFacts) -> LedState {
                 led(
                     Led::Amber,
                     format!(
-                        "Nerlnet runs on {}/{} devices — launch the rest",
+                        "Nerlnet runs on {}/{} devices. Launch the rest",
                         f.devices_listening, f.devices
                     ),
                 )
             } else {
-                led(Led::Off, "Nerlnet is stopped — launch it or press Check")
+                led(Led::Off, "Nerlnet is stopped. Launch it or press Check")
             }
         }
         Page::Machines => {
@@ -391,17 +391,17 @@ pub fn step_led(page: Page, f: &NavFacts) -> LedState {
             } else {
                 led(
                     Led::Red,
-                    "No machine is reachable — check IPs and that Nerlnet runs",
+                    "No machine is reachable. Check the addresses and that Nerlnet runs",
                 )
             }
         }
         Page::Run => match f.run {
-            RunFact::None => led(Led::Off, "No run yet — press Run experiment"),
+            RunFact::None => led(Led::Off, "No run yet. Press Run experiment"),
             RunFact::Starting => led(Led::Blue, "Starting the run…"),
             RunFact::Running => led(Led::GreenPulse, "Running"),
             RunFact::Paused => led(Led::GreenPulse, "Paused between phases (step mode)"),
-            RunFact::Completed => led(Led::Teal, "Finished — open the results"),
-            RunFact::Failed => led(Led::Red, "The run failed — see the error and suggested fix"),
+            RunFact::Completed => led(Led::Teal, "Finished. Open the results"),
+            RunFact::Failed => led(Led::Red, "The run failed. See the error and suggested fix"),
             RunFact::Cancelled => led(Led::Off, "Stopped by the user"),
         },
         Page::Monitor => {
@@ -409,7 +409,7 @@ pub fn step_led(page: Page, f: &NavFacts) -> LedState {
                 led(
                     Led::Amber,
                     format!(
-                        "{} — open the Alerts tab",
+                        "{}. Open the Alerts tab",
                         plural(f.active_alerts, "active alert")
                     ),
                 )

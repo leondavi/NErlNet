@@ -556,7 +556,7 @@ fn device_card(app: &mut NerlWorldApp, ui: &mut Ui, name: &str, selected: &mut O
                 for m in LaunchMode::ALL {
                     cfg_changed |= ui.selectable_value(&mut cfg.mode, m, m.label()).changed();
                 }
-                ui.label(RichText::new("NerlnetRun.sh args").color(col.text_weak));
+                ui.label(RichText::new("Start options").color(col.text_weak)).on_hover_text("Arguments passed to NerlnetRun.sh on this device");
                 cfg_changed |= ui
                     .add(egui::TextEdit::singleline(&mut cfg.run_args).desired_width(150.0))
                     .changed();
