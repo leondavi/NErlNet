@@ -334,7 +334,7 @@ nerldesigner exp_my.json --focus exp_my.json     # start on the page that matche
               <thead><tr><th scope="col">Group</th><th scope="col">Fields (default)</th></tr></thead>
               <tbody>
                 <tr><td>Workers</td><td>Worker batch timeout (120000 ms)</td></tr>
-                <tr><td>Transport</td><td>Wire format (legacy HTTP per message, or frames — chunked, traffic classes) · Local fast path (off) · Largest chunk (1048576 bytes) · Requests in flight (2) · Random seed (0)</td></tr>
+                <tr><td>Transport</td><td>Wire format (frames by default — chunked, traffic classes; or legacy HTTP per message) · Local fast path (off) · Largest chunk (1048576 bytes) · Requests in flight (2) · Random seed (0)</td></tr>
                 <tr><td>Queue limits</td><td>Control (0) · Federated updates (64) · Data batches (256) · Bulk transfers (16) messages</td></tr>
                 <tr><td>Flow control</td><td>Credit-based flow control (off) · Initial credits (8) · Credit batch (4) · Credit wait (5000 ms)</td></tr>
                 <tr><td>Results</td><td>Results format (automatic, JSON, binary NRES v1) · Results chunk size (4194304 bytes) · Flush interval (2000 ms)</td></tr>
