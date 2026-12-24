@@ -11,7 +11,7 @@
 %% ---------------------------------------------------------------------------
 -define(NS_DEFAULT_WORKER_BATCH_TIMEOUT_MS, 120000). % 0 disables the timeout
 
--define(NS_DEFAULT_TRANSPORT_WIRE, legacy).          % legacy | frame
+-define(NS_DEFAULT_TRANSPORT_WIRE, frame).           % frame | legacy (frame is the default since 1.7.2)
 -define(NS_TRANSPORT_WIRES, [legacy, frame]).
 -define(NS_DEFAULT_TRANSPORT_LOCAL_FAST_PATH, false).
 -define(NS_DEFAULT_TRANSPORT_MAX_CHUNK_BYTES, 1048576).

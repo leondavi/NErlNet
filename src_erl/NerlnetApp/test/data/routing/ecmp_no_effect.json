@@ -112,7 +112,7 @@
       "failover": {"failThreshold": 3, "holdDownMs": 5000, "revert": "never", "revertQuietMs": 1000},
       "routeStats": false,
       "ttl": 16,
-      "wire": "legacy"
+      "wire": "frame"
     },
     "static": {},
     "warnings": []

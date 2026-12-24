@@ -394,7 +394,7 @@
       "failover": {"failThreshold": 3, "holdDownMs": 5000, "revert": "never", "revertQuietMs": 1000},
       "routeStats": false,
       "ttl": 16,
-      "wire": "legacy"
+      "wire": "frame"
     },
     "static": {},
     "warnings": ["route r1 → c3 passes through c1; only routers forward legacy messages", "route r1 → r3 passes through c1; only routers forward legacy messages", "route r1 → s3 passes through c1; only routers forward legacy messages"]

@@ -14,7 +14,7 @@
 %%% Parsed map (atom keys):
 %%%   batchSize, frequency                      required positive integers
 %%%   workerBatchTimeoutMs                      120000 (0 disables)
-%%%   transport   #{wire legacy|frame, localFastPath, maxChunkBytes,
+%%%   transport   #{wire frame (default) | legacy, localFastPath, maxChunkBytes,
 %%%                 queueLimits #{control, fl, data, bulk}, pipelining, seed}
 %%%     pipelining  requests in flight on one link connection (default 2).
 %%%                 Only requests holding data/bulk messages are pipelined,

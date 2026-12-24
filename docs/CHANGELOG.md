@@ -8,6 +8,20 @@ The 1.7 line is named **Serotonin**, following the release-name convention (Epin
 Oxytocin, Vasopressin, Endorphins, Neuropeptide, Dopamine). The release name is kept in
 `RELEASE_NAME`; `nerlnet --version` prints it.
 
+- **The frame wire is now the default** (`nerlnetSettings.transport.wire`, docs/Routing.md). A DC
+  file without a `transport.wire` setting now uses binary NerlFrames on `/nerlFrame`: small
+  messages are coalesced, large ones are chunked so control messages are not stuck behind them, and
+  any entity can forward. Measured with the transport benchmark: 9.6x more 1 KB messages per second
+  than the legacy wire, 4.2x for broadcasts, 3.7x through three routers, and in a cluster of 111
+  entities and 11 routers on one node, 15x more messages per second at 4.4x less CPU per message. Router failover (`"failover": "true"`) works without further settings, because it
+  needs frames. A casting source now sends one `batchMulti` message per batch for all of its clients.
+  Set `"transport": {"wire": "legacy"}` to keep the previous behaviour.
+  *Compatibility.* Every 1.7.x device accepts frames, whatever its own setting. Messages to the
+  apiServer always use the legacy wire. A peer that answers `404` on `/nerlFrame` is switched to the
+  legacy wire for that link automatically (transport counter `link_downgrades`). Devices older than
+  1.7 do not understand frames, and a 1.6 main server answers every unknown path with `200`, so
+  frames sent to it would be lost without that downgrade. In a cluster with devices older than 1.7,
+  set `"wire": "legacy"`.
 - **Sources keep their frequency** (docs/DataPath.md). A source paces its batches on a
   microsecond schedule: 100 Hz is now 100.0 Hz (was 91 Hz), 1000 Hz is 1000 Hz (was 500 Hz), and
   frequencies above 2000 Hz are paced (were unlimited).

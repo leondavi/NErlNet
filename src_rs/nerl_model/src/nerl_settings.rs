@@ -75,7 +75,7 @@ const fn spec(path: &'static [&'static str], kind: Kind, default: &'static str, 
 /// Every advanced setting, in `nerlSettings:schema/0` order.
 pub const SPECS: &[Spec] = &[
     spec(&["workerBatchTimeoutMs"], Kind::NonNegInt, "120000", "general"),
-    spec(&["transport", "wire"], Kind::Enum(NS_TRANSPORT_WIRES), "legacy", "transport"),
+    spec(&["transport", "wire"], Kind::Enum(NS_TRANSPORT_WIRES), "frame", "transport"),
     spec(&["transport", "localFastPath"], Kind::Bool, "false", "transport"),
     spec(&["transport", "maxChunkBytes"], Kind::PosInt, "1048576", "transport"),
     spec(&["transport", "pipelining"], Kind::PosInt, "2", "transport"),

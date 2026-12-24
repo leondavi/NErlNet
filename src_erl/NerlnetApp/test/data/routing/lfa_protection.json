@@ -1,6 +1,6 @@
 {
   "name": "lfa_protection",
-  "description": "Ring, policy 0, failover on every router (transport wire legacy: no-effect warnings): node and link protecting loop-free alternates and coverage infos.",
+  "description": "Ring, policy 0, failover on every router (transport wire set to legacy: no-effect warnings): node and link protecting loop-free alternates and coverage infos.",
   "input": {
     "conn": {
       "connectionsMap": {
@@ -11,6 +11,7 @@
       }
     },
     "dc": {
+      "nerlnetSettings": {"transport": {"wire": "legacy"}},
       "routers": [
         {"failover": "true", "name": "r1", "policy": "0", "port": "8086"},
         {"failover": "true", "name": "r2", "policy": "0", "port": "8086"},

@@ -17,7 +17,7 @@ defaults_test() ->
   ?assertEqual(50, maps:get(batchSize, S)),
   ?assertEqual(60, maps:get(frequency, S)),
   ?assertEqual(120000, maps:get(workerBatchTimeoutMs, S)),
-  ?assertEqual(#{wire => legacy, localFastPath => false, maxChunkBytes => 1048576,
+  ?assertEqual(#{wire => frame, localFastPath => false, maxChunkBytes => 1048576,
                  queueLimits => #{control => 0, fl => 64, data => 256, bulk => 16},
                  pipelining => 2, seed => 0}, maps:get(transport, S)),
   ?assertEqual(#{enabled => false, initialCredits => 8, creditBatch => 4, creditWaitMs => 5000},
@@ -73,19 +73,19 @@ get_without_table_test() ->
   %% nerlnet_data does not exist in this test process
   ?assertEqual(undefined, ets:whereis(nerlnet_data)),
   ?assertEqual(120000, nerlSettings:get(workerBatchTimeoutMs)),
-  ?assertEqual(legacy, nerlSettings:get([transport, wire])),
+  ?assertEqual(frame, nerlSettings:get([transport, wire])), % frame is the default wire since 1.7.2
   ?assertEqual(my_default, nerlSettings:get(workerBatchTimeoutMs, my_default)),
   ?assertError({unknown_setting, batchSize}, nerlSettings:get(batchSize)).
 
 get_from_ets_test() ->
   nerlnet_data = ets:new(nerlnet_data, [named_table, set]),
   try
-    {ok, S} = nerlSettings:parse(maps:merge(?MIN, #{<<"transport">> => #{<<"wire">> => <<"frame">>}})),
+    {ok, S} = nerlSettings:parse(maps:merge(?MIN, #{<<"transport">> => #{<<"wire">> => <<"legacy">>}})),
     true = nerlSettings:store(S),
     ?assertEqual(50, nerlSettings:get(batchSize)),
-    ?assertEqual(frame, nerlSettings:get([transport, wire])),
+    ?assertEqual(legacy, nerlSettings:get([transport, wire])),
     ?assertEqual(64, nerlSettings:get([transport, queueLimits, fl])),
-    ?assertEqual(frame, nerlSettings:get([transport, wire], legacy)),
+    ?assertEqual(legacy, nerlSettings:get([transport, wire], frame)),
     ?assertEqual(none, nerlSettings:get(noSuchKey, none)),
     ?assertError({unknown_setting, noSuchKey}, nerlSettings:get(noSuchKey))
   after

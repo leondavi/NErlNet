@@ -250,7 +250,7 @@ self_loop_is_ignored_test() ->
 defaults_without_config_test() ->
   {ok, T, [], []} = nerlRouting:compute(#{graph => [{r1, c1}, {c1, r1}]}),
   ?assertEqual([], maps:get(routers, T)),
-  ?assertEqual(#{ttl => 16, route_stats => false, wire => legacy,
+  ?assertEqual(#{ttl => 16, route_stats => false, wire => frame,
                  failover => #{fail_threshold => 3, hold_down_ms => 5000, revert => never,
                                revert_quiet_ms => 1000}}, maps:get(settings, T)),
   ?assertEqual(c1, nerlRouting:next_hop(T, r1, c1)).

@@ -512,6 +512,16 @@ adapter(Other) ->
   fail("unknown transport ~p (legacy|frame)", [Other]).
 
 legacy_setup(#{host := Host, sinks := Sinks}) ->
+  %% transport.wire = "legacy" stated explicitly: frame is the default wire
+  %% since 1.7.2
+  case ets:whereis(nerlnet_data) of
+    undefined -> ets:new(nerlnet_data, [named_table, public, set]);
+    _ -> ok
+  end,
+  {ok, Settings} = nerlSettings:parse(#{<<"batchSize">> => 1, <<"frequency">> => 1,
+                                        <<"transport">> => #{<<"wire">> => <<"legacy">>}}),
+  nerlSettings:store(Settings),
+  ok = nerlTransport:configure(#{}),
   %% open the router listener first (port 0 = any free port), then build the
   %% communication graph with the real port, start routerGenserver and install
   %% the same dispatch nerlnetApp_app:createRouters/2 installs

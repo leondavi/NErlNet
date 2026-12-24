@@ -483,7 +483,7 @@ add_credits(Body) ->
 %% clients (routers regroup it by next hop) instead of one message per worker
 batch_multi_enabled(Method, ClientWorkerPairs) ->
   integer_to_list(Method) =:= ?SOURCE_POLICY_CASTING_IDX andalso length(ClientWorkerPairs) > 1
-    andalso nerlSettings:get([transport, wire], legacy) =:= frame.
+    andalso nerlSettings:get([transport, wire]) =:= frame. % the built-in default (frame) when no settings are stored
 
 %% Reply for get_source_nif_ref calls
 source_nif_ref_reply() ->

@@ -91,14 +91,14 @@ impl Default for FailoverSettings {
 pub struct RoutingSettings {
     pub ttl: i64,
     pub route_stats: bool,
-    /// `legacy` or `frame` (`nerlnetSettings.transport.wire`).
+    /// `frame` (the default) or `legacy` (`nerlnetSettings.transport.wire`).
     pub wire: String,
     pub failover: FailoverSettings,
 }
 
 impl Default for RoutingSettings {
     fn default() -> Self {
-        RoutingSettings { ttl: DEFAULT_TTL, route_stats: false, wire: "legacy".into(), failover: FailoverSettings::default() }
+        RoutingSettings { ttl: DEFAULT_TTL, route_stats: false, wire: "frame".into(), failover: FailoverSettings::default() }
     }
 }
 
@@ -1221,8 +1221,9 @@ fn parse_settings(ns: Option<&Value>, errors: &mut Vec<String>) -> RoutingSettin
     let mut s = RoutingSettings::default();
     let Some(ns) = ns.and_then(Value::as_object) else { return s };
     if let Some(wire) = ns.get("transport").and_then(Value::as_object).and_then(|t| t.get("wire")) {
-        if normalize(wire).as_deref() == Some("frame") {
-            s.wire = "frame".into();
+        // the frame wire is the default (1.7.2); only "legacy" selects the legacy wire
+        if normalize(wire).as_deref() == Some("legacy") {
+            s.wire = "legacy".into();
         }
     }
     let Some(routing) = ns.get("routing") else { return s };

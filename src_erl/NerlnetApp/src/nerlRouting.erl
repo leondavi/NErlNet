@@ -771,13 +771,14 @@ class_map(N, Qos, Key, Allowed, Defaults, Conv, Expect) ->
 %%% ==================================================================
 
 parse_settings(NS) when is_map(NS) ->
+  %% the frame wire is the default (1.7.2); only "legacy" selects the legacy wire
   Wire = case find(transport, NS) of
            {ok, T} when is_map(T) ->
              case find(wire, T) of
-               {ok, W} -> case normalize(W) of <<"frame">> -> frame; _ -> legacy end;
-               error -> legacy
+               {ok, W} -> case normalize(W) of <<"legacy">> -> legacy; _ -> frame end;
+               error -> frame
              end;
-           _ -> legacy
+           _ -> frame
          end,
   Base = #{ttl => ?DEFAULT_TTL, route_stats => false, failover => ?DEFAULT_FAILOVER, wire => Wire},
   case find(routing, NS) of
@@ -800,7 +801,7 @@ parse_settings(NS) when is_map(NS) ->
     {ok, _} -> {Base, [msg("nerlnetSettings.routing must be an object", [])]}
   end;
 parse_settings(_) -> {#{ttl => ?DEFAULT_TTL, route_stats => false, failover => ?DEFAULT_FAILOVER,
-                        wire => legacy}, []}.
+                        wire => frame}, []}.
 
 parse_failover(F) ->
   Pos = fun(V) -> case to_integer(V) of {ok, I} when I > 0 -> {ok, I}; _ -> error end end,

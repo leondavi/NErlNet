@@ -1486,7 +1486,9 @@ mod tests {
         cm.connect("router_1", "r2", |n| n.starts_with('r')).unwrap();
         cm.connect("r2", "r3", |n| n.starts_with('r')).unwrap();
         cm.disconnect("router_1", "r3"); // a chain r1 - r2 - r3: c1 reaches r3 in 3 hops
-                                         // the DC reports the policy once
+        let wire_spec = crate::nerl_settings::spec_of(&["transport", "wire"]).unwrap();
+        crate::nerl_settings::set(&mut dc.settings.extras, wire_spec, "legacy"); // failover needs frames
+                                                                                 // the DC reports the policy once
         let dc_issues = validate_dc(&dc);
         let unknown =
             dc_issues.iter().find(|i| i.message == "router r2: unknown policy 7, using 0 (shortest path)").expect("policy warning");

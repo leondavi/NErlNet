@@ -813,12 +813,13 @@ def _class_map(name, qos, key, allowed, defaults, convert, expect):
 # ==================================================================
 
 def _parse_settings(nerlnet_settings):
+    # the frame wire is the default (1.7.2); only "legacy" selects the legacy wire
     if not isinstance(nerlnet_settings, dict):
-        return {"ttl": DEFAULT_TTL, "routeStats": False, "failover": dict(DEFAULT_FAILOVER), "wire": "legacy"}, []
-    wire = "legacy"
+        return {"ttl": DEFAULT_TTL, "routeStats": False, "failover": dict(DEFAULT_FAILOVER), "wire": "frame"}, []
+    wire = "frame"
     transport = nerlnet_settings.get("transport")
-    if isinstance(transport, dict) and "wire" in transport and _normalize(transport["wire"]) == "frame":
-        wire = "frame"
+    if isinstance(transport, dict) and "wire" in transport and _normalize(transport["wire"]) == "legacy":
+        wire = "legacy"
     settings = {"ttl": DEFAULT_TTL, "routeStats": False, "failover": dict(DEFAULT_FAILOVER), "wire": wire}
     if "routing" not in nerlnet_settings:
         return settings, []

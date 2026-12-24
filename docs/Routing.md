@@ -33,7 +33,7 @@ Everything below is implemented in 1.7.2.
 | Routing engine: policies 0 / 1, link costs, static routes, tables, loop and reachability checks, TTL check, loop-free alternates (`nerlRouting.erl`) | **implemented** (unit and golden-vector tests) |
 | Runtime: routers forward by the policy tables on both wires, deploy rejects an invalid routing configuration (`invalid_routing`), `routing.ttl` applied to new frames, `router.*` / `route.*` statistics | **implemented** (full-flow ECMP variant) |
 | Router QoS (`qos` in a DC router entry) | **implemented** |
-| Failover (`failover`, `nerlnetSettings.routing.failover`) and `linksProperties.outages` | **implemented** (frame wire; full-flow failover variant) |
+| Failover (`failover`, `nerlnetSettings.routing.failover`) and `linksProperties.outages` | **implemented** (frame wire, the default since 1.7.2; full-flow failover variant) |
 | Python validation with the same messages (`router_policies.py`, `ApiServer.validate_jsons()`, run by `ApiServer.initialization()`) and statistics parsers (`Stats.get_router_stats()`, `get_route_stats()`) | **implemented** |
 | NerlDesigner router inspector, routes overlay and validation (`nerl_model` `routing.rs`) | **implemented** |
 | `nextHopWeights` (weighted ECMP) | planned — validated only (info message) |
@@ -89,8 +89,8 @@ must be strongly connected.
 
 Vertices are **routers** (the names of the DC `routers` entries) and
 **endpoints** (mainServer, apiServer, clients, sources). Only routers forward
-legacy (`/unicast`, `/broadcast`) messages; frames (`transport.wire: "frame"`)
-can be forwarded by any entity, but a route through a client or the main
+legacy (`/unicast`, `/broadcast`) messages; frames (`transport.wire: "frame"`,
+the default since 1.7.2) can be forwarded by any entity, but a route through a client or the main
 server is almost always a topology mistake (a multi-homed client used as a
 bridge). Validation warns about such routes.
 
@@ -193,7 +193,9 @@ avoid the primary next hop, else *link protecting*. One detour per frame
 statically routed destinations are never detoured. `revert`: `"never"`
 (default, stay on the alternate until redeploy) or `"auto"` (probe the primary
 after `holdDownMs`). Validation reports the coverage of each router with
-failover on and warns that failover has no effect with the legacy wire.
+failover on and warns that failover has no effect when `transport.wire` is set
+to `"legacy"`. With the default frame wire, `"failover": "true"` on a router is
+all that is needed.
 
 `linksProperties.<link>.outages: [[startMs, endMs], ...]` emulates a link
 failure (requests fail as `connect_failed` without being sent) during windows

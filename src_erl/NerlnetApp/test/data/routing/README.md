@@ -28,7 +28,7 @@ object. Message texts are part of the contract.
 | `unreachable.json` | One-way link: no route errors |
 | `static_invalid.json` | Every static route validation error |
 | `ttl_too_small.json` | `routing.ttl` below the longest forwarding path (error) |
-| `lfa_protection.json` | Failover on every router, wire legacy: node/link protecting alternates, coverage infos, no-effect warnings |
+| `lfa_protection.json` | Failover on every router, wire set to legacy: node/link protecting alternates, coverage infos, no-effect warnings |
 | `ecmp_no_effect.json` | Policy 1 on a router without equal-cost choices (info) |
 | `unknown_policy.json` | Unknown policy code (warning, runs as 0) |
 | `mixed_policy_loop.json` | Policy 1 router next to a policy 0 router whose hop-count shortest path crosses a client: loop error |
@@ -81,7 +81,7 @@ On success:
 | `result` | `"ok"` |
 | `warnings`, `infos` | message lists, sorted by UTF-8 bytes, no duplicates |
 | `policies` | effective policy per router (0 or 1) |
-| `settings` | `ttl`, `routeStats`, `wire` (`legacy`/`frame`), `failover` {`failThreshold`, `holdDownMs`, `revert`, `revertQuietMs`} |
+| `settings` | `ttl`, `routeStats`, `wire` (`frame`, the default, or `legacy` when `transport.wire` is `"legacy"`), `failover` {`failThreshold`, `holdDownMs`, `revert`, `revertQuietMs`} |
 | `routerOptions` | per router: `failover` and `qos` {`classWeights`, `dropPolicy`, `maxQueueDelayMs`} with defaults filled |
 | `linkCosts` | `default` and every directed `"A->B"` cost from `routing.linkCosts` |
 | `costsPresent` | `routing.linkCosts` has at least one key |
