@@ -405,6 +405,7 @@ fn map_body(
 ) {
     const MAX_ROWS: usize = 6;
     let _ = rows;
+    let fusers = super::widgets::fusers(app);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::click());
     nerl_theme::widgets::focus_ring(ui, &resp, 12.0);
     let p = ui.painter_at(rect);
@@ -503,6 +504,11 @@ fn map_body(
             (Some(port), Some(l)) => format!(":{port} · {l:.1} ms"),
             (Some(port), None) => format!(":{port} · {}", e.health.label()),
             (None, _) => e.health.label().to_string(),
+        };
+        let sub = if fusers.contains(&e.name) {
+            format!("fused · {sub}")
+        } else {
+            sub
         };
         hud::capsule(
             ui,

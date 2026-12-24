@@ -153,6 +153,55 @@ fn router_walk(g: &NetGraph) -> Vec<usize> {
     out
 }
 
+/// Left edges for nodes that want to be centred at `targets` (row order):
+/// each as close to its target as the previous node allows, never left of `min_x`.
+fn settle_row(targets: &[(f32, f32)], min_x: f32, gap: f32) -> Vec<f32> {
+    // clusters of touching nodes, each centred on the mean of its nodes' targets
+    // (order kept, no overlap, nothing left of `min_x`)
+    struct Cluster {
+        first: usize,
+        len: usize,
+        width: f32,
+        /// sum over the nodes of (target left edge - offset inside the cluster)
+        desire: f32,
+    }
+    let mut cs: Vec<Cluster> = Vec::new();
+    let start_of = |c: &Cluster| (c.desire / c.len as f32).max(min_x);
+    for (i, &(center, width)) in targets.iter().enumerate() {
+        cs.push(Cluster {
+            first: i,
+            len: 1,
+            width,
+            desire: center - width / 2.0,
+        });
+        while cs.len() > 1 {
+            let n = cs.len();
+            let (prev_end, cur_start) = (
+                start_of(&cs[n - 2]) + cs[n - 2].width + gap,
+                start_of(&cs[n - 1]),
+            );
+            if prev_end <= cur_start {
+                break;
+            }
+            let cur = cs.pop().expect("two clusters");
+            let prev = cs.last_mut().expect("two clusters");
+            let shift = prev.width + gap;
+            prev.desire += cur.desire - shift * cur.len as f32;
+            prev.len += cur.len;
+            prev.width += gap + cur.width;
+        }
+    }
+    let mut out = vec![0.0; targets.len()];
+    for c in &cs {
+        let mut x = start_of(c);
+        for (k, slot) in out.iter_mut().enumerate().skip(c.first).take(c.len) {
+            *slot = x;
+            x += targets[k].1 + gap;
+        }
+    }
+    out
+}
+
 /// Workers of each client (hosting edges), in graph order.
 fn hosted(g: &NetGraph) -> HashMap<usize, Vec<usize>> {
     let mut m: HashMap<usize, Vec<usize>> = HashMap::new();
@@ -248,14 +297,57 @@ fn reset_layout(state: &mut NetworkUi, g: &NetGraph) {
             });
         }
         let row = &*row;
+        let attached = row
+            .iter()
+            .all(|i| !matches!(g.nodes[*i].kind, NodeKind::Router | NodeKind::MainServer));
         // routers of a snaking pair share columns
         let w = if row.iter().all(|i| g.nodes[*i].kind == NodeKind::Router) {
             row.len() as f32 * 196.0
         } else {
             row_w(row)
         };
-        let mut x = 60.0 + (total - w) / 2.0;
-        for i in row {
+        let start = 60.0 + (total - w) / 2.0;
+        // sources and clients: each as close to the column of its router(s) as the row allows
+        let lefts: Vec<f32> = if attached {
+            let mut fallback = start;
+            let targets: Vec<(f32, f32)> = row
+                .iter()
+                .map(|i| {
+                    let wi = width_of(*i);
+                    let xs: Vec<f32> = g
+                        .edges
+                        .iter()
+                        .filter(|e| !e.hosted && (e.a == *i || e.b == *i))
+                        .filter_map(|e| {
+                            pos.get(&g.nodes[if e.a == *i { e.b } else { e.a }].name)
+                                .map(|p| p.x)
+                        })
+                        .collect();
+                    let c = if xs.is_empty() {
+                        fallback + wi / 2.0
+                    } else {
+                        xs.iter().sum::<f32>() / xs.len() as f32
+                    };
+                    fallback = c + wi / 2.0;
+                    (c, wi)
+                })
+                .collect();
+            settle_row(&targets, 60.0, 0.0)
+        } else {
+            let mut x = start;
+            row.iter()
+                .map(|i| {
+                    let l = x;
+                    x += if g.nodes[*i].kind == NodeKind::Router {
+                        196.0
+                    } else {
+                        width_of(*i)
+                    };
+                    l
+                })
+                .collect()
+        };
+        for (i, x) in row.iter().zip(lefts) {
             let wi = if g.nodes[*i].kind == NodeKind::Router {
                 196.0
             } else {
@@ -268,10 +360,51 @@ fn reset_layout(state: &mut NetworkUi, g: &NetGraph) {
                     pos.insert(g.nodes[*w].name.clone(), paint::comb_worker(c, ws.len(), k));
                 }
             }
-            x += wi;
         }
         let has_comb = row.iter().any(|i| workers.contains_key(i));
         y += if has_comb { 250.0 } else { 140.0 };
+    }
+    // a router alone on its row moves over the sources and clients it links to
+    for row in rows
+        .iter()
+        .filter(|r| r.len() == 1 && g.nodes[r[0]].kind == NodeKind::Router)
+    {
+        let r = row[0];
+        let xs: Vec<f32> = g
+            .edges
+            .iter()
+            .filter(|e| !e.hosted && (e.a == r || e.b == r))
+            .map(|e| if e.a == r { e.b } else { e.a })
+            .filter(|j| {
+                matches!(
+                    g.nodes[*j].kind,
+                    NodeKind::Source | NodeKind::Client | NodeKind::Other
+                )
+            })
+            .filter_map(|j| pos.get(&g.nodes[j].name).map(|p| p.x))
+            .collect();
+        if let (false, Some(p)) = (xs.is_empty(), pos.get_mut(&g.nodes[r].name)) {
+            p.x = xs.iter().sum::<f32>() / xs.len() as f32;
+        }
+    }
+    // the main server above the router(s) it links to
+    for (i, n) in g
+        .nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| n.kind == NodeKind::MainServer)
+    {
+        let xs: Vec<f32> = g
+            .edges
+            .iter()
+            .filter(|e| !e.hosted && (e.a == i || e.b == i))
+            .map(|e| if e.a == i { e.b } else { e.a })
+            .filter(|j| g.nodes[*j].kind == NodeKind::Router)
+            .filter_map(|j| pos.get(&g.nodes[j].name).map(|p| p.x))
+            .collect();
+        if let (false, Some(p)) = (xs.is_empty(), pos.get_mut(&n.name)) {
+            p.x = xs.iter().sum::<f32>() / xs.len() as f32;
+        }
     }
     // anything left (workers without a client)
     let mut x = 60.0;
@@ -344,6 +477,8 @@ fn routing_of<'a>(
 }
 
 pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
+    // fusers of the workspace's fusion collaborations (labelled "fused" on the map)
+    let fusers = super::widgets::fusers(app);
     let col = c(ui);
     let (Some(dc), Some(conn)) = (app.configs.dc.as_ref(), app.configs.conn.as_ref()) else {
         note(
@@ -835,6 +970,10 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
                 let base = if dimmed { palette::mix(base, sstyle.surface, 0.55) } else { base };
                 let sub = match rl {
                     Some(l) if !l.summary().is_empty() => l.summary(),
+                    // the fuser of a fusion collaboration: its predictions are the fused ones
+                    _ if n.kind == NodeKind::Worker && fusers.contains(&n.name) => {
+                        if st.active { "fused · combining".to_string() } else { "fused".to_string() }
+                    }
                     _ if n.kind == NodeKind::Worker => if st.active { "training".to_string() } else { String::new() },
                     _ if h == Health::Down && running => "down".to_string(),
                     _ if h == Health::Down => "offline".to_string(),

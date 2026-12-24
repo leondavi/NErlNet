@@ -189,6 +189,23 @@ pub fn field_label(ui: &mut Ui, key: &str) -> Response {
     .on_hover_text(nerl_model::labels::tooltip(key))
 }
 
+/// Fusers of the workspace's fusion collaborations: their predictions are
+/// the fused ones (labelled "fused" on the maps and in the results).
+pub fn fusers(app: &crate::app::NerlWorldApp) -> std::collections::HashSet<String> {
+    app.configs
+        .dc
+        .as_ref()
+        .map(|d| {
+            d.value
+                .collaborations
+                .iter()
+                .filter(|c| c.paradigm == "fusion")
+                .flat_map(|c| c.roles.fuser.clone().unwrap_or_default())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Room kept after a [`path_label`] for the row's buttons.
 pub const PATH_ROW_RESERVE: f32 = 130.0;
 

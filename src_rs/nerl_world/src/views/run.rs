@@ -278,6 +278,7 @@ pub fn readiness(app: &mut NerlWorldApp, ui: &mut Ui, in_doctor: bool) {
 
 fn dashboard(app: &mut NerlWorldApp, ui: &mut Ui) {
     let reduce = app.settings.reduce_motion;
+    let fusers = super::widgets::fusers(app);
     let t = hud::clock(ui);
     let edges = app
         .configs
@@ -375,7 +376,7 @@ fn dashboard(app: &mut NerlWorldApp, ui: &mut Ui) {
         ui.columns(2, |cols| {
             hud::glass(&cols[0]).show(&mut cols[0], |ui| {
                 hud::hud_title(ui, "Cluster map", CYAN);
-                cluster_map(ui, run, &edges, t);
+                cluster_map(ui, run, &edges, t, &fusers);
             });
             hud::glass(&cols[1]).show(&mut cols[1], |ui| {
                 hud::hud_title(ui, "Timeline", CRIMSON);
@@ -552,7 +553,13 @@ fn split_unit(s: &str) -> (String, String) {
 /// Live map: sources → routers → clients → workers, main server on top.
 /// Capsules glow while their entity is active; edges carry particles while
 /// data flows through them.
-fn cluster_map(ui: &mut Ui, run: &ActiveRun, edges: &[(String, String)], t: f32) {
+fn cluster_map(
+    ui: &mut Ui,
+    run: &ActiveRun,
+    edges: &[(String, String)],
+    t: f32,
+    fusers: &std::collections::HashSet<String>,
+) {
     let rows = &run.entities.rows;
     let cols_of = |role: Role| rows.iter().filter(|r| r.role == role).collect::<Vec<_>>();
     let columns = [
@@ -633,6 +640,11 @@ fn cluster_map(ui: &mut Ui, run: &ActiveRun, edges: &[(String, String)], t: f32)
             r.state.label().to_string()
         } else {
             r.detail.clone()
+        };
+        let sub = if fusers.contains(&r.name) {
+            format!("fused · {sub}")
+        } else {
+            sub
         };
         let label = r.role.label();
         let nr = hud::capsule(
