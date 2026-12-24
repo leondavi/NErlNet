@@ -19,7 +19,7 @@
 -include("nerlFed.hrl").
 
 -export([new/4, join/2, leave/3, on_message/3, on_batch/3, on_stream_end/2, on_timeout/2]).
--export([on_wait_policy/1, buffer_limit/1, sync_timeout_ms/1, is_waiting/1]).
+-export([on_wait_policy/1, buffer_limit/1, sync_timeout_ms/1, is_waiting/1, is_idle/1, wait_policy/1]).
 
 %% @doc New client state. Collab is the normalized collaboration, Server the
 %% worker this client reports to (server or aggregator).
@@ -42,7 +42,7 @@ join(C = #fl_client{name = Name, token = Token, server = Server}, Env) ->
   %% unanswered and the server never answered): it would retire this client
   %% in the middle of the new phase
   C#fl_client{joined = false, awaiting = join, final_sent = false, final_pending = false,
-              steps = 0, samples = 0, residual = undefined}.
+              steps = 0, samples = 0, residual = undefined, fresh = false, global_loss = undefined, sent = undefined}.
 
 %% @doc Leave the collaboration (no final sync). A client whose fl_join is
 %% unanswered (no session yet) leaves too: the server may have registered it
@@ -66,10 +66,11 @@ on_message({?FL_JOIN_ACK, Token, Server, Sid, Version, Payload, Cfg}, C = #fl_cl
   Global = apply_global(Payload, C, Env),
   C1 = C#fl_client{server = Server, sid = Sid, version = Version, round = maps:get(round, Cfg, 0),
                    joined = true, awaiting = none, steps = 0, samples = 0, base = Global,
+                   fresh = true, global_loss = undefined, sent = undefined,
                    selected = not maps:get(sampling, Cfg, false), sampling = maps:get(sampling, Cfg, false),
                    local_steps = maps:get(local_steps, Cfg, C#fl_client.local_steps),
                    cfg = maps:merge(C#fl_client.cfg, Cfg)},
-  {C1, resume};
+  unselected_directive(C1, resume);
 on_message({?FL_JOIN_ACK, Token, _Server, _Sid, _V, _P, _Cfg}, C = #fl_client{token = Token}, _Env) ->
   {C, continue};   % duplicate / late answer (see above)
 on_message({?FL_JOIN_ACK, Token, _Server, _Sid, _V, _P, _Cfg}, C, _Env) ->
@@ -86,10 +87,26 @@ on_message({?FL_GLOBAL, Sid, Round, Version, Payload}, C = #fl_client{version = 
   case Newer orelse Awaiting =:= global of
     false -> {C, continue};   % old model (e.g. re-sent after a stale update) - nothing to do
     true ->
-      Base = case Newer orelse C#fl_client.base =:= undefined of
-               true -> apply_global(Payload, C, Env);
-               false -> C#fl_client.base   % skipped round: same version, keep weights
+      %% on_wait = continue: the batches trained while the update was unanswered
+      %% are kept - the new global model plus the local progress since the update
+      %% (w = global + (w_now - w_sent)), their samples count in the next update
+      %% participation.unselected = rebase: likewise for the batches a client
+      %% trained since its last global model without sending them (not sampled)
+      RebaseContinue = Awaiting =:= global andalso C#fl_client.sent =/= undefined andalso
+                         maps:get(continue_rebase, C#fl_client.cfg, true),
+      RebaseUnselected = Awaiting =:= none andalso C#fl_client.sampling andalso C#fl_client.steps > 0 andalso
+                           C#fl_client.base =/= undefined andalso unselected_policy(C) =:= rebase,
+      Rebase = RebaseContinue orelse RebaseUnselected,
+      Base = case {Newer orelse C#fl_client.base =:= undefined, Rebase} of
+               {true, false} -> apply_global(Payload, C, Env);
+               {true, true} when RebaseContinue -> rebase_global(Payload, C, Env);
+               {true, true} -> rebase_global(Payload, C#fl_client{sent = C#fl_client.base}, Env);
+               {false, _} -> C#fl_client.base   % skipped round: same version, keep weights
              end,
+      {Steps, Samples} = case Rebase of
+                           true -> {C#fl_client.steps, C#fl_client.samples};
+                           false -> {0, 0}
+                         end,
       %% with client sampling keep a selection fl_round_start already made for the next round
       Selected = not C#fl_client.sampling orelse (C#fl_client.selected andalso C#fl_client.round =:= Round + 1),
       %% a global model that overtakes the fl_join_ack: keep waiting for the ack
@@ -97,16 +114,20 @@ on_message({?FL_GLOBAL, Sid, Round, Version, Payload}, C = #fl_client{version = 
                        join -> join;
                        _ -> none
                      end,
-      C1 = C#fl_client{sid = Sid, round = Round + 1, version = Version, steps = 0, samples = 0,
-                       awaiting = NextAwaiting, base = Base, selected = Selected},
+      %% the next trained batch measures the loss of the new global model (federated
+      %% evaluation on data the model has not seen); not after a rebase
+      Fresh = (Newer andalso not Rebase) orelse (C#fl_client.fresh andalso not Newer),
+      C1 = C#fl_client{sid = Sid, round = Round + 1, version = Version, steps = Steps, samples = Samples,
+                       awaiting = NextAwaiting, base = Base, selected = Selected, sent = undefined,
+                       fresh = Fresh, global_loss = case Newer of true -> undefined; false -> C#fl_client.global_loss end},
       Directive = case Awaiting of
                     global -> resume;
                     _ -> continue
                   end,
-      {C1, Directive}
+      unselected_directive(C1, Directive)
   end;
 on_message({?FL_ROUND_START, Sid, Round, _Version, RoundCfg}, C, _Env) ->
-  {C#fl_client{sid = Sid, round = Round, selected = maps:get(selected, RoundCfg, true)}, continue};
+  unselected_directive(C#fl_client{sid = Sid, round = Round, selected = maps:get(selected, RoundCfg, true)}, continue);
 on_message(Msg, C, _Env) ->
   ?LOG_WARNING("[nerlFedClient] ~p ignored message ~p", [C#fl_client.name, ?FL_MSG_TAG(Msg)]),
   {C, continue}.
@@ -147,7 +168,7 @@ on_timeout(C = #fl_client{awaiting = join}, Env) ->
 on_timeout(C = #fl_client{awaiting = global}, _Env) ->
   ?LOG_WARNING("[nerlFedClient] ~p: no global model from ~p in time, resuming local training",
                [C#fl_client.name, C#fl_client.server]),
-  {C#fl_client{awaiting = none, steps = 0, samples = 0}, resume};
+  {C#fl_client{awaiting = none, steps = 0, samples = 0, sent = undefined}, resume};
 on_timeout(C, _Env) -> {C, resume}.
 
 %% @doc on_wait policy of the collaboration (buffer | block | continue).
@@ -159,12 +180,56 @@ sync_timeout_ms(#fl_client{cfg = Cfg}) -> maps:get(sync_timeout_ms, Cfg, ?FL_CLI
 %% @doc true while an update / join is unanswered.
 is_waiting(#fl_client{awaiting = A}) -> A =/= none.
 
+%% @doc participation.unselected (train | idle | rebase | discard).
+unselected_policy(#fl_client{cfg = Cfg}) -> maps:get(unselected, Cfg, ?FL_DEFAULT_UNSELECTED).
+
+%% @doc true when the client waits to be sampled without training (participation.unselected
+%% idle or discard): joined, not selected for the open round, no unanswered update.
+is_idle(C = #fl_client{joined = true, sampling = true, selected = false, awaiting = none,
+                       final_sent = false, final_pending = false}) ->
+  lists:member(unselected_policy(C), [idle, discard]);
+is_idle(_C) -> false.
+
+%% @doc {Policy, Limit} the worker applies to the batches that arrive while it
+%% waits: idle buffers (trained once selected), discard drops, otherwise on_wait.
+wait_policy(C) ->
+  case is_idle(C) andalso unselected_policy(C) of
+    idle -> {buffer, buffer_limit(C)};
+    discard -> {block, 0};
+    false ->
+      case on_wait_policy(C) of
+        block -> {block, 0};
+        _ -> {buffer, buffer_limit(C)}   % buffer, continue (the final sync waits)
+      end
+  end.
+
+%% idle / discard: a client that is not sampled waits (fl_sync) instead of training;
+%% sampled again (or waiting for nothing), it resumes
+unselected_directive(C, Directive) ->
+  case lists:member(unselected_policy(C), [idle, discard]) of
+    false -> {C, Directive};
+    true ->
+      case is_idle(C) of
+        true -> {C, sync};
+        false when Directive =:= continue -> {C, resume};   % resume outside fl_sync is a no-op
+        false -> {C, Directive}
+      end
+  end.
+
 %%%===================================================================
 %%% Internal
 %%%===================================================================
 
 count(C = #fl_client{steps = S, samples = N}, Meta) ->
-  C#fl_client{steps = S + 1, samples = N + maps:get(n, Meta, 1), last_loss = maps:get(loss, Meta, C#fl_client.last_loss)}.
+  Loss = maps:get(loss, Meta, undefined),
+  C1 = C#fl_client{steps = S + 1, samples = N + maps:get(n, Meta, 1),
+                   last_loss = maps:get(loss, Meta, C#fl_client.last_loss)},
+  %% the first batch trained on a new global model: its loss (computed before the
+  %% optimizer step) is the loss of the global model on a batch it never saw
+  case C#fl_client.fresh of
+    true -> C1#fl_client{fresh = false, global_loss = case is_number(Loss) of true -> Loss; false -> undefined end};
+    false -> C1
+  end.
 
 send_update(C = #fl_client{name = Name, server = Server, cfg = Cfg, base = Base}, Env, Final) ->
   Weights = (maps:get(get, Env))(),
@@ -175,29 +240,47 @@ send_update(C = #fl_client{name = Name, server = Server, cfg = Cfg, base = Base}
   {Payload, Residual} = nerlFedPayload:pack(Private, Base, maps:get(uplink, Cfg, none), maps:get(delta, Cfg, false),
                                             nerlFedPayload:opts(Cfg, CodecSeed, C#fl_client.residual)),
   Meta0 = #{n => C#fl_client.samples, steps => C#fl_client.steps, loss => C#fl_client.last_loss, final => Final},
+  Meta1 = case C#fl_client.global_loss of
+            undefined -> Meta0;
+            GlobalLoss -> Meta0#{global_loss => GlobalLoss}
+          end,
   Meta = case maps:get(weighting, Cfg, num_samples) of
-           label_counts -> Meta0#{label_counts => labels(Env)};
-           _ -> Meta0
+           label_counts -> Meta1#{label_counts => labels(Env)};
+           _ -> Meta1
          end,
+  Continue = not Final andalso maps:get(on_wait, Cfg, ?FL_DEFAULT_ON_WAIT) =:= continue,
   send(Env, Server, {?FL_UPDATE, C#fl_client.sid, C#fl_client.round, C#fl_client.version, Name, Payload, Meta}),
   C1 = C#fl_client{awaiting = global, final_sent = Final, steps = 0, samples = 0,
-                   selected = not C#fl_client.sampling, residual = Residual},
-  case Final orelse maps:get(on_wait, Cfg, ?FL_DEFAULT_ON_WAIT) =/= continue of
-    true -> {C1, sync};
-    false -> {C1, continue}
+                   selected = not C#fl_client.sampling, residual = Residual, global_loss = undefined,
+                   sent = case Continue of true -> Weights; false -> undefined end},
+  case Continue of
+    false -> {C1, sync};
+    true -> {C1, continue}
   end.
 
 %% decode the global model in the model type and set it (Base is only needed
 %% for delta payloads, which the downlink never uses)
-apply_global(Payload, #fl_client{base = Base}, Env) ->
+apply_global(Payload, C, Env) ->
+  Global = decode_global(Payload, C, Env),
+  (maps:get(set, Env))(Global),
+  Global.
+
+%% on_wait = continue: set global + (current - sent) (the batches trained while
+%% waiting stay in the model); returns the global model (the new base)
+rebase_global(Payload, C = #fl_client{sent = Sent}, Env) ->
+  Global = decode_global(Payload, C, Env),
+  Now = (maps:get(get, Env))(),
+  Progress = nerlFedTensor:sub(Now, nerlFedTensor:convert(Sent, nerlFedTensor:type(Now))),
+  (maps:get(set, Env))(nerlFedTensor:add(nerlFedTensor:convert(Global, nerlFedTensor:type(Now)), Progress)),
+  Global.
+
+decode_global(Payload, #fl_client{base = Base}, Env) ->
   %% the model of reference: its type, and the shape a sparse payload must have
   Reference = case Base of
                 {_, _} -> Base;
                 undefined -> (maps:get(get, Env))()
               end,
-  Global = nerlFedPayload:unpack(Payload, Base, element(2, Reference), Reference),
-  (maps:get(set, Env))(Global),
-  Global.
+  nerlFedPayload:unpack(Payload, Base, element(2, Reference), Reference).
 
 labels(Env) ->
   case maps:find(labels, Env) of

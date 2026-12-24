@@ -25,6 +25,7 @@ CollaborationEnums = OrderedDict([
     ("fusion_methods",   ["sum_prob", "majority"]),
     ("weightings",       ["num_samples", "uniform", "label_counts"]),
     ("on_wait_policies", ["buffer", "block", "continue"]),
+    ("unselected_policies", ["train", "idle", "rebase", "discard"]),
     ("privacy_modes",    ["none", "central", "local"]),
     ("uplink_codecs",    ["none", "float16", "bfloat16", "int8", "int8_stochastic", "topk", "randk", "delta_int8"]),
     ("downlink_codecs",  ["none", "float16", "bfloat16"]),

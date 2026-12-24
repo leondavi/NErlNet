@@ -34,7 +34,7 @@
 %% arithmetic
 -export([weighted_sum/3, axpby/4, add/2, sub/2, mul/2, divide/2, scale/2, map1/3, map2/3]).
 %% statistics
--export([l2_norm/1, pairwise_sq_dist/1, coord_median/1, trimmed_mean/2]).
+-export([l2_norm/1, distance/2, pairwise_sq_dist/1, coord_median/1, trimmed_mean/2]).
 %% privacy / compression
 -export([gaussian_noise/3, quantize_int8/2, dequantize_int8/5, wire_bytes/1]).
 %% update compression codecs
@@ -212,6 +212,12 @@ l2_norm(T = {Bin, Type}) ->
     nif -> nerlTensorNIF:l2_norm_nif(Bin, Type);
     erlang -> math:sqrt(lists:sum([V * V || V <- to_list(T)]))
   end.
+
+%% @doc L2 distance ||A - B|| (equal dims) without building A - B (update norms).
+-spec distance(nerltensor(), nerltensor()) -> float().
+distance(A, B) ->
+  [[_, SqDist] | _] = pairwise_sq_dist([A, B]),
+  math:sqrt(SqDist).
 
 %% @doc Symmetric matrix of squared L2 distances (Krum).
 -spec pairwise_sq_dist([nerltensor()]) -> [[float()]].

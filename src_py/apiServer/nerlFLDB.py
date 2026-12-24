@@ -46,11 +46,17 @@ FL_ROUND_VERSION_FIELD = 'version'
 FL_ROUND_SKIPPED_FIELD = 'skipped'
 FL_ROUND_SERVER_FIELD = 'server'
 FL_ROUND_PHASE_FIELD = 'phase'
+FL_ROUND_MEAN_LOSS_FIELD = 'mean_loss'          # mean of the clients' last local training loss
+FL_ROUND_GLOBAL_LOSS_FIELD = 'global_loss'      # loss of the round's starting global model on fresh client batches
+FL_ROUND_CLIENT_LOSS_FIELD = 'client_loss'      # {worker: last local training loss}
+FL_ROUND_CLOSED_BY_FIELD = 'closed_by'          # complete | deadline | phase_end
+FL_ROUND_PSEUDO_GRADIENT_NORM_FIELD = 'pseudo_gradient_norm'  # server optimizers (fedavgm, fedadam, ...)
 
 # Columns of the rounds DataFrame (Stats.get_fl_rounds_df)
 FL_ROUNDS_DF_COLUMNS = ['collaboration', 'round', 'version', 'strategy', 'server', 't_start_us', 't_end_us', 'duration_ms',
                         'num_participants', 'num_stragglers', 'participation_rate', 'samples', 'bytes_up', 'bytes_down',
-                        'bytes_total', 'mean_update_norm', 'max_update_norm', 'skipped', 'phase']
+                        'bytes_total', 'mean_update_norm', 'max_update_norm', 'skipped', 'phase',
+                        'mean_loss', 'global_loss', 'client_loss', 'closed_by', 'pseudo_gradient_norm']
 FL_COMMUNICATION_DF_COLUMNS = ['collaboration', 'round', 'phase', 'bytes_up', 'bytes_down', 'bytes_total',
                                'cumulative_bytes_up', 'cumulative_bytes_down', 'cumulative_bytes_total']
 FL_PARTICIPATION_DF_COLUMNS = ['collaboration', 'round', 'phase', 'worker', 'participated', 'straggler', 'update_norm']
@@ -132,7 +138,8 @@ class FLRoundRecord():
     """A single aggregation round reported by an FL server (all fields but collaboration/round may be None)."""
     def __init__(self, collaboration: str, round_index: int, t_start_us = None, t_end_us = None, participants = None,
                  stragglers = None, samples = None, bytes_up = None, bytes_down = None, update_norms = None,
-                 strategy = None, version = None, skipped = False, server = None, phase = None):
+                 strategy = None, version = None, skipped = False, server = None, phase = None,
+                 mean_loss = None, global_loss = None, client_loss = None, closed_by = None, pseudo_gradient_norm = None):
         self.collaboration = collaboration
         self.round = round_index
         self.t_start_us = t_start_us
@@ -148,6 +155,11 @@ class FLRoundRecord():
         self.skipped = skipped
         self.server = server
         self.phase = phase
+        self.mean_loss = mean_loss
+        self.global_loss = global_loss
+        self.client_loss = client_loss if client_loss is not None else OrderedDict()
+        self.closed_by = closed_by
+        self.pseudo_gradient_norm = pseudo_gradient_norm
 
     @staticmethod
     def from_dict(record_dict: dict):
@@ -171,7 +183,12 @@ class FLRoundRecord():
                              version = _to_int(record_dict.get(FL_ROUND_VERSION_FIELD)),
                              skipped = _to_bool(record_dict.get(FL_ROUND_SKIPPED_FIELD, False)),
                              server = _to_str(record_dict.get(FL_ROUND_SERVER_FIELD)),
-                             phase = _to_str(record_dict.get(FL_ROUND_PHASE_FIELD)))
+                             phase = _to_str(record_dict.get(FL_ROUND_PHASE_FIELD)),
+                             mean_loss = _to_float(record_dict.get(FL_ROUND_MEAN_LOSS_FIELD)),
+                             global_loss = _to_float(record_dict.get(FL_ROUND_GLOBAL_LOSS_FIELD)),
+                             client_loss = _to_norms_dict(record_dict.get(FL_ROUND_CLIENT_LOSS_FIELD)),
+                             closed_by = _to_str(record_dict.get(FL_ROUND_CLOSED_BY_FIELD)),
+                             pseudo_gradient_norm = _to_float(record_dict.get(FL_ROUND_PSEUDO_GRADIENT_NORM_FIELD)))
 
     def get_key(self):
         return (self.collaboration, self.round)
@@ -198,7 +215,10 @@ class FLRoundRecord():
                             ('participation_rate', participation_rate), ('samples', self.samples),
                             ('bytes_up', self.bytes_up), ('bytes_down', self.bytes_down), ('bytes_total', bytes_total),
                             ('mean_update_norm', mean_update_norm), ('max_update_norm', max_update_norm),
-                            ('skipped', self.skipped), ('phase', self.phase)])
+                            ('skipped', self.skipped), ('phase', self.phase),
+                            ('mean_loss', self.mean_loss), ('global_loss', self.global_loss),
+                            ('client_loss', dict(self.client_loss)), ('closed_by', self.closed_by),
+                            ('pseudo_gradient_norm', self.pseudo_gradient_norm)])
 
     def to_dict(self) -> dict:
         """Json friendly representation of the raw record"""
@@ -208,7 +228,10 @@ class FLRoundRecord():
                 FL_ROUND_SAMPLES_FIELD: self.samples, FL_ROUND_BYTES_UP_FIELD: self.bytes_up,
                 FL_ROUND_BYTES_DOWN_FIELD: self.bytes_down, FL_ROUND_UPDATE_NORMS_FIELD: dict(self.update_norms),
                 FL_ROUND_STRATEGY_FIELD: self.strategy, FL_ROUND_VERSION_FIELD: self.version,
-                FL_ROUND_SKIPPED_FIELD: self.skipped, FL_ROUND_SERVER_FIELD: self.server, FL_ROUND_PHASE_FIELD: self.phase}
+                FL_ROUND_SKIPPED_FIELD: self.skipped, FL_ROUND_SERVER_FIELD: self.server, FL_ROUND_PHASE_FIELD: self.phase,
+                FL_ROUND_MEAN_LOSS_FIELD: self.mean_loss, FL_ROUND_GLOBAL_LOSS_FIELD: self.global_loss,
+                FL_ROUND_CLIENT_LOSS_FIELD: dict(self.client_loss), FL_ROUND_CLOSED_BY_FIELD: self.closed_by,
+                FL_ROUND_PSEUDO_GRADIENT_NORM_FIELD: self.pseudo_gradient_norm}
 
 
 def parse_fl_round_payload(payload) -> list:

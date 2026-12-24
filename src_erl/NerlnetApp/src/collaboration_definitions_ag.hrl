@@ -20,6 +20,7 @@
 -define(COLLAB_FUSION_METHODS,[sum_prob, majority]).
 -define(COLLAB_WEIGHTINGS,[num_samples, uniform, label_counts]).
 -define(COLLAB_ON_WAIT_POLICIES,[buffer, block, continue]).
+-define(COLLAB_UNSELECTED_POLICIES,[train, idle, rebase, discard]).
 -define(COLLAB_PRIVACY_MODES,[none, central, local]).
 -define(COLLAB_UPLINK_CODECS,[none, float16, bfloat16, int8, int8_stochastic, topk, randk, delta_int8]).
 -define(COLLAB_DOWNLINK_CODECS,[none, float16, bfloat16]).

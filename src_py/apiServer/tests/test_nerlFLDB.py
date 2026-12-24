@@ -222,3 +222,18 @@ def test_receiver_route_returns_200():
     finally:
         globe.experiment_focused_on = previous_experiment
     assert len(experiment.phases[0].get_nerl_fl_db()) == 1
+
+
+def test_loss_metrics_kept():
+    """global_loss / mean_loss / client_loss / closed_by of the Erlang round record reach the rounds DataFrame rows"""
+    record = dict(FULL_RECORD, mean_loss=0.41, global_loss=0.73, client_loss={"w1": 0.4, "w2": 0.42},
+                  closed_by="deadline", pseudo_gradient_norm=0.05)
+    row = parse_fl_round_payload(json.dumps(record))[0].to_row()
+    assert row["mean_loss"] == pytest.approx(0.41)
+    assert row["global_loss"] == pytest.approx(0.73)
+    assert row["client_loss"] == {"w1": 0.4, "w2": 0.42}
+    assert row["closed_by"] == "deadline"
+    assert row["pseudo_gradient_norm"] == pytest.approx(0.05)
+    # Erlang sends null when no client reported a loss
+    row = parse_fl_round_payload(json.dumps(dict(FULL_RECORD, mean_loss=None, global_loss=None)))[0].to_row()
+    assert row["global_loss"] is None and row["client_loss"] == {}

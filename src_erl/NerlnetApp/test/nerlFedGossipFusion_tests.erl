@@ -125,7 +125,7 @@ fuser_grace_for_member_without_stream() ->
   %% the grace timer arrives as an {fl, Msg} cast to the worker (this process)
   Timer = receive {'$gen_cast', {fl, Msg}} -> Msg after 1000 -> error(no_grace_timer) end,
   Fl(Timer),
-  ?assertMatch([{0, [1.0, 0.0]}], fused()),
+  ?assertMatch([{0, [1.0, +0.0]}], fused()),
   ?assert(stream_ended()),
   ets:delete(Ets),
   erase(nerl_fed_fusion).
@@ -158,7 +158,7 @@ fuser_late_prediction_does_not_leak_into_next_phase() ->
   Fl({fl_fusion, "tok", m1, s1, 0, t([1.0, 0.0])}),
   Fl({fl_fusion, "tok", m1, eos}),
   nerlFedFusion:controller(pre_idle, {Ets, predict}),   % phase over: batch 0 fused with m1 only
-  ?assertMatch([{0, [1.0, 0.0]}], fused()),
+  ?assertMatch([{0, [1.0, +0.0]}], fused()),
   flush_casts(),
   %% m2's phase 1 prediction arrives late, while the fuser is idle
   Fl({fl_fusion, "tok", m2, s1, 0, t([1.0, 0.0])}),
