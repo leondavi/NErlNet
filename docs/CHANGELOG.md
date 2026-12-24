@@ -98,6 +98,25 @@ covers failover detours, and the apps get names inside their spheres plus a roun
   screenshots with names inside the spheres. docs/DistributedLearning.md gains the buffered
   aggregation and gossip final consensus sections, and its roadmap now lists only split learning,
   federated distillation, secure aggregation and privacy accounting.
+- **Transport between the ApiServer and the main server** (docs/DataPath.md#between-the-apiserver-and-the-main-server).
+  A review with an end-to-end benchmark and fault injection on a real node. Uploads of source data
+  are 3-6x faster (zlib level 1 by default, `NERLNET_CSV_ZLIB_LEVEL`; the next source is compressed
+  while the current one is sent). The ApiServer's receiver keeps connections alive (Linux: acks
+  1,672 -> 5,809/s, 4 MB results chunks 133 -> 263 MB/s) instead of a TCP connection per message,
+  which could use up a host's ports, and results chunks decode about 3x faster. Legacy json results
+  are written about 30x faster with the same bytes (a 20,000-result prediction phase in 0.7 s
+  instead of 17-29 s). An ApiServer that restarts or is unreachable for a few seconds no longer
+  loses results or the ack that ends a phase (retries for up to 15 s, then a fast fallback). Phase
+  results take about 60% less memory and the end-of-phase statistics are several times faster with
+  many workers (320k results: decode 2.77 -> 1.22 s, peak memory 398 -> 132 MB), with the same
+  values. Bugs fixed: a request could fail on a connection the main server was closing for
+  idleness; a phase update during casting corrupted the running phase, and `updateCSV` or
+  `startCasting` during casting left the requester waiting forever (now `409 Busy`); a phase waited
+  forever when its session ended, the device was reset or the node died (now a clear
+  `NerlnetMainServerError`); a control message was dropped after about 300 ms of connect failures
+  and hung the run (now about 5.5 s of retries); NerlWorld's live federated rounds skipped or
+  repeated rounds with several collaborations. New opt-in `NERLNET_RECEIVER_ALLOWED_HOSTS` keeps
+  other hosts from failing or stopping a run (docs/Discovery.md).
 - **CI**: the macOS jobs run on `macos-15` with Python 3.12 (GitHub retired `macos-14`), the
   installer passes Ubuntu's shellcheck 0.9, the installer test no longer needs a `build/` folder,
   and the Rust code passes clippy 1.101.

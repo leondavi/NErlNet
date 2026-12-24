@@ -302,6 +302,17 @@ token when `NERLNET_TOKEN` is set in its environment.
 addresses and CIDRs, for example `NERLNET_CONTROL_ALLOW=10.0.0.0/24,192.168.1.7`. Any other sender
 gets `403 {"error":"source_not_allowed"}`.
 
+**3. Limit who may post to the ApiServer (optional).** The ApiServer's receiver accepts results
+and acks from any host by default, so another host on the network could post `main_server_error`
+(which fails the current run) or `/terminate`. Set `NERLNET_RECEIVER_ALLOWED_HOSTS` on the machine
+that runs the ApiServer (before starting Jupyter or NerlWorld) to a comma-separated list of
+`devices` (the device IPs of the current dc file), IP addresses and networks, for example
+`NERLNET_RECEIVER_ALLOWED_HOSTS=devices` or `10.0.4.0/24,192.168.1.20`. Loopback is always
+allowed; other hosts get `403`. Do not use `devices` when the main server reaches the ApiServer
+through NAT or a container bridge: its posts then come from another address and a refused message
+is not retried, so list that address or network instead. An invalid list refuses every request
+and logs an error.
+
 **Autostart.** `./NerlnetRun.sh daemon enable` writes `NERLNET_TOKEN_FILE`,
 `NERLNET_CONTROL_ALLOW` (and `NERLNET_LOG_LEVEL`) into the launchd or systemd unit when they are
 set. The secret itself never goes into the unit file: a `NERLNET_TOKEN` given without a file is
