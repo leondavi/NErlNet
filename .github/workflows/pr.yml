@@ -347,6 +347,11 @@ jobs:
             ~/.local/lib/nerlnet/onnxruntime
           key: nerlnet-deps-${{ runner.os }}-${{ runner.arch }}-t${{ env.NERLNET_TORCH_VERSION }}-o${{ env.NERLNET_ONNX_VERSION }}-${{ hashFiles('scripts/lib/checksums.txt') }}
 
+      # the runner's default python is newer than the pinned torch has wheels for
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
       - name: Install Nerlnet (brew system packages, per user)
         run: |
           ./NerlnetInstall.sh install \
