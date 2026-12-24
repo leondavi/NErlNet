@@ -102,6 +102,7 @@
     },
     "infos": ["router r1: failover covers 50% of destinations (4 of 8)", "router r2: failover covers 25% of destinations (2 of 8)", "router r3: failover covers 62% of destinations (5 of 8)", "router r4: failover covers 87% of destinations (7 of 8)"],
     "linkCosts": {"default": 1},
+    "longestDetour": null,
     "longestPath": {
       "hops": 4,
       "path": ["apiServer", "r1", "r2", "r3", "c1"]

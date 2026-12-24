@@ -124,8 +124,13 @@ pub fn quick_fix(dc: &DistributedConfig, issue: &Issue) -> Option<QuickFix> {
         return Some(QuickFix::ColocateApi);
     }
     if let Some(rest) = m.strip_prefix("nerlnetSettings.routing.ttl ") {
-        // "... must be at least the longest forwarding path (H hops: ...)"
-        let hops = rest.split_once('(')?.1.split_whitespace().next()?.parse::<i64>().ok()?;
+        // "T must be at least the longest forwarding path (H hops: ...)" (error) or
+        // "T should be at least H, the longest path with one failover detour (...)" (warning)
+        let hops = match rest.split_once(" should be at least ") {
+            Some((_, h)) => h.split(',').next()?,
+            None => rest.split_once('(')?.1.split_whitespace().next()?,
+        };
+        let hops = hops.parse::<i64>().ok()?;
         return (crate::routing::MIN_TTL..=crate::routing::MAX_TTL).contains(&hops).then_some(QuickFix::RaiseTtl(hops));
     }
     if m.ends_with("failover has no effect with transport wire legacy (frames only)") {
@@ -1522,6 +1527,16 @@ mod tests {
         assert_eq!(fix, QuickFix::RaiseTtl(3));
         assert!(fix.apply(&mut dc, None));
         assert!(!validate_conn(&cm, &dc).iter().any(|i| i.severity == Severity::Error));
+        // a hop limit enough for every forwarding path but not for a failover detour
+        let detour = Issue {
+            severity: Severity::Warning,
+            doc: Doc::Conn,
+            loc: Loc::Settings,
+            message: "nerlnetSettings.routing.ttl 4 should be at least 5, the longest path with one failover detour \
+                      (a \u{2192} r1 \u{2192} r4 \u{2192} r3 \u{2192} r2 \u{2192} b, detour at r1 via r4); frames on that detour would expire"
+                .into(),
+        };
+        assert_eq!(quick_fix(&dc, &detour), Some(QuickFix::RaiseTtl(5)));
         // an invalid static route is removed by its fix
         crate::routing::set_static_route(&mut cm, "router_1", "source_1", "client_1");
         let issues = validate_conn(&cm, &dc);

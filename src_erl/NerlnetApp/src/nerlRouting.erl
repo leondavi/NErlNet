@@ -37,7 +37,11 @@
 %%% alternates (RFC 5286, checked on the forwarding graph: every forwarding
 %%% path from the alternate to the destination avoids the router) are
 %%% computed for every router with their protection (node or link) and the
-%%% coverage.
+%%% coverage. A detoured frame keeps its TTL (one detour per frame), so with
+%%% failover on (frame wire) the longest path with one detour - a forwarding
+%%% path to a failover router, the hop to its alternate, then the longest
+%%% forwarding path from the alternate - is computed too; a TTL below it is a
+%%% warning (only a link failure would make frames take that path).
 %%%
 %%% Message texts are a contract shared with the Python (router_policies.py)
 %%% and Rust (nerl_model routing.rs) validators; golden vectors live in
@@ -92,7 +96,8 @@
                     alternates := #{name() => #{name() => {name(), node | link}}},
                     coverage := #{name() => #{covered := non_neg_integer(), total := non_neg_integer(),
                                               pct := non_neg_integer()}},
-                    longest_path := {non_neg_integer(), [name()]}}.
+                    longest_path := {non_neg_integer(), [name()]},
+                    longest_detour := {pos_integer(), [name()], name(), name()} | none}.
 -type input() :: #{graph := graph() | digraph:graph() | [{name(), name()}],
                    routers => [name()],
                    dc => map(),
@@ -319,24 +324,29 @@ build(Base, Warnings0) ->
   Branches = maps:from_list([{D, branches_to(D, T0)} || D <- Vs]),
   case forwarding_errors(Vs, Branches, T0) of
     [] ->
-      Longest = longest_path(Vs, Branches),
+      {Longest, Memos} = longest_path(Vs, Branches),
       #{settings := #{ttl := Ttl}} = Base,
       case Longest of
         {Hops, LPath} when Ttl < Hops ->
           {error, [msg("nerlnetSettings.routing.ttl ~b must be at least the longest forwarding path "
                        "(~b hops: ~ts)", [Ttl, Hops, path_text(LPath)])]};
-        _ -> finish_ok(T0#{longest_path => Longest}, Branches, Warnings0)
+        _ -> finish_ok(T0#{longest_path => Longest}, Branches, Memos, Warnings0)
       end;
     Errors -> {error, finish(Errors)}
   end.
 
-finish_ok(T0, Branches, Warnings0) ->
+finish_ok(T0, Branches, Memos, Warnings0) ->
   #{graph := G, routers := Routers, router_set := RS, policies := Policies,
-    router_options := Options, settings := #{wire := Wire}, static := Static,
+    router_options := Options, settings := #{wire := Wire, ttl := Ttl}, static := Static,
     next_hop_weights := Weights} = T0,
   Vs = vertices(G),
   {Alternates, Coverage} = alternates(Routers, Vs, Branches, T0),
-  T1 = T0#{alternates => Alternates, coverage => Coverage},
+  Detour = longest_detour(Vs, Branches, Memos, T0#{alternates => Alternates}),
+  T1 = T0#{alternates => Alternates, coverage => Coverage, longest_detour => Detour},
+  DetourWarn = [msg("nerlnetSettings.routing.ttl ~b should be at least ~b, the longest path with one "
+                    "failover detour (~ts, detour at ~ts via ~ts); frames on that detour would expire",
+                    [Ttl, DHops, path_text(DPath), bin(At), bin(Via)])
+                || {DHops, DPath, At, Via} <- [Detour], Ttl < DHops],
   Transit = [msg("route ~ts → ~ts passes through ~ts; only routers forward legacy messages",
                  [bin(O), bin(D), bin(X)])
              || O <- Vs, D <- Vs, O =/= D, [_, X1 | _] = P <- [path(T1, O, D)],
@@ -358,7 +368,7 @@ finish_ok(T0, Branches, Warnings0) ->
   WeightsInfo = [msg("router ~ts: nextHopWeights are not applied yet (equal weights are used)", [bin(R)])
                  || R <- maps:keys(Weights)],
   Tables = maps:without([dist_r, dist_u, cost_fun, router_set], T1),
-  {ok, Tables, finish(Warnings0 ++ Transit ++ FailoverWarn),
+  {ok, Tables, finish(Warnings0 ++ Transit ++ FailoverWarn ++ DetourWarn),
    finish(EcmpInfo ++ StaticInfo ++ CoverageInfo ++ WeightsInfo)}.
 
 %% Equal-cost next hops of S towards D (sorted). Transit through routers only;
@@ -547,18 +557,20 @@ rotate(Cycle, Start) ->
 
 %% Longest forwarding path in hops over every origin, destination and branch;
 %% ties: first origin, then destination, in byte order, then first branch.
+%% Also returns the memo of every destination (#{V => {Hops, Next}}).
 longest_path(Vs, Branches) ->
   Memos = maps:from_list(
             [{D, element(2, lists:foldl(fun(V, {_, M}) -> longest_from(V, D, Br, M) end, {0, #{}}, Vs))}
              || D <- Vs, Br <- [maps:get(D, Branches)]]),
-  lists:foldl(
-    fun({O, D}, {BH, _} = Best) ->
-        Memo = maps:get(D, Memos),
-        case maps:get(O, Memo) of
-          {H, _} when H > BH -> {H, longest_walk(O, D, Memo)};
-          _ -> Best
-        end
-    end, {0, []}, [{O, D} || O <- Vs, D <- Vs, O =/= D]).
+  Longest = lists:foldl(
+              fun({O, D}, {BH, _} = Best) ->
+                  Memo = maps:get(D, Memos),
+                  case maps:get(O, Memo) of
+                    {H, _} when H > BH -> {H, longest_walk(O, D, Memo)};
+                    _ -> Best
+                  end
+              end, {0, []}, [{O, D} || O <- Vs, D <- Vs, O =/= D]),
+  {Longest, Memos}.
 
 longest_from(D, D, _Br, Memo) -> {0, Memo#{D => {0, none}}};
 longest_from(V, D, Br, Memo) ->
@@ -580,6 +592,70 @@ longest_walk(D, D, _Memo) -> [D];
 longest_walk(V, D, Memo) ->
   {_, Next} = maps:get(V, Memo),
   [V | longest_walk(Next, D, Memo)].
+
+%% Longest path with one failover detour, {Hops, Path, Router, Alternate} or
+%% none: a frame towards D reaches router R (failover on, frame wire) on the
+%% longest forwarding path ending at R, R hands it to its alternate N (one
+%% hop, same TTL, REROUTED: never detoured again) and N forwards it on its
+%% longest forwarding path to D. Static destinations have no alternate.
+%% Routers and destinations in byte order, ties keep the first; the path to
+%% R comes from the longest-predecessor walk (ties: smallest name), the path
+%% from N from the longest forwarding path memo.
+longest_detour(Vs, Branches, Memos, T = #{routers := Routers, router_options := Options,
+                                         settings := #{wire := Wire}}) ->
+  Failover = [R || Wire =/= legacy, R <- Routers, maps:get(failover, maps:get(R, Options))],
+  Pres = case Failover of
+           [] -> #{};
+           _ -> maps:from_list([{D, longest_to(Vs, D, maps:get(D, Branches))} || D <- Vs])
+         end,
+  {_, Best} =
+    lists:foldl(
+      fun(R, Acc0) ->
+          Alts = maps:get(R, maps:get(alternates, T), #{}),
+          lists:foldl(
+            fun(D, {BH, _} = Acc) ->
+                {N, _} = maps:get(D, Alts),
+                Memo = maps:get(D, Memos),
+                Pre = maps:get(D, Pres),
+                {PreH, _} = maps:get(R, Pre),
+                {PostH, _} = maps:get(N, Memo),
+                case PreH + 1 + PostH of
+                  H when H > BH -> {H, {H, walk_back(R, Pre) ++ longest_walk(N, D, Memo), R, N}};
+                  _ -> Acc
+                end
+            end, Acc0, by_name(maps:keys(Alts)))
+      end, {0, none}, Failover),
+  Best.
+
+%% Longest forwarding path towards D ending at every vertex: #{V => {Hops,
+%% Prev}} (Prev: the predecessor on it, none when V is the origin).
+longest_to(Vs, D, Br) ->
+  Preds = lists:foldl(fun(X, M) ->
+                          lists:foldl(fun(N, M1) -> maps:update_with(N, fun(L) -> [X | L] end, [X], M1) end,
+                                      M, maps:get(X, Br, []))
+                      end, #{}, by_name([V || V <- Vs, V =/= D])),
+  lists:foldl(fun(V, M) -> element(2, longest_to_from(V, Preds, M)) end, #{}, Vs).
+
+longest_to_from(V, Preds, Memo) ->
+  case maps:find(V, Memo) of
+    {ok, {H, _}} -> {H, Memo};
+    error ->
+      {Best, Memo1} =
+        lists:foldl(fun(X, {{BH, _} = B, M}) ->
+                        {H, M1} = longest_to_from(X, Preds, M),
+                        case H + 1 > BH of
+                          true -> {{H + 1, X}, M1};
+                          false -> {B, M1}
+                        end
+                    end, {{0, none}, Memo}, lists:reverse(maps:get(V, Preds, []))),
+      {element(1, Best), Memo1#{V => Best}}
+  end.
+
+walk_back(V, Pre) ->
+  case maps:get(V, Pre) of
+    {_, none} -> [V];
+    {_, Prev} -> walk_back(Prev, Pre) ++ [V]
+  end.
 
 %% Vertices on any forwarding path from every vertex to D (including both).
 reach_sets(Vs, D, Br) ->

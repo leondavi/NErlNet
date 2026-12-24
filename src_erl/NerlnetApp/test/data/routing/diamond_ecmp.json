@@ -73,6 +73,7 @@
     },
     "infos": ["router r2: ECMP has no effect (no destination has two equal-cost next hops)", "router r3: ECMP has no effect (no destination has two equal-cost next hops)"],
     "linkCosts": {"default": 1},
+    "longestDetour": null,
     "longestPath": {
       "hops": 3,
       "path": ["apiServer", "r1", "r2", "s1"]

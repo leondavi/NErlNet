@@ -3,8 +3,9 @@
 Each `*.json` file in this directory describes one routing case: the inputs
 (the communication graph, DC router entries, the conn `routing` section and
 `nerlnetSettings`) and the exact expected result (next-hop tables, ECMP
-candidates, loop-free alternates, coverage, longest forwarding path, and the
-warnings, infos or errors with their exact text).
+candidates, loop-free alternates, coverage, longest forwarding path, longest
+path with one failover detour, and the warnings, infos or errors with their
+exact text).
 
 The Erlang engine (`src_erl/NerlnetApp/src/nerlRouting.erl`) is checked
 against every file by `nerlRouting_tests` (`golden_vectors_test_`). The Python
@@ -34,6 +35,10 @@ object. Message texts are part of the contract.
 | `mixed_policy_loop.json` | Policy 1 router next to a policy 0 router whose hop-count shortest path crosses a client: loop error |
 | `config_errors.json` | Invalid DC router entries, `nerlnetSettings.routing` and conn `routing` values |
 | `qos_and_settings.json` | Valid router options and settings given as strings, `nextHopWeights` info |
+| `detour_ttl_ring.json` | Ring, failover on every router, `routing.ttl` 4: enough for every forwarding path (4 hops) but not for the longest detour (5 hops): warning |
+| `detour_long_alternate.json` | Loop-free alternate much longer than the primary path (`linkCosts`), failover on one router: detour warning |
+| `detour_static_excluded.json` | Same graph with static routes at the failover router: statically routed destinations are never detoured, no warning |
+| `detour_line.json` | Line with failover on every router: no loop-free alternate, `longestDetour` null |
 
 ## File format
 
@@ -92,6 +97,7 @@ On success:
 | `alternates` | `{router: {destination: {"via": N, "protection": "node" or "link"}}}` |
 | `coverage` | `{router: {"covered", "total", "pct"}}` |
 | `longestPath` | `{"hops": H, "path": [...]}` |
+| `longestDetour` | `{"hops": H, "path": [...], "at": R, "via": N}` (R detours to its alternate N), or `null` when no router can detour |
 
 On failure: `{"result": "error", "errors": [...]}` (sorted, no duplicates).
 
@@ -108,7 +114,8 @@ is not an object reports one error and its content is not examined.
 
 Phases: (1) parse all configuration; any error -> result error. (2) compute
 the tables; (3) simulate forwarding: no-route and loop errors -> result
-error; (4) TTL check -> result error; (5) alternates, warnings, infos.
+error; (4) TTL check -> result error; (5) alternates, longest detour,
+warnings, infos.
 
 1. **Policies.** Router `policy` 0 = shortest path, 1 = ECMP; missing -> 0;
    other integers -> warning, 0. Non-routers always 0.
@@ -160,13 +167,27 @@ error; (4) TTL check -> result error; (5) alternates, warnings, infos.
    N == D), then the smallest name. Coverage: `total` = routed non-static
    destinations, `covered` = those with an alternate,
    `pct = covered * 100 div total` (100 when total is 0).
-10. **Infos**: ECMP no effect (policy 1 router, no non-static destination with
+10. **Longest detour** (failover routers: routers with `failover` on, none
+    when `transport.wire` is `"legacy"`; `null` when there is none or no
+    failover router has an alternate). A detoured frame keeps its TTL and
+    carries the REROUTED flag (never detoured again). For destination D, let
+    `pre(V)` be the longest forwarding path ending at V: 0 when no vertex
+    X != D has V among its branches towards D, else
+    `max(pre(X) + 1)` over those X, keeping the smallest X on ties
+    (the predecessor). For every failover router R (byte order) and every
+    destination D with an alternate N of R (byte order):
+    `H = pre(R) + 1 + longest(N, D)` where `longest(N, D)` is the longest
+    forwarding path of step 7 (0 when N == D). Keep the first strictly
+    largest H. The path is the predecessor walk to R followed by the step 7
+    walk from N to D. Warning when `ttl < H` (the TTL already passed step 7:
+    only a link failure would send frames on the detour).
+11. **Infos**: ECMP no effect (policy 1 router, no non-static destination with
     two or more candidates); static route whose path cost exceeds the
     shortest cost (`distR` when costs are present or the router runs policy 1
     and it is finite, else `distU`); failover coverage for routers with
     failover on; nextHopWeights present for a router.
-11. **Warnings**: unknown policy; DC router entry not in the graph; transit;
-    failover on with transport wire legacy.
+12. **Warnings**: unknown policy; DC router entry not in the graph; transit;
+    failover on with transport wire legacy; TTL below the longest detour.
 
 ## Messages
 
@@ -232,6 +253,7 @@ router R: unknown policy P, using 0 (shortest path)
 router R is not in the communication graph
 route O → D passes through X; only routers forward legacy messages
 router R: failover has no effect with transport wire legacy (frames only)
+nerlnetSettings.routing.ttl T should be at least H, the longest path with one failover detour (O → … → D, detour at R via N); frames on that detour would expire
 ```
 
 Infos:

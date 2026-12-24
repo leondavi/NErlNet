@@ -97,7 +97,7 @@ const FIELDS: &[(&str, Label)] = &[
         l(
             "ttl",
             "Frame hop limit",
-            "Initial time to live of the frames an entity sends; must be at least the longest forwarding path (2–255)",
+            "Initial time to live of the frames an entity sends; must be at least the longest forwarding path, and with failover on the longest path with one detour (2–255)",
             "hops",
             "16",
         ),

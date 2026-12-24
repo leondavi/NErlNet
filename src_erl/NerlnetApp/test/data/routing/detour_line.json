@@ -1,0 +1,82 @@
+{
+  "name": "detour_line",
+  "description": "Line c1 - r1 - r2 - r3 - c2 with failover on every router and routing.ttl 4 (the longest forwarding path): no router has a loop-free alternate, so there is no detour (longestDetour null) and no warning.",
+  "input": {
+    "dc": {
+      "nerlnetSettings": {"routing": {"ttl": 4}},
+      "routers": [
+        {"failover": "true", "name": "r1", "policy": "0", "port": "8086"},
+        {"failover": "true", "name": "r2", "policy": "0", "port": "8086"},
+        {"failover": "true", "name": "r3", "policy": "0", "port": "8086"}
+      ]
+    },
+    "edges": [["c1", "r1"], ["r1", "c1"], ["r1", "r2"], ["r2", "r1"], ["r2", "r3"], ["r3", "r2"], ["r3", "c2"], ["c2", "r3"]],
+    "routers": ["r1", "r2", "r3"]
+  },
+  "expected": {
+    "alternates": {"r1": {}, "r2": {}, "r3": {}},
+    "candidates": {
+      "r1": {"c1": ["c1"], "c2": ["r2"], "r2": ["r2"], "r3": ["r2"]},
+      "r2": {"c1": ["r1"], "c2": ["r3"], "r1": ["r1"], "r3": ["r3"]},
+      "r3": {"c1": ["r2"], "c2": ["c2"], "r1": ["r2"], "r2": ["r2"]}
+    },
+    "costsPresent": false,
+    "coverage": {
+      "r1": {"covered": 0, "pct": 0, "total": 4},
+      "r2": {"covered": 0, "pct": 0, "total": 4},
+      "r3": {"covered": 0, "pct": 0, "total": 4}
+    },
+    "infos": [
+      "router r1: failover covers 0% of destinations (0 of 4)",
+      "router r2: failover covers 0% of destinations (0 of 4)",
+      "router r3: failover covers 0% of destinations (0 of 4)"
+    ],
+    "linkCosts": {"default": 1},
+    "longestDetour": null,
+    "longestPath": {"hops": 4, "path": ["c1", "r1", "r2", "r3", "c2"]},
+    "nextHopWeights": {},
+    "nextHops": {
+      "c1": {"c2": "r1", "r1": "r1", "r2": "r1", "r3": "r1"},
+      "c2": {"c1": "r3", "r1": "r3", "r2": "r3", "r3": "r3"},
+      "r1": {"c1": "c1", "c2": "r2", "r2": "r2", "r3": "r2"},
+      "r2": {"c1": "r1", "c2": "r3", "r1": "r1", "r3": "r3"},
+      "r3": {"c1": "r2", "c2": "c2", "r1": "r2", "r2": "r2"}
+    },
+    "policies": {"r1": 0, "r2": 0, "r3": 0},
+    "result": "ok",
+    "routerOptions": {
+      "r1": {
+        "failover": true,
+        "qos": {
+          "classWeights": {"bulk": 1, "control": 8, "data": 2, "fl": 4},
+          "dropPolicy": {"bulk": "tail", "data": "tail"},
+          "maxQueueDelayMs": {"bulk": 0, "data": 0}
+        }
+      },
+      "r2": {
+        "failover": true,
+        "qos": {
+          "classWeights": {"bulk": 1, "control": 8, "data": 2, "fl": 4},
+          "dropPolicy": {"bulk": "tail", "data": "tail"},
+          "maxQueueDelayMs": {"bulk": 0, "data": 0}
+        }
+      },
+      "r3": {
+        "failover": true,
+        "qos": {
+          "classWeights": {"bulk": 1, "control": 8, "data": 2, "fl": 4},
+          "dropPolicy": {"bulk": "tail", "data": "tail"},
+          "maxQueueDelayMs": {"bulk": 0, "data": 0}
+        }
+      }
+    },
+    "settings": {
+      "failover": {"failThreshold": 3, "holdDownMs": 5000, "revert": "never", "revertQuietMs": 1000},
+      "routeStats": false,
+      "ttl": 4,
+      "wire": "frame"
+    },
+    "static": {},
+    "warnings": []
+  }
+}
