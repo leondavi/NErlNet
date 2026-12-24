@@ -629,6 +629,7 @@ fn cluster_map(ui: &mut Ui, run: &ActiveRun, edges: &[(String, String)], t: f32)
             selected: false,
             progress: None,
             led: None,
+            offline: false,
         };
         let sub = if r.detail.is_empty() {
             r.state.label().to_string()

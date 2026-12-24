@@ -458,6 +458,7 @@ fn map_body(
         let st = NodeState {
             active: d.health == Health::Starting,
             failed: d.health == Health::Down,
+            offline: d.health == Health::Down && !running_run,
             selected: selected.as_deref() == Some(&d.name),
             ..Default::default()
         };
@@ -486,6 +487,7 @@ fn map_body(
         let st = NodeState {
             active: running_run && e.health == Health::Running,
             failed: e.health == Health::Down,
+            offline: e.health == Health::Down && !running_run,
             selected: selected.as_deref() == Some(&e.name),
             // one status light: the entity's health
             led: Some(health_color(e.health)),

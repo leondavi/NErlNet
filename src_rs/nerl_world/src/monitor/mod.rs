@@ -911,6 +911,15 @@ impl MonitorState {
         )
     }
 
+    /// Latest value of every statistic reported by `entity`.
+    pub fn last_values_of(&self, entity: &str) -> Vec<(String, f64)> {
+        self.series
+            .iter()
+            .filter(|((e, _), _)| e == entity)
+            .filter_map(|((_, m), s)| s.last().map(|v| (m.clone(), v)))
+            .collect()
+    }
+
     /// Health of a node by name (device or entity).
     pub fn health_of(&self, name: &str) -> Health {
         self.entities

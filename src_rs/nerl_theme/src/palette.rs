@@ -30,8 +30,9 @@ pub const INFO: Color32 = Color32::from_rgb(0x60, 0xA5, 0xFA);
 /// Colours of Nerlnet roles, used consistently in every diagram.
 pub mod role {
     use egui::Color32;
-    /// The cluster authority.
-    pub const MAIN_SERVER: Color32 = super::CRIMSON_GLOW;
+    /// The cluster authority: the official Nerlnet crimson (the only red on
+    /// the cluster canvas).
+    pub const MAIN_SERVER: Color32 = super::CRIMSON;
     pub const API_SERVER: Color32 = Color32::from_rgb(0xA7, 0x8B, 0xFA);
     pub const ROUTER: Color32 = Color32::from_rgb(0x94, 0xA3, 0xB8);
     pub const SOURCE: Color32 = super::CYAN;
@@ -197,10 +198,13 @@ pub fn readable_on(bg: Color32, c: Color32, ratio: f32) -> Color32 {
 }
 
 /// A readable text colour for an accent (role colour, status colour) on the
-/// panels of `mode`: unchanged in dark mode, darkened in light mode so it
-/// reaches 4.5:1 against white.
+/// panels of `mode`: darkened in light mode so it reaches 4.5:1 against
+/// white; in dark mode unchanged unless it is too dark to read at all (the
+/// crimson), then lightened to 4.5:1 against the dark panel.
 pub fn ink(mode: ThemeMode, c: Color32) -> Color32 {
+    let panel = colors(ThemeMode::Dark).panel;
     match mode {
+        ThemeMode::Dark if contrast(Color32::from_rgb(c.r(), c.g(), c.b()), panel) < 3.0 => readable_on(panel, c, 4.5),
         ThemeMode::Dark => c,
         ThemeMode::Light => readable_on(WHITE, c, 4.5),
     }
@@ -228,6 +232,12 @@ mod contrast_tests {
             assert!(contrast(i, WHITE) >= 4.5, "{c:?} -> {i:?}: {}", contrast(i, WHITE));
             assert_eq!(ink(ThemeMode::Dark, c), c);
         }
+    }
+
+    #[test]
+    fn crimson_ink_is_readable_on_dark_panels() {
+        let i = ink(ThemeMode::Dark, CRIMSON);
+        assert!(contrast(i, colors(ThemeMode::Dark).panel) >= 4.5);
     }
 
     #[test]

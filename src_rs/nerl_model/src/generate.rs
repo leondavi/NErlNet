@@ -107,22 +107,23 @@ pub fn generate(spec: &ClusterSpec) -> Project {
         ..Default::default()
     };
     for d in 0..n_dev {
-        dc.devices.push(Device { name: format!("pc{}", d + 1), ipv4: device_ip(&spec.ip_base, d), ..Default::default() });
+        dc.devices.push(Device { name: format!("device_{}", d + 1), ipv4: device_ip(&spec.ip_base, d), ..Default::default() });
     }
     dc.devices[0].entities.extend([defs::MAIN_SERVER.to_string(), defs::API_SERVER.to_string()]);
 
     // routers
     let mut cm = ConnectionMap::default();
-    dc.routers.push(Router { name: "r1".into(), port: next_port(), policy: "0".into(), ..Default::default() });
-    dc.devices[0].entities.push("r1".into());
-    cm.routers.insert("r1".into(), vec![defs::MAIN_SERVER.into()]);
-    let router_of_device = |d: usize| if spec.topology == RouterTopology::Tree && d > 0 { format!("r{}", d + 1) } else { "r1".to_string() };
+    dc.routers.push(Router { name: "router_1".into(), port: next_port(), policy: "0".into(), ..Default::default() });
+    dc.devices[0].entities.push("router_1".into());
+    cm.routers.insert("router_1".into(), vec![defs::MAIN_SERVER.into()]);
+    let router_of_device =
+        |d: usize| if spec.topology == RouterTopology::Tree && d > 0 { format!("router_{}", d + 1) } else { "router_1".to_string() };
     if spec.topology == RouterTopology::Tree {
         for d in 1..n_dev {
-            let name = format!("r{}", d + 1);
+            let name = format!("router_{}", d + 1);
             dc.routers.push(Router { name: name.clone(), port: next_port(), policy: "0".into(), ..Default::default() });
             dc.devices[d].entities.push(name.clone());
-            cm.routers.get_mut("r1").expect("root").push(name.clone());
+            cm.routers.get_mut("router_1").expect("root").push(name.clone());
             cm.routers.insert(name, Vec::new());
         }
     }
@@ -140,15 +141,15 @@ pub fn generate(spec: &ClusterSpec) -> Project {
 
     // coordinator worker (server / global / fuser) on its own client on device 0
     let coordinator = match spec.paradigm.as_str() {
-        "federated" => Some("ws"),
-        "hierarchical" => Some("wg"),
-        "fusion" => Some("wf"),
+        "federated" => Some("fed_server"),
+        "hierarchical" => Some("global_server"),
+        "fusion" => Some("fuser"),
         _ => None,
     };
     if let Some(cw) = coordinator {
-        dc.clients.push(Client { name: "cs".into(), port: next_port(), workers: vec![cw.into()], ..Default::default() });
-        dc.devices[0].entities.push("cs".into());
-        link(&mut cm, 0, "cs");
+        dc.clients.push(Client { name: "server_client".into(), port: next_port(), workers: vec![cw.into()], ..Default::default() });
+        dc.devices[0].entities.push("server_client".into());
+        link(&mut cm, 0, "server_client");
         add_worker(&mut dc, cw);
     }
 
@@ -156,9 +157,9 @@ pub fn generate(spec: &ClusterSpec) -> Project {
     let client_device = |i: usize| if n_dev > 1 { 1 + i % (n_dev - 1) } else { 0 };
     let mut client_workers: Vec<Vec<String>> = Vec::new();
     for i in 0..n_cli {
-        let cname = format!("c{}", i + 1);
+        let cname = format!("client_{}", i + 1);
         let workers: Vec<String> =
-            if wpc == 1 { vec![format!("w{}", i + 1)] } else { (1..=wpc).map(|j| format!("w{}_{j}", i + 1)).collect() };
+            if wpc == 1 { vec![format!("worker_{}", i + 1)] } else { (1..=wpc).map(|j| format!("worker_{}_{j}", i + 1)).collect() };
         for w in &workers {
             add_worker(&mut dc, w);
         }
@@ -166,7 +167,7 @@ pub fn generate(spec: &ClusterSpec) -> Project {
         let d = client_device(i);
         dc.devices[d].entities.push(cname.clone());
         link(&mut cm, d, &cname);
-        let sname = format!("s{}", i + 1);
+        let sname = format!("source_{}", i + 1);
         dc.sources.push(Source {
             name: sname.clone(),
             port: next_port(),
@@ -192,8 +193,8 @@ pub fn generate(spec: &ClusterSpec) -> Project {
             if members.is_empty() {
                 continue;
             }
-            let agg = format!("agg{}", g + 1);
-            let host = format!("ca{}", g + 1);
+            let agg = format!("aggregator_{}", g + 1);
+            let host = format!("aggregator_client_{}", g + 1);
             let d = client_device(g * per);
             add_worker(&mut dc, &agg);
             dc.clients.push(Client { name: host.clone(), port: next_port(), workers: vec![agg.clone()], ..Default::default() });
@@ -207,17 +208,17 @@ pub fn generate(spec: &ClusterSpec) -> Project {
     let mut c = Collaboration::new(&spec.name, &spec.paradigm);
     match spec.paradigm.as_str() {
         "federated" => {
-            c.roles.server = Some(vec!["ws".into()]);
+            c.roles.server = Some(vec!["fed_server".into()]);
             c.roles.clients = Some(trainers.clone());
         }
         "hierarchical" => {
-            c.roles.server = Some(vec!["wg".into()]);
+            c.roles.server = Some(vec!["global_server".into()]);
             c.roles.aggregators = Some(aggregators);
         }
         "gossip" => c.roles.peers = Some(trainers.clone()),
         "fusion" => {
             c.roles.members = Some(trainers.clone());
-            c.roles.fuser = Some(vec!["wf".into()]);
+            c.roles.fuser = Some(vec!["fuser".into()]);
         }
         _ => {}
     }
@@ -239,7 +240,7 @@ pub fn generate(spec: &ClusterSpec) -> Project {
             .iter()
             .enumerate()
             .map(|(i, ws)| SourcePiece {
-                source_name: format!("s{}", i + 1),
+                source_name: format!("source_{}", i + 1),
                 starting_sample: (offset + i as u64 * span).to_string(),
                 num_of_batches: spec.batches_per_source.clone(),
                 workers: ws.join(","),
@@ -417,5 +418,27 @@ mod tests {
         assert_eq!(c.roles.aggregators.as_ref().unwrap().len(), 2);
         assert_eq!(dc.routers.len(), 3);
         assert!(p.conn.unwrap().unreachable_from_main(&dc).is_empty());
+    }
+
+    #[test]
+    fn generated_names_are_self_explanatory() {
+        let fed = generate(&(COLLAB_PRESETS[0].build)());
+        let dc = fed.dc.expect("dc");
+        assert_eq!(dc.devices[0].name, "device_1");
+        assert_eq!(dc.routers[0].name, "router_1");
+        assert!(dc.clients.iter().any(|c| c.name == "client_1"));
+        assert!(dc.sources.iter().any(|s| s.name == "source_1"));
+        assert!(dc.workers.iter().any(|w| w.name == "worker_1"));
+        assert!(dc.workers.iter().any(|w| w.name == "fed_server"));
+        assert!(dc.clients.iter().any(|c| c.name == "server_client" && c.workers == ["fed_server"]));
+        let exp = fed.exp.expect("exp");
+        assert!(exp.phases[0].pieces.iter().all(|p| p.source_name.starts_with("source_")));
+        for p in COLLAB_PRESETS {
+            let g = generate(&(p.build)());
+            let dc = g.dc.expect("dc");
+            for n in dc.all_names() {
+                assert!(n.contains('_') || n == "mainServer" || n == "apiServer" || n == "fuser", "{}: short name {n}", p.name);
+            }
+        }
     }
 }

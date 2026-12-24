@@ -509,8 +509,8 @@ fn partition_preview(ui: &mut Ui, spec: &ClusterSpec) {
     let width = ui.available_width().min(560.0);
     for (s, row) in rows.iter().enumerate() {
         ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("s{:<2}", s + 1)).monospace().small());
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(width - 40.0, 14.0), egui::Sense::hover());
+            ui.label(RichText::new(format!("source_{:<2}", s + 1)).monospace().small());
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(width - 80.0, 14.0), egui::Sense::hover());
             let mut x = rect.min.x;
             for (l, frac) in row.iter().enumerate() {
                 let w = rect.width() * *frac as f32;

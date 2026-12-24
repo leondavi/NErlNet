@@ -424,6 +424,7 @@ fn device_card(app: &mut NerlWorldApp, ui: &mut Ui, name: &str, selected: &mut O
                     selected: is_sel,
                     progress: None,
                     led: None,
+                    offline: matches!(status, DeviceStatus::Offline),
                 };
                 hud::capsule(
                     ui,
@@ -480,7 +481,8 @@ fn device_card(app: &mut NerlWorldApp, ui: &mut Ui, name: &str, selected: &mut O
                         }
                     });
                     ui.horizontal_wrapped(|ui| {
-                        for e in &entities {
+                        // the API endpoint is part of the main server, not an entity of its own
+                        for e in device_entity_labels(&entities) {
                             ui.label(RichText::new(e).monospace().size(11.0).color(col.text_weak));
                         }
                     });
@@ -695,5 +697,39 @@ mod session_tests {
         let (t, _) =
             session_summary(&[row("a", active("s-1", true)), row("b", active("s-2", true))]);
         assert_eq!(t, "2 different sessions run on the devices");
+    }
+}
+
+/// Entity names of a device card: `apiServer` is shown as part of the main
+/// server (`mainServer + API`); alone on a device (a hand-written file) it
+/// reads `API of mainServer`.
+fn device_entity_labels(entities: &[String]) -> Vec<String> {
+    let has_main = entities.iter().any(|e| e == crate::network::MAIN_SERVER);
+    entities
+        .iter()
+        .filter_map(|e| match e.as_str() {
+            crate::network::API_SERVER if has_main => None,
+            crate::network::API_SERVER => Some(format!("API of {}", crate::network::MAIN_SERVER)),
+            crate::network::MAIN_SERVER => Some(format!("{} + API", crate::network::MAIN_SERVER)),
+            _ => Some(e.clone()),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod device_card_tests {
+    use super::device_entity_labels;
+
+    #[test]
+    fn api_server_is_part_of_the_main_server() {
+        let v = |xs: &[&str]| xs.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            device_entity_labels(&v(&["mainServer", "apiServer", "router_1"])),
+            v(&["mainServer + API", "router_1"])
+        );
+        assert_eq!(
+            device_entity_labels(&v(&["apiServer", "client_1"])),
+            v(&["API of mainServer", "client_1"])
+        );
     }
 }

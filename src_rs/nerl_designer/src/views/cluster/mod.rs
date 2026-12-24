@@ -138,14 +138,16 @@ impl ClusterView {
         ui.menu_button("\u{E3D4} Add", |ui| {
             if ui.button("\u{E562} Device").clicked() {
                 if let Some(dc) = st.project.dc.as_mut() {
-                    let name = dc.next_free_name("pc");
+                    let name = dc.next_free_name("device_");
                     let n = dc.devices.len() + 10;
                     dc.devices.push(Device { name: name.clone(), ipv4: format!("192.168.1.{}", n.min(254)), ..Default::default() });
                     st.selection = Selection::Device(dc.devices.len() - 1);
                 }
             }
             ui.separator();
-            for (label, prefix, kind) in [("\u{E408} Router", "r", 0), ("\u{E0F2} Source", "s", 1), ("\u{E610} Client", "c", 2)] {
+            for (label, prefix, kind) in
+                [("\u{E408} Router", "router_", 0), ("\u{E0F2} Source", "source_", 1), ("\u{E610} Client", "client_", 2)]
+            {
                 if ui.button(label).clicked() {
                     let dev = target_device(st);
                     if let Some(dc) = st.project.dc.as_mut() {
@@ -174,7 +176,7 @@ impl ClusterView {
             }
             if ui.button("\u{E74E} Worker").on_hover_text("Added to the selected client (or the first client)").clicked() {
                 if let Some(dc) = st.project.dc.as_mut() {
-                    let name = dc.next_free_name("w");
+                    let name = dc.next_free_name("worker_");
                     let model = dc.workers.first().map(|w| w.model.clone()).unwrap_or_else(Worker::new_default);
                     dc.workers.push(DcWorker { name: name.clone(), model, ..Default::default() });
                     let ci = match &st.selection {
@@ -217,7 +219,7 @@ impl ClusterView {
         ui.menu_button("\u{E464} Arrange", |ui| {
             if ui.button("By device").on_hover_text("Devices on a grid, entities grouped by role").clicked() {
                 if let Some(dc) = &st.project.dc {
-                    layout::arrange_by_device(dc, &mut st.layout);
+                    layout::arrange_by_device(dc, st.project.conn.as_ref(), &mut st.layout);
                     self.canvas.fit_request = true;
                 }
             }
@@ -252,7 +254,7 @@ impl ClusterView {
         if ui.button("Place all on one device").on_hover_text("Run the whole cluster on the first device").clicked() {
             if let Some(dc) = st.project.dc.as_mut() {
                 dc.place_all_on_one_device();
-                layout::arrange_by_device(dc, &mut st.layout);
+                layout::arrange_by_device(dc, st.project.conn.as_ref(), &mut st.layout);
                 self.canvas.fit_request = true;
             }
         }
@@ -285,7 +287,7 @@ impl ClusterView {
                 if ui.button("SVG image…").clicked() {
                     if let Some(dc) = &st.project.dc {
                         let scene = model::build(dc, &st.layout, None);
-                        let text = export::to_svg(dc, st.project.conn.as_ref(), &scene);
+                        let text = export::to_svg(dc, st.project.conn.as_ref(), &scene, st.settings.dark);
                         save_text(st, "nerlnet_cluster.svg", "svg", text);
                     }
                 }

@@ -134,3 +134,110 @@ fn hud_tile_caption_and_value_fit() {
         assert!(after.max.x - before.x <= 151.0);
     });
 }
+
+// ---------------------------------------------------------------------------
+// Glass spheres
+// ---------------------------------------------------------------------------
+
+use nerl_theme::paint::{LabelPlace, SphereNode, SphereStyle};
+
+#[test]
+fn circle_boundary_and_hit_testing() {
+    let c = pos2(100.0, 100.0);
+    let p = paint::circle_boundary(c, 20.0, pos2(200.0, 100.0));
+    assert!((p - pos2(120.0, 100.0)).length() < 1e-4);
+    let p = paint::circle_boundary(c, 10.0, pos2(100.0, 0.0));
+    assert!((p - pos2(100.0, 90.0)).length() < 1e-4);
+    // degenerate: the centre itself
+    assert_eq!(paint::circle_boundary(c, 10.0, c), c);
+    assert!(paint::in_circle(c, 10.0, pos2(107.0, 107.0)));
+    assert!(!paint::in_circle(c, 10.0, pos2(108.0, 108.0)), "a capsule's old corner no longer hits");
+    // hit target: r + 4, at least 10
+    assert_eq!(paint::hit_radius(3.0), 10.0);
+    assert_eq!(paint::hit_radius(20.0), 24.0);
+}
+
+#[test]
+fn tubes_stop_inside_the_band_and_bend_around_spheres() {
+    let (a, b) = (pos2(0.0, 0.0), pos2(400.0, 0.0));
+    let cp = paint::link_curve(a, 26.0, b, 24.0, &[], 8.0, 1.0);
+    // straight, cut at 0.88 r
+    assert!((cp[0] - pos2(26.0 * paint::TUBE_CUT, 0.0)).length() < 1e-3);
+    assert!((cp[3] - pos2(400.0 - 24.0 * paint::TUBE_CUT, 0.0)).length() < 1e-3);
+    // a sphere in the way: the tube bends and clears it by r + 8
+    let obstacle = (pos2(200.0, 4.0), 26.0);
+    let bend = paint::link_bend(a, 26.0, b, 24.0, &[obstacle], 8.0, 1.0);
+    assert!(bend != 0.0);
+    let cp = paint::curve_with_bend(a, 26.0, b, 24.0, bend);
+    let closest = paint::sample_curve(&cp, 64).iter().map(|p| (*p - obstacle.0).length()).fold(f32::INFINITY, f32::min);
+    assert!(closest >= obstacle.1 + 8.0 - 1.0, "clears the sphere: {closest}");
+    // the obstacle at an end is ignored
+    assert_eq!(paint::link_bend(a, 26.0, b, 24.0, &[(a, 26.0)], 8.0, 1.0), 0.0);
+}
+
+#[test]
+fn sphere_labels_stay_below_or_right_and_never_inside() {
+    for dark in [true, false] {
+        headless(dark, |ui| {
+            let p = ui.painter();
+            let c = colors(if dark { ThemeMode::Dark } else { ThemeMode::Light });
+            let s = SphereStyle::for_theme(dark);
+            for zoom in [0.5f32, 0.75, 1.0, 1.4, 2.0] {
+                for (r_u, place) in [(32.0, LabelPlace::Below { radius_u: 32.0 }), (14.0, LabelPlace::Right)] {
+                    let r = r_u * zoom;
+                    let center = pos2(400.0, 300.0);
+                    let n = SphereNode::new(Color32::from_rgb(0x60, 0xA5, 0xFA), nerl_theme::icons::CPU, LONG, SUB, zoom, place);
+                    let lay = paint::sphere_layout(p, center, r, &s, &n);
+                    let what = format!("zoom {zoom} r {r_u} dark {dark}");
+                    if let Some((pos, g)) = &lay.title {
+                        let tr = Rect::from_min_size(*pos, g.size());
+                        // never over the sphere
+                        let nearest = pos2(center.x.clamp(tr.min.x, tr.max.x), center.y.clamp(tr.min.y, tr.max.y));
+                        assert!((nearest - center).length() >= r, "{what}: title {tr:?} overlaps the sphere");
+                        assert!(lay.truncated, "{what}: a 68-char name cannot fit");
+                        // the trailing index survives the middle ellipsis
+                        assert!(g.text().ends_with(&LONG[LONG.len() - 3..]), "{what}: {}", g.text());
+                        assert!(lay.plate.contains_rect(tr.shrink(0.5)), "{what}: the plate covers the text");
+                    }
+                    let _ = c;
+                }
+            }
+            // short names are not elided
+            let n = SphereNode::new(Color32::GRAY, "", "router_1", ":8086 · Router", 1.0, LabelPlace::Below { radius_u: 26.0 });
+            assert!(!paint::sphere_layout(p, pos2(0.0, 0.0), 26.0, &s, &n).truncated);
+            let n = SphereNode::new(Color32::GRAY, "", "worker_12", "torch", 1.0, LabelPlace::Right);
+            assert!(!paint::sphere_layout(p, pos2(0.0, 0.0), 14.0, &s, &n).truncated);
+        });
+    }
+}
+
+#[test]
+fn label_text_reaches_readable_contrast_on_the_surface() {
+    for dark in [true, false] {
+        let s = SphereStyle::for_theme(dark);
+        let plate = paint::over(s.surface, s.plate_a, s.surface);
+        assert!(nerl_theme::palette::contrast(s.text, plate) >= 7.0);
+        assert!(nerl_theme::palette::contrast(s.text_weak, plate) >= 4.5, "the kind line (text_weak) is at least 4.5:1");
+        // glyphs on every kind's composited core
+        for base in [
+            nerl_theme::palette::CRIMSON,
+            nerl_theme::palette::role::API_SERVER,
+            nerl_theme::palette::role::ROUTER,
+            nerl_theme::palette::role::SOURCE,
+            nerl_theme::palette::role::CLIENT,
+            nerl_theme::palette::role::WORKER,
+        ] {
+            let core = paint::over(base, s.core_a, s.surface);
+            let g = paint::glyph_color(base, &s);
+            let g = Color32::from_rgb(g.r(), g.g(), g.b());
+            assert!(nerl_theme::palette::contrast(g, core) >= 4.4, "{base:?}: {}", nerl_theme::palette::contrast(g, core));
+        }
+    }
+}
+
+#[test]
+fn sphere_mesh_budget() {
+    // SPEC 13: about 1,150 vertices at 48 segments; a flat disc below 7 px
+    assert!(paint::sphere_vertex_count(15.0, 2.0) <= 1300, "{}", paint::sphere_vertex_count(15.0, 2.0));
+    assert_eq!(paint::sphere_vertex_count(5.0, 2.0), 24);
+}

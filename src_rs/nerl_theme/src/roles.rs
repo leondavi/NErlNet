@@ -65,6 +65,17 @@ impl Role {
         }
     }
 
+    /// Base colour of the role's sphere on cluster diagrams: the main server
+    /// is the official Nerlnet crimson; every worker is amber (federated
+    /// roles are drawn as violet rings, not hues).
+    pub fn sphere_color(self) -> Color32 {
+        match self {
+            Role::MainServer => crate::palette::CRIMSON,
+            Role::FedServer | Role::FedClient | Role::Aggregator => crate::palette::role::WORKER,
+            r => r.color(),
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Role::MainServer => "Main Server",
@@ -109,6 +120,11 @@ pub fn role_color(label: &str) -> Color32 {
     Role::from_label(label).unwrap_or(Role::Device).color()
 }
 
+/// Sphere colour for a role label (see [`Role::sphere_color`]).
+pub fn role_sphere_color(label: &str) -> Color32 {
+    Role::from_label(label).unwrap_or(Role::Device).sphere_color()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,6 +136,8 @@ mod tests {
         assert_eq!(role_icon("mainServer"), icons::HARD_DRIVES);
         assert_ne!(role_icon("mainServer"), icons::CROWN);
         assert_eq!(role_icon("unknown"), Role::Device.icon());
+        assert_eq!(role_sphere_color("mainServer"), crate::palette::CRIMSON);
+        assert_eq!(role_sphere_color("router"), crate::palette::role::ROUTER);
         for r in Role::ALL {
             assert_eq!(Role::from_label(r.label()), Some(r), "{r:?}");
         }

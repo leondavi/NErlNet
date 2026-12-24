@@ -1,13 +1,14 @@
 //! The interactive cluster canvas — a "mission control" view of the cluster:
-//! glass device containers, energy-capsule entities, worker pills, Bézier
-//! router links with flowing data particles, violet collaboration sync edges,
-//! tinted collaboration hulls, legend and minimap.
+//! glass device containers, entities as lit spheres (workers as small
+//! spheres on a stem under their client), router links drawn as tubes with
+//! flowing data particles (bent around spheres in their way), violet
+//! collaboration sync edges, tinted collaboration hulls, legend and minimap.
 //!
 //! Interaction summary
 //! * drag an entity → move it; drop inside another device to re-host it (the
-//!   main server carries its API endpoint, drawn as a docked "API" pill)
+//!   main server carries its API endpoint, drawn as a docked "API" satellite)
 //! * drag a device header → move the whole device
-//! * drag a worker pill onto a client → re-host the worker
+//! * drag a worker onto a client → re-host the worker
 //! * Shift-drag (or link mode `L`) between entities → router link
 //! * click → select (inspector), Delete → remove, scroll → zoom, drag → pan
 //!
@@ -16,14 +17,13 @@
 //! next hops, dashed arrows the other equal-cost candidates of ECMP routers,
 //! dotted arrows the failover alternates (`nerl_model::routing`).
 
-use super::collab_panel::paradigm_color;
 use super::layout;
-use super::model::{self, kind_color, kind_icon, worker_role, Scene, DEVICE_HEADER};
+use super::model::{self, kind_icon, kind_sphere_color, worker_role, Scene, DEVICE_HEADER};
 use crate::layout_store::LayoutStore;
 use crate::state::{Selection, State};
 use egui::{pos2, vec2, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2};
 use nerl_model::{defs, EntityKind};
-use nerl_theme::paint::{self, Capsule, Dash, Edge};
+use nerl_theme::paint::{self, Dash, Edge, LabelPlace, SphereNode};
 use nerl_theme::palette::alpha;
 use nerl_theme::widgets::spaced;
 use nerl_theme::{anim, fonts, icons, palette, Colors, ThemeMode};
@@ -64,66 +64,21 @@ impl Default for Canvas {
     }
 }
 
-/// Monotone-chain convex hull.
-fn convex_hull(mut pts: Vec<Pos2>) -> Vec<Pos2> {
-    pts.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
-    pts.dedup();
-    if pts.len() < 3 {
-        return pts;
-    }
-    let cross = |o: Pos2, a: Pos2, b: Pos2| (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
-    let mut lower: Vec<Pos2> = Vec::new();
-    for p in &pts {
-        while lower.len() >= 2 && cross(lower[lower.len() - 2], lower[lower.len() - 1], *p) <= 0.0 {
-            lower.pop();
-        }
-        lower.push(*p);
-    }
-    let mut upper: Vec<Pos2> = Vec::new();
-    for p in pts.iter().rev() {
-        while upper.len() >= 2 && cross(upper[upper.len() - 2], upper[upper.len() - 1], *p) <= 0.0 {
-            upper.pop();
-        }
-        upper.push(*p);
-    }
-    lower.pop();
-    upper.pop();
-    lower.extend(upper);
-    lower
-}
+/// Sphere a, sphere b (centre, radius) and the bend of a link, world units.
+type LinkGeom = ((Pos2, f32), (Pos2, f32), f32);
 
-fn seg_dist(p: Pos2, a: Pos2, b: Pos2) -> f32 {
-    let ab = b - a;
-    let t = ((p - a).dot(ab) / ab.length_sq().max(1e-6)).clamp(0.0, 1.0);
-    (a + ab * t - p).length()
-}
-
-/// The ellipse part of a node rect (clients carry worker pills below).
 /// Text of a collaboration's name pill.
 fn collab_label(cl: &nerl_model::Collaboration) -> String {
-    format!("{} {} · {}", icons::HANDSHAKE, cl.name, cl.paradigm)
-}
-
-/// Where the ray from `r`'s centre toward `toward` leaves `r`.
-fn rect_boundary(r: Rect, toward: Pos2) -> Pos2 {
-    let c = r.center();
-    let d = toward - c;
-    if d.length_sq() < 1e-6 {
-        return c;
+    match cl.strategy.as_ref().map(|s| s.name.as_str()).filter(|s| !s.is_empty()) {
+        Some(st) => format!("{} · {} · {st}", cl.name, cl.paradigm),
+        None => format!("{} · {}", cl.name, cl.paradigm),
     }
-    let tx = if d.x.abs() > 1e-6 { (r.width() / 2.0) / d.x.abs() } else { f32::INFINITY };
-    let ty = if d.y.abs() > 1e-6 { (r.height() / 2.0) / d.y.abs() } else { f32::INFINITY };
-    c + d * tx.min(ty).min(1.0)
 }
 
-fn ellipse_of(r: Rect) -> Rect {
-    Rect::from_min_size(r.min, vec2(r.width(), model::NODE_H))
-}
-
-fn in_ellipse(r: Rect, p: Pos2) -> bool {
-    let c = r.center();
-    let (rx, ry) = (r.width() / 2.0, r.height() / 2.0);
-    ((p.x - c.x) / rx).powi(2) + ((p.y - c.y) / ry).powi(2) <= 1.0
+/// Whether the world point `w` hits an entity: its sphere (with a little
+/// slack) or its label block.
+pub(crate) fn hits_entity(center: Pos2, r: f32, w: Pos2, zoom: f32) -> bool {
+    paint::in_circle(center, paint::hit_radius(r * zoom) / zoom, w) || model::label_rect(center, r).contains(w)
 }
 
 impl Canvas {
@@ -156,7 +111,7 @@ impl Canvas {
 
         if !model::fully_placed(&dc, &st.layout) {
             if st.layout.positions.is_empty() {
-                layout::arrange_by_device(&dc, &mut st.layout);
+                layout::arrange_by_device(&dc, st.project.conn.as_ref(), &mut st.layout);
                 self.fit_request = true;
             } else {
                 layout::place_missing(&dc, &mut st.layout);
@@ -189,31 +144,46 @@ impl Canvas {
                 self.pan.x += scroll.x;
             }
         }
-        let hit_chip = |w: Pos2| scene.chips.iter().rev().find(|(_, _, r)| r.contains(w)).map(|(c, wk, _)| (c.clone(), wk.clone()));
-        let hit_node =
-            |w: Pos2| scene.nodes.iter().rev().find(|(_, r)| in_ellipse(ellipse_of(*r), w) || r.contains(w)).map(|(n, _)| n.clone());
+        let zoom_now = self.zoom;
+        let hit_chip = |w: Pos2| {
+            scene
+                .chips
+                .iter()
+                .rev()
+                .find(|(_, _, r)| {
+                    let (c, wr) = model::worker_sphere(*r);
+                    paint::in_circle(c, paint::hit_radius(wr * zoom_now) / zoom_now, w) || r.contains(w)
+                })
+                .map(|(c, wk, _)| (c.clone(), wk.clone()))
+        };
+        let hit_node = |w: Pos2| {
+            scene.nodes.iter().zip(&scene.spheres).rev().find(|(_, (c, r))| hits_entity(*c, *r, w, zoom_now)).map(|((n, _), _)| n.clone())
+        };
         let hit_device_header =
             |w: Pos2| scene.devices.iter().position(|r| Rect::from_min_size(r.min, vec2(r.width(), DEVICE_HEADER)).contains(w));
         let hit_device = |w: Pos2| scene.devices.iter().rposition(|r| r.contains(w));
         let conn = st.project.conn.clone().unwrap_or_default();
         let edges = conn.edges();
         let zoom = self.zoom;
-        // links that name apiServer attach to the main server's API pill
-        let shape_of = |n: &str| -> Option<Rect> {
-            if n == defs::API_SERVER {
-                scene.api
-            } else {
-                scene.node(n).map(ellipse_of)
-            }
+        let tube_style = paint::TubeStyle::for_theme(dark);
+        // links run between sphere boundaries and bend around spheres in their
+        // way; links that name apiServer attach to the main server's API satellite
+        let obstacles = scene.obstacles();
+        let routers: Vec<&str> = dc.routers.iter().map(|r| r.name.as_str()).collect();
+        let is_router = |n: &str| routers.contains(&n);
+        // (sphere a, sphere b, bend) in world units
+        let link_geom = |a: &str, b: &str| -> Option<LinkGeom> {
+            let ((ca, ra), (cb, rb)) = (scene.sphere(a)?, scene.sphere(b)?);
+            Some(((ca, ra), (cb, rb), paint::link_bend(ca, ra, cb, rb, &obstacles, tube_style.clearance, 1.0)))
         };
-        let link_points = |a: &str, b: &str| -> Option<(Pos2, Pos2)> {
-            let (ra, rb) = (shape_of(a)?, shape_of(b)?);
-            Some((paint::ellipse_boundary(ra, rb.center()), paint::ellipse_boundary(rb, ra.center())))
+        let link_cp = |a: &str, b: &str| -> Option<[Pos2; 4]> {
+            let ((ca, ra), (cb, rb), bend) = link_geom(a, b)?;
+            Some(paint::curve_with_bend(ca, ra, cb, rb, bend))
         };
         let hit_api = |w: Pos2| scene.api.is_some_and(|r| r.contains(w));
         let hit_link = |w: Pos2| {
-            edges.iter().find(|(a, b)| match link_points(a, b) {
-                Some((pa, pb)) => paint::sample(paint::curve(pa, pb), 16).windows(2).any(|s| seg_dist(w, s[0], s[1]) < 7.0 / zoom),
+            edges.iter().find(|(a, b)| match link_cp(a, b) {
+                Some(cp) => paint::curve_distance(&cp, w) < 7.0 / zoom,
                 None => false,
             })
         };
@@ -230,8 +200,8 @@ impl Canvas {
                     Some(Drag::Worker { name: wk })
                 } else if let Some(n) = hit_node(w) {
                     let r = scene.node(&n).unwrap_or(Rect::NOTHING);
-                    let er = ellipse_of(r);
-                    let on_handle = (w - pos2(er.max.x, er.center().y)).length() < 10.0 / self.zoom;
+                    let (sc, sr) = scene.sphere(&n).unwrap_or((r.center(), 0.0));
+                    let on_handle = (w - pos2(sc.x + sr, sc.y)).length() < 10.0 / self.zoom;
                     if shift || self.link_mode || on_handle {
                         Some(Drag::Link { from: n })
                     } else {
@@ -275,8 +245,7 @@ impl Canvas {
         if resp.drag_stopped() {
             match self.drag.take() {
                 Some(Drag::Entity { name, .. }) => {
-                    if let Some(r) = scene.node(&name) {
-                        let center = ellipse_of(r).center();
+                    if let Some((center, _)) = scene.sphere(&name) {
                         let target = scene.devices.iter().rposition(|d| d.contains(center));
                         let cur = dc.device_of(&name);
                         if target != cur {
@@ -360,79 +329,70 @@ impl Canvas {
         let hovered_node = world_ptr.and_then(hit_node);
         let hovered_api = world_ptr.is_some_and(hit_api);
         let hovered_chip = world_ptr.and_then(hit_chip).map(|(_, w)| w);
+        if self.drag.is_none() && (hovered_node.is_some() || hovered_api || hovered_chip.is_some()) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
 
-        // ---------- drawing ----------
+        // ---------- drawing (SPEC draw order) ----------
         paint::space_background(&painter, rect, &c, self.pan, self.zoom, dark);
         let unreachable = conn.runtime_disconnected(&dc);
+        let sstyle = paint::SphereStyle::for_theme(dark);
+        let reduce = anim::reduce_motion(ui.ctx());
+        // 2. device frames
         for (i, r) in scene.devices.iter().enumerate() {
             self.draw_device(&painter, origin, &dc, i, *r, &c, dark, st);
         }
+        // 3. collaboration hulls
         if self.show_hulls {
-            self.draw_hulls(&painter, origin, &dc, &scene, st);
+            self.draw_hulls(&painter, origin, &dc, &scene, st, dark);
         }
-        // router links: Bézier curves with flowing data particles
-        let freq: f32 = dc.settings.frequency.parse().unwrap_or(50.0);
-        let period = (6.0 / (freq / 25.0).max(0.2)).clamp(0.8, 8.0) as f64;
-        let ph = anim::phase(ui.ctx(), period);
+        // 4. tubes: router links, all before any sphere
         let routes_on = st.routes_to.is_some();
+        let to_s = |(p, r): (Pos2, f32)| (self.to_screen(origin, p), r * zoom);
         for (a, b) in &edges {
-            if let Some((pa, pb)) = link_points(a, b) {
-                let (sa, sb) = (self.to_screen(origin, pa), self.to_screen(origin, pb));
-                let selected =
-                    st.selection == Selection::Link(a.clone(), b.clone()) || st.selection == Selection::Link(b.clone(), a.clone());
-                let col = if selected {
-                    c.glow
-                } else if routes_on {
-                    alpha(palette::CYAN, if dark { 55 } else { 80 })
-                } else {
-                    alpha(palette::CYAN, if dark { 150 } else { 190 })
-                };
-                paint::edge(
-                    &painter,
-                    paint::curve(sa, sb),
-                    &Edge {
-                        color: col,
-                        width: (if selected { 2.4 } else { 1.6 }) * self.zoom.max(0.6),
-                        dash: Dash::Solid,
-                        arrow: false,
-                        flow: (!routes_on).then_some((ph, 2)),
-                        bidirectional: true,
-                        glow: !routes_on,
-                    },
-                );
+            let Some((sa, sb, bend)) = link_geom(a, b) else { continue };
+            let ((pa, ra), (pb, rb)) = (to_s(sa), to_s(sb));
+            let cp = paint::curve_with_bend(pa, ra, pb, rb, bend * zoom);
+            let kind = if is_router(a) && is_router(b) { paint::TubeKind::Backbone } else { paint::TubeKind::Conn };
+            let dim = routes_on.then(|| (alpha(tube_style.body(kind), if dark { 120 } else { 140 }), false));
+            paint::tube(&painter, cp, kind, &tube_style, zoom, dim);
+            let selected = st.selection == Selection::Link(a.clone(), b.clone()) || st.selection == Selection::Link(b.clone(), a.clone());
+            if selected {
+                // the selected link: a neutral highlight along the tube
+                let pts = paint::sample_curve(&cp, 24);
+                painter.add(egui::epaint::PathShape::line(pts, egui::epaint::PathStroke::new(1.6, sstyle.select)));
             }
         }
-        // routes overlay: next hops towards one destination
+        // routes towards one destination: laid on the tubes, under the
+        // spheres and their label plates (so no text is crossed)
         let routes = match st.routes_to.clone() {
             Some(d) => st.routing().map(|r| (d, r)), // computed only while the overlay is on
             None => None,
         };
         if let Some((dest, r)) = &routes {
-            let rph = anim::phase(ui.ctx(), 1.6);
-            let off = 3.5 * self.zoom.max(0.6);
-            let draw = |from: &str, to: &str, dash: Dash, color: Color32, width: f32, flow: bool, lane: f32| {
-                if let Some((pa, pb)) = link_points(from, to) {
-                    let (sa, sb) = (self.to_screen(origin, pa), self.to_screen(origin, pb));
-                    // shifted to the right of the travel direction: both directions stay visible
-                    let d = (sb - sa).normalized();
-                    let n = vec2(-d.y, d.x) * off * lane;
-                    let cp = paint::curve(sa, sb).map(|p| p + n);
-                    paint::edge(
+            let rph = (!reduce).then(|| anim::phase(ui.ctx(), 1.6));
+            let draw = |from: &str, to: &str, dash: Dash, color: Color32, flow: bool, lane: f32| {
+                if let Some((sa, sb, bend)) = link_geom(from, to) {
+                    paint::overlay(
                         &painter,
-                        cp,
+                        to_s(sa),
+                        to_s(sb),
+                        bend * zoom,
                         &Edge {
                             color,
-                            width,
+                            width: 2.2 * zoom.clamp(0.6, 1.6),
                             dash,
                             arrow: true,
-                            flow: flow.then_some((rph, 1)),
+                            flow: if flow { rph.map(|p| (p, 1)) } else { None },
                             bidirectional: false,
-                            glow: dash == Dash::Solid,
+                            glow: false,
                         },
+                        lane,
+                        zoom,
+                        3.0 * zoom,
                     );
                 }
             };
-            let w = 2.2 * self.zoom.max(0.6);
             for v in &r.vertices {
                 if v == dest {
                     continue;
@@ -441,49 +401,48 @@ impl Canvas {
                 let mut dashed: Vec<&str> = Vec::new();
                 if r.policy(v) == nerl_model::routing::POLICY_ECMP {
                     for cand in r.candidates_of(v, dest).iter().filter(|c| Some(c.as_str()) != hop) {
-                        draw(v, cand, Dash::Dashed, alpha(palette::INFO, 230), w * 0.8, false, 1.0);
+                        draw(v, cand, Dash::Dashed, palette::INFO, false, 1.0);
                         dashed.push(cand);
                     }
                 }
                 if let Some((via, _)) = r.alternate(v, dest) {
                     // an alternate that is also a dashed candidate gets its own lane
                     let lane = if dashed.contains(&via.as_str()) { 2.6 } else { 1.0 };
-                    draw(v, via, Dash::Dotted, alpha(palette::AMBER, 240), w, false, lane);
+                    draw(v, via, Dash::Dotted, palette::AMBER, false, lane);
                 }
                 if let Some(h) = hop {
-                    draw(v, h, Dash::Solid, palette::SUCCESS, w, true, 1.0);
+                    draw(v, h, Dash::Solid, palette::SUCCESS, true, 1.0);
                 }
             }
         }
-        if self.show_sync {
-            let sph = anim::phase(ui.ctx(), 2.2);
-            for cl in &dc.collaborations {
-                let col = paradigm_color(&cl.paradigm);
-                for (a, b) in cl.sync_edges() {
-                    if let (Some(ra), Some(rb)) = (scene.chip(&a), scene.chip(&b)) {
-                        // from chip edge to chip edge: the line never crosses the chip labels
-                        let (pa, pb) = (
-                            self.to_screen(origin, rect_boundary(rb, ra.center())),
-                            self.to_screen(origin, rect_boundary(ra, rb.center())),
-                        );
-                        paint::edge(
-                            &painter,
-                            paint::curve(pa, pb),
-                            &Edge {
-                                color: alpha(col, 210),
-                                width: 1.6 * self.zoom.max(0.6),
-                                dash: Dash::Dotted,
-                                arrow: true,
-                                flow: Some((sph, 1)),
-                                bidirectional: false,
-                                glow: false,
-                            },
-                        );
-                    }
+        // 6. hosting stems (the comb under every client)
+        for cl in &dc.clients {
+            if let Some((cc, cr)) = scene.sphere(&cl.name) {
+                let pts: Vec<Pos2> = (0..cl.workers.len()).map(|i| model::worker_center(cc, cl.workers.len(), i)).collect();
+                for line in paint::comb_lines(cc, cr, &pts, model::WORKER_R, model::COMB_ROW - model::COMB_BUS) {
+                    let line: Vec<Pos2> = line.into_iter().map(|p| self.to_screen(origin, p)).collect();
+                    paint::stem(&painter, &line, &tube_style, zoom);
                 }
             }
         }
-        let pulse = anim::pulse(ui.ctx(), 2.6);
+        // 7. every shadow before every sphere
+        let dragged = match &self.drag {
+            Some(Drag::Entity { name, .. }) => Some(name.as_str()),
+            _ => None,
+        };
+        for ((name, _), (sc, sr)) in scene.nodes.iter().zip(&scene.spheres) {
+            let base = dc.entity_kind(name).map(kind_sphere_color).unwrap_or(c.text);
+            let id = ui.scope_id().with(("node", name));
+            let hover = anim::hover(ui.ctx(), id, hovered_node.as_deref() == Some(name.as_str()));
+            let k = if dragged == Some(name.as_str()) { 1.08 } else { 1.0 + 0.06 * hover };
+            let (p, r) = to_s((*sc, *sr));
+            paint::sphere_shadow(&painter, p, r * k, base, &sstyle, dragged == Some(name.as_str()), dc.device_of(name).is_none());
+        }
+        for (_, _, chip) in &scene.chips {
+            let (p, r) = to_s(model::worker_sphere(*chip));
+            paint::sphere_shadow(&painter, p, r, palette::role::WORKER, &sstyle, false, false);
+        }
+        // 8-10. spheres, decorations and labels
         for (name, r) in &scene.nodes {
             let id = ui.scope_id().with(("node", name));
             let hover = anim::hover(ui.ctx(), id, hovered_node.as_deref() == Some(name.as_str()));
@@ -491,38 +450,51 @@ impl Canvas {
                 &painter,
                 origin,
                 &dc,
+                &scene,
                 name,
                 *r,
                 &c,
                 dark,
                 st,
                 hover,
-                pulse,
                 unreachable.contains(name),
                 hovered_chip.as_deref(),
                 hovered_api,
                 pointer,
             );
         }
+        // federated sync arcs
+        if self.show_sync {
+            let sph = (!reduce).then(|| anim::phase(ui.ctx(), 2.4));
+            for cl in &dc.collaborations {
+                for (a, b) in cl.sync_edges() {
+                    // from the member up into the server-like worker
+                    let (a, b) = if model::worker_fl(&dc, &a) == Some(true) { (b, a) } else { (a, b) };
+                    if let (Some(ra), Some(rb)) = (scene.chip(&a), scene.chip(&b)) {
+                        let ((ca, wa), (cb, wb)) = (to_s(model::worker_sphere(ra)), to_s(model::worker_sphere(rb)));
+                        paint::sync_arc(&painter, ca, wa, cb, wb, zoom, &tube_style, &sstyle, sph);
+                    }
+                }
+            }
+        }
         if let Some((dest, r)) = &routes {
-            if let Some(er) = shape_of(dest) {
-                let er = self.rect_screen(origin, er);
-                let ring = er.expand(5.0 * self.zoom.max(0.6));
-                paint::ellipse_stroke(&painter, ring, Stroke::new(2.0, palette::SUCCESS));
-                paint::glow_ellipse(&painter, ring, palette::SUCCESS, 0.5);
+            if let Some(sd) = scene.sphere(dest) {
+                let (p, rr) = to_s(sd);
+                paint::focus_ring(&painter, p, rr, palette::SUCCESS, zoom);
             }
             let top = if self.link_mode { 58.0 } else { 22.0 };
             self.routes_banner(&painter, rect, top, dest, r, &c, dark);
         }
         // in-progress links
         let preview = |from: &str, p: Pos2| {
-            if let Some(r) = scene.node(from) {
-                let a = self.to_screen(origin, paint::ellipse_boundary(ellipse_of(r), self.to_world(origin, p)));
-                paint::edge(
-                    &painter,
-                    paint::curve(a, p),
-                    &Edge { color: c.glow, width: 2.0, dash: Dash::Dashed, arrow: true, flow: None, bidirectional: false, glow: true },
-                );
+            if let Some((sc, sr)) = scene.sphere(from) {
+                let (a, ar) = to_s((sc, sr));
+                let d = p - a;
+                if d.length() > ar {
+                    let start = paint::circle_boundary(a, ar * paint::TUBE_CUT, p);
+                    painter.extend(Shape::dashed_line(&[start, p], Stroke::new(2.0, sstyle.select), 6.0, 4.0));
+                    paint::chevron(&painter, p, d, 8.0, Stroke::new(2.0, sstyle.select));
+                }
             }
         };
         if let (Some(Drag::Link { from }), Some(p)) = (&self.drag, pointer) {
@@ -532,10 +504,11 @@ impl Canvas {
             preview(from, p);
         }
         if let (Some(Drag::Worker { name }), Some(p)) = (&self.drag, pointer) {
-            let (_, col) = worker_role(&dc, name);
-            let r = Rect::from_center_size(p, vec2(130.0, 24.0));
-            painter.rect(r, CornerRadius::same(12), alpha(col, 90), Stroke::new(1.5, col), StrokeKind::Outside);
-            painter.text(r.center(), Align2::CENTER_CENTER, format!("{} {name}", icons::BRAIN), FontId::proportional(12.0), palette::WHITE);
+            let r = model::WORKER_R * zoom.max(0.8);
+            let mut n = SphereNode::new(palette::role::WORKER, icons::BRAIN, name, "", zoom.max(0.8), LabelPlace::Right);
+            n.dragging = true;
+            n.selected = true;
+            paint::sphere_node(&painter, p, r, &c, dark, &n);
         }
         if st.settings.show_legend {
             self.legend(ui, &painter, rect, &c, dark);
@@ -549,7 +522,12 @@ impl Canvas {
         // full names on hover (canvas text is elided to its shape)
         if self.drag.is_none() {
             if let Some(w) = &hovered_chip {
-                resp.clone().on_hover_text_at_pointer(format!("{} {w}", icons::BRAIN));
+                let (role, _) = worker_role(&dc, w);
+                let infra = dc.workers.iter().find(|x| &x.name == w).map(|x| x.model.infra_type.clone()).unwrap_or_default();
+                let backend = defs::INFRA_TYPES.iter().find(|(_, c)| *c == infra).map(|(n, _)| *n).unwrap_or("");
+                let host = dc.owner_client(w).map(|i| dc.clients[i].name.clone()).unwrap_or_default();
+                let backend = if backend.is_empty() { String::new() } else { format!(" · {backend}") };
+                resp.clone().on_hover_text_at_pointer(format!("{} {w}\n{role}{backend}\nhosted by {host}", icons::BRAIN));
             } else if let Some(n) = &hovered_node {
                 let port = dc.entity_port(n).unwrap_or_default();
                 let kind = dc.entity_kind(n).map(|k| k.label()).unwrap_or_default();
@@ -713,58 +691,67 @@ impl Canvas {
         dc: &nerl_model::DistributedConfig,
         i: usize,
         r: Rect,
-        c: &Colors,
+        _c: &Colors,
         dark: bool,
         st: &State,
     ) {
         let d = &dc.devices[i];
         let z = self.zoom;
         let sr = self.rect_screen(origin, r);
-        let radius = (22.0 * z).clamp(6.0, 40.0);
+        let s = paint::SphereStyle::for_theme(dark);
+        let radius = (16.0 * z).clamp(4.0, 40.0);
         let selected = st.selection == Selection::Device(i);
-        let drop_target = matches!(&self.drag, Some(Drag::Entity { name, .. }) if dc.device_of(name) != Some(i) && st.layout.get(&LayoutStore::entity_key(name)).is_some_and(|p| r.contains(p + vec2(model::NODE_W / 2.0, model::NODE_H / 2.0))));
-        paint::glass(painter, sr, radius, c, dark);
-        if selected || drop_target {
-            paint::glow_rect(painter, sr, radius, if drop_target { palette::SUCCESS } else { c.glow }, 0.9);
-        }
-        paint::hud_brackets(painter, sr.shrink(6.0 * z), alpha(palette::role::DEVICE, 150), 12.0 * z);
-        let hdr_y = sr.min.y + DEVICE_HEADER * z * 0.55;
+        let drop_target = matches!(&self.drag, Some(Drag::Entity { name, .. }) if dc.device_of(name) != Some(i) && st.layout.get(&LayoutStore::entity_key(name)).is_some_and(|p| r.contains(p + model::sphere_offset(dc, name))));
+        let (fill, border) = if dark {
+            (alpha(palette::WHITE, 6), alpha(palette::WHITE, 26))
+        } else {
+            (alpha(palette::WHITE, 140), Color32::from_rgba_unmultiplied(0x14, 0x18, 0x28, 31))
+        };
+        let rr = CornerRadius::same(radius as u8);
+        painter.rect_filled(sr, rr, fill);
+        let (bw, bc) = if drop_target {
+            (1.5, palette::SUCCESS)
+        } else if selected {
+            (1.5, s.select)
+        } else {
+            (1.0, border)
+        };
+        painter.rect_stroke(sr, rr, Stroke::new(bw, bc), StrokeKind::Inside);
+        let hdr_y = sr.min.y + 22.0 * z;
+        let fs = (12.0 * z).clamp(10.0, 15.0);
         let placeholder = nerl_model::validate::is_placeholder_ip(&d.ipv4);
         let ok = nerl_model::validate::valid_ipv4(&d.ipv4) || placeholder;
-        let fs = 11.5 * z;
-        // after a discovery: online / busy / offline; else whether the address is valid
-        let dot = match st.discovery.presence(&d.ipv4).color() {
-            Some(col) if ok => col,
-            _ if ok => palette::SUCCESS,
-            _ => palette::ERROR,
-        };
-        painter.circle_filled(pos2(sr.min.x + 18.0 * z, hdr_y), 6.0 * z, alpha(dot, 50));
-        painter.circle_filled(pos2(sr.min.x + 18.0 * z, hdr_y), 3.0 * z, dot);
-        if fs >= paint::MIN_CANVAS_FONT {
-            // name and IP share the header width: the IP keeps its room, the name is elided
+        if 12.0 * z >= paint::MIN_CANVAS_FONT {
+            let mode = if dark { ThemeMode::Dark } else { ThemeMode::Light };
             let ip_col = if placeholder {
-                palette::WARNING
+                palette::ink(mode, palette::WARNING)
             } else if ok {
-                palette::CYAN
+                if dark {
+                    palette::CYAN
+                } else {
+                    Color32::from_rgb(0x0E, 0x74, 0x90)
+                }
             } else {
-                palette::ERROR
+                palette::ink(mode, palette::ERROR)
             };
-            let ip_col = palette::ink(if dark { ThemeMode::Dark } else { ThemeMode::Light }, ip_col);
-            let ip = painter.layout_no_wrap(d.ipv4.clone(), FontId::monospace(10.5 * z), ip_col);
-            let x0 = sr.min.x + 30.0 * z;
-            let room = (sr.max.x - 16.0 * z - x0 - ip.size().x - 12.0 * z).max(0.0);
-            let (title, _) = nerl_theme::text::fit_text(
-                painter,
-                pos2(x0, hdr_y),
-                Align2::LEFT_CENTER,
-                &format!("{}  {}", nerl_theme::Role::Device.icon(), spaced(&d.name.to_uppercase())),
-                FontId::new(fs, fonts::heading_family()),
-                c.text_weak,
-                room,
-            );
-            painter.galley(pos2(title.max.x + 12.0 * z, hdr_y - ip.size().y / 2.0), ip, ip_col);
+            let x0 = sr.min.x + 14.0 * z;
+            let icon = painter.layout_no_wrap(nerl_theme::Role::Device.icon().to_string(), FontId::proportional(fs + 1.0), s.text_weak);
+            painter.galley(pos2(x0, hdr_y - icon.size().y / 2.0), icon.clone(), s.text_weak);
+            let ip = painter.layout_no_wrap(format!("  {}", d.ipv4), FontId::monospace(fs - 1.0), ip_col);
+            let nx = x0 + icon.size().x + 7.0;
+            // the presence light (after a discovery) sits at the right end of the header
+            let presence = st.discovery.presence(&d.ipv4).color();
+            let room = (sr.max.x - 14.0 * z - nx - ip.size().x - if presence.is_some() { 16.0 } else { 0.0 }).max(0.0);
+            let (name, _) = paint::fit_middle(painter, &d.name, FontId::new(fs, fonts::heading_family()), s.text, room);
+            let nw = name.size().x;
+            painter.galley(pos2(nx, hdr_y - name.size().y / 2.0), name, s.text);
+            painter.galley(pos2(nx + nw, hdr_y - ip.size().y / 2.0), ip, ip_col);
+            if let Some(col) = presence {
+                let p = pos2(sr.max.x - 18.0 * z, hdr_y);
+                painter.circle_filled(p, 4.5, s.surface);
+                painter.circle_filled(p, 3.0, col);
+            }
         }
-        painter.hline((sr.min.x + 14.0 * z)..=(sr.max.x - 14.0 * z), sr.min.y + DEVICE_HEADER * z, Stroke::new(1.0, c.hairline));
         // a file that put the main server's API endpoint here, away from the main server
         if dc.api_split() && dc.api_device() == Some(i) {
             let p = pos2(sr.center().x, sr.max.y - 18.0 * z);
@@ -773,7 +760,7 @@ impl Canvas {
                 Align2::CENTER_CENTER,
                 format!("{} hosts the main server's API endpoint", icons::WARNING),
                 FontId::proportional((10.0 * z).max(5.0)),
-                palette::WARNING,
+                palette::ink(if dark { ThemeMode::Dark } else { ThemeMode::Light }, palette::WARNING),
             );
         }
     }
@@ -784,125 +771,119 @@ impl Canvas {
         painter: &egui::Painter,
         origin: Pos2,
         dc: &nerl_model::DistributedConfig,
+        scene: &Scene,
         name: &str,
-        r: Rect,
+        _r: Rect,
         c: &Colors,
         dark: bool,
         st: &State,
         hover: f32,
-        pulse: f32,
         unreachable: bool,
         hovered_chip: Option<&str>,
         hovered_api: bool,
         pointer: Option<Pos2>,
     ) {
         let Some(kind) = dc.entity_kind(name) else { return };
+        let Some((wc, rad)) = scene.sphere(name) else { return };
         let z = self.zoom;
-        let er = self.rect_screen(origin, ellipse_of(r));
-        let col = kind_color(kind);
+        let sc = self.to_screen(origin, wc);
+        let sr = rad * z;
+        let col = kind_sphere_color(kind);
         let api_selected = kind == EntityKind::MainServer && st.selection == Selection::Entity(defs::API_SERVER.to_string());
-        let selected = st.selection == Selection::Entity(name.to_string()) || self.link_from.as_deref() == Some(name) || api_selected;
+        let selected = st.selection == Selection::Entity(name.to_string()) || self.link_from.as_deref() == Some(name);
         let unplaced = dc.device_of(name).is_none();
-        // worker pills hang below the client capsule
+        let dragging = matches!(&self.drag, Some(Drag::Entity { name: n, .. }) if n == name);
+        let mode = if dark { ThemeMode::Dark } else { ThemeMode::Light };
+        let s = paint::SphereStyle::for_theme(dark);
+        // workers on the comb under their client
         if let Some(cl) = dc.clients.iter().find(|x| x.name == name) {
-            let mode = if dark { ThemeMode::Dark } else { ThemeMode::Light };
-            let chip_rect = |i: usize| {
-                self.rect_screen(
-                    origin,
-                    Rect::from_min_size(
-                        r.min + vec2(16.0, model::NODE_H + 6.0 + i as f32 * model::CHIP_H),
-                        vec2(model::NODE_W - 32.0, model::CHIP_H - 5.0),
-                    ),
-                )
-            };
-            // one stem behind all the (opaque) chips
-            if !cl.workers.is_empty() {
-                let last = chip_rect(cl.workers.len() - 1);
-                painter
-                    .line_segment([pos2(er.center().x, er.max.y - 2.0), pos2(er.center().x, last.min.y)], Stroke::new(1.0, alpha(col, 70)));
-            }
-            for (i, w) in cl.workers.iter().enumerate() {
-                let scr = chip_rect(i);
-                let (role, rc) = worker_role(dc, w);
-                let sel = st.selection == Selection::Worker(w.clone());
-                let hov = hovered_chip == Some(w.as_str());
-                let rr = CornerRadius::same((scr.height() / 2.0) as u8);
-                if sel || hov {
-                    paint::glow_rect(painter, scr, scr.height() / 2.0, if sel { c.glow } else { rc }, if sel { 1.0 } else { 0.5 });
-                }
-                // opaque base so links and hulls behind never show through the text
-                painter.rect_filled(scr, rr, if dark { c.panel } else { palette::WHITE });
-                painter.rect_filled(scr, rr, alpha(rc, if dark { 30 } else { 34 }));
-                painter.rect_stroke(scr, rr, Stroke::new(1.0, if sel { c.glow } else { alpha(rc, 170) }), StrokeKind::Inside);
-                let fs = 11.0 * z;
-                if fs < paint::MIN_CANVAS_FONT {
-                    continue;
-                }
-                let short_role: String = role.split(" · ").next().unwrap_or("").to_string();
-                let role_col = palette::ink(mode, rc);
-                let rg = painter.layout_no_wrap(short_role, FontId::proportional(9.0 * z), role_col);
-                let role_w = if 9.0 * z >= paint::MIN_CANVAS_FONT { rg.size().x } else { 0.0 };
-                if role_w > 0.0 {
-                    painter.galley(pos2(scr.max.x - 10.0 * z - role_w, scr.center().y - rg.size().y / 2.0), rg, role_col);
-                }
-                nerl_theme::text::fit_text(
-                    painter,
-                    scr.left_center() + vec2(10.0 * z, 0.0),
-                    Align2::LEFT_CENTER,
-                    &format!("{} {w}", icons::BRAIN),
-                    FontId::proportional(fs),
-                    c.text,
-                    scr.width() - 20.0 * z - role_w - if role_w > 0.0 { 8.0 * z } else { 0.0 },
+            for w in &cl.workers {
+                let Some(chip) = scene.chip(w) else { continue };
+                let (wcw, wr) = model::worker_sphere(chip);
+                let fl = model::worker_fl(dc, w);
+                let server = fl == Some(true);
+                let tag = if server { "FL server".to_string() } else { model::worker_backend(dc, w).to_string() };
+                let mut n = SphereNode::new(
+                    palette::role::WORKER,
+                    if server { icons::TREE_STRUCTURE } else { icons::BRAIN },
+                    w,
+                    &tag,
+                    z,
+                    LabelPlace::Right,
                 );
+                if server {
+                    n.subtitle_color = Some(s.fl_tag);
+                }
+                n.fl = fl;
+                n.selected = st.selection == Selection::Worker(w.clone());
+                n.hover = if hovered_chip == Some(w.as_str()) { 1.0 } else { 0.0 };
+                n.shadow = false;
+                paint::sphere_node(painter, self.to_screen(origin, wcw), wr * z, c, dark, &n);
             }
         }
         let port = dc.entity_port(name).unwrap_or_default();
-        let subtitle = format!(":{port} · {}{}", kind.label(), if unplaced { " · unplaced" } else { "" });
-        let status = if unplaced || unreachable { Some(palette::ERROR) } else { Some(palette::SUCCESS) };
-        let active = matches!(kind, EntityKind::Source | EntityKind::MainServer);
-        paint::capsule(
-            painter,
-            er,
-            c,
-            dark,
-            &Capsule {
-                role: col,
-                icon: kind_icon(kind),
-                title: name,
-                subtitle: &subtitle,
-                hover,
-                selected,
-                pulse: active.then_some(pulse),
-                status,
-                progress: None,
-                dashed: unplaced,
-                zoom: z,
-                lod_scale: 1.0,
-            },
-        );
-        // the API endpoint is part of the main server: a pill docked below it
+        let policy = if kind == EntityKind::Router {
+            match dc.routers.iter().find(|r| r.name == name).map(|r| r.policy.trim().to_string()).as_deref() {
+                Some("1") => " · ECMP",
+                _ => "",
+            }
+        } else {
+            ""
+        };
+        let subtitle =
+            if unplaced { format!(":{port} · {} · unplaced", kind.label()) } else { format!(":{port} · {}{policy}", kind.label()) };
+        let mut n = SphereNode::new(col, kind_icon(kind), name, &subtitle, z, LabelPlace::Below { radius_u: rad });
+        n.hover = hover;
+        n.dragging = dragging;
+        n.selected = selected;
+        n.offline = unplaced;
+        n.important = matches!(kind, EntityKind::MainServer | EntityKind::Router);
+        n.shadow = false;
+        n.badge = if unplaced || unreachable {
+            Some(paint::Badge::Error)
+        } else if dc.port_conflict_of(name).is_some() {
+            Some(paint::Badge::Warning)
+        } else {
+            None
+        };
+        let _ = mode;
+        let out = paint::sphere_node(painter, sc, sr, c, dark, &n);
+        // the API endpoint is part of the main server: a satellite docked to it
         if kind == EntityKind::MainServer {
             let split = dc.api_split();
             let note = match (split, dc.api_device()) {
-                (true, Some(d)) => Some(format!("{} on {}", icons::WARNING, dc.devices[d].name)),
-                (true, None) => Some(format!("{} unplaced", icons::WARNING)),
+                (true, Some(d)) => Some(format!("on {}", dc.devices[d].name)),
+                (true, None) => Some("unplaced".to_string()),
                 _ => None,
             };
             let port = dc.api_endpoint().port.clone();
-            paint::api_port(
+            paint::api_satellite(
                 painter,
-                er,
-                self.rect_screen(origin, model::api_rect(r, split)),
+                out.center,
+                out.radius,
                 c,
                 dark,
-                &paint::ApiPort { port: &port, note: note.as_deref(), warn: split, hover: hovered_api, selected: api_selected, zoom: z },
+                &paint::ApiSatellite {
+                    port: &port,
+                    note: note.as_deref(),
+                    warn: split,
+                    hover: hovered_api,
+                    selected: api_selected,
+                    zoom: z,
+                    lod_scale: 1.0,
+                    offline: unplaced,
+                },
             );
         }
-        // link anchor on the perimeter
-        if pointer.is_some_and(|p| er.expand(10.0).contains(p)) {
-            let a = pos2(er.max.x, er.center().y);
-            painter.circle(a, 5.5 * z.max(0.7), c.panel, Stroke::new(1.5, c.glow));
+        // link anchor on the silhouette
+        if pointer.is_some_and(|p| (p - sc).length() < sr + 12.0) && self.drag.is_none() {
+            let a = pos2(out.center.x + out.radius, out.center.y);
+            painter.circle(a, 4.5 * z.max(0.7), s.surface, Stroke::new(1.5, s.select));
         }
+    }
+
+    fn hull_rect(&self, cl: &nerl_model::Collaboration, scene: &Scene) -> Option<Rect> {
+        model::hull_rect(cl, &scene.chips)
     }
 
     /// Clickable name pills of collaboration hulls (world coordinates).
@@ -911,64 +892,62 @@ impl Canvas {
             .iter()
             .enumerate()
             .filter_map(|(i, cl)| {
-                let rects: Vec<Rect> = cl.members().iter().filter_map(|m| scene.chip(m)).collect();
-                let bottom = rects.iter().map(|r| r.max.y).fold(f32::NEG_INFINITY, f32::max);
-                let left = rects.iter().map(|r| r.min.x).fold(f32::INFINITY, f32::min);
-                // sized from the label at zoom 1 (world units), elided past the maximum
-                let w = painter.layout_no_wrap(collab_label(cl), FontId::proportional(11.0), Color32::WHITE).size().x + 22.0;
-                (!rects.is_empty())
-                    .then(|| (i, Rect::from_min_size(pos2(left - 4.0, bottom + 14.0 + i as f32 * 26.0), vec2(w.clamp(110.0, 300.0), 22.0))))
+                let hr = self.hull_rect(cl, scene)?;
+                // sized from the label at the drawn (clamped) font, in world units
+                let z = self.zoom.max(0.05);
+                let fs = (10.5 * z).clamp(9.5, 13.0);
+                let w = (painter.layout_no_wrap(collab_label(cl), FontId::new(fs, fonts::heading_family()), Color32::WHITE).size().x
+                    + 16.0)
+                    / z;
+                let h = fs * 1.7 / z;
+                Some((i, Rect::from_min_size(pos2(hr.min.x + 12.0, hr.max.y - h / 2.0), vec2(w.min(hr.width() - 24.0).max(60.0), h))))
             })
             .collect()
     }
 
-    fn draw_hulls(&self, painter: &egui::Painter, origin: Pos2, dc: &nerl_model::DistributedConfig, scene: &Scene, st: &State) {
+    fn draw_hulls(&self, painter: &egui::Painter, origin: Pos2, dc: &nerl_model::DistributedConfig, scene: &Scene, st: &State, dark: bool) {
         let labels = self.collab_labels(painter, dc, scene);
+        let s = paint::SphereStyle::for_theme(dark);
+        let z = self.zoom;
         for (i, cl) in dc.collaborations.iter().enumerate() {
-            let col = paradigm_color(&cl.paradigm);
-            let mut pts = Vec::new();
-            for m in cl.members() {
-                if let Some(r) = scene.chip(&m) {
-                    let r = r.expand(9.0);
-                    pts.extend([r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()]);
-                }
-            }
-            if pts.is_empty() {
-                continue;
-            }
-            let hull: Vec<Pos2> = convex_hull(pts).into_iter().map(|p| self.to_screen(origin, p)).collect();
+            let Some(hr) = self.hull_rect(cl, scene) else { continue };
+            let sr = self.rect_screen(origin, hr);
             let selected = st.selection == Selection::Collab(i);
-            if hull.len() >= 3 {
-                painter.add(Shape::convex_polygon(hull.clone(), alpha(col, if selected { 40 } else { 20 }), Stroke::NONE));
-                let mut ring = hull.clone();
-                ring.push(hull[0]);
-                painter.extend(Shape::dashed_line(&ring, Stroke::new(if selected { 2.0 } else { 1.2 }, alpha(col, 200)), 7.0, 5.0));
-            }
+            let col = palette::VIOLET;
+            let rad = 14.0 * z;
+            painter.rect_filled(
+                sr,
+                CornerRadius::same(rad.min(255.0) as u8),
+                alpha(
+                    col,
+                    if selected {
+                        26
+                    } else if dark {
+                        15
+                    } else {
+                        13
+                    },
+                ),
+            );
+            let ink = if dark { col } else { s.violet_ink };
+            paint::dashed_round_rect(painter, sr, rad, Stroke::new(if selected { 1.6 } else { 1.0 }, alpha(ink, 140)), 5.0, 4.0);
             if let Some((_, lr)) = labels.iter().find(|(j, _)| *j == i) {
-                let sr = self.rect_screen(origin, *lr);
-                if selected {
-                    paint::glow_rect(painter, sr, sr.height() / 2.0, col, 0.9);
-                }
-                painter.rect(
-                    sr,
-                    CornerRadius::same((sr.height() / 2.0) as u8),
-                    alpha(col, if selected { 200 } else { 150 }),
-                    Stroke::new(1.0, col),
-                    StrokeKind::Inside,
+                let pr = self.rect_screen(origin, *lr);
+                let rr = CornerRadius::same((pr.height() / 2.0).min(255.0) as u8);
+                painter.rect_filled(pr, rr, s.surface);
+                painter.rect_filled(pr, rr, alpha(col, if selected { 70 } else { 41 }));
+                painter.rect_stroke(pr, rr, Stroke::new(1.0, alpha(ink, 115)), StrokeKind::Inside);
+                let fs = (10.5 * z).clamp(9.5, 13.0);
+                let lab_ink = if dark { s.fl_tag } else { s.violet_ink };
+                nerl_theme::text::fit_text(
+                    painter,
+                    pr.left_center() + vec2(8.0, 0.0),
+                    Align2::LEFT_CENTER,
+                    &collab_label(cl),
+                    FontId::new(fs, fonts::heading_family()),
+                    lab_ink,
+                    pr.width() - 12.0,
                 );
-                let fs = 11.0 * self.zoom;
-                if fs >= paint::MIN_CANVAS_FONT {
-                    let fill = alpha(col, if selected { 200 } else { 150 });
-                    nerl_theme::text::fit_text(
-                        painter,
-                        sr.left_center() + vec2(10.0 * self.zoom, 0.0),
-                        Align2::LEFT_CENTER,
-                        &collab_label(cl),
-                        FontId::proportional(fs),
-                        palette::on_accent(palette::mix(Color32::BLACK, col, fill.a() as f32 / 255.0)),
-                        sr.width() - 16.0 * self.zoom,
-                    );
-                }
             }
         }
     }
@@ -992,32 +971,41 @@ impl Canvas {
         if !self.legend_open {
             return;
         }
-        let items: [(&str, Color32); 9] = [
-            ("Main Server", palette::role::MAIN_SERVER),
-            ("Main Server API", palette::role::API_SERVER),
-            ("Router", palette::role::ROUTER),
-            ("Source", palette::role::SOURCE),
-            ("Client", palette::role::CLIENT),
-            ("Worker", palette::role::WORKER),
-            ("FL server / fuser", palette::role::FED_SERVER),
-            ("FL client / peer", palette::role::FED_CLIENT),
-            ("Aggregator", palette::role::AGGREGATOR),
+        let s = paint::SphereStyle::for_theme(dark);
+        let t = paint::TubeStyle::for_theme(dark);
+        let items: [(&str, Color32, f32); 6] = [
+            ("Main server", palette::CRIMSON, 9.0),
+            ("API endpoint", palette::role::API_SERVER, 6.0),
+            ("Router", palette::role::ROUTER, 8.0),
+            ("Source", palette::role::SOURCE, 7.0),
+            ("Client", palette::role::CLIENT, 7.5),
+            ("Worker", palette::role::WORKER, 6.0),
         ];
-        let h = 30.0 + items.len() as f32 * 18.0 + 40.0;
-        let r = Rect::from_min_size(pill.left_top() - vec2(0.0, h + 8.0), vec2(162.0, h));
+        let row = 22.0;
+        let h = 30.0 + (items.len() + 2) as f32 * row + 44.0;
+        let r = Rect::from_min_size(pill.left_top() - vec2(0.0, h + 8.0), vec2(178.0, h));
         paint::glass(painter, r, 14.0, c, dark);
-        painter.text(r.min + vec2(14.0, 15.0), Align2::LEFT_CENTER, spaced("LEGEND"), FontId::proportional(9.5), c.text_faint);
-        for (i, (t, col)) in items.iter().enumerate() {
-            let y = r.min.y + 34.0 + i as f32 * 18.0;
-            painter.circle_filled(pos2(r.min.x + 19.0, y), 6.0, alpha(*col, 50));
-            painter.circle_filled(pos2(r.min.x + 19.0, y), 3.5, *col);
-            painter.text(pos2(r.min.x + 32.0, y), Align2::LEFT_CENTER, *t, FontId::proportional(11.0), c.text_weak);
+        painter.text(r.min + vec2(14.0, 15.0), Align2::LEFT_CENTER, spaced("LEGEND"), FontId::proportional(9.5), c.text_weak);
+        let mut y = r.min.y + 36.0;
+        for (label, col, rad) in items {
+            let p = pos2(r.min.x + 24.0, y);
+            paint::sphere_body(painter, p, rad, col, &s, false, false);
+            painter.text(pos2(r.min.x + 42.0, y), Align2::LEFT_CENTER, label, FontId::proportional(11.0), s.text_weak);
+            y += row;
         }
-        let y = r.min.y + 34.0 + items.len() as f32 * 18.0 + 4.0;
-        painter.line_segment([pos2(r.min.x + 12.0, y), pos2(r.min.x + 28.0, y)], Stroke::new(2.0, palette::CYAN));
-        painter.text(pos2(r.min.x + 34.0, y), Align2::LEFT_CENTER, "router link (data)", FontId::proportional(10.5), c.text_weak);
-        painter.extend(Shape::dotted_line(&[pos2(r.min.x + 12.0, y + 17.0), pos2(r.min.x + 28.0, y + 17.0)], palette::VIOLET, 4.0, 1.4));
-        painter.text(pos2(r.min.x + 34.0, y + 17.0), Align2::LEFT_CENTER, "collaboration sync", FontId::proportional(10.5), c.text_weak);
+        for (label, server) in [("FL client (one ring)", false), ("FL server (two rings)", true)] {
+            let p = pos2(r.min.x + 24.0, y);
+            paint::sphere_body(painter, p, 5.5, palette::role::WORKER, &s, false, false);
+            paint::fl_rings(painter, p, 5.5, server, 0.6);
+            painter.text(pos2(r.min.x + 42.0, y), Align2::LEFT_CENTER, label, FontId::proportional(11.0), s.text_weak);
+            y += row;
+        }
+        let (a, b) = (pos2(r.min.x + 14.0, y), pos2(r.min.x + 34.0, y));
+        paint::tube(painter, paint::curve_with_bend(a, 0.0, b, 0.0, 0.0), paint::TubeKind::Conn, &t, 1.0, None);
+        painter.text(pos2(r.min.x + 42.0, y), Align2::LEFT_CENTER, "router link", FontId::proportional(10.5), s.text_weak);
+        y += row;
+        painter.extend(Shape::dashed_line(&[pos2(r.min.x + 14.0, y), pos2(r.min.x + 34.0, y)], Stroke::new(1.6, t.sync), 5.0, 3.0));
+        painter.text(pos2(r.min.x + 42.0, y), Align2::LEFT_CENTER, "collaboration sync", FontId::proportional(10.5), s.text_weak);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1040,9 +1028,11 @@ impl Canvas {
         for d in &scene.devices {
             painter.rect_stroke(Rect::from_min_max(map(d.min), map(d.max)), 4, Stroke::new(1.0, c.border), StrokeKind::Inside);
         }
-        for (n, r) in &scene.nodes {
-            let col = dc.entity_kind(n).map(kind_color).unwrap_or(c.text);
-            paint::ellipse_fill(painter, Rect::from_min_max(map(r.min), map(r.min + vec2(r.width(), model::NODE_H))), col);
+        for ((n, _), (sc, sr)) in scene.nodes.iter().zip(&scene.spheres) {
+            let col = dc.entity_kind(n).map(kind_sphere_color).unwrap_or(c.text);
+            let r = (sr * s).max(2.2);
+            painter.circle_filled(map(*sc), r, col);
+            painter.circle_filled(map(*sc) - vec2(r * 0.3, r * 0.3), r * 0.4, alpha(Color32::WHITE, 70));
         }
         let view_world = Rect::from_min_max(self.to_world(rect.min, rect.min), self.to_world(rect.min, rect.max));
         let vr = Rect::from_min_max(map(view_world.min), map(view_world.max)).intersect(mr);
@@ -1089,4 +1079,75 @@ pub fn delete_selection(st: &mut State) {
         _ => return,
     }
     st.selection = Selection::None;
+}
+
+#[cfg(test)]
+mod perf {
+    use super::*;
+
+    /// Frame time of the cluster canvas with 100+ spheres (CPU: layout,
+    /// painting and tessellation). Run with
+    /// `cargo test --release -p nerl_designer canvas_frame_time -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn canvas_frame_time_with_a_large_cluster() {
+        let spec = nerl_model::generate::ClusterSpec {
+            clients: 30,
+            workers_per_client: 2,
+            devices: 6,
+            topology: nerl_model::generate::RouterTopology::Tree,
+            ..(nerl_model::generate::COLLAB_PRESETS[0].build)()
+        };
+        let p = nerl_model::generate::generate(&spec);
+        for (dark, screen, zoom) in
+            [(true, vec2(1440.0, 900.0), Some(1.0)), (false, vec2(1440.0, 900.0), Some(1.0)), (true, vec2(5120.0, 2880.0), None)]
+        {
+            let mut st = State::new(crate::settings::Settings::default());
+            st.project.dc = p.dc.clone();
+            st.project.conn = p.conn.clone();
+            let dc = st.project.dc.clone().unwrap();
+            let spheres = dc.node_names().len() + dc.workers.len() + 1;
+            let ctx = egui::Context::default();
+            nerl_theme::install(&ctx);
+            nerl_theme::apply(&ctx, if dark { ThemeMode::Dark } else { ThemeMode::Light });
+            ctx.set_pixels_per_point(2.0);
+            let mut canvas = Canvas::default();
+            let input = || egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)), ..Default::default() };
+            let mode = if dark { ThemeMode::Dark } else { ThemeMode::Light };
+            let frame = |canvas: &mut Canvas, st: &mut State| {
+                let out = ctx.run_ui(input(), |ui| canvas.ui(ui, st, mode));
+                let prims = ctx.tessellate(out.shapes, out.pixels_per_point);
+                prims
+                    .iter()
+                    .map(|p| match &p.primitive {
+                        egui::epaint::Primitive::Mesh(m) => m.vertices.len(),
+                        _ => 0,
+                    })
+                    .sum::<usize>()
+            };
+            for _ in 0..5 {
+                frame(&mut canvas, &mut st); // fonts, fit, first layout
+            }
+            // at 100 % every sphere on screen has all its glass layers; the 5K
+            // screen shows the whole fitted cluster
+            if let Some(z) = zoom {
+                canvas.zoom = z;
+            }
+            let n = 60;
+            let t0 = std::time::Instant::now();
+            let mut verts = 0;
+            for _ in 0..n {
+                verts = frame(&mut canvas, &mut st);
+            }
+            let ms = t0.elapsed().as_secs_f64() * 1000.0 / n as f64;
+            println!(
+                "{} theme, {:.0}x{:.0} pt @2x, zoom {:.2}: {spheres} spheres, {verts} vertices after tessellation, {ms:.2} ms per frame (CPU)",
+                if dark { "dark" } else { "light" },
+                screen.x,
+                screen.y,
+                canvas.zoom
+            );
+            assert!(ms < 16.0, "{ms} ms per frame");
+        }
+    }
 }

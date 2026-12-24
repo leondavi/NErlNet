@@ -1,6 +1,9 @@
 //! Low-level painting primitives of the Nerlnet look: energy-capsule nodes,
 //! glows, Bézier edges with flowing particles, glass panels, HUD brackets,
-//! gauges, sparklines and the deep-space canvas background.
+//! gauges, sparklines and the deep-space canvas background. Entity spheres
+//! and link tubes live in [`crate::sphere`] and are re-exported here.
+
+pub use crate::sphere::*;
 
 use crate::palette::{alpha, mix, Colors};
 use egui::epaint::{Mesh, PathShape, PathStroke, Vertex};
@@ -80,18 +83,6 @@ pub fn shadow_ellipse(painter: &Painter, rect: Rect, lift: f32, color: Color32) 
         let off = vec2(0.0, i + lift * 3.0);
         ellipse_fill(painter, rect.translate(off).expand(i * 0.6), alpha(color, (color.a() as f32 * a) as u8));
     }
-}
-
-/// Where the ray from the ellipse centre towards `toward` leaves the ellipse.
-pub fn ellipse_boundary(rect: Rect, toward: Pos2) -> Pos2 {
-    let c = rect.center();
-    let d = toward - c;
-    if d.length_sq() < 1e-6 {
-        return c;
-    }
-    let (rx, ry) = (rect.width() / 2.0, rect.height() / 2.0);
-    let t = 1.0 / ((d.x / rx).powi(2) + (d.y / ry).powi(2)).sqrt();
-    c + d * t
 }
 
 /// Visual content of an energy-capsule node.
@@ -314,78 +305,6 @@ pub fn pill(painter: &Painter, left_center: Pos2, height: f32, p: &Pill<'_>) -> 
     (rect, truncated)
 }
 
-/// The main server's API endpoint, drawn as part of the main server node: a
-/// socket on the capsule's rim, a short stem and a docked pill with the port.
-pub struct ApiPort<'a> {
-    /// Port of the endpoint (shown as `:port`).
-    pub port: &'a str,
-    /// Extra note on the right of the pill (e.g. "on pc2" for a split file).
-    pub note: Option<&'a str>,
-    /// Draw in the warning colour (the endpoint is not with the main server).
-    pub warn: bool,
-    pub hover: bool,
-    pub selected: bool,
-    pub zoom: f32,
-}
-
-/// Where the API pill docks under a main server capsule `capsule` (same
-/// units as `capsule`; `zoom` scales the gap and height). The compact pill
-/// sits right of centre so links reaching the capsule from below stay clear;
-/// `wide` spans the capsule (room for a note).
-pub fn api_port_rect(capsule: Rect, zoom: f32, wide: bool) -> Rect {
-    let h = 21.0 * zoom;
-    let y = capsule.max.y + 6.0 * zoom;
-    let (x0, x1) = if wide {
-        let inset = capsule.width() * 0.09;
-        (capsule.min.x + inset, capsule.max.x - inset)
-    } else {
-        let x0 = capsule.center().x + 6.0 * zoom;
-        // room for "API :65535" even under a narrow capsule
-        (x0, (capsule.max.x - 2.0 * zoom).max(x0 + 86.0 * zoom))
-    };
-    Rect::from_min_max(pos2(x0, y), pos2(x1, y + h))
-}
-
-/// Draw the API endpoint pill `pill` docked under the main server capsule
-/// `capsule` (both in screen coordinates). The pill grows to the right when
-/// its text needs more room; the rect actually drawn is returned.
-pub fn api_port(painter: &Painter, capsule: Rect, pill: Rect, c: &Colors, dark: bool, p: &ApiPort<'_>) -> Rect {
-    let z = p.zoom;
-    let col = if p.warn { crate::palette::WARNING } else { crate::palette::role::API_SERVER };
-    let (pad, gap) = (8.0 * z, 5.0 * z);
-    let label = painter.layout_no_wrap(format!("{} API", crate::icons::PLUGS_CONNECTED), FontId::proportional((10.5 * z).max(5.0)), col);
-    let port = painter.layout_no_wrap(format!(":{}", p.port), FontId::monospace((10.0 * z).max(5.0)), c.text);
-    let note = p
-        .note
-        .map(|n| painter.layout_no_wrap(n.to_string(), FontId::proportional((9.0 * z).max(5.0)), if p.warn { col } else { c.text_faint }));
-    let need = pad + label.size().x + gap + port.size().x + note.as_ref().map_or(0.0, |g| 2.0 * gap + g.size().x) + pad;
-    let pill = Rect::from_min_size(pill.min, vec2(pill.width().max(need), pill.height()));
-    // the socket sits on the capsule's rim straight above the pill
-    let (cx, rx, ry) = (capsule.center().x, capsule.width() / 2.0, capsule.height() / 2.0);
-    let sx = pill.center().x.clamp(capsule.min.x + rx * 0.2, capsule.max.x - rx * 0.2);
-    let socket = pos2(sx, capsule.center().y + ry * (1.0 - ((sx - cx) / rx).powi(2)).max(0.0).sqrt());
-    let stem = Stroke::new(1.4 * z.max(0.6), alpha(col, 170));
-    painter.line_segment([socket, pos2(socket.x, pill.min.y)], stem);
-    painter.circle(socket, 3.6 * z.max(0.6), if dark { c.panel } else { Color32::WHITE }, Stroke::new(1.3 * z.max(0.6), col));
-    let r = pill.height() / 2.0;
-    if p.selected || p.hover {
-        glow_rect(painter, pill, r, if p.selected { c.glow } else { col }, if p.selected { 1.0 } else { 0.5 });
-    }
-    let rr = CornerRadius::same(r.min(255.0) as u8);
-    painter.rect_filled(pill, rr, alpha(col, if dark { 34 } else { 30 }));
-    let border = if p.selected { c.glow } else { alpha(col, 190) };
-    painter.rect_stroke(pill, rr, Stroke::new(1.1, border), StrokeKind::Inside);
-    let cy = pill.center().y;
-    let lx = pill.min.x + pad;
-    let port_x = lx + label.size().x + gap;
-    painter.galley(pos2(lx, cy - label.size().y / 2.0), label.clone(), col);
-    painter.galley(pos2(port_x, cy - port.size().y / 2.0), port.clone(), c.text);
-    if let Some(g) = note {
-        painter.galley(pos2(pill.max.x - pad - g.size().x, cy - g.size().y / 2.0), g, col);
-    }
-    pill
-}
-
 /// Elliptical arc from `start` spanning `sweep` radians.
 pub fn arc(painter: &Painter, c: Pos2, rx: f32, ry: f32, start: f32, sweep: f32, stroke: Stroke) {
     let n = ((sweep.abs() / TAU) * 72.0).ceil().max(2.0) as usize;
@@ -451,6 +370,11 @@ pub fn edge(painter: &Painter, cp: [Pos2; 4], e: &Edge) {
         Dash::Dashed => painter.extend(Shape::dashed_line(&pts, Stroke::new(e.width, e.color), 7.0, 5.0)),
         Dash::Dotted => painter.extend(Shape::dotted_line(&pts, e.color, 6.0, e.width * 0.8)),
     }
+    edge_marks(painter, cp, &pts, e);
+}
+
+/// Arrowhead and flowing particles of an edge sampled as `pts`.
+pub fn edge_marks(painter: &Painter, cp: [Pos2; 4], pts: &[Pos2], e: &Edge) {
     if e.arrow {
         let tip = pts[pts.len() - 1];
         let back = pts[pts.len() - 4];
@@ -559,39 +483,67 @@ pub fn vignette(painter: &Painter, rect: Rect, c: &Colors, dark: bool) {
     }
 }
 
-/// Deep-space background: radial vignette, parallax dot grid, faint scanlines.
+/// Canvas background: one radial vignette mesh (centre at 50 % / 42 %) and a
+/// dot grid (minor dots every 24 u, hidden under 10 px pitch; major dots
+/// every 96 u). `pan` and `zoom` keep the grid fixed to the canvas.
 pub fn space_background(painter: &Painter, rect: Rect, c: &Colors, pan: Vec2, zoom: f32, dark: bool) {
     painter.rect_filled(rect, 0, c.bg);
-    // radial vignette: concentric ellipses fading out
-    let center = rect.center();
-    for i in (1..=10).rev() {
-        let f = i as f32 / 10.0;
-        let r = Rect::from_center_size(center, rect.size() * (0.45 + f * 0.9));
-        ellipse_fill(painter, r, alpha(c.bg_center, ((1.0 - f) * if dark { 70.0 } else { 120.0 }) as u8));
+    // vignette: one radial gradient mesh, 16 rings
+    let center = pos2(rect.center().x, rect.min.y + rect.height() * 0.42);
+    let (rx, ry) = (rect.width() * 0.75, rect.height() * 0.75);
+    let n = 48usize;
+    let mut mesh = Mesh::default();
+    mesh.colored_vertex(center, c.bg_center);
+    for k in 1..=16 {
+        let t = k as f32 / 16.0;
+        let col = mix(c.bg_center, c.bg, t);
+        for i in 0..n {
+            let a = i as f32 / n as f32 * TAU;
+            mesh.colored_vertex(center + vec2(a.cos() * rx * t, a.sin() * ry * t), col);
+        }
     }
-    // two parallax layers of dots
-    for (layer, step, size, a) in [(0.55f32, 64.0f32, 1.0f32, 0.55f32), (1.0, 32.0, 1.15, 1.0)] {
-        let s = step * zoom.max(0.35);
-        if s < 9.0 {
+    let nn = n as u32;
+    for i in 0..nn {
+        mesh.add_triangle(0, 1 + i, 1 + (i + 1) % nn);
+    }
+    for k in 0..15u32 {
+        let (r0, r1) = (1 + k * nn, 1 + (k + 1) * nn);
+        for i in 0..nn {
+            let j = (i + 1) % nn;
+            mesh.add_triangle(r0 + i, r1 + i, r1 + j);
+            mesh.add_triangle(r0 + i, r1 + j, r0 + j);
+        }
+    }
+    painter.add(Shape::mesh(mesh));
+    // dot grid
+    let (gc, minor_a, major_a) =
+        if dark { (Color32::from_rgb(0xA0, 0xAA, 0xD2), 0.10, 0.17) } else { (Color32::from_rgb(0x28, 0x32, 0x5A), 0.12, 0.20) };
+    let minor = 24.0 * zoom;
+    let major_every = 4i64;
+    let dot = |a: f32| alpha(gc, (a * 255.0) as u8);
+    let (mi, ma) = (dot(minor_a), dot(major_a));
+    let step = if minor >= 10.0 { minor } else { minor * major_every as f32 };
+    let only_major = step > minor;
+    let i0 = (-pan.x / step).floor() as i64;
+    let j0 = (-pan.y / step).floor() as i64;
+    let cols = (rect.width() / step).ceil() as i64 + 2;
+    let rows = (rect.height() / step).ceil() as i64 + 2;
+    for j in j0..j0 + rows {
+        let y = rect.min.y + pan.y + j as f32 * step;
+        if y < rect.min.y - 2.0 || y > rect.max.y + 2.0 {
             continue;
         }
-        let off = vec2((pan.x * layer).rem_euclid(s), (pan.y * layer).rem_euclid(s));
-        let col = alpha(c.grid, (c.grid.a() as f32 * a * 1.6).min(255.0) as u8);
-        let mut y = rect.min.y + off.y;
-        while y < rect.max.y {
-            let mut x = rect.min.x + off.x;
-            while x < rect.max.x {
-                painter.circle_filled(pos2(x, y), size, col);
-                x += s;
+        for i in i0..i0 + cols {
+            let x = rect.min.x + pan.x + i as f32 * step;
+            if x < rect.min.x - 2.0 || x > rect.max.x + 2.0 {
+                continue;
             }
-            y += s;
-        }
-    }
-    if dark {
-        let mut y = rect.min.y;
-        while y < rect.max.y {
-            painter.hline(rect.x_range(), y, Stroke::new(1.0, alpha(Color32::WHITE, 3)));
-            y += 4.0;
+            let major = only_major || (i.rem_euclid(major_every) == 0 && j.rem_euclid(major_every) == 0);
+            if major {
+                painter.circle_filled(pos2(x, y), 1.1, ma);
+            } else {
+                painter.circle_filled(pos2(x, y), 0.9, mi);
+            }
         }
     }
 }

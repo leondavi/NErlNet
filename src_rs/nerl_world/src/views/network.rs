@@ -1,29 +1,66 @@
-//! Network map: the connection map drawn as capsule nodes grouped by device,
-//! with live health, link health, per-link traffic, link emulation labels,
-//! route highlighting, drag-to-adjust, zoom/pan and a minimap. The main
-//! server's API endpoint is drawn as a pill docked to the main server node.
+//! Network map: the connection map drawn as lit spheres grouped by device,
+//! joined by tubes (bent around spheres in their way), with live health,
+//! link health, per-link traffic, link emulation labels, route overlays from
+//! the shared routing engine (`nerl_model::routing`: a selected source or
+//! client shows the hops it takes, both paths of an ECMP router), live router
+//! statistics of the 1.7.2 runtime, drag-to-adjust, zoom/pan and a minimap.
+//! The main server's API endpoint is a satellite docked to the main server.
 
-use super::hud::{role_color, role_icon, NodeState};
-use super::led::{led_color, paint_led};
+use super::hud::{role_icon, NodeState};
+use super::led::paint_led;
 use super::widgets::{c, note};
 use crate::app::NerlWorldApp;
 use crate::monitor::Health;
 use crate::nav::Led;
-use crate::network::{NetGraph, NodeKind};
+use crate::network::{route_hops, NetGraph, NodeKind, RouteHop, RouterLive, MAIN_SERVER};
 use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
-use nerl_theme::paint::{self, Dash, Edge};
+use nerl_theme::paint::{self, Dash, Edge, LabelPlace, SphereNode, TubeKind};
 use nerl_theme::palette;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-const NODE: Vec2 = Vec2::new(150.0, 44.0);
+/// Widest label under a sphere (world units).
+const LABEL_W: f32 = 140.0;
+/// Height of the label block under a sphere (world units).
+const LABEL_H: f32 = 38.0;
+
+/// Sphere radius of a node kind (world units): the main server is the largest.
+fn sphere_r(k: NodeKind) -> f32 {
+    use nerl_theme::paint::radius;
+    match k {
+        NodeKind::MainServer => radius::MAIN,
+        NodeKind::Router => radius::ROUTER,
+        NodeKind::Client | NodeKind::Other => radius::CLIENT,
+        NodeKind::Source => radius::SOURCE,
+        NodeKind::Worker => radius::WORKER,
+    }
+}
+
+/// Hit / layout rect of a node: its sphere and its label (below, or right
+/// of a worker).
+fn node_rect(center: Pos2, r: f32, kind: NodeKind) -> Rect {
+    let sq = Rect::from_center_size(center, Vec2::splat(2.0 * nerl_theme::paint::hit_radius(r)));
+    if kind == NodeKind::Worker {
+        return sq.union(Rect::from_min_size(
+            Pos2::new(center.x + r + 2.0, center.y - 10.0),
+            Vec2::new(110.0, 20.0),
+        ));
+    }
+    sq.union(Rect::from_min_size(
+        Pos2::new(center.x - LABEL_W / 2.0, center.y + r + 4.0),
+        Vec2::new(LABEL_W, LABEL_H),
+    ))
+}
 
 /// UI state of the network map.
 pub struct NetworkUi {
     pub scene_rect: Rect,
     pub positions: HashMap<String, Pos2>,
     pub layout_key: String,
+    /// Selected source or client whose routes are shown.
     pub selected_source: Option<String>,
     pub hide_labels: bool,
+    /// Routing tables of the loaded files (key: hash of their routing inputs).
+    routing: Option<(u64, nerl_model::routing::Routing)>,
 }
 
 impl Default for NetworkUi {
@@ -34,6 +71,7 @@ impl Default for NetworkUi {
             layout_key: String::new(),
             selected_source: None,
             hide_labels: false,
+            routing: None,
         }
     }
 }
@@ -49,46 +87,260 @@ fn health_led(h: Health) -> Led {
     }
 }
 
-/// World size of the layout for a graph.
-fn world_size(g: &NetGraph) -> Vec2 {
-    let widest = [0usize, 1, 2, 3]
-        .iter()
-        .map(|l| {
-            g.nodes
-                .iter()
-                .filter(|n| {
-                    let layer = match n.kind {
-                        NodeKind::MainServer => 0,
-                        NodeKind::Router => 1,
-                        NodeKind::Worker => 3,
-                        _ => 2,
-                    };
-                    layer == *l
-                })
-                .count()
-        })
-        .max()
-        .unwrap_or(1);
-    Vec2::new((widest as f32 * (NODE.x + 46.0)).max(900.0), 560.0)
+/// Bounds of the laid-out graph with a margin (the "Fit" view).
+fn world_rect(state: &NetworkUi) -> Rect {
+    let mut r = Rect::NOTHING;
+    for p in state.positions.values() {
+        r = r.union(Rect::from_center_size(*p, Vec2::splat(1.0)));
+    }
+    if r.is_negative() {
+        return Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 600.0));
+    }
+    Rect::from_min_max(
+        r.min - Vec2::new(110.0, 90.0),
+        r.max + Vec2::new(190.0, 80.0),
+    )
 }
 
-fn reset_layout(state: &mut NetworkUi, g: &NetGraph) {
-    let size = world_size(g);
-    state.positions = g
-        .layered_layout()
-        .into_iter()
-        .zip(&g.nodes)
-        .map(|(p, n)| {
-            (
-                n.name.clone(),
-                Pos2::new(
-                    60.0 + p[0] * (size.x - 120.0),
-                    60.0 + p[1] * (size.y - 120.0),
-                ),
-            )
-        })
+/// Routers in walking order (depth-first over router-to-router links from
+/// the router of the main server): a ring comes out in ring order.
+fn router_walk(g: &NetGraph) -> Vec<usize> {
+    let routers: Vec<usize> = (0..g.nodes.len())
+        .filter(|i| g.nodes[*i].kind == NodeKind::Router)
         .collect();
-    state.scene_rect = Rect::from_min_size(Pos2::ZERO, size + Vec2::splat(20.0));
+    let nb = |i: usize| -> Vec<usize> {
+        let mut v: Vec<usize> = g
+            .edges
+            .iter()
+            .filter(|e| !e.hosted)
+            .filter_map(|e| {
+                if e.a == i {
+                    Some(e.b)
+                } else if e.b == i {
+                    Some(e.a)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        v.sort_by(|x, y| g.nodes[*y].name.cmp(&g.nodes[*x].name));
+        v
+    };
+    let start = routers
+        .iter()
+        .copied()
+        .find(|r| {
+            nb(*r)
+                .iter()
+                .any(|n| g.nodes[*n].kind == NodeKind::MainServer)
+        })
+        .or(routers.first().copied());
+    let mut out = Vec::new();
+    let mut stack: Vec<usize> = start.into_iter().collect();
+    while let Some(r) = stack.pop() {
+        if out.contains(&r) {
+            continue;
+        }
+        out.push(r);
+        stack.extend(
+            nb(r)
+                .into_iter()
+                .filter(|n| g.nodes[*n].kind == NodeKind::Router && !out.contains(n)),
+        );
+    }
+    let rest: Vec<usize> = routers.into_iter().filter(|r| !out.contains(r)).collect();
+    out.extend(rest);
+    out
+}
+
+/// Workers of each client (hosting edges), in graph order.
+fn hosted(g: &NetGraph) -> HashMap<usize, Vec<usize>> {
+    let mut m: HashMap<usize, Vec<usize>> = HashMap::new();
+    for e in g.edges.iter().filter(|e| e.hosted) {
+        let (c, w) = if g.nodes[e.a].kind == NodeKind::Worker {
+            (e.b, e.a)
+        } else {
+            (e.a, e.b)
+        };
+        m.entry(c).or_default().push(w);
+    }
+    for v in m.values_mut() {
+        v.sort();
+    }
+    m
+}
+
+/// Default layout: the main server on top, routers below (four or more
+/// snake over two rows so a ring is drawn as a loop), sources and clients
+/// next, each client's workers on a comb under it.
+fn reset_layout(state: &mut NetworkUi, g: &NetGraph) {
+    let unit = g.layered_layout();
+    let workers = hosted(g);
+    let by_x = |mut v: Vec<usize>| {
+        v.sort_by(|a, b| unit[*a][0].total_cmp(&unit[*b][0]));
+        v
+    };
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    rows.push(by_x(
+        (0..g.nodes.len())
+            .filter(|i| g.nodes[*i].kind == NodeKind::MainServer)
+            .collect(),
+    ));
+    let walk = router_walk(g);
+    if walk.len() >= 4 {
+        let half = walk.len().div_ceil(2);
+        let mut second = walk[half..].to_vec();
+        second.reverse();
+        rows.push(walk[..half].to_vec());
+        rows.push(second);
+    } else {
+        rows.push(walk);
+    }
+    rows.push(by_x(
+        (0..g.nodes.len())
+            .filter(|i| {
+                matches!(
+                    g.nodes[*i].kind,
+                    NodeKind::Source | NodeKind::Client | NodeKind::Other
+                )
+            })
+            .collect(),
+    ));
+    rows.retain(|r| !r.is_empty());
+    let width_of = |i: usize| -> f32 {
+        let n = workers.get(&i).map_or(0, Vec::len);
+        if n == 0 {
+            196.0
+        } else {
+            (n.min(paint::comb::PER_ROW) as f32 * paint::comb::PITCH + 72.0).max(196.0)
+        }
+    };
+    let row_w = |r: &Vec<usize>| r.iter().map(|i| width_of(*i)).sum::<f32>();
+    let total = rows.iter().map(row_w).fold(0.0f32, f32::max);
+    let mut pos: HashMap<String, Pos2> = HashMap::new();
+    let mut y = 70.0;
+    for row in rows.iter_mut() {
+        // sources and clients under the routers they hang off (barycentre)
+        if row
+            .iter()
+            .all(|i| !matches!(g.nodes[*i].kind, NodeKind::Router | NodeKind::MainServer))
+        {
+            let bary = |i: usize| -> f32 {
+                let xs: Vec<f32> = g
+                    .edges
+                    .iter()
+                    .filter(|e| !e.hosted && (e.a == i || e.b == i))
+                    .filter_map(|e| {
+                        pos.get(&g.nodes[if e.a == i { e.b } else { e.a }].name)
+                            .map(|p| p.x)
+                    })
+                    .collect();
+                if xs.is_empty() {
+                    f32::MAX
+                } else {
+                    xs.iter().sum::<f32>() / xs.len() as f32
+                }
+            };
+            row.sort_by(|a, b| {
+                bary(*a)
+                    .total_cmp(&bary(*b))
+                    .then(g.nodes[*a].name.cmp(&g.nodes[*b].name))
+            });
+        }
+        let row = &*row;
+        // routers of a snaking pair share columns
+        let w = if row.iter().all(|i| g.nodes[*i].kind == NodeKind::Router) {
+            row.len() as f32 * 196.0
+        } else {
+            row_w(row)
+        };
+        let mut x = 60.0 + (total - w) / 2.0;
+        for i in row {
+            let wi = if g.nodes[*i].kind == NodeKind::Router {
+                196.0
+            } else {
+                width_of(*i)
+            };
+            let c = Pos2::new(x + wi / 2.0, y);
+            pos.insert(g.nodes[*i].name.clone(), c);
+            if let Some(ws) = workers.get(i) {
+                for (k, w) in ws.iter().enumerate() {
+                    pos.insert(g.nodes[*w].name.clone(), paint::comb_worker(c, ws.len(), k));
+                }
+            }
+            x += wi;
+        }
+        let has_comb = row.iter().any(|i| workers.contains_key(i));
+        y += if has_comb { 250.0 } else { 140.0 };
+    }
+    // anything left (workers without a client)
+    let mut x = 60.0;
+    for n in &g.nodes {
+        if !pos.contains_key(&n.name) {
+            pos.insert(n.name.clone(), Pos2::new(x, y));
+            x += 160.0;
+        }
+    }
+    state.positions = pos;
+    state.scene_rect = world_rect(state);
+}
+
+/// The destinations whose routes a selected entity shows: a source's
+/// target clients and the main server; a client's main server and the
+/// clients of its collaboration peers.
+fn route_destinations(
+    app: &NerlWorldApp,
+    g: &NetGraph,
+    sel: &str,
+    targets: &[String],
+) -> Vec<String> {
+    let Some(dc) = app.configs.dc.as_ref().map(|d| &d.value) else {
+        return Vec::new();
+    };
+    let client_of = |w: &str| dc.owner_client(w).map(|i| dc.clients[i].name.clone());
+    let mut out = vec![MAIN_SERVER.to_string()];
+    match g.nodes.iter().find(|n| n.name == sel).map(|n| n.kind) {
+        Some(NodeKind::Source) => out.extend(targets.iter().filter_map(|w| client_of(w))),
+        Some(NodeKind::Client) => {
+            let mine: Vec<String> = dc
+                .clients
+                .iter()
+                .find(|c| c.name == sel)
+                .map(|c| c.workers.clone())
+                .unwrap_or_default();
+            for cl in &dc.collaborations {
+                let members = cl.members();
+                if members.iter().any(|m| mine.contains(m)) {
+                    out.extend(members.iter().filter_map(|m| client_of(m)));
+                }
+            }
+        }
+        _ => {}
+    }
+    out.retain(|d| d != sel);
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Routing tables of the loaded DC and connection map (cached while the
+/// routing inputs are unchanged).
+fn routing_of<'a>(
+    state: &'a mut NetworkUi,
+    app_dc: &nerl_model::DistributedConfig,
+    conn: &nerl_model::ConnectionMap,
+) -> &'a nerl_model::routing::Routing {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    conn.to_value().to_string().hash(&mut h);
+    nerl_model::routing::dc_routing_value(app_dc)
+        .to_string()
+        .hash(&mut h);
+    let key = h.finish();
+    if state.routing.as_ref().map(|(k, _)| *k) != Some(key) {
+        state.routing = Some((key, nerl_model::routing::for_project(app_dc, conn)));
+    }
+    &state.routing.as_ref().expect("routing").1
 }
 
 pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
@@ -134,10 +386,44 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
         }
         _ => Vec::new(),
     };
-    let (route_nodes, route_edges) = match &app.ui.network.selected_source {
-        Some(s) => g.route(s, &targets),
-        None => Default::default(),
+    let selected = app.ui.network.selected_source.clone();
+    let dests = selected
+        .as_deref()
+        .map(|s| route_destinations(app, &g, s, &targets))
+        .unwrap_or_default();
+    let (dc_value, conn_value) = (dc.value.clone(), conn.value.clone());
+    let routing = routing_of(&mut app.ui.network, &dc_value, &conn_value).clone();
+    // hops from the routing engine; the BFS route of the graph when the
+    // routing configuration cannot route
+    let hops: Vec<RouteHop> = selected
+        .as_deref()
+        .map(|s| route_hops(&routing, s, &dests))
+        .unwrap_or_default();
+    let idx = |n: &str| {
+        g.index_of(if n == crate::network::API_SERVER {
+            MAIN_SERVER
+        } else {
+            n
+        })
     };
+    let (route_nodes, route_edges): (HashSet<usize>, HashSet<(usize, usize)>) = if !hops.is_empty()
+    {
+        let mut nodes = HashSet::new();
+        let mut edges = HashSet::new();
+        for h in &hops {
+            if let (Some(a), Some(b)) = (idx(&h.from), idx(&h.to)) {
+                nodes.extend([a, b]);
+                edges.insert((a.min(b), a.max(b)));
+            }
+        }
+        (nodes, edges)
+    } else {
+        match &selected {
+            Some(s) => g.route(s, &targets),
+            None => Default::default(),
+        }
+    };
+    let ecmp_used = hops.iter().any(|h| h.ecmp);
 
     // Toolbar
     ui.horizontal_wrapped(|ui| {
@@ -145,18 +431,34 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
             reset_layout(&mut app.ui.network, &g);
         }
         if ui.button("Fit").clicked() {
-            app.ui.network.scene_rect = Rect::from_min_size(Pos2::ZERO, world_size(&g) + Vec2::splat(20.0));
+            app.ui.network.scene_rect = world_rect(&app.ui.network);
         }
         ui.checkbox(&mut app.ui.network.hide_labels, "hide link labels");
-        match &app.ui.network.selected_source {
+        match &selected {
             Some(s) => {
-                ui.label(RichText::new(format!("Routes of {s} → {} and mainServer", if targets.is_empty() { "—".into() } else { targets.join(", ") })).color(palette::CRIMSON_GLOW));
+                let shown: Vec<&str> = dests.iter().map(String::as_str).collect();
+                let how = if hops.is_empty() {
+                    "shortest path (the routing configuration has no route)"
+                } else if ecmp_used {
+                    "routing tables · ECMP routers use both equal-cost paths"
+                } else {
+                    "routing tables"
+                };
+                ui.label(
+                    RichText::new(format!("Routes of {s} → {}", if shown.is_empty() { "—".into() } else { shown.join(", ") }))
+                        .color(palette::ink(nerl_theme::ThemeMode::of_ui(ui), palette::SUCCESS)),
+                );
+                ui.label(RichText::new(format!("· {how}")).size(11.5).color(col.text_weak));
                 if ui.small_button("clear").clicked() {
                     app.ui.network.selected_source = None;
                 }
             }
             None => {
-                ui.label(RichText::new("Click a source to highlight its routes · drag nodes · scroll/pinch to zoom").size(11.5).color(col.text_faint));
+                ui.label(
+                    RichText::new("Click a source or a client to show its routes · drag nodes · scroll/pinch to zoom")
+                        .size(11.5)
+                        .color(col.text_weak),
+                );
             }
         }
     });
@@ -193,29 +495,76 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
     let running = app.runs.is_busy();
     let monitor = &app.monitor;
     let health = |name: &str| monitor.health_of(name);
-    let positions = app.ui.network.positions.clone();
-    let rect_of = |name: &str| {
-        positions
-            .get(name)
-            .map(|p| Rect::from_center_size(*p, NODE))
+    // live router statistics (empty until the runtime reports them)
+    let live: HashMap<String, RouterLive> = g
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Router)
+        .map(|n| {
+            let v = monitor.last_values_of(&n.name);
+            (
+                n.name.clone(),
+                RouterLive::from_stats(v.iter().map(|(k, x)| (k.as_str(), *x))),
+            )
+        })
+        .collect();
+    let link_down = |a: &str, b: &str| {
+        live.get(a)
+            .is_some_and(|l| l.links_down.iter().any(|p| p == b))
+            || live
+                .get(b)
+                .is_some_and(|l| l.links_down.iter().any(|p| p == a))
     };
-    // the API endpoint pill under the main server node
-    let api_split = g.api.split;
-    let api_of = |r: Rect| paint::api_port_rect(r, 1.0, api_split);
+    let positions = app.ui.network.positions.clone();
+    let sphere_of = |i: usize| {
+        positions
+            .get(&g.nodes[i].name)
+            .map(|p| (*p, sphere_r(g.nodes[i].kind)))
+    };
+    let main_sphere = g
+        .nodes
+        .iter()
+        .position(|n| n.kind == NodeKind::MainServer)
+        .and_then(sphere_of);
+    let api_sphere = main_sphere.map(|(c, r)| paint::api_satellite_geom(c, r, 1.0));
+    let obstacles: Vec<(Pos2, f32)> = (0..g.nodes.len())
+        .filter_map(sphere_of)
+        .chain(api_sphere)
+        .collect();
+    let tube_style = paint::TubeStyle::for_theme(ui.visuals().dark_mode);
+    let hosts = hosted(&g);
+    // the API end of a link is the main server's satellite
+    let end_of = |i: usize, api: bool| -> Option<(Pos2, f32)> {
+        if api && g.nodes[i].kind == NodeKind::MainServer {
+            api_sphere
+        } else {
+            sphere_of(i)
+        }
+    };
+    let bend_of = |a: (Pos2, f32), b: (Pos2, f32)| {
+        paint::link_bend(a.0, a.1, b.0, b.1, &obstacles, tube_style.clearance, 1.0)
+    };
     let mut scene_rect = app.ui.network.scene_rect;
     let mut drags: Vec<(String, Vec2)> = Vec::new();
     let mut clicked: Option<String> = None;
     let mut background_click = false;
     let hide_labels = app.ui.network.hide_labels;
     let dark = ui.visuals().dark_mode;
-    let colors = nerl_theme::colors(nerl_theme::ThemeMode::of_ui(ui));
+    let mode = nerl_theme::ThemeMode::of_ui(ui);
+    let colors = nerl_theme::colors(mode);
     let outer = ui.available_rect_before_wrap();
-    // on-screen scale of the scene (for the capsules' level of detail)
+    // on-screen scale of the scene (for the spheres' level of detail)
     let lod_scale = if scene_rect.width() > 0.0 {
         (outer.width() / scene_rect.width()).min(outer.height() / scene_rect.height().max(1.0))
     } else {
         1.0
     };
+    // routes in the existing green (crimson belongs to the main server)
+    let route_col = palette::SUCCESS;
+    let reduce = nerl_theme::anim::reduce_motion(ui.ctx());
+    let now = (!reduce).then(|| nerl_theme::anim::time(ui.ctx()));
+    let sstyle = paint::SphereStyle::for_theme(dark);
+    let is_router = |i: usize| g.nodes[i].kind == NodeKind::Router;
     let scene = egui::Scene::new()
         .zoom_range(0.2..=2.5)
         .show(ui, &mut scene_rect, |ui| {
@@ -234,10 +583,17 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
                 let rects: Vec<Rect> = g
                     .nodes
                     .iter()
-                    .filter(|n| &n.device == dname)
-                    .filter_map(|n| {
-                        let r = rect_of(&n.name)?;
-                        Some(if n.kind == NodeKind::MainServer { r.union(api_of(r)) } else { r })
+                    .enumerate()
+                    .filter(|(_, n)| &n.device == dname)
+                    .filter_map(|(i, n)| {
+                        let (c, r) = sphere_of(i)?;
+                        let nr = node_rect(c, r, n.kind);
+                        Some(if n.kind == NodeKind::MainServer {
+                            let (sc, sr) = paint::api_satellite_geom(c, r, 1.0);
+                            nr.union(Rect::from_min_max(sc - Vec2::splat(sr), Pos2::new(sc.x + sr + 6.0 + paint::API_LABEL_W, sc.y + sr)))
+                        } else {
+                            nr
+                        })
                     })
                     .collect();
                 if rects.is_empty() {
@@ -247,55 +603,53 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
                     .iter()
                     .skip(1)
                     .fold(rects[0], |a, r| a.union(*r))
-                    .expand2(Vec2::new(18.0, 30.0));
+                    .expand2(Vec2::new(18.0, 24.0));
+                let bb = Rect::from_min_max(bb.min - Vec2::new(0.0, 8.0), bb.max);
+                let bb = Rect::from_min_max(bb.min - Vec2::new(0.0, 14.0), bb.max);
                 let dh = health(dname);
-                let tint = role_color("device");
-                p.rect_filled(
-                    bb,
-                    egui::CornerRadius::same(18),
-                    tint.gamma_multiply(if dark { 0.10 } else { 0.06 }),
-                );
-                let mut pts: Vec<Pos2> = vec![
-                    bb.left_top(),
-                    bb.right_top(),
-                    bb.right_bottom(),
-                    bb.left_bottom(),
-                    bb.left_top(),
-                ];
-                pts.dedup();
-                p.extend(egui::Shape::dashed_line(
-                    &pts,
-                    Stroke::new(1.0, tint.gamma_multiply(0.7)),
-                    6.0,
-                    4.0,
-                ));
-                paint_led(
-                    ui,
-                    bb.left_top() + Vec2::new(14.0, 13.0),
-                    4.0,
-                    health_led(dh),
-                );
+                let (fill, border) = if dark {
+                    (palette::alpha(palette::WHITE, 6), palette::alpha(palette::WHITE, 26))
+                } else {
+                    (palette::alpha(palette::WHITE, 140), Color32::from_rgba_unmultiplied(0x14, 0x18, 0x28, 31))
+                };
+                p.rect_filled(bb, egui::CornerRadius::same(16), fill);
+                p.rect_stroke(bb, egui::CornerRadius::same(16), Stroke::new(1.0, border), egui::StrokeKind::Inside);
+                let hy = bb.min.y + 22.0;
                 if 11.0 * lod_scale >= nerl_theme::paint::MIN_CANVAS_FONT {
-                    nerl_theme::text::fit_text(
-                        &p,
-                        bb.left_top() + Vec2::new(24.0, 13.0),
-                        egui::Align2::LEFT_CENTER,
-                        &format!("{dname} · {ip}"),
-                        egui::FontId::proportional(11.0),
-                        colors.text_weak,
-                        bb.width() - 34.0,
-                    );
+                    let fs = (12.0 * lod_scale).clamp(10.0, 15.0) / lod_scale.max(0.01);
+                    let icon = p.layout_no_wrap(nerl_theme::Role::Device.icon().to_string(), egui::FontId::proportional(fs + 1.0), sstyle.text_weak);
+                    let x0 = bb.min.x + 14.0;
+                    p.galley(Pos2::new(x0, hy - icon.size().y / 2.0), icon.clone(), sstyle.text_weak);
+                    let name = p.layout_no_wrap(dname.clone(), egui::FontId::new(fs, nerl_theme::fonts::heading_family()), sstyle.text);
+                    let nx = x0 + icon.size().x + 7.0;
+                    let nw = name.size().x;
+                    p.galley(Pos2::new(nx, hy - name.size().y / 2.0), name, sstyle.text);
+                    let ipc = if dark { palette::CYAN } else { Color32::from_rgb(0x0E, 0x74, 0x90) };
+                    let ipg = p.layout_no_wrap(format!("  {ip}"), egui::FontId::monospace(fs - 1.0), ipc);
+                    let ipw = ipg.size().x;
+                    p.galley(Pos2::new(nx + nw, hy - ipg.size().y / 2.0), ipg, ipc);
+                    // the device's health light after the address
+                    paint_led(ui, Pos2::new(nx + nw + ipw + 10.0, hy), 3.5, health_led(dh));
                 }
             }
-            // Edges.
+            // Tubes (all before any sphere): neutral; running links carry
+            // traffic dots, waiting links are dimmer, down links dashed.
+            let mut dots: Vec<([Pos2; 4], f32, f32, usize)> = Vec::new();
             for e in &g.edges {
                 let (a, b) = (&g.nodes[e.a].name, &g.nodes[e.b].name);
-                let (Some(ra), Some(rb)) = (rect_of(a), rect_of(b)) else {
+                let (Some(sa), Some(sb)) = (end_of(e.a, e.api), end_of(e.b, e.api)) else {
                     continue;
                 };
+                if e.hosted {
+                    // hosting stems are drawn per client below (comb)
+                    continue;
+                }
                 let (ha, hb) = (health(a), health(b));
                 let on_route = route_edges.contains(&(e.a, e.b));
                 let dimmed = !route_edges.is_empty() && !on_route;
+                // an end that is down outside a run is offline, not an error
+                let down = link_down(a, b) || (running && (ha == Health::Down || hb == Health::Down));
+                let offline_end = !running && (ha == Health::Down || hb == Health::Down);
                 let traffic = monitor
                     .links_of(a)
                     .get(b.as_str())
@@ -305,59 +659,35 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
                     .as_ref()
                     .and_then(|t| t.get("bytes_sent").copied())
                     .unwrap_or(0.0);
-                let base = if e.hosted {
-                    colors.border
-                } else if ha == Health::Down || hb == Health::Down {
-                    palette::ERROR
-                } else if ha == Health::Running && hb == Health::Running {
-                    palette::SUCCESS
-                } else if matches!(ha, Health::Waiting) && matches!(hb, Health::Waiting) {
-                    palette::CYAN
-                } else {
-                    colors.text_faint
-                };
-                let color = if on_route {
-                    palette::CRIMSON_GLOW
+                let kind = if is_router(e.a) && is_router(e.b) { TubeKind::Backbone } else { TubeKind::Conn };
+                let waiting = matches!(ha, Health::Waiting) || matches!(hb, Health::Waiting) || offline_end;
+                let bend = bend_of(sa, sb);
+                let cp = paint::curve_with_bend(sa.0, sa.1, sb.0, sb.1, bend);
+                let body = tube_style.body(kind);
+                let color = if down {
+                    Some((palette::ERROR, true))
                 } else if dimmed {
-                    base.gamma_multiply(0.25)
+                    Some((palette::alpha(body, 90), false))
+                } else if waiting {
+                    Some((palette::alpha(body, 153), false))
                 } else {
-                    base
+                    None
                 };
-                let width = if on_route {
-                    2.6
-                } else {
-                    1.2 + ((1.0 + bytes).log10() as f32 / 2.0).min(4.0)
-                };
-                // a link to the API endpoint ends at the main server's API pill
-                let api_end = |i: usize, r: Rect| {
-                    if e.api && g.nodes[i].kind == NodeKind::MainServer {
-                        api_of(r)
-                    } else {
-                        r
-                    }
-                };
-                let (ra, rb) = (api_end(e.a, ra), api_end(e.b, rb));
-                let a_pt = paint::ellipse_boundary(ra, rb.center());
-                let b_pt = paint::ellipse_boundary(rb, ra.center());
-                let flow = (running
-                    && !e.hosted
-                    && (bytes > 0.0 || (ha == Health::Running && hb == Health::Running)))
-                    .then(|| (nerl_theme::anim::phase(ui.ctx(), 1.8), 3usize));
-                paint::edge(
-                    &p,
-                    paint::curve(a_pt, b_pt),
-                    &Edge {
-                        color,
-                        width,
-                        dash: if e.hosted { Dash::Dotted } else { Dash::Solid },
-                        arrow: false,
-                        flow,
-                        bidirectional: true,
-                        glow: on_route,
-                    },
-                );
-                if !hide_labels && !e.hosted {
+                paint::tube(&p, cp, kind, &tube_style, 1.0, color);
+                let live = running && !down && (bytes > 0.0 || (ha == Health::Running && hb == Health::Running));
+                if live {
+                    // throughput maps to the number of dots (log scale)
+                    let span = (sb.0 - sa.0).length() - sa.1 - sb.1;
+                    let base_n = ((span / 90.0).round() as usize).clamp(1, 4);
+                    let max_n = ((span / 40.0) as usize).max(1);
+                    let n = if bytes > 0.0 { (base_n + ((bytes.log10() as usize).saturating_sub(3))).min(max_n) } else { base_n };
+                    dots.push((cp, sa.1, sb.1, n));
+                }
+                if !hide_labels {
                     let mut label = Vec::new();
+                    if down && link_down(a, b) {
+                        label.push("link down".to_string());
+                    }
                     // Only links that differ from the default get a label (the default is in the header).
                     let (ab, ba) = (g.links.lookup(a, b), g.links.lookup(b, a));
                     if ab == ba {
@@ -389,27 +719,97 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
                         ));
                     }
                     if !label.is_empty() {
-                        let mid = a_pt.lerp(b_pt, 0.5);
-                        let galley = p.layout_no_wrap(
-                            label.join(" · "),
-                            egui::FontId::proportional(10.0),
-                            colors.text_weak,
-                        );
-                        let r = Rect::from_center_size(mid, galley.size() + Vec2::new(8.0, 4.0));
-                        p.rect_filled(
-                            r,
-                            egui::CornerRadius::same(4),
-                            colors.panel.gamma_multiply(0.92),
-                        );
-                        p.galley(r.min + Vec2::new(4.0, 2.0), galley, colors.text_weak);
+                        // 10 u along the light-side normal, clear of the dots
+                        let d = cp[3] - cp[0];
+                        let mut nrm = Vec2::new(-d.y, d.x).normalized();
+                        if nrm.dot(Vec2::new(-0.6, -0.8)) < 0.0 {
+                            nrm = -nrm;
+                        }
+                        let col = if down { palette::ink(mode, palette::ERROR) } else { sstyle.text_weak };
+                        edge_label(&p, paint::curve_point(&cp, 0.5) + nrm * 10.0, &label.join(" · "), &sstyle, col);
                     }
+                }
+            }
+            // hosting combs: the comb while the workers sit at their comb
+            // positions, straight stems once they were dragged elsewhere
+            for (ci, ws) in &hosts {
+                let Some((cc, cr)) = sphere_of(*ci) else { continue };
+                let pts: Vec<Pos2> = ws.iter().filter_map(|w| sphere_of(*w).map(|s| s.0)).collect();
+                let on_comb = pts.len() == ws.len()
+                    && pts.iter().enumerate().all(|(k, p)| (*p - paint::comb_worker(cc, ws.len(), k)).length() < 0.5);
+                if on_comb {
+                    for line in paint::comb_lines(cc, cr, &pts, paint::radius::WORKER, paint::comb::ROW - paint::comb::BUS) {
+                        paint::stem(&p, &line, &tube_style, 1.0);
+                    }
+                } else {
+                    for w in ws {
+                        if let Some(sw) = sphere_of(*w) {
+                            let cp = paint::curve_with_bend(cc, cr, sw.0, sw.1, 0.0);
+                            paint::stem(&p, &[cp[0], cp[3]], &tube_style, 1.0);
+                        }
+                    }
+                }
+            }
+            for (cp, ra, rb, n) in &dots {
+                paint::traffic_dots(&p, cp, *ra, *rb, 1.0, &tube_style, now, Some(*n));
+            }
+            // Route hops: arrows in the travel direction, with the live
+            // per-hop counts of route.<dest>.<hop> when the runtime reports them.
+            let mut per_hop: Vec<((usize, usize), f64, bool)> = Vec::new();
+            for h in &hops {
+                let (Some(a), Some(b)) = (idx(&h.from), idx(&h.to)) else { continue };
+                let n = live.get(&h.from).and_then(|l| l.via(&h.dest, &h.to));
+                match per_hop.iter_mut().find(|(k, _, _)| *k == (a, b)) {
+                    Some(x) => {
+                        x.1 += n.unwrap_or(0.0);
+                        x.2 |= n.is_some();
+                    }
+                    None => per_hop.push(((a, b), n.unwrap_or(0.0), n.is_some())),
+                }
+            }
+            let rph = (!reduce).then(|| nerl_theme::anim::phase(ui.ctx(), 1.6));
+            let _ = rph;
+            for ((a, b), n, has) in &per_hop {
+                let api_a = g.nodes[*a].kind == NodeKind::MainServer && hops.iter().any(|h| h.from == crate::network::API_SERVER);
+                let api_b = g.nodes[*b].kind == NodeKind::MainServer && hops.iter().any(|h| h.to == crate::network::API_SERVER);
+                let (Some(sa), Some(sb)) = (end_of(*a, api_a), end_of(*b, api_b)) else { continue };
+                let bend = bend_of(sa, sb);
+                paint::overlay(
+                    &p,
+                    sa,
+                    sb,
+                    bend,
+                    &Edge {
+                        color: route_col,
+                        width: 2.2,
+                        dash: Dash::Solid,
+                        arrow: true,
+                        flow: rph.map(|ph| (ph, 1)),
+                        bidirectional: false,
+                        glow: false,
+                    },
+                    1.0,
+                    1.0,
+                    3.0,
+                );
+                if *has && !hide_labels {
+                    let cp = paint::curve_with_bend(sa.0, sa.1, sb.0, sb.1, bend);
+                    let d = cp[3] - cp[0];
+                    let off = Vec2::new(-d.y, d.x).normalized() * 14.0;
+                    edge_label(&p, paint::curve_point(&cp, 0.62) + off, &format!("{} msgs", crate::network::compact(*n)), &sstyle, palette::ink(mode, route_col));
+                }
+            }
+            // every sphere shadow before every sphere
+            for (i, n) in g.nodes.iter().enumerate() {
+                if let Some((center, r)) = sphere_of(i) {
+                    paint::sphere_shadow(&p, center, r, nerl_theme::role_sphere_color(n.kind.role()), &sstyle, false, false);
                 }
             }
             // Nodes.
             for (i, n) in g.nodes.iter().enumerate() {
-                let Some(r) = rect_of(&n.name) else { continue };
+                let Some((center, r)) = sphere_of(i) else { continue };
                 let resp = ui.interact(
-                    r,
+                    node_rect(center, r, n.kind),
                     egui::Id::unique(("nerlworld_net_node", &n.name)),
                     Sense::click_and_drag(),
                 );
@@ -422,68 +822,69 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
                 let h = health(&n.name);
                 let dimmed = !route_nodes.is_empty() && !route_nodes.contains(&i);
                 let role = n.kind.role();
+                let rl = live.get(&n.name).filter(|l| l.present() || !l.links_down.is_empty());
+                let trouble = rl.is_some_and(|l| l.no_route.unwrap_or(0.0) > 0.0 || !l.links_down.is_empty());
                 let st = NodeState {
                     active: running && h == Health::Running,
                     failed: h == Health::Down,
-                    selected: route_nodes.contains(&i)
-                        && app.ui.network.selected_source.as_deref() == Some(n.name.as_str()),
-                    // one status light per node: its health (inside the capsule,
-                    // clear of the subtitle)
-                    led: Some(super::led::led_color(health_led(h), ui.visuals().dark_mode)),
+                    selected: selected.as_deref() == Some(n.name.as_str()),
                     ..Default::default()
                 };
-                let color = if dimmed {
-                    role_color(role).gamma_multiply(0.35)
-                } else {
-                    role_color(role)
+                let base = nerl_theme::role_sphere_color(role);
+                // nodes off the selected routes recede
+                let base = if dimmed { palette::mix(base, sstyle.surface, 0.55) } else { base };
+                let sub = match rl {
+                    Some(l) if !l.summary().is_empty() => l.summary(),
+                    _ if n.kind == NodeKind::Worker => if st.active { "training".to_string() } else { String::new() },
+                    _ if h == Health::Down && running => "down".to_string(),
+                    _ if h == Health::Down => "offline".to_string(),
+                    _ if n.device.is_empty() => n.kind.label().to_string(),
+                    _ => format!("{} · {}", n.kind.label(), n.device),
                 };
-                let sub = if n.device.is_empty() {
-                    role.to_string()
+                let place = if n.kind == NodeKind::Worker { LabelPlace::Right } else { LabelPlace::Below { radius_u: r } };
+                let mut node = SphereNode::new(base, role_icon(role), &n.name, &sub, 1.0, place);
+                node.lod_scale = lod_scale;
+                node.selected = st.selected;
+                node.important = matches!(n.kind, NodeKind::MainServer | NodeKind::Router);
+                node.shadow = false;
+                let offline = h == Health::Down && !running;
+                node.offline = offline;
+                node.activity = st.active.then(|| (!reduce).then(|| nerl_theme::anim::phase(ui.ctx(), 2.4)));
+                // one health light per node; routers with routing trouble get a warning badge
+                node.led = Some(super::led::led_color(health_led(h), dark));
+                node.badge = if h == Health::Down && running {
+                    Some(paint::Badge::Error)
+                } else if trouble {
+                    Some(paint::Badge::Warning)
                 } else {
-                    format!("{role} · {}", n.device)
+                    None
                 };
-                super::hud::capsule_scaled(
-                    ui,
-                    &p,
-                    r.center(),
-                    r.size(),
-                    role_icon(role),
-                    &n.name,
-                    &sub,
-                    color,
-                    st,
-                    lod_scale,
-                );
+                node.hover = if resp.hovered() { 1.0 } else { 0.0 };
+                paint::sphere_node(&p, center, r, &colors, dark, &node);
                 if n.kind == NodeKind::MainServer {
-                    let pill = api_of(r);
                     let note = if g.api.split {
-                        Some(if g.api.device.is_empty() {
-                            format!("{} unplaced", nerl_theme::icons::WARNING)
-                        } else {
-                            format!("{} on {}", nerl_theme::icons::WARNING, g.api.device)
-                        })
+                        Some(if g.api.device.is_empty() { "unplaced".to_string() } else { format!("on {}", g.api.device) })
                     } else {
                         None
                     };
-                    let api_resp = ui.interact(
-                        pill,
-                        egui::Id::unique(("nerlworld_net_api", &n.name)),
-                        Sense::hover(),
-                    );
-                    let api_hover = api_resp.hovered();
-                    paint::api_port(
+                    let (sc, sr) = paint::api_satellite_geom(center, r, 1.0);
+                    let hit = Rect::from_min_max(sc - Vec2::splat(sr + 4.0), Pos2::new(sc.x + sr + 6.0 + paint::API_LABEL_W, sc.y + sr + 4.0));
+                    let api_resp = ui.interact(hit, egui::Id::unique(("nerlworld_net_api", &n.name)), Sense::hover());
+                    paint::api_satellite(
                         &p,
+                        center,
                         r,
-                        pill,
                         &colors,
                         dark,
-                        &paint::ApiPort {
+                        &paint::ApiSatellite {
                             port: &g.api.port,
                             note: note.as_deref(),
                             warn: g.api.split,
-                            hover: api_hover,
+                            hover: api_resp.hovered(),
                             selected: false,
                             zoom: 1.0,
+                            lod_scale,
+                            offline: h == Health::Down && !running,
                         },
                     );
                     api_resp.on_hover_text(format!(
@@ -492,16 +893,34 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
                         if g.api.split { "\nThe DC places it on another device than the main server." } else { "" }
                     ));
                 }
-                resp.on_hover_text(format!(
+                let mut tip = format!(
                     "{} ({role})\ndevice {}\nhealth: {}",
                     n.name,
-                    if n.device.is_empty() {
-                        "—"
-                    } else {
-                        &n.device
-                    },
+                    if n.device.is_empty() { "—" } else { &n.device },
                     h.label()
-                ));
+                );
+                if n.kind == NodeKind::Router {
+                    let policy = routing.policy(&n.name);
+                    tip += &format!("\npolicy {policy} ({})", if policy == nerl_model::routing::POLICY_ECMP { "ECMP" } else { "shortest path" });
+                    match live.get(&n.name) {
+                        Some(l) if l.present() => {
+                            tip += &format!(
+                                "\nforwarded {} · no route {} · detours {}",
+                                l.forwarded.map_or("—".into(), crate::network::compact),
+                                l.no_route.map_or("—".into(), crate::network::compact),
+                                l.detours.map_or("—".into(), crate::network::compact)
+                            );
+                            for (d, hop, m) in &l.routes {
+                                tip += &format!("\n  → {d} via {hop}: {}", crate::network::compact(*m));
+                            }
+                            if !l.links_down.is_empty() {
+                                tip += &format!("\nlinks down: {}", l.links_down.join(", "));
+                            }
+                        }
+                        _ => tip += "\nno router statistics yet (reported by the 1.7.2 runtime during a run)",
+                    }
+                }
+                resp.on_hover_text(tip);
             }
         });
     app.ui.network.scene_rect = scene_rect;
@@ -512,7 +931,7 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
     }
     if let Some(name) = clicked {
         let kind = g.nodes.iter().find(|n| n.name == name).map(|n| n.kind);
-        if kind == Some(NodeKind::Source) {
+        if matches!(kind, Some(NodeKind::Source | NodeKind::Client)) {
             app.ui.network.selected_source =
                 if app.ui.network.selected_source.as_deref() == Some(&name) {
                     None
@@ -525,34 +944,52 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
     }
     let _ = scene;
     minimap(ui, outer, &g, &app.ui.network, &colors);
-    if running {
+    if running || selected.is_some() {
         nerl_theme::anim::keep_alive(ui.ctx());
     }
-    let _ = led_color;
-    let _ = Color32::TRANSPARENT;
+}
+
+/// A small label on a surface plate at `at` (link labels, per-hop counts).
+fn edge_label(p: &egui::Painter, at: Pos2, text: &str, s: &paint::SphereStyle, color: Color32) {
+    let galley = p.layout_no_wrap(text.to_string(), egui::FontId::proportional(10.0), color);
+    let r = Rect::from_center_size(at, galley.size() + Vec2::new(8.0, 4.0));
+    p.rect_filled(
+        r,
+        egui::CornerRadius::same(4),
+        palette::alpha(s.surface, 235),
+    );
+    p.galley(r.min + Vec2::new(4.0, 2.0), galley, color);
 }
 
 fn legend(ui: &mut Ui) {
     let col = c(ui);
     ui.horizontal_wrapped(|ui| {
-        for (label, color) in [
-            ("both ends up", palette::SUCCESS),
-            ("waiting for configs", palette::CYAN),
-            ("an end is down", palette::ERROR),
-            ("unknown", col.text_faint),
-            ("route", palette::CRIMSON_GLOW),
+        let t = paint::TubeStyle::for_theme(ui.visuals().dark_mode);
+        for (label, color, dashed) in [
+            ("link", t.conn, false),
+            ("link down", palette::ERROR, true),
+            ("route (arrows: travel direction)", palette::SUCCESS, false),
         ] {
             let (r, _) = ui.allocate_exact_size(Vec2::new(18.0, 10.0), Sense::hover());
-            ui.painter()
-                .line_segment([r.left_center(), r.right_center()], Stroke::new(2.0, color));
+            if dashed {
+                ui.painter().extend(egui::Shape::dashed_line(
+                    &[r.left_center(), r.right_center()],
+                    Stroke::new(2.5, color),
+                    4.0,
+                    3.0,
+                ));
+            } else {
+                ui.painter()
+                    .line_segment([r.left_center(), r.right_center()], Stroke::new(2.5, color));
+            }
             ui.label(RichText::new(label).size(11.0).color(col.text_weak));
         }
+        let (r, _) = ui.allocate_exact_size(Vec2::new(14.0, 10.0), Sense::hover());
+        ui.painter().circle_filled(r.center(), 2.6, t.dot);
         ui.label(
-            RichText::new(
-                "· line thickness = bytes sent (when the transport reports link.<peer>.* stats)",
-            )
-            .size(11.0)
-            .color(col.text_faint),
+            RichText::new("live traffic (more dots = more bytes)")
+                .size(11.0)
+                .color(col.text_weak),
         );
     });
 }
@@ -569,7 +1006,7 @@ fn minimap(ui: &Ui, canvas: Rect, g: &NetGraph, state: &NetworkUi, colors: &nerl
         .fold(Rect::from_min_max(*first, *first), |r, p| {
             r.union(Rect::from_min_max(*p, *p))
         })
-        .expand2(NODE);
+        .expand2(Vec2::new(100.0, 60.0));
     // only when part of the graph is out of view (never over a fitted map)
     if state.scene_rect.contains_rect(world.shrink(4.0)) {
         return;
@@ -606,7 +1043,7 @@ fn minimap(ui: &Ui, canvas: Rect, g: &NetGraph, state: &NetworkUi, colors: &nerl
     }
     for n in &g.nodes {
         if let Some(q) = state.positions.get(&n.name) {
-            p.circle_filled(map(*q), 2.2, role_color(n.kind.role()));
+            p.circle_filled(map(*q), 2.4, nerl_theme::role_sphere_color(n.kind.role()));
         }
     }
     let view =

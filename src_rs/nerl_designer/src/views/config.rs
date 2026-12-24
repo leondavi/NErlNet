@@ -801,16 +801,16 @@ fn add_entity(st: &mut State, s: Section) {
     let Some(dc) = st.project.dc.as_mut() else { return };
     match s {
         Section::Devices => {
-            let name = dc.next_free_name("pc");
+            let name = dc.next_free_name("device_");
             dc.devices.push(Device { name, ipv4: format!("192.168.1.{}", 10 + dc.devices.len()), ..Default::default() });
         }
         Section::Routers => {
-            let name = dc.next_free_name("r");
+            let name = dc.next_free_name("router_");
             let port = dc.next_free_port(8086);
             dc.routers.push(Router { name, port, policy: "0".into(), ..Default::default() });
         }
         Section::Sources => {
-            let name = dc.next_free_name("s");
+            let name = dc.next_free_name("source_");
             let port = dc.next_free_port(8085);
             let frequency = dc.settings.frequency.clone();
             dc.sources.push(Source {
@@ -824,12 +824,12 @@ fn add_entity(st: &mut State, s: Section) {
             });
         }
         Section::Clients => {
-            let name = dc.next_free_name("c");
+            let name = dc.next_free_name("client_");
             let port = dc.next_free_port(8083);
             dc.clients.push(Client { name, port, ..Default::default() });
         }
         Section::Workers => {
-            let name = dc.next_free_name("w");
+            let name = dc.next_free_name("worker_");
             let model = dc.workers.first().map(|w| w.model.clone()).unwrap_or_else(Worker::new_torch_default);
             dc.workers.push(DcWorker { name, model, ..Default::default() });
         }

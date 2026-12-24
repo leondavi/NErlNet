@@ -623,7 +623,7 @@ impl Inspector {
             Some(("unhost", w)) => dc.clients[ci].workers.retain(|x| *x != w),
             Some(("host", w)) => dc.assign_worker(&w, ci),
             Some(("new", _)) => {
-                let name = dc.next_free_name("w");
+                let name = dc.next_free_name("worker_");
                 let model = hosted
                     .first()
                     .and_then(|h| dc.workers.iter().find(|w| &w.name == h))
@@ -765,7 +765,7 @@ impl Inspector {
             }
             if ui.button("Duplicate").clicked() {
                 if let Some(dc) = dc_mut(st) {
-                    let new = dc.next_free_name("w");
+                    let new = dc.next_free_name("worker_");
                     let mut w = dc.workers[wi].clone();
                     w.name = new.clone();
                     dc.workers.push(w);

@@ -114,6 +114,18 @@ impl NodeKind {
         }
     }
 
+    /// Human label ("Main Server", "Router" …).
+    pub fn label(self) -> &'static str {
+        match self {
+            NodeKind::MainServer => "Main Server",
+            NodeKind::Router => "Router",
+            NodeKind::Source => "Source",
+            NodeKind::Client => "Client",
+            NodeKind::Worker => "Worker",
+            NodeKind::Other => "Entity",
+        }
+    }
+
     /// Layer of the layered layout (0 = top).
     fn layer(self) -> usize {
         match self {
@@ -393,6 +405,164 @@ impl NetGraph {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Routes (shared routing engine) and live router statistics
+// ---------------------------------------------------------------------------
+
+/// One directed hop of the routes an entity takes, from the routing engine
+/// ([`nerl_model::routing`], the same tables the routers use).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct RouteHop {
+    pub from: String,
+    pub to: String,
+    /// Destination the hop leads to.
+    pub dest: String,
+    /// One of several equal-cost next hops of an ECMP router.
+    pub ecmp: bool,
+}
+
+/// The hops `origin` uses to reach each of `dests`: the assigned next hop at
+/// every vertex, and every equal-cost candidate at ECMP routers (so both
+/// paths of a ring show). Unreachable destinations add nothing.
+pub fn route_hops(
+    r: &nerl_model::routing::Routing,
+    origin: &str,
+    dests: &[String],
+) -> Vec<RouteHop> {
+    let mut out: Vec<RouteHop> = Vec::new();
+    for dest in dests {
+        if dest == origin {
+            continue;
+        }
+        let mut stack = vec![origin.to_string()];
+        let mut seen: HashSet<String> = HashSet::from([origin.to_string()]);
+        while let Some(v) = stack.pop() {
+            if &v == dest {
+                continue;
+            }
+            let cands = r.candidates_of(&v, dest);
+            let ecmp = r.is_router(&v)
+                && r.policy(&v) == nerl_model::routing::POLICY_ECMP
+                && cands.len() > 1;
+            let next: Vec<String> = if ecmp {
+                cands.to_vec()
+            } else {
+                r.next_hop(&v, dest)
+                    .map(|h| vec![h.to_string()])
+                    .unwrap_or_default()
+            };
+            for h in next {
+                let hop = RouteHop {
+                    from: v.clone(),
+                    to: h.clone(),
+                    dest: dest.clone(),
+                    ecmp,
+                };
+                if !out.contains(&hop) {
+                    out.push(hop);
+                }
+                if seen.insert(h.clone()) {
+                    stack.push(h);
+                }
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Live statistics of a router from the 1.7.2 runtime (`router.*`,
+/// `route.<dest>.<hop>`, `link.<peer>.down`); every field is empty when the
+/// runtime does not report it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RouterLive {
+    pub forwarded: Option<f64>,
+    pub no_route: Option<f64>,
+    pub detours: Option<f64>,
+    /// (destination, next hop, messages) from `route.<dest>.<hop>`.
+    pub routes: Vec<(String, String, f64)>,
+    /// Peers whose link is currently down (`link.<peer>.down` = 1).
+    pub links_down: Vec<String>,
+}
+
+impl RouterLive {
+    /// Parse the latest statistics of one entity. Entity names may contain
+    /// dots only in the destination of `route.*` keys when the hop has
+    /// none: the hop is the part after the last dot.
+    pub fn from_stats<'a>(stats: impl IntoIterator<Item = (&'a str, f64)>) -> RouterLive {
+        let mut r = RouterLive::default();
+        for (k, v) in stats {
+            match k {
+                "router.forwarded" => r.forwarded = Some(v),
+                "router.no_route" => r.no_route = Some(v),
+                "router.detours" => r.detours = Some(v),
+                _ => {
+                    if let Some((dest, hop)) =
+                        k.strip_prefix("route.").and_then(|x| x.rsplit_once('.'))
+                    {
+                        r.routes.push((dest.to_string(), hop.to_string(), v));
+                    } else if let Some(peer) = k
+                        .strip_prefix("link.")
+                        .and_then(|x| x.strip_suffix(".down"))
+                    {
+                        if v >= 1.0 {
+                            r.links_down.push(peer.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        r.routes.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+        r.links_down.sort();
+        r
+    }
+
+    /// Whether the runtime reported any router statistic.
+    pub fn present(&self) -> bool {
+        self.forwarded.is_some()
+            || self.no_route.is_some()
+            || self.detours.is_some()
+            || !self.routes.is_empty()
+    }
+
+    /// Messages forwarded towards `dest` through `hop`.
+    pub fn via(&self, dest: &str, hop: &str) -> Option<f64> {
+        self.routes
+            .iter()
+            .find(|(d, h, _)| d == dest && h == hop)
+            .map(|(_, _, n)| *n)
+    }
+
+    /// Short summary for a label ("1.2k fwd · 3 no route").
+    pub fn summary(&self) -> String {
+        let mut parts = Vec::new();
+        if let Some(f) = self.forwarded {
+            parts.push(format!("{} fwd", compact(f)));
+        }
+        if let Some(n) = self.no_route.filter(|n| *n > 0.0) {
+            parts.push(format!("{} no route", compact(n)));
+        }
+        if let Some(d) = self.detours.filter(|n| *n > 0.0) {
+            parts.push(format!("{} detours", compact(d)));
+        }
+        if !self.links_down.is_empty() {
+            parts.push(format!("{} down", self.links_down.len()));
+        }
+        parts.join(" · ")
+    }
+}
+
+/// 1234 → "1.2k", 12 → "12".
+pub fn compact(v: f64) -> String {
+    if v >= 1e6 {
+        format!("{:.1}M", v / 1e6)
+    } else if v >= 1e3 {
+        format!("{:.1}k", v / 1e3)
+    } else {
+        format!("{v:.0}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -577,5 +747,51 @@ mod tests {
         let g = NetGraph::build(&dc, &conn);
         assert!(g.api.split);
         assert_eq!(g.api.device, "pc2");
+    }
+
+    #[test]
+    fn ecmp_routes_show_both_equal_cost_paths() {
+        let dc_v = repo_file("examples/routing_ring/dc_ring4_ecmp.json");
+        let conn_v = repo_file("examples/routing_ring/conn_ring4.json");
+        let (dc, _) = DistributedConfig::from_json_str(&dc_v.to_string()).unwrap();
+        let cm = ConnectionMap::from_value(&conn_v).unwrap();
+        let r = nerl_model::routing::for_project(&dc, &cm);
+        assert!(r.ok, "{:?}", r.errors);
+        let hops = route_hops(&r, "source_1", &["client_1".to_string()]);
+        let has = |a: &str, b: &str| hops.iter().any(|h| h.from == a && h.to == b);
+        assert!(has("source_1", "router_1"));
+        assert!(
+            has("router_1", "router_2") && has("router_1", "router_4"),
+            "{hops:?}"
+        );
+        assert!(has("router_2", "router_3") && has("router_4", "router_3"));
+        assert!(has("router_3", "client_1"));
+        assert!(hops.iter().any(|h| h.ecmp));
+        // shortest path policy: a single path
+        let dc_v = repo_file("examples/routing_ring/dc_ring4_policy0.json");
+        let (dc0, _) = DistributedConfig::from_json_str(&dc_v.to_string()).unwrap();
+        let r0 = nerl_model::routing::for_project(&dc0, &cm);
+        let hops0 = route_hops(&r0, "source_1", &["client_1".to_string()]);
+        assert_eq!(hops0.iter().filter(|h| h.from == "router_1").count(), 1);
+        assert!(hops0.iter().all(|h| !h.ecmp));
+        assert!(route_hops(&r0, "source_1", &["nobody".to_string()]).is_empty());
+    }
+
+    #[test]
+    fn router_live_stats_parse_and_degrade() {
+        let none = RouterLive::from_stats([("messages_sent", 3.0)]);
+        assert!(!none.present() && none.summary().is_empty());
+        let r = RouterLive::from_stats([
+            ("router.forwarded", 1234.0),
+            ("router.no_route", 2.0),
+            ("route.client_1.router_2", 60.0),
+            ("route.client_1.router_4", 58.0),
+            ("link.router_2.down", 1.0),
+            ("link.router_4.down", 0.0),
+        ]);
+        assert!(r.present());
+        assert_eq!(r.via("client_1", "router_4"), Some(58.0));
+        assert_eq!(r.links_down, vec!["router_2".to_string()]);
+        assert_eq!(r.summary(), "1.2k fwd · 2 no route · 1 down");
     }
 }
