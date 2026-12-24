@@ -361,6 +361,7 @@ training(cast, In = {loss, WorkerName ,SourceName ,LossTensor ,TimeNIF , WorkerT
   stats:increment_time_train_active(ClientPerformanceEts, trunc(TimeNIF)), % in microseconds
   MessageBody = {WorkerName , SourceName , LossTensor , TimeNIF , WorkerToken, BatchID , BatchTS},
   buffer_loss(MessageBody), % sent to the main server as lossFunctionBatch
+  batch_consumed(EtsRef, SourceName), % flow control: the worker is done with this batch
   stats:increment_bytes_sent(ClientStatsEts , nerl_tools:calculate_size(MessageBody)),
   {next_state, training, State#client_statem_state{myName = MyName,etsRef = EtsRef}};
 
@@ -449,6 +450,7 @@ predict(cast, In = {predictRes,WorkerName, SourceName ,{PredictNerlTensor, NetlT
   stats:increment_messages_sent(ClientStatsEts),
   stats:increment_bytes_sent(ClientStatsEts , nerl_tools:calculate_size(MessageBody)),
   stats:increment_time_predict_active(ClientPerformanceEts, trunc(TimeTook)), % in microseconds
+  batch_consumed(EtsRef, SourceName), % flow control: the worker is done with this batch
   {next_state, predict, State#client_statem_state{etsRef = EtsRef}};
 
 % TODO from predict directly to training?!?!?
@@ -682,6 +684,17 @@ common_event({stream_ended, Pair}, EtsRef) ->
   ListOfActiveWorkersSources = ets:lookup_element(EtsRef, active_workers_streams, ?DATA_IDX),
   ets:update_element(EtsRef, active_workers_streams, {?DATA_IDX, ListOfActiveWorkersSources -- [Pair]}),
   handled;
+%% saveModels / loadModels of the main server for the workers of this client
+common_event({models_checkpoint, Body}, EtsRef) ->
+  models_checkpoint(EtsRef, Body),
+  handled;
+common_event({checkpoint_done, ReqId, Worker, Op, Result}, EtsRef) ->
+  checkpoint_done(EtsRef, ReqId, Worker, Op, Result),
+  handled;
+%% a batch a worker dropped or could not process (flow control: its credit goes back)
+common_event({batch_done, SourceName}, EtsRef) ->
+  batch_consumed(EtsRef, SourceName),
+  handled;
 common_event(_EventContent, _EtsRef) -> not_handled.
 
 %% loss reports waiting longer than ?LOSS_BATCH_FLUSH_MS
@@ -740,8 +753,7 @@ sample(EtsRef, In, Body) ->
   stats:increment_bytes_received(ClientStatsEts , nerl_tools:calculate_size(In)),
   case nerl_tools:safe_binary_to_term(Body) of
     {ok, {SourceName, ClientName, WorkerNameStr, BatchID, BatchOfSamples}} ->
-      deliver_sample(EtsRef, SourceName, ClientName, WorkerNameStr, BatchID, BatchOfSamples),
-      batch_consumed(EtsRef, SourceName);
+      deliver_sample(EtsRef, SourceName, ClientName, WorkerNameStr, BatchID, BatchOfSamples);
     Other ->
       stats:increment_bad_messages(ClientStatsEts),
       ?LOG_ERROR("client dropped a bad batch body: ~P", [Other, 10])
@@ -788,7 +800,6 @@ sample_multi(EtsRef, In, Body) ->
     {ok, {SourceName, Pairs, BatchID, Batch}} when is_list(Pairs) ->
       Mine = [W || {C, W} <- Pairs, C =:= MyName],
       [deliver_sample(EtsRef, SourceName, MyName, W, BatchID, Batch) || W <- Mine],
-      [batch_consumed(EtsRef, SourceName) || _ <- Mine],
       ok;
     Other ->
       stats:increment_bad_messages(ClientStatsEts),
@@ -796,7 +807,10 @@ sample_multi(EtsRef, In, Body) ->
   end.
 
 %% Flow control (K12, nerlnetSettings flowControl): after every creditBatch
-%% batches of a source, creditBatch credits go back to that source.
+%% batches of a source that the workers are done with (trained, predicted,
+%% dropped or failed - not merely received), creditBatch credits go back to
+%% that source, so a source never runs ahead of its workers by more than its
+%% credits.
 batch_consumed(EtsRef, SourceName) ->
   case get(flow_control) of
     undefined -> put(flow_control, nerlSettings:get(flowControl)), batch_consumed(EtsRef, SourceName);
@@ -814,6 +828,38 @@ batch_consumed(EtsRef, SourceName) ->
         false -> put(Key, Consumed)
       end
   end.
+
+%% Model checkpoints (nerlCheckpoint): body {Op, ReqId, Workers, Dir} from the
+%% main server; the directory is resolved and checked on this device, every
+%% worker of this client in Workers saves / loads its model at its next batch
+%% boundary and answers checkpoint_done, which goes back to the main server.
+models_checkpoint(EtsRef, Body) ->
+  ClientStatsEts = get(client_stats_ets),
+  stats:increment_messages_received(ClientStatsEts),
+  WorkersEts = ets:lookup_element(EtsRef, workers_ets, ?DATA_IDX),
+  case nerl_tools:safe_binary_to_term(Body) of
+    {ok, {Op, ReqId, Workers, Dir}} when (Op =:= save orelse Op =:= load), is_integer(ReqId), is_list(Workers) ->
+      Mine = [W || W <- Workers, is_atom(W), ets:member(WorkersEts, W)],
+      case nerlCheckpoint:resolve_dir(Dir) of
+        {ok, AbsDir} ->
+          [gen_statem:cast(clientWorkersFunctions:get_worker_pid(EtsRef, W), {checkpoint, Op, AbsDir, ReqId}) || W <- Mine];
+        {error, Reason} ->
+          ?LOG_WARNING("client: checkpoint directory ~p refused: ~p", [Dir, Reason]),
+          [checkpoint_done(EtsRef, ReqId, W, Op, {error, Reason}) || W <- Mine]
+      end;
+    Other ->
+      stats:increment_bad_messages(ClientStatsEts),
+      ?LOG_ERROR("client dropped a bad modelsCheckpoint body: ~P", [Other, 10])
+  end.
+
+checkpoint_done(EtsRef, ReqId, Worker, Op, Result) ->
+  Wire = case Result of
+           {ok, File} -> {ok, unicode:characters_to_binary(File)};
+           {error, Reason} -> {error, iolist_to_binary(io_lib:format("~0p", [Reason]))}
+         end,
+  {RouterHost, RouterPort} = ets:lookup_element(EtsRef, my_router, ?DATA_IDX),
+  nerl_tools:http_router_request(RouterHost, RouterPort, [?MAIN_SERVER_ATOM], "modelsCheckpointDone", {ReqId, Worker, Op, Wire}),
+  stats:increment_messages_sent(get(client_stats_ets)).
 
 %% loss reports of the workers: batched, flushed by count, time, phase end
 buffer_loss(MessageBody) ->

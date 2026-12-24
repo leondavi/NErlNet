@@ -27,6 +27,9 @@
 -define(NS_DEFAULT_FLOW_CONTROL_CREDIT_BATCH, 4).
 -define(NS_DEFAULT_FLOW_CONTROL_CREDIT_WAIT_MS, 5000).
 
+-define(NS_DEFAULT_SHUFFLE_EACH_EPOCH_ENABLED, false). % CSV sources: new batch order every training epoch
+-define(NS_DEFAULT_SHUFFLE_EACH_EPOCH_SEED, 0).
+
 -define(NS_DEFAULT_RESULTS_FORMAT, auto).            % auto | json | nres1
 -define(NS_RESULTS_FORMATS, [auto, json, nres1]).
 -define(NS_DEFAULT_RESULTS_CHUNK_BYTES, 4194304).

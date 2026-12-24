@@ -14,6 +14,7 @@
 #include <Logger.h>
 
 #include "TorchDevice.h"
+#include "../common/bridgeController.h"
 #include "TorchOptim.h"
 
 namespace nerlnet::torchbridge
@@ -212,11 +213,12 @@ void NerlWorkerTorch::after_optimizer_step(const TorchTensor &loss)
 
 void NerlWorkerTorch::apply_threads() const
 {
-    // OpenMP builds keep the thread count per OS thread: set it on the calling dirty scheduler.
-    if (_config.num_threads > 0 && at::get_num_threads() != _config.num_threads)
-    {
-        at::set_num_threads(static_cast<int>(_config.num_threads));
-    }
+    // OpenMP builds keep the thread count per OS thread: set it on the calling dirty scheduler,
+    // also for workers without num_threads (the dirty scheduler may have run another worker).
+    std::vector<unsigned long> ids;
+    if (_config.num_threads <= 0) nerlnet::BridgeController::GetInstance().get_models_ids_list(ids);
+    const int threads = _config.num_threads > 0 ? static_cast<int>(_config.num_threads) : default_intra_op_threads(ids.size());
+    if (at::get_num_threads() != threads) at::set_num_threads(threads);
 }
 
 void NerlWorkerTorch::set_mode(bool training)

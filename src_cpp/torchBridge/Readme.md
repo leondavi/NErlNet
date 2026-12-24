@@ -123,11 +123,25 @@ driver, then use `"device": "cuda"`, `"cuda:1"` or `"auto"`. Inputs are copied t
 GPU with non-blocking copies; predictions are returned to the CPU contiguous.
 
 **Edge devices (Raspberry Pi / Jetson).** Use `--torch-from-pip` with a wheel built for
-the board, or a vendor libtorch with `--torch-dir`. Set `num_threads` per worker when
-several workers share a small CPU.
+the board, or a vendor libtorch with `--torch-dir`.
 
 `"device": "auto"` picks CUDA, then MPS, then CPU. The default is `cpu`: small edge models
 with several workers per device are usually fastest on the CPU.
+
+**Threads with several workers.** A worker without `num_threads` uses the libtorch default
+of the node divided by the number of torch workers on that node (at least 1;
+`NERLTORCH_NUM_THREADS` overrides the default), set on every train / predict call. Before
+1.7.2 each worker started the full libtorch default, and the OpenMP thread teams of workers
+training at the same time spun against each other: measured on a 10-core Mac with 4 / 8
+workers, 1.4x to 2.8x more samples per second with the split (up to 15x in the worst case).
+An explicit `num_threads` still wins for its worker.
+
+**MPS (Apple GPU) with several workers.** All workers of a node share one Metal device and
+queue, and every batch waits for the GPU twice (loss check, loss value). Measured on an M-series
+Mac: a small CNN (two conv layers, batch 64) trains at about 12 000 samples/s with one MPS
+worker, but 8 000 to 11 000 samples/s in total with 2 to 4 MPS workers in the same node; a
+784-256-128-10 MLP trains 12x faster on the CPU (one thread) than on MPS. Use one MPS worker
+per node for larger models and the CPU for small models.
 
 ## Model entry in the distributed config
 
@@ -317,11 +331,12 @@ are separated by `,`.
 | `w_init_rand` | `false` | re-initialize TorchScript parameters N(0, 0.02) (spec models are always freshly initialized) |
 | `seed` | | seeds the initialization: workers with the same seed start from identical weights (federated learning) |
 | `device` | `cpu` | `auto`, `cpu`, `cuda`, `cuda:N`, `mps` |
-| `num_threads` | libtorch default | intra-op threads used by this worker |
+| `num_threads` | libtorch default / torch workers of the node | intra-op threads used by this worker (see [Platform notes](#platform-notes)) |
 | `model_dtype` | `auto` | `auto`, `float32`, `float16`, `bfloat16`, `match_input` - see [Quantized inputs](#quantized-inputs) |
 | `input_scale` | `1` | multiplies integer inputs (uint8 / int8 / int16 / int32), e.g. `1/255` for pixels; labels are not scaled |
 | `output_type` | `float` (`double` for double inputs) | NerlTensor type of predictions, e.g. `float16` for quantized results |
 | `fl_include_buffers` | `true` | weights exchange includes floating point buffers (BatchNorm running statistics) |
+| `init_checkpoint` | | start from saved weights: a file written by `save_models()` (relative to `<runtime>/checkpoints`, e.g. `exp1/worker_1.pt`); read by the Erlang worker, see [docs/DataPath.md](../../docs/DataPath.md#model-checkpoints) |
 | `fl_reset_optimizer` | `false` | reset the optimizer state when federated weights are set (lbfgs always resets) |
 | `fedprox_mu` | `0` | FedProx proximal coefficient: every optimizer update adds the gradient of `mu/2 ‖w − w_global‖²`, `w_global` = the weights of the last `set_weights_nif` (the round's global model). Set by the client for `fedprox` collaborations (`strategy.params.mu`); `0` or no global model yet = plain training |
 

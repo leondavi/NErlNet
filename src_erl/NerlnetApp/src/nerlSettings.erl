@@ -26,6 +26,9 @@
 %%%                 never lets a later message overtake it. 1 = one request at
 %%%                 a time. Links to the apiServer send one request at a time.
 %%%   flowControl #{enabled, initialCredits, creditBatch, creditWaitMs}
+%%%   shuffleEachEpoch #{enabled, seed}: CSV sources send their batches of a
+%%%                 training phase in a new order every epoch (deterministic:
+%%%                 seed, source name and epoch)
 %%%   results     #{format auto|json|nres1, chunkBytes, flushIntervalMs}
 %%%   routing     #{ttl 2..255 (initial TTL of the frames an entity sends,
 %%%                 default 16), routeStats (per-destination route.<dest>.<hop>
@@ -74,6 +77,9 @@ schema() ->
       {initialCredits, pos_int, ?NS_DEFAULT_FLOW_CONTROL_INITIAL_CREDITS},
       {creditBatch, pos_int, ?NS_DEFAULT_FLOW_CONTROL_CREDIT_BATCH},
       {creditWaitMs, non_neg_int, ?NS_DEFAULT_FLOW_CONTROL_CREDIT_WAIT_MS}]}, undefined},
+   {shuffleEachEpoch, {object,
+     [{enabled, bool, ?NS_DEFAULT_SHUFFLE_EACH_EPOCH_ENABLED},
+      {seed, non_neg_int, ?NS_DEFAULT_SHUFFLE_EACH_EPOCH_SEED}]}, undefined},
    {results, {object,
      [{format, {enum, ?NS_RESULTS_FORMATS}, ?NS_DEFAULT_RESULTS_FORMAT},
       {chunkBytes, pos_int, ?NS_DEFAULT_RESULTS_CHUNK_BYTES},

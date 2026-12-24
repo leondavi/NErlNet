@@ -707,6 +707,49 @@ class ApiServer(metaclass=Singleton):
         _reset_event(events_sync_inst, EventSync.COMMUNICATION_STATS) # the transmitter arms it; allows a second call in a phase
         self.transmitter.statistics(events_sync_inst)
 
+    def save_models(self, workers = None, directory : str = None, timeout : float = 180.0) -> dict:
+        """
+        Saves the model of every worker (or of the given worker names) on its device:
+        <dir>/<worker>.pt (libtorch) or <dir>/<worker>.onnx (ONNX Runtime).
+        directory: None -> <runtime>/checkpoints/<experiment name>; a relative path
+        ("exp1", "exp1/round3") -> under <runtime>/checkpoints of each device; an absolute
+        path is accepted only below the runtime / state directory of the device or a
+        directory listed in NERLNET_CHECKPOINT_DIRS there. Saved between batches.
+        Returns the report {"request", "op", "dir", "results": {worker: {"ok", "path" | "error"}},
+        "missing": [...]}; raises NerlnetTimeoutError when no report arrives in time.
+        """
+        return self._models_checkpoint("save", workers, directory, timeout)
+
+    def load_models(self, workers = None, directory : str = None, timeout : float = 180.0) -> dict:
+        """
+        Loads saved weights into the workers (libtorch workers; ONNX Runtime workers answer
+        load_not_supported_by_backend - start them from the saved .onnx with model_path).
+        Same directory rules and report as save_models. To start workers of a new
+        experiment from a checkpoint, set the train param "init_checkpoint" instead
+        (e.g. "exp1/worker_1.pt").
+        """
+        return self._models_checkpoint("load", workers, directory, timeout)
+
+    def _models_checkpoint(self, op : str, workers, directory, timeout : float) -> dict:
+        if getattr(self, "transmitter", None) is None:
+            raise NerlnetError("initialize an experiment (initialization / send_jsons_to_devices) before saving or loading models")
+        if isinstance(workers, str):
+            workers = [workers]
+        if directory is None:
+            experiment = getattr(self, "experiment_name", None) or "default"
+            directory = "".join(c if (c.isalnum() or c in "._-") else "_" for c in str(experiment)).lstrip(".") or "default"
+        request_id = secrets.randbelow(2**31 - 1) + 1
+        self.transmitter.models_checkpoint(op, request_id, workers, directory)
+        report = receiver.checkpoint_reports.wait(request_id, timeout)
+        if report is None:
+            raise NerlnetTimeoutError(f"no {op} models report from the main server within {timeout} s")
+        failed = {worker: result.get("error") for worker, result in report["results"].items() if not result.get("ok")}
+        if failed or report["missing"]:
+            LOG_WARNING(f"{op} models: failed {failed}, no answer from {report['missing']}")
+        else:
+            LOG_INFO(f"{op} models: {len(report['results'])} workers, directory {report['dir']}")
+        return report
+
     def experiment_phase_is_valid(self):
         current_exp_flow = globe.experiment_focused_on
         return current_exp_flow.current_exp_phase_index < len(current_exp_flow.exp_phase_list)

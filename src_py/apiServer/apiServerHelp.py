@@ -74,6 +74,16 @@ ____________API COMMANDS_____________
 -set_timeouts(dict)                 per-event timeouts in seconds, e.g. {"UPDATE_CSV": 1800, "SEND_JSONS": 300} (None = wait forever)
 -terminate()                        aborts pending waits, stops the receiver and closes the transmitter
 
+======== Model checkpoints ==========
+-save_models(workers=None, directory=None, timeout=180)
+                                    saves the model of every worker (or of the listed workers) on its device between batches:
+                                    <dir>/<worker>.pt (libtorch) | .onnx (ONNX Runtime); directory None = <runtime>/checkpoints/<experiment>,
+                                    relative = under <runtime>/checkpoints, absolute = only below the runtime / state directory of the
+                                    device or NERLNET_CHECKPOINT_DIRS; returns {"request", "op", "dir", "results", "missing"}
+-load_models(workers=None, directory=None, timeout=180)
+                                    loads saved weights into the workers (libtorch); train param "init_checkpoint" (e.g.
+                                    "exp1/worker_1.pt") starts the workers of a new experiment from a checkpoint
+
 ======== Main server protocol ========
 Phase results arrive as NRES v1 chunks (/phaseResults) when the main server supports them (negotiated on every
 phase; older main servers send one json message), data to sources uses updateCSV v2 (compressed csv forwarded

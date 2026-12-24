@@ -25,6 +25,7 @@ Wire formats (defaults: updateCSV v2, results nres1):
                   (older main servers ignore it and send 0 - see receiver.handle_phase_results).
 """
 import os
+import json
 import zlib
 import requests
 from requests.adapters import HTTPAdapter
@@ -121,6 +122,8 @@ class Transmitter:
         self.startCastingAddress = self.mainServerAddress + '/startCasting'
         self.statisticsAddress = self.mainServerAddress + '/statistics'
         self.restart_address = self.mainServerAddress + '/restart'
+        self.save_models_address = self.mainServerAddress + '/saveModels'
+        self.load_models_address = self.mainServerAddress + '/loadModels'
         self.ack_validation_address = self.mainServerAddress + '/apiserver_ack_validation'
         main_server_http_with_init_port = f'{self.mainServerAddress.split(":")[0]}:{self.mainServerAddress.split(":")[1]}:{JSON_INIT_HANDLER_ERL_PORT}'
         self.send_jsons_address = main_server_http_with_init_port + '/sendJsons'
@@ -249,6 +252,18 @@ class Transmitter:
 
     def restart(self):
         self._post(self.restart_address, data = 'restart', what = "restart")
+
+    def models_checkpoint(self, op : str, request_id : int, workers = None, directory : str = None):
+        """saveModels / loadModels request (json); the report arrives at the receiver (/modelsCheckpoint)."""
+        if op not in ("save", "load"):
+            raise ValueError(f"op must be save or load, got '{op}'")
+        body = {"request": int(request_id)}
+        if workers is not None:
+            body["workers"] = list(workers)
+        if directory is not None:
+            body["dir"] = str(directory)
+        url = self.save_models_address if op == "save" else self.load_models_address
+        self._post(url, data = json.dumps(body), headers = {"content-type": "application/json"}, what = f"{op} models request")
 
     def statistics(self, event_sync_inst : EventSync):
         LOG_INFO("Statistics requested from Main Server")

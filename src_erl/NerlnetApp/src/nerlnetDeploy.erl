@@ -103,7 +103,8 @@ client_routes(ClientStatemPid) ->
    {"/batchMulti", clientStateHandler, [batchMulti, ClientStatemPid]}, % one batch for several workers
    {"/worker_to_worker_msg", clientStateHandler, [worker_to_worker_msg, ClientStatemPid]},
    {"/start_stream", clientStateHandler, [start_stream, ClientStatemPid]},
-   {"/end_stream", clientStateHandler, [end_stream, ClientStatemPid]}]).
+   {"/end_stream", clientStateHandler, [end_stream, ClientStatemPid]},
+   {"/modelsCheckpoint", clientStateHandler, [modelsCheckpoint, ClientStatemPid]}]). % saveModels / loadModels of its workers
 
 source_routes(SourceStatemPid) ->
   with_frame_route(
@@ -152,6 +153,9 @@ main_server_action_routes(MainGenServerPid) ->
    {"/stopCasting", [], actionHandler, [stopCasting, MainGenServerPid]},
    {"/clientsPhaseUpdate", [], actionHandler, [clientsPhaseUpdate, MainGenServerPid]},
    {"/restart", [], actionHandler, [restart, MainGenServerPid]}, % reset every device, then ack restart_done
+   {"/saveModels", [], actionHandler, [saveModels, MainGenServerPid]},   % model checkpoints (nerlCheckpoint)
+   {"/loadModels", [], actionHandler, [loadModels, MainGenServerPid]},
+   {"/modelsCheckpointDone", [], actionHandler, [modelsCheckpointDone, MainGenServerPid]}, % result of one worker
    {"/apiserver_ack_validation", [], ackHandler, [apiserver_ack_validation, MainGenServerPid]}].
 
 %%% ------------------------------------------------------------------

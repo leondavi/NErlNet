@@ -8,6 +8,26 @@ The 1.7 line is named **Serotonin**, following the release-name convention (Epin
 Oxytocin, Vasopressin, Endorphins, Neuropeptide, Dopamine). The release name is kept in
 `RELEASE_NAME`; `nerlnet --version` prints it.
 
+- **Sources keep their frequency** (docs/DataPath.md). A source paces its batches on a
+  microsecond schedule: 100 Hz is now 100.0 Hz (was 91 Hz), 1000 Hz is 1000 Hz (was 500 Hz), and
+  frequencies above 2000 Hz are paced (were unlimited).
+- **Flow control that follows the workers.** A client returns credits when its workers are done
+  with a batch (trained, predicted, dropped or failed), not when it receives the batch. With flow
+  control enabled a worker keeps up to `initialCredits` batches that arrive while it is busy, also
+  in prediction. With `flowControl.enabled`, no batch is dropped and a source slows down to what
+  its workers can do (measured: 0 dropped batches instead of 13-92 %). The default stays off;
+  docs/DataPath.md recommends enabling it for CSV sources.
+- **Several torch workers on one node share the CPU.** A worker without `num_threads` uses the
+  libtorch default of the node divided by its torch workers (at least 1), set on every call. One
+  worker's setting no longer changes the others. Measured with 4-8 workers on one node: 1.4x to
+  2.8x more samples per second.
+- **Model checkpoints.** `ApiServer.save_models()` / `load_models()` (main server `/saveModels`,
+  `/loadModels`) save every worker's model, or the listed workers' models, on its device and load
+  it back (libtorch). Files go under `<runtime>/checkpoints` or below a directory the device owner
+  allows (`NERLNET_CHECKPOINT_DIRS`). The train param `init_checkpoint` starts a worker from saved
+  weights.
+- **Shuffle each epoch.** `nerlnetSettings.shuffleEachEpoch` (`{"enabled": true, "seed": 42}`)
+  sends a CSV source's batches in a new, reproducible order every training epoch.
 - **Configuration errors you can act on.** The dc and conn files are checked before a deployment.
   A mistake is reported with its JSON path, for example `dc.json: clients[0] (c1): worker "w9" is
   not defined in "workers"`, `this device (10.0.0.7) is not listed`, `entities c1 and c2 both use
@@ -61,6 +81,27 @@ Oxytocin, Vasopressin, Endorphins, Neuropeptide, Dopamine). The release name is 
 - **FedProx now works with libtorch workers**: the proximal term μ·(w − w_global) is applied per
   optimizer update (w_global = the model received at the start of the round). Before 1.7.2,
   `fedprox_mu` was ignored by libtorch workers and FedProx behaved exactly like FedAvg.
+- **Federated learning, per round metrics**: every round record now carries `global_loss`, the
+  loss of the round's starting global model on each client's next fresh batch (computed before the
+  optimizer step, weighted by samples, no extra computation), `client_loss`, `closed_by`
+  (`complete` / `deadline` / `phase_end`) and the strategy details (`pseudo_gradient_norm`, Krum
+  `fallback` / `selected`, `skip_reason`). The apiServer keeps them, together with `mean_loss`,
+  which it used to drop, in `get_fl_rounds_df()`, so NerlWorld's global loss and client loss
+  charts are filled.
+- **Federated learning, `on_wait: continue`**: the batches a client trains while its update is
+  unanswered are kept (`w = global + (w_now − w_sent)`) and count in its next update. Before, the
+  global model overwrote them: `continue` ended with the same model as `block`.
+- **Federated learning, `participation.unselected`** (`train` default, `idle`, `rebase`, `discard`):
+  what a client that is not sampled for a round (`fraction` < 1) does with its batches. With the
+  default, as before, that work is replaced by the next global model.
+- **Federated learning, hierarchical**: after an aggregator adopts a newer parent model during a
+  round, its children's delta updates of that round (`delta`, int8, top-k) are rebuilt on the
+  round's starting model instead of being answered as stale and lost.
+- **Federated learning, server cost**: update norms are computed without a temporary tensor,
+  robust strategies no longer compute them twice, and the encoded global model is reused for every
+  join and stale answer of a version (rounds 23-47% faster, a join storm with a float16 downlink
+  about 14-30x faster). `round.weighting: label_counts` is now an alias of `num_samples` (it
+  gave the same weights, or the last batch only).
 - Communication statistics count bytes for sources, routers and the main server (they reported 0);
   client performance statistics measure the Nerlnet VM instead of the whole machine.
 - Several experiments per start are supported (new JSONs redeploy the cluster); the previous

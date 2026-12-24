@@ -128,6 +128,24 @@ handle_request({restart, _Body} , State = #main_genserver_state{}) ->
   restart_devices(get(nerlnet_graph), get(api_notifier)), % runs in its own process
   {noreply, State#main_genserver_state{}};
 
+%% model checkpoints (nerlCheckpoint): saveModels / loadModels of the apiServer,
+%% one modelsCheckpointDone per worker from its client
+handle_request({Op, Body}, State) when Op =:= saveModels; Op =:= loadModels ->
+  stats:increment_messages_received(get_entity_stats_ets(?MAIN_SERVER_ATOM)),
+  case nerlCheckpoint:parse_request(Body) of
+    {ok, Request} -> start_checkpoint(checkpoint_op(Op), Request);
+    Bad -> bad_message(Op, Bad)
+  end,
+  {noreply, State};
+
+handle_request({modelsCheckpointDone, Body}, State) ->
+  stats:increment_messages_received(get_entity_stats_ets(?MAIN_SERVER_ATOM)),
+  case nerl_tools:safe_binary_to_term(Body) of
+    {ok, {ReqId, Worker, Op, Result}} -> checkpoint_result(ReqId, Worker, Op, Result);
+    Bad -> bad_message(modelsCheckpointDone, Bad)
+  end,
+  {noreply, State};
+
 handle_request({jsonReceived,Body}, State = #main_genserver_state{}) ->
   StatsEts = get_entity_stats_ets(?MAIN_SERVER_ATOM),
   stats:increment_messages_received(StatsEts),
@@ -389,6 +407,14 @@ handle_info({stats_deadline, Round}, State = #main_genserver_state{}) ->
       ets:insert(MainServerEts, {stats_pending_entities, []}),
       send_statistics_report(ets:lookup_element(MainServerEts, entities_names_list, ?DATA_IDX) -- Missing);
     _ -> ok % answered in time, or a newer request
+  end,
+  {noreply, State};
+handle_info({checkpoint_deadline, ReqId}, State = #main_genserver_state{}) ->
+  case get({checkpoint, ReqId}) of
+    undefined -> ok;
+    #{pending := Pending} ->
+      ?LOG_WARNING("Checkpoint request ~p: no answer from ~p within ~p ms", [ReqId, Pending, ?CHECKPOINT_TIMEOUT_MS]),
+      finish_checkpoint(ReqId)
   end,
   {noreply, State};
 handle_info(_Info, State = #main_genserver_state{}) ->
@@ -672,6 +698,66 @@ known_atom(Name) when is_binary(Name) -> known_atom(binary_to_list(Name));
 known_atom(Name) when is_list(Name) ->
   try list_to_existing_atom(string:trim(Name)) catch error:_ -> undefined end;
 known_atom(_) -> undefined.
+
+%%% ------------------------------------------------------------------
+%%% Model checkpoints
+%%% ------------------------------------------------------------------
+checkpoint_op(saveModels) -> save;
+checkpoint_op(loadModels) -> load.
+
+%% sends the request to the clients of the workers; the report goes to the
+%% apiServer (action modelsCheckpoint) when every worker answered or at the deadline
+start_checkpoint(Op, #{request := ReqId, workers := Requested, dir := Dir}) ->
+  WorkersMap = ets:lookup_element(get(main_server_ets), workers_map, ?DATA_IDX), % worker -> client
+  Workers = case Requested of
+              all -> lists:sort(maps:keys(WorkersMap));
+              List -> List
+            end,
+  {Known, Unknown} = lists:partition(fun(W) -> maps:is_key(W, WorkersMap) end, Workers),
+  Results = maps:from_list([{W, {error, <<"unknown_worker">>}} || W <- Unknown]),
+  case get({checkpoint, ReqId}) of
+    undefined -> ok;
+    _ -> ?LOG_WARNING("Checkpoint request ~p replaces a pending request with the same id", [ReqId])
+  end,
+  put({checkpoint, ReqId}, #{op => Op, dir => Dir, pending => Known, results => Results}),
+  {RouterHost, RouterPort} = ets:lookup_element(get(main_server_ets), my_router, ?DATA_IDX),
+  Clients = lists:usort([maps:get(W, WorkersMap) || W <- Known]),
+  lists:foreach(fun(Client) ->
+                    Mine = [W || W <- Known, maps:get(W, WorkersMap) =:= Client],
+                    router_request(RouterHost, RouterPort, [Client], "modelsCheckpoint", {Op, ReqId, Mine, Dir})
+                end, Clients),
+  ?LOG_NOTICE("Checkpoint request ~p: ~p models of ~p workers (directory ~p)", [ReqId, Op, length(Known), Dir]),
+  case Known of
+    [] -> finish_checkpoint(ReqId);
+    _ -> erlang:send_after(?CHECKPOINT_TIMEOUT_MS, self(), {checkpoint_deadline, ReqId})
+  end.
+
+checkpoint_result(ReqId, Worker, Op, Result) ->
+  case get({checkpoint, ReqId}) of
+    #{op := Op, pending := Pending, results := Results} = Req ->
+      case lists:member(Worker, Pending) of
+        true ->
+          Rest = Pending -- [Worker],
+          put({checkpoint, ReqId}, Req#{pending := Rest, results := Results#{Worker => Result}}),
+          Rest =:= [] andalso finish_checkpoint(ReqId);
+        false -> ?LOG_WARNING("Checkpoint request ~p: unexpected answer of ~p ignored", [ReqId, Worker])
+      end;
+    _ -> ?LOG_WARNING("Checkpoint answer of ~p for request ~p ignored (no such request)", [Worker, ReqId])
+  end.
+
+%% json report to the apiServer: {"request", "op", "dir", "results": {worker:
+%% {"ok", "path" | "error"}}, "missing": [workers that did not answer]}
+finish_checkpoint(ReqId) ->
+  #{op := Op, dir := Dir, pending := Pending, results := Results} = erase({checkpoint, ReqId}),
+  Entry = fun({ok, Path}) -> #{<<"ok">> => true, <<"path">> => Path};
+             ({error, Why}) -> #{<<"ok">> => false, <<"error">> => Why}
+          end,
+  Report = #{<<"request">> => ReqId, <<"op">> => atom_to_binary(Op),
+             <<"dir">> => case Dir of undefined -> null; _ -> Dir end,
+             <<"results">> => maps:from_list([{atom_to_binary(W), Entry(R)} || {W, R} <- maps:to_list(Results)]),
+             <<"missing">> => [atom_to_binary(W) || W <- Pending]},
+  {RouterHost, RouterPort} = ets:lookup_element(get(main_server_ets), my_router, ?DATA_IDX),
+  router_request(RouterHost, RouterPort, [?API_SERVER_ATOM], "modelsCheckpoint", jsx:encode(Report)).
 
 %% a malformed message is logged and counted; the main server keeps running
 bad_message(What, Detail) ->

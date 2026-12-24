@@ -50,8 +50,9 @@ init(Req0, State = [clientsPhaseUpdate, MainGenserverPid]) ->
         end,
   {ok, Req, MainGenserverPid};
 
-init(Req0, [restart, MainGenserverPid] = State) ->
-  case nerlAccess:check(Req0) of % resets every device of the cluster: a control request
+init(Req0, [Action, MainGenserverPid] = State) when Action =:= restart; Action =:= saveModels; Action =:= loadModels ->
+  %% restart resets every device, saveModels / loadModels write / read files on them: control requests
+  case nerlAccess:check(Req0) of
     ok -> action(Req0, State);
     {deny, Code, Why} ->
       {ok, cowboy_req:reply(Code, #{<<"content-type">> => <<"text/plain">>}, Why, Req0), MainGenserverPid}
@@ -74,7 +75,7 @@ dispatch(clientsPhaseUpdate, Body, State) -> % no negotiation: legacy json resul
   phase_update(Body, #{results_format => json, results_tag => 0}, State);
 dispatch(Action, Body, [_Action, Pid]) ->
   case lists:member(Action, [clientsTraining, clientsPredict, lossFunction, lossFunctionBatch, predictRes, statistics,
-                             startCasting, stopCasting, restart]) of
+                             startCasting, stopCasting, restart, saveModels, loadModels, modelsCheckpointDone]) of
     true ->
       case valid_body(Action, Body) of
         true -> gen_server:cast(Pid, {Action, Body});
@@ -119,6 +120,14 @@ valid_body(statistics, <<>>) -> true;                  % logged as wrong by main
 valid_body(statistics, Body) ->                        % term_to_binary({EntityName, StatsStr}) of an entity
   case nerl_tools:safe_binary_to_term(Body) of
     {ok, {From, _Stats}} when is_atom(From) -> true;
+    _ -> false
+  end;
+valid_body(Action, Body) when Action =:= saveModels; Action =:= loadModels -> % json of the apiServer
+  element(1, nerlCheckpoint:parse_request(Body)) =:= ok;
+valid_body(modelsCheckpointDone, Body) ->              % {ReqId, Worker, Op, Result} of a client
+  case nerl_tools:safe_binary_to_term(Body) of
+    {ok, {ReqId, Worker, Op, {Status, Text}}} when is_integer(ReqId), is_atom(Worker), (Op =:= save orelse Op =:= load),
+                                                   (Status =:= ok orelse Status =:= error), is_binary(Text) -> true;
     _ -> false
   end;
 valid_body(_Action, _Body) -> true. % decoded by mainGenserver inside try/catch, or ignored

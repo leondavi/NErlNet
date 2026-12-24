@@ -73,7 +73,7 @@ init({MyName, WorkersMap, NerlnetGraph, Policy, BatchSize, Frequency , Epochs, T
   ets:insert(EtsRef, {new_batch_id_val, 0}),
   ets:insert(EtsRef, {my_name, MyName}),
   ets:insert(EtsRef, {frequency, Frequency}),
-  ets:insert(EtsRef, {time_interval_ms, round(1000/Frequency)}), % time of delay before transmitter sends a batch
+  ets:insert(EtsRef, {time_interval_ms, 1000/Frequency}), % time between two sends (ms, float: no rounding of the frequency)
   ets:insert(EtsRef, {batch_size, BatchSize}),
   ets:insert(EtsRef, {method, Policy}),
   ets:insert(EtsRef, {epochs, Epochs}),
@@ -372,6 +372,8 @@ transmitter(TimeInterval_ms, SourceEtsRef, SourcePid, Epochs ,ClientWorkerPairs,
   ets:insert(TransmitterEts, {stats_ets, ets:lookup_element(SourceEtsRef, stats_ets, ?DATA_IDX)}), % communication stats of the source
   nerlTransport:set_origin(MyName), % this process sends on behalf of the source
   init_flow_control(SourceEtsRef, TransmitterEts, ClientWorkerPairs),
+  sourceSendingPolicies:reset_pace(),
+  init_shuffle(SourceEtsRef, TransmitterEts, MyName),
   ets:insert(TransmitterEts, {batch_multi, batch_multi_enabled(Method, ClientWorkerPairs)}),
   % Message to all workrers : "start_stream" , TRANSFER TO FUNCTIONS
   {RouterHost, RouterPort} = ets:lookup_element(TransmitterEts, my_router, ?DATA_IDX),
@@ -451,6 +453,17 @@ init_flow_control(SourceEtsRef, TransmitterEts, ClientWorkerPairs) ->
       [ets:insert(CreditsEts, {Client, Initial}) || Client <- lists:usort([C || {C, _W} <- ClientWorkerPairs])]
   end,
   ets:insert(TransmitterEts, {flow_control, Mode, FlowControl, CreditsEts, StatsEts}).
+
+%% nerlnetSettings shuffleEachEpoch: CSV sources of a training phase send their
+%% batches in a new (seeded) order every epoch (sourceSendingPolicies:epoch_order/3)
+init_shuffle(SourceEtsRef, TransmitterEts, MyName) ->
+  Csv = ets:lookup_element(SourceEtsRef, source_nif_ref, ?DATA_IDX) =:= none,
+  Training = ets:lookup_element(SourceEtsRef, current_phase, ?DATA_IDX) =:= ?PHASE_TRAINING_ATOM,
+  case catch nerlSettings:get(shuffleEachEpoch) of
+    #{enabled := true, seed := Seed} when Csv, Training ->
+      ets:insert(TransmitterEts, {shuffle_each_epoch, {Seed, MyName}});
+    _ -> ok
+  end.
 
 %% {ClientName, SourceName, N} from a client
 add_credits(Body) ->

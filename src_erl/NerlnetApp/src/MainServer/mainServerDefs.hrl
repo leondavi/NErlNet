@@ -78,4 +78,6 @@
 -define(DEVICE_RESET_TIMEOUT_MS, 60000).
 -define(DEVICE_RESET_CONNECT_TIMEOUT_MS, 5000).
 
+-define(CHECKPOINT_TIMEOUT_MS, 120000). % saveModels / loadModels: report after this time with the workers that answered
+
 -endif.
