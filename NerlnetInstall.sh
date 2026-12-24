@@ -1297,7 +1297,7 @@ step_torch()
     # 4) TORCH_ROOT / Torch_DIR from the environment.
     if [ "$TorchForce" = 0 ] && [ -z "$TorchVersion" ] && { [ -n "${TORCH_ROOT:-}" ] || [ -n "${Torch_DIR:-}" ]; }; then
         local eroot="${TORCH_ROOT:-}"
-        if [ -z "$eroot" ]; then eroot="$(cd -P "$Torch_DIR/../../.." 2>/dev/null && pwd || true)"; fi
+        if [ -z "$eroot" ]; then eroot="$(cd -P "$Torch_DIR/../../.." 2>/dev/null && pwd)" || eroot=""; fi
         if [ -n "$eroot" ] && nerl_torch_dir_valid "$eroot"; then
             local ever eflags=""
             ever="$(nerl_torch_dir_version "$eroot" || echo unknown)"
@@ -2110,7 +2110,7 @@ cmd_uninstall()
 "; else kept=$((kept + 1)); fi
             fi
         done <<EOF
-$(nerl_manifest_entries_reversed)
+$(nerl_manifest_entries_reversed "")
 EOF
     fi
 
@@ -2174,7 +2174,7 @@ EOF
         for d in "$(dirname "$sdir")" "$(dirname "$cdir")" "$(dirname "$(dirname "$rt")")"; do
             while [ -n "$d" ] && [ "$d" != "$HOME" ] && [ "$d" != "/" ]; do
                 case "$d/" in "$HOME"/*) ;; *) break ;; esac
-                [ -d "$d" ] && [ -z "$(ls -A "$d" 2>/dev/null)" ] || break
+                if ! { [ -d "$d" ] && [ -z "$(ls -A "$d" 2>/dev/null)" ]; }; then break; fi
                 nerl_run rmdir "$d" 2>/dev/null || break
                 d="$(dirname "$d")"
             done

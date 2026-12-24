@@ -170,7 +170,7 @@ impl PhaseResults {
                 count(row, "TP"),
             ) {
                 let n = tn + fp + fn_ + tp;
-                return (n > 0.0).then(|| (tp + tn) / n);
+                return (n > 0.0).then_some((tp + tn) / n);
             }
         }
         let counts: Option<Vec<(f64, f64)>> = rows
@@ -181,7 +181,7 @@ impl PhaseResults {
             Some(c) if !c.is_empty() => {
                 let tp: f64 = c.iter().map(|x| x.0).sum();
                 let n: f64 = c.iter().map(|x| x.0 + x.1).sum();
-                (n > 0.0).then(|| tp / n)
+                (n > 0.0).then_some(tp / n)
             }
             _ => mean(
                 &rows

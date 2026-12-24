@@ -394,7 +394,7 @@ pub fn delivery(policy: Policy, batches: u64, targets: usize, epochs: u64) -> De
 
 /// Seconds to send `sends` batches at `frequency` batches per second.
 pub fn duration_secs(sends: u64, frequency: f64) -> Option<f64> {
-    (frequency > 0.0).then(|| sends as f64 / frequency)
+    (frequency > 0.0).then_some(sends as f64 / frequency)
 }
 
 /// Bytes of one batch: `batch × values × bytes(type)`.
