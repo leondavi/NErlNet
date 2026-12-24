@@ -448,12 +448,12 @@ nerlworld --sweep --quit-when-done my_experiment   # run the saved sweep unatten
         <div class="prose">
           <ol class="substeps">
             <li><div><b>Check “Ready to run?”</b> on the Run step, open <em>Run options</em> if needed — step mode (pause after each phase), check devices before starting, restart managed devices between sweep runs, config delivery and phase timeouts — and press <b>Run experiment</b>.</div></li>
-            <li><div><b>Follow the timeline:</b> start ApiServer → send configs to devices → for each phase: ship data to sources, set phase on clients, stream batches, collect results, communication statistics, compute metrics → export results. Tiles show elapsed time, phase, active entities, mean loss, accuracy and wire volume (plus FL round and stragglers for federated runs), next to a live cluster map, the training-loss chart and a filterable console.</div></li>
+            <li><div><b>Follow the timeline:</b> start ApiServer → send configs to devices → for each phase: ship data to sources, set phase on clients, stream batches, collect results, communication statistics, compute metrics → export results. Tiles show elapsed time, phase, active entities, mean loss, accuracy and wire volume (plus FL round and stragglers for federated runs), with a full-width live cluster map, the training-loss chart and a filterable console.</div></li>
             <li><div><b>Stop or step.</b> <em>Cancel</em> stops the run (restart Nerlnet on the devices before the next one); in step mode use <em>Run next phase</em> or <em>Finish &amp; export</em>. If devices do not answer on port 8484 before the start, choose <em>Open Cluster</em>, <em>Run anyway</em> or <em>Abort</em>.</div></li>
           </ol>
           <div class="split">
             <figure class="shot">
-              <button class="shot__frame" type="button"><img src="assets/shots/nw-run.webp" width="1440" height="854" loading="lazy" decoding="async" alt="NerlWorld Run step during a real run of the routing_ring example: running, phase 2 of 2, mean loss 0.1444, accuracy 0.925, 6.1 MB on the wire, 93 percent progress, the live cluster map and the timeline of steps."><span class="visually-hidden"> (enlarge)</span></button>
+              <button class="shot__frame" type="button"><img src="assets/shots/nw-run.webp" width="1440" height="854" loading="lazy" decoding="async" alt="NerlWorld Run step after a real run of the routing_ring example: completed, phase 2 of 2, mean loss 0.1444, accuracy 0.925, 6.0 MB on the wire, 100 percent progress and the live cluster map, with names such as mainServer and counters such as 293 msgs in, 302 out shown in full."><span class="visually-hidden"> (enlarge)</span></button>
               <figcaption>Run — a real run of the routing ring, near the end</figcaption>
             </figure>
             <figure class="shot">
