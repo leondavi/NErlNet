@@ -433,7 +433,7 @@ pub const COLLAB_PRESETS: &[CollabPreset] = &[
     },
     CollabPreset {
         name: "Image tiles · fusion",
-        description: "One source cuts every 1x16x16 image into 2x2 tiles; four members learn a tile each, a fuser fuses their predictions.",
+        description: "Images cut into 2×2 tiles: four members learn a tile each, a fuser fuses their predictions.",
         build: tiles_spec,
     },
     CollabPreset {

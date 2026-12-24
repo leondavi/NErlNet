@@ -206,6 +206,32 @@ fn preview(ui: &mut Ui, spec: &TilesSpec) {
 mod tests {
     use super::*;
 
+    /// The tiles group (fields, member tiles, preview) fits a 312-point inspector.
+    #[test]
+    fn the_tiles_group_fits_the_inspector() {
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiles_fusion_synthetic/dc_tiles_fusion_s1_w5.json");
+        let (dc, _) = nerl_model::DistributedConfig::from_json_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let mut c = dc.collaborations[0].clone();
+        // choose the tile of every member too
+        if let Some(sec) = c.sections.get_mut(tiles::KEY) {
+            sec.insert("assignment".into(), serde_json::json!({"tile_0": 0, "tile_1": 1, "tile_2": 2, "tile_3": 3}));
+        }
+        let w = nerl_theme::text::headless_frames(true, egui::vec2(1100.0, 1400.0), 4, |ui| {
+            let mut out = 0.0;
+            ui.allocate_ui(egui::vec2(312.0, 1400.0), |ui| {
+                ui.set_max_width(312.0);
+                crate::views::cluster::fit_forms_to_width(ui);
+                let left = ui.max_rect().left();
+                egui::CollapsingHeader::new("x").default_open(true).show(ui, |ui| editor(ui, 0, &mut c));
+                out = ui.min_rect().right() - left;
+            });
+            out
+        });
+        assert!(w <= 312.5, "the tiles group is {w} wide");
+        assert!(c.tiles_spec().unwrap().is_ok());
+    }
+
     #[test]
     fn grids_for_member_counts() {
         assert_eq!(grid_for(4), (2, 2));
