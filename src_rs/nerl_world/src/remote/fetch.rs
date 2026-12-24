@@ -90,6 +90,103 @@ pub fn fetch_results(
     Ok(written)
 }
 
+/// Copy the run's configs (`dc.json`, `conn.json`, `exp.json` of its work directory) into `dir`.
+pub fn fetch_configs(
+    req: &Requester,
+    run_id: &str,
+    dir: &Path,
+) -> Result<Vec<PathBuf>, BridgeError> {
+    std::fs::create_dir_all(dir)
+        .map_err(|e| fetch_error(format!("cannot create {}: {e}", dir.display())))?;
+    let mut written = Vec::new();
+    for name in ["dc.json", "conn.json", "exp.json"] {
+        let mut data = Vec::new();
+        let mut offset = 0u64;
+        loop {
+            let a = req.request(
+                "file_read",
+                json!({"run_id": run_id, "name": name, "offset": offset, "length": READ_CHUNK, "area": "configs"}),
+                REQUEST_TIMEOUT,
+            )?;
+            let chunk = base64::decode(a["data"].as_str().unwrap_or(""))
+                .map_err(|e| fetch_error(format!("{name}: {e}")))?;
+            offset += chunk.len() as u64;
+            data.extend_from_slice(&chunk);
+            if a["eof"].as_bool().unwrap_or(true) || chunk.is_empty() {
+                break;
+            }
+        }
+        let target = dir.join(name);
+        std::fs::write(&target, &data)
+            .map_err(|e| fetch_error(format!("cannot write {}: {e}", target.display())))?;
+        written.push(target);
+    }
+    Ok(written)
+}
+
+/// Fetch a run of the host into `dir` over a session of its own (Runs › Remote runs): the
+/// results, and with `configs` the run's configs into `dir/configs/`. Blocking.
+pub fn fetch_run(
+    spec: &super::RemoteSpec,
+    run_id: &str,
+    dir: &Path,
+    configs: bool,
+) -> Result<Vec<PathBuf>, String> {
+    let client = control_session(spec)?;
+    let req = client.requester();
+    let mut out = Vec::new();
+    std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    if configs {
+        out.extend(fetch_configs(&req, run_id, &dir.join("configs")).map_err(|e| e.message)?);
+    }
+    let files = fetch_results(&req, run_id, dir).map_err(|e| format!("{} {}", e.message, e.hint));
+    let mut client = client;
+    client.shutdown(Duration::from_secs(2));
+    out.extend(files?);
+    Ok(out)
+}
+
+/// A plain bridge session on the host, once it is ready. Blocking.
+pub fn control_session(spec: &super::RemoteSpec) -> Result<crate::bridge::BridgeClient, String> {
+    use crate::bridge::{BridgeClient, BridgeEvent, BridgeMsg, BridgeSpec};
+    let bridge = BridgeSpec {
+        python: PathBuf::new(),
+        repo: spec.repo.clone(),
+        remote: Some(spec.clone()),
+        remote_args: Vec::new(),
+    };
+    let client = BridgeClient::spawn(&bridge, std::sync::Arc::new(|| {}))?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let mut stderr = Vec::new();
+    while std::time::Instant::now() < deadline {
+        for m in client.poll() {
+            match m {
+                BridgeMsg::Event(ev, _) if matches!(*ev, BridgeEvent::Ready { .. }) => {
+                    return Ok(client)
+                }
+                BridgeMsg::Stderr(l) => stderr.push(l),
+                BridgeMsg::Exited(code) => {
+                    let e = super::ssh_errors::error_for(
+                        code,
+                        &stderr.join(
+                            "
+",
+                        ),
+                        &spec.target,
+                    );
+                    return Err(format!("{} – {}", e.message, e.hint));
+                }
+                _ => {}
+            }
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    Err(format!(
+        "the bridge on {} did not start within 60 s",
+        spec.target.label()
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

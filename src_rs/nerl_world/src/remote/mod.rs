@@ -1,12 +1,14 @@
 //! Remote controller: NerlWorld on this computer, the main server and the
 //! bridge (with the Python ApiServer) on another host, reached over SSH.
 //!
-//! Milestone 1 (attached runs): the bridge runs over one SSH connection for the
-//! whole run. NerlWorld uploads the inputs into the host's content-addressed
-//! cache ([`stage`]), the run's configs point into a work directory there, the
-//! events stream as for a local bridge, and the results are fetched back into
-//! the local run folder ([`fetch`]) so Results, Compare and Export work
-//! unchanged. Closing the connection cancels the run, as for a local bridge.
+//! NerlWorld uploads the inputs into the host's content-addressed cache
+//! ([`stage`]), the run's configs point into a work directory there, the events
+//! stream as for a local bridge, and the results are fetched back into the local
+//! run folder ([`fetch`]) so Results, Compare and Export work unchanged. With
+//! `detach` (default) a run host on the host owns the run (src_py/nerlWorldBridge/
+//! runhost.py): the run survives a dropped connection and NerlWorld reattaches
+//! (run/controller.rs); without it the run is attached to the connection and a
+//! dropped connection cancels it, as for a local bridge.
 //! See docs/RemoteController.md.
 // BridgeError (the protocol's error payload, kept by value in the UI) is the error type here
 #![allow(clippy::result_large_err)]
@@ -96,6 +98,9 @@ fn d_keepalive_max() -> u32 {
 fn yes() -> bool {
     true
 }
+fn d_idle_exit_min() -> u32 {
+    30
+}
 
 impl Default for Retention {
     fn default() -> Self {
@@ -146,13 +151,17 @@ pub struct SshSettings {
     pub keepalive_count_max: u32,
     #[serde(default)]
     pub host_key_policy: HostKeyPolicy,
-    /// Share one SSH connection between the bridge and the Doctor (milestone 2; read, not used yet).
+    /// Share one SSH connection between the bridge and the Doctor (read, not used yet).
     #[serde(default = "yes")]
     pub multiplex: bool,
-    /// Keep the run going when the connection drops (milestone 2; attached runs are cancelled
-    /// on disconnect, as local runs).
-    #[serde(default)]
+    /// Keep the run going when the connection drops: a run host on the host owns the run and
+    /// NerlWorld reconnects / reattaches (bridge 1.3). Off: the run is attached to the
+    /// connection and cancelled when it drops, as a local run.
+    #[serde(default = "yes")]
     pub detach: bool,
+    /// A run host whose run finished ends after this many minutes without NerlWorld attached.
+    #[serde(default = "d_idle_exit_min")]
+    pub idle_exit_min: u32,
     #[serde(default)]
     pub retention: Retention,
     #[serde(default)]
@@ -176,7 +185,8 @@ impl Default for SshSettings {
             keepalive_count_max: d_keepalive_max(),
             host_key_policy: HostKeyPolicy::AcceptNew,
             multiplex: true,
-            detach: false,
+            detach: true,
+            idle_exit_min: d_idle_exit_min(),
             retention: Retention::default(),
             upload: Upload::default(),
             csv_location: CsvLocation::Local,
@@ -325,6 +335,40 @@ impl RemoteSpec {
                 .target
                 .controller_args(&self.nerlnet.remote_command(bridge_args)),
         )
+    }
+}
+
+/// `nerlnet bridge <args>` on the host in one ssh call (`runs --json`, `kill <id>`, `gc`):
+/// the JSON object it prints, or the ssh failure explained.
+pub fn admin(
+    spec: &RemoteSpec,
+    args: &[&str],
+    timeout: std::time::Duration,
+) -> Result<serde_json::Value, String> {
+    let ssh_args = spec
+        .target
+        .controller_args(&spec.nerlnet.remote_command(args));
+    let refs: Vec<&str> = ssh_args.iter().map(String::as_str).collect();
+    let program = spec.target.program.to_string_lossy().into_owned();
+    let (code, out, err) = crate::proc::run_capture(&program, &refs, None, timeout)
+        .ok_or_else(|| format!("cannot run {program}"))?;
+    let parsed = out
+        .lines()
+        .rev()
+        .find_map(|l| serde_json::from_str::<serde_json::Value>(l.trim()).ok());
+    match parsed {
+        Some(v) if code == 0 => Ok(v),
+        Some(v) if v.get("error").is_some() => Err(format!(
+            "{} {}",
+            v["error"].as_str().unwrap_or(""),
+            v["hint"].as_str().unwrap_or("")
+        )
+        .trim()
+        .to_string()),
+        _ => {
+            let e = ssh_errors::error_for(Some(code), &err, &spec.target);
+            Err(format!("{} – {}", e.message, e.hint))
+        }
     }
 }
 

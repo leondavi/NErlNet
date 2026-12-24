@@ -163,6 +163,43 @@ pub enum BridgeEvent {
         #[serde(default)]
         files: Vec<String>,
     },
+    /// Relay (detached runs): this connection is attached to a run host; replayed lines follow.
+    Attached {
+        #[serde(default)]
+        run_id: String,
+        #[serde(default)]
+        last_seq: u64,
+        #[serde(default)]
+        host_state: String,
+        /// The highest command id the host has received.
+        #[serde(default)]
+        last_cmd_id: u64,
+        #[serde(default)]
+        host_alive: bool,
+    },
+    /// Relay: the replay is complete; live lines follow.
+    ReplayDone {
+        #[serde(default)]
+        last_seq: u64,
+        #[serde(default)]
+        last_cmd_id: u64,
+        /// The host's experiment session: new | initializing | initialized | running | finished | exited.
+        #[serde(default)]
+        session: String,
+        /// Session commands the host is executing: (id, name).
+        #[serde(default)]
+        inflight: Vec<(u64, String)>,
+    },
+    /// Relay: the host closed this connection (a detach, or another NerlWorld attached).
+    Detached {
+        #[serde(default)]
+        reason: String,
+    },
+    /// Relay: the run host has ended (exit code); transfer commands are still answered.
+    HostExited {
+        #[serde(default)]
+        code: Option<i32>,
+    },
     /// Forward compatibility: unknown event kinds are ignored.
     #[serde(other)]
     Unknown,
@@ -190,7 +227,8 @@ pub fn supports_sessions(bridge_version: &str, commands: &[String]) -> bool {
     parse_version(bridge_version).is_some_and(|v| v >= SESSIONS_BRIDGE_VERSION)
 }
 
-/// Parse one stdout line of the bridge.
+/// Parse one stdout line of the bridge (the client parses with [`parse_envelope`]).
+#[cfg(test)]
 pub fn parse_event(line: &str) -> Result<BridgeEvent, String> {
     serde_json::from_str(line.trim()).map_err(|e| format!("{e}"))
 }
@@ -200,14 +238,12 @@ pub fn parse_event(line: &str) -> Result<BridgeEvent, String> {
 /// of a bridge without the envelope have neither. Used by milestone 2
 /// (detach / reattach); the event itself parses the same with or without them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[allow(dead_code)] // the attach / replay path of milestone 2 reads it
 pub struct Envelope {
     pub seq: Option<u64>,
     pub replay: bool,
 }
 
 /// Parse a line into its envelope and event.
-#[allow(dead_code)] // the attach / replay path of milestone 2 uses it
 pub fn parse_envelope(line: &str) -> Result<(Envelope, BridgeEvent), String> {
     let value: Value = serde_json::from_str(line.trim()).map_err(|e| format!("{e}"))?;
     let env = Envelope {
@@ -353,6 +389,24 @@ mod tests {
         assert!(
             matches!(&events[12], BridgeEvent::FlRound { phase: Some(0), round } if round["round"] == 3)
         );
+        let relay = [
+            r#"{"event":"attached","run_id":"r1","last_seq":40,"host_state":"running","last_cmd_id":3,"host_alive":true}"#,
+            r#"{"event":"replay_done","last_seq":42,"last_cmd_id":3}"#,
+            r#"{"event":"detached","reason":"another NerlWorld attached"}"#,
+            r#"{"event":"host_exited","code":0}"#,
+        ];
+        let r: Vec<BridgeEvent> = relay.iter().map(|l| parse_event(l).unwrap()).collect();
+        assert!(matches!(
+            r[0],
+            BridgeEvent::Attached {
+                last_cmd_id: 3,
+                host_alive: true,
+                ..
+            }
+        ));
+        assert!(matches!(r[1], BridgeEvent::ReplayDone { last_seq: 42, .. }));
+        assert!(matches!(r[2], BridgeEvent::Detached { .. }));
+        assert_eq!(r[3], BridgeEvent::HostExited { code: Some(0) });
     }
 
     #[test]

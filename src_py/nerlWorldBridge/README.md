@@ -31,6 +31,13 @@ cache keyed by sha256), `workdir_create`, `results_list` / `file_read`
 error response, never broadcast as an `error` event. `bridge.py probe --json
 [--bind IP:PORT]` prints the host facts as one JSON line.
 
+Detached runs (bridge 1.3): `run_spawn` starts a run host (`runhost.py`, `bridge.py host`)
+that owns the run, numbers every line (`seq`) into `events.ndjson` and serves one client at a
+time on a private unix socket; `bridge.py --attach RUN_ID [--from-seq N] [--replay
+full|state|none]` relays stdio to it (and replays the log of a host that is gone).
+`bridge.py runs --json`, `kill RUN_ID` and `gc` manage the runs of the host; `runs_list`,
+`kill_run` and `detach` are the protocol commands.
+
 Partial results: when a results chunk of a phase never reaches the ApiServer it
 flags the phase (`results_partial`, `missing_results_chunks`). The bridge
 forwards both per phase, in the `phase_results` record (also saved in
@@ -51,6 +58,7 @@ is implemented in `protocol.py` and mirrored in
 | `env_check.py` | interpreter / package report (stdlib only; also `python env_check.py`) |
 | `staging.py` | remote-controller work root: content-addressed upload cache, work directories, results fetch, retention |
 | `probe.py` | host facts for `hello` and `bridge.py probe` (stdlib only) |
+| `runhost.py` | detached run host (event log, socket, replay, host lock), `--attach` relay, runs / kill |
 
 Tests (no cluster needed, ApiServer is faked):
 

@@ -7,7 +7,7 @@
 // BridgeError (the protocol's error payload, kept by value in the UI) is the error type here
 #![allow(clippy::result_large_err)]
 
-use super::protocol::{parse_event, BridgeError, BridgeEvent, CommandMsg};
+use super::protocol::{parse_envelope, BridgeError, BridgeEvent, CommandMsg, Envelope};
 use crate::proc::{ManagedProcess, ProcEvent, Stream, Waker};
 use crate::remote::RemoteSpec;
 use serde_json::Value;
@@ -24,12 +24,10 @@ use std::time::Duration;
 /// Everything the UI receives from a bridge.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BridgeMsg {
-    Event(Box<BridgeEvent>),
+    /// An event with its envelope (sequence number and replay mark of a run host's lines).
+    Event(Box<BridgeEvent>, Envelope),
     /// A stdout line that is not valid protocol JSON (should not happen).
-    BadLine {
-        line: String,
-        error: String,
-    },
+    BadLine { line: String, error: String },
     /// A stderr line (tracebacks, Flask/werkzeug output, C extensions; ssh's own messages).
     Stderr(String),
     /// The bridge process exited.
@@ -43,6 +41,8 @@ pub struct BridgeSpec {
     pub python: PathBuf,
     pub repo: PathBuf,
     pub remote: Option<RemoteSpec>,
+    /// Arguments of the remote `nerlnet bridge` (e.g. `--attach RUN_ID --from-seq N`).
+    pub remote_args: Vec<String>,
 }
 
 impl BridgeSpec {
@@ -51,13 +51,20 @@ impl BridgeSpec {
             python,
             repo,
             remote: None,
+            remote_args: Vec::new(),
         }
     }
 
     /// The command line for the console.
     pub fn describe(&self) -> String {
         match &self.remote {
-            Some(r) => r.describe(&[]),
+            Some(r) => r.describe(
+                &self
+                    .remote_args
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+            ),
             None => format!(
                 "{} -u {}",
                 self.python.display(),
@@ -69,7 +76,13 @@ impl BridgeSpec {
     fn command(&self) -> Command {
         if let Some(remote) = &self.remote {
             // the token travels in `hello` over stdin, never in the environment of ssh
-            return remote.command(&[]);
+            return remote.command(
+                &self
+                    .remote_args
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+            );
         }
         let mut cmd = Command::new(&self.python);
         cmd.arg("-u")
@@ -245,6 +258,26 @@ impl BridgeClient {
         Ok(id)
     }
 
+    /// Send a command with a given id (a command resent after a reconnect keeps its id;
+    /// the run host ignores ids it has seen).
+    pub fn send_with_id(&mut self, id: u64, cmd: &str, args: Value) -> Result<(), String> {
+        let line = CommandMsg {
+            id,
+            cmd: cmd.to_string(),
+            args,
+        }
+        .to_line();
+        self.requester
+            .writer
+            .send(Some(line))
+            .map_err(|_| "bridge is not accepting commands".to_string())
+    }
+
+    /// The next command ids start at `id` (at least): ids continue after a reattach.
+    pub fn set_next_id(&self, id: u64) {
+        self.requester.next_id.fetch_max(id, Ordering::SeqCst);
+    }
+
     /// A handle for background request/response exchanges.
     pub fn requester(&self) -> Requester {
         self.requester.clone()
@@ -320,13 +353,16 @@ fn spawn_stdout_reader(
             if line.trim().is_empty() {
                 continue;
             }
-            let msg = match parse_event(&line) {
-                Ok(BridgeEvent::Response {
-                    id,
-                    ok,
-                    data,
-                    error,
-                }) => {
+            let msg = match parse_envelope(&line) {
+                Ok((
+                    env,
+                    BridgeEvent::Response {
+                        id,
+                        ok,
+                        data,
+                        error,
+                    },
+                )) => {
                     let route = routes.lock().ok().and_then(|mut r| r.remove(&id));
                     match route {
                         Some(waiter) => {
@@ -337,15 +373,18 @@ fn spawn_stdout_reader(
                             });
                             continue;
                         }
-                        None => BridgeMsg::Event(Box::new(BridgeEvent::Response {
-                            id,
-                            ok,
-                            data,
-                            error,
-                        })),
+                        None => BridgeMsg::Event(
+                            Box::new(BridgeEvent::Response {
+                                id,
+                                ok,
+                                data,
+                                error,
+                            }),
+                            env,
+                        ),
                     }
                 }
-                Ok(ev) => BridgeMsg::Event(Box::new(ev)),
+                Ok((env, ev)) => BridgeMsg::Event(Box::new(ev), env),
                 Err(error) => BridgeMsg::BadLine { line, error },
             };
             if tx.send(msg).is_err() {
@@ -477,7 +516,7 @@ mod tests {
         while Instant::now() < deadline && !(got_ready && got_pong && init_error.is_some()) {
             for msg in client.poll() {
                 match msg {
-                    BridgeMsg::Event(ev) => match *ev {
+                    BridgeMsg::Event(ev, _) => match *ev {
                         BridgeEvent::Ready { protocol, .. } => {
                             assert_eq!(protocol, super::super::protocol::PROTOCOL_VERSION);
                             got_ready = true;

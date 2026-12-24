@@ -59,6 +59,61 @@ impl FakeHost {
     /// A fake ssh; `testing` loads the bridge's fake ApiServer (runs complete without devices),
     /// `fail` makes it fail like ssh with that stderr line and exit 255.
     fn ssh(&self, name: &str, testing: bool, fail: Option<&str>) -> PathBuf {
+        self.ssh_env(name, testing, fail, "")
+    }
+
+    /// A fake ssh whose first `--attach` connection is cut after `after_s` seconds (the relay
+    /// is killed, ssh exits 255): a dropped network.
+    fn ssh_dropping(&self, name: &str, after_s: f64, phase_s: f64) -> PathBuf {
+        let path = self.root.join(name);
+        write_exec(
+            &path,
+            &format!(
+                r#"#!{python}
+import os, signal, subprocess, sys, time
+args = sys.argv[1:]
+i = 0
+while i < len(args):
+    a = args[i]
+    if a in ("-o", "-p", "-i", "-J", "-S", "-F", "-l"):
+        i += 2
+        continue
+    if a == "--":
+        i += 1
+        break
+    if a.startswith("-"):
+        i += 1
+        continue
+    break
+dest, remote = args[i], " ".join(args[i + 1:])
+root = {root:?}
+with open(root + "/destinations.log", "a") as f:
+    f.write(dest + "\n")
+env = dict(os.environ, HOME=root + "/home", NERLNET_RUNTIME_DIR={runtime:?}, NERLNET_PYTHON={python:?},
+           PATH=root + "/bin:" + os.environ.get("PATH", ""), NERLWORLD_BRIDGE_TESTING="1",
+           NERLWORLD_BRIDGE_API_FACTORY="fake_api:make", NERLWORLD_FAKE_PHASE_S="{phase_s}")
+env.pop("NERLNET_HOME", None)
+env.pop("NERLNET_PATH", None)
+marker = root + "/dropped-once"
+drop = "--attach" in remote and not os.path.exists(marker)
+p = subprocess.Popen(["sh", "-c", remote], cwd=root + "/home", env=env, start_new_session=drop)
+if drop:
+    open(marker, "w").close()
+    time.sleep({after_s})
+    os.killpg(p.pid, signal.SIGKILL)
+    sys.stderr.write("Connection to gpu-box closed by remote host.\n")
+    sys.exit(255)
+sys.exit(p.wait())
+"#,
+                python = self.python.display().to_string(),
+                root = self.root.display().to_string(),
+                runtime = self.runtime.display().to_string(),
+            ),
+        );
+        path
+    }
+
+    fn ssh_env(&self, name: &str, testing: bool, fail: Option<&str>, extra: &str) -> PathBuf {
         let path = self.root.join(name);
         let failure = fail
             .map(|msg| format!("echo '{msg}' >&2\nexit 255\n"))
@@ -87,7 +142,8 @@ HOME='{root}/home'; NERLNET_RUNTIME_DIR='{runtime}'; NERLNET_PYTHON='{python}'
 PATH='{root}/bin':"$PATH"
 export HOME NERLNET_RUNTIME_DIR NERLNET_PYTHON PATH
 unset NERLNET_HOME NERLNET_PATH
-{testing_env}cd "$HOME" || exit 1
+{testing_env}{extra}
+cd "$HOME" || exit 1
 exec sh -c "$*"
 "#,
                 root = self.root.display(),
@@ -99,6 +155,10 @@ exec sh -c "$*"
     }
 
     fn spec(&self, ssh: PathBuf) -> BridgeSpec {
+        self.spec_detach(ssh, true)
+    }
+
+    fn spec_detach(&self, ssh: PathBuf, detach: bool) -> BridgeSpec {
         BridgeSpec {
             python: self.python.clone(),
             repo: self.repo.clone(),
@@ -110,9 +170,13 @@ exec sh -c "$*"
                     ..Default::default()
                 },
                 nerlnet: RemoteNerlnet::Auto,
-                settings: SshSettings::default(),
+                settings: SshSettings {
+                    detach,
+                    ..Default::default()
+                },
                 repo: self.repo.clone(),
             }),
+            remote_args: Vec::new(),
         }
     }
 
@@ -273,11 +337,12 @@ fn remote_runs_through_a_fake_ssh() {
     let log = std::fs::read_to_string(host.root.join("destinations.log")).unwrap();
     assert!(log.lines().all(|l| l == "me@gpu-box"), "{log}");
 
-    // (b) the same inputs again: everything comes from the host's cache
+    // (b) the same inputs again, attached to the connection (detach off, the run of milestone 1):
+    // everything comes from the host's cache
     let prepared = host.prepare(&results);
     c.start(
         prepared,
-        host.spec(ssh),
+        host.spec_detach(ssh, false),
         options(false),
         Vec::new(),
         Arc::new(|| {}),
@@ -444,4 +509,370 @@ fn doctor_over_real_ssh_localhost() {
     };
     let (checks, facts) = crate::doctor::remote_checks(&input);
     assert!(facts.is_some_and(|f| f.ok), "{checks:#?}");
+}
+
+fn state_of(c: &RunController) -> Option<RunState> {
+    c.run.as_ref().map(|r| r.state.clone())
+}
+
+fn attached(c: &RunController) -> bool {
+    c.run
+        .as_ref()
+        .and_then(|r| r.remote.as_ref())
+        .is_some_and(|r| r.attach.attached && !r.attach.replaying)
+}
+
+/// Tick until `pred` holds (or panic after `secs`).
+fn wait_for(c: &mut RunController, secs: u64, what: &str, pred: impl Fn(&RunController) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    while Instant::now() < deadline {
+        let _ = c.tick();
+        if pred(c) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!(
+        "timed out waiting for {what}; state {:?}\n{}",
+        state_of(c),
+        c.run
+            .as_ref()
+            .map(|r| r.console.to_text())
+            .unwrap_or_default()
+    );
+}
+
+fn admin_json(host: &FakeHost, ssh: &Path, args: &[&str]) -> serde_json::Value {
+    let spec = host.spec(ssh.to_path_buf()).remote.unwrap();
+    crate::remote::admin(&spec, args, Duration::from_secs(60)).unwrap()
+}
+
+fn host_run<'a>(runs: &'a serde_json::Value, id: &str) -> &'a serde_json::Value {
+    runs["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["run_id"] == id)
+        .unwrap()
+}
+
+/// Detach mid-run and reattach (full replay from the last event); then close NerlWorld
+/// mid-run and reattach from the run folder (state replay), as Runs › Remote runs does.
+#[test]
+fn detach_reattach_and_restart() {
+    let Some(host) = FakeHost::new() else {
+        return skip("python3 and the checkout");
+    };
+    let results = host.root.join("results");
+    std::fs::create_dir_all(&results).unwrap();
+    let ssh = host.ssh_env(
+        "ssh-slow",
+        true,
+        None,
+        "NERLWORLD_FAKE_PHASE_S=1.5; export NERLWORLD_FAKE_PHASE_S",
+    );
+
+    let prepared = host.prepare(&results);
+    let dir = prepared.dir.clone();
+    let mut c = RunController::default();
+    c.start(
+        prepared,
+        host.spec(ssh.clone()),
+        options(false),
+        Vec::new(),
+        Arc::new(|| {}),
+    );
+    wait_for(&mut c, 60, "the run to start", |c| {
+        state_of(c) == Some(RunState::Running) && attached(c)
+    });
+    c.detach().unwrap();
+    wait_for(&mut c, 30, "detached", |c| {
+        state_of(c) == Some(RunState::Detached)
+    });
+    let run_id = c
+        .run
+        .as_ref()
+        .unwrap()
+        .remote
+        .as_ref()
+        .unwrap()
+        .run_id
+        .clone();
+    let rec = crate::run::controller::RemoteRecord::load(&dir).unwrap();
+    assert_eq!(
+        (rec.run_id.as_str(), rec.state.as_str()),
+        (run_id.as_str(), "detached")
+    );
+    let runs = admin_json(&host, &ssh, &["runs", "--json"]);
+    assert_eq!(host_run(&runs, &run_id)["alive"], true, "{runs}");
+    assert_eq!(runs["lock"]["run_id"], run_id.as_str());
+    c.reattach_now();
+    let outcome = drive(&mut c, |_| {});
+    let run = c.run.as_ref().unwrap();
+    assert_eq!(
+        outcome,
+        Some(Outcome::Completed),
+        "{}",
+        run.console.to_text()
+    );
+    assert!(run.console.to_text().contains("full replay"));
+    assert!(dir.join("results.json").is_file());
+    assert_eq!(
+        crate::results::history::load_record(&dir)
+            .unwrap()
+            .phases
+            .len(),
+        2
+    );
+    assert_eq!(
+        crate::run::controller::RemoteRecord::load(&dir)
+            .unwrap()
+            .state,
+        "finished"
+    );
+
+    // NerlWorld closes mid-run (the local ssh dies), then reattaches from the run folder
+    let prepared = host.prepare(&results);
+    let dir = prepared.dir.clone();
+    let mut c = RunController::default();
+    c.start(
+        prepared,
+        host.spec(ssh.clone()),
+        options(false),
+        Vec::new(),
+        Arc::new(|| {}),
+    );
+    wait_for(&mut c, 60, "the second run to start", |c| {
+        state_of(c) == Some(RunState::Running) && attached(c)
+    });
+    drop(c);
+    let rec = crate::run::controller::RemoteRecord::load(&dir).unwrap();
+    assert!(rec.pending(), "{rec:?}");
+    let prepared = PreparedRun::load(&dir).unwrap();
+    let mut c2 = RunController::default();
+    c2.reattach(
+        prepared,
+        &rec,
+        host.spec(ssh.clone()),
+        options(false),
+        Arc::new(|| {}),
+    );
+    let outcome = drive(&mut c2, |_| {});
+    let run = c2.run.as_ref().unwrap();
+    assert_eq!(
+        outcome,
+        Some(Outcome::Completed),
+        "{}\n{}",
+        run.console.to_text(),
+        host_logs(&host)
+    );
+    assert!(run.console.to_text().contains("state replay"));
+    let record = crate::results::history::load_record(&dir).unwrap();
+    assert_eq!(record.phases.len(), 2);
+    let m: crate::results::model::Manifest =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("manifest.json")).unwrap()).unwrap();
+    assert_eq!(m.status, "completed");
+
+    // the run host ends once the run was fetched: the host is free again
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let runs = admin_json(&host, &ssh, &["runs", "--json"]);
+        if runs["lock"].is_null() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the lock was not released: {runs}"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// The connection drops mid-run: NerlWorld reconnects with backoff, replays what it missed
+/// and the run completes with its results fetched.
+#[test]
+fn dropped_connection_reconnects_and_completes() {
+    let Some(host) = FakeHost::new() else {
+        return skip("python3 and the checkout");
+    };
+    let results = host.root.join("results");
+    std::fs::create_dir_all(&results).unwrap();
+    let ssh = host.ssh_dropping("ssh-drop", 1.2, 1.5);
+    let prepared = host.prepare(&results);
+    let dir = prepared.dir.clone();
+    let mut c = RunController::default();
+    c.start(
+        prepared,
+        host.spec(ssh),
+        options(false),
+        Vec::new(),
+        Arc::new(|| {}),
+    );
+    let mut saw_disconnect = false;
+    let outcome = drive(&mut c, |c| {
+        saw_disconnect |= state_of(c) == Some(RunState::Disconnected);
+    });
+    let run = c.run.as_ref().unwrap();
+    let text = run.console.to_text();
+    assert_eq!(outcome, Some(Outcome::Completed), "{text}");
+    assert!(saw_disconnect, "{text}");
+    assert!(
+        text.contains("lost – the experiment continues there") && text.contains("Reconnected"),
+        "{text}"
+    );
+    assert!(dir.join("results.json").is_file());
+    assert_eq!(
+        crate::results::history::load_record(&dir)
+            .unwrap()
+            .phases
+            .len(),
+        2
+    );
+    assert!(run.errors.is_empty(), "{:?}", run.errors);
+}
+
+/// One run per host (busy), Stop on host of a detached run (kill), retention (gc), and the
+/// results of a run fetched without its run folder (started elsewhere).
+#[test]
+fn busy_host_kill_gc_and_fetch_elsewhere() {
+    let Some(host) = FakeHost::new() else {
+        return skip("python3 and the checkout");
+    };
+    let results = host.root.join("results");
+    std::fs::create_dir_all(&results).unwrap();
+    let slow = host.ssh_env(
+        "ssh-slow2",
+        true,
+        None,
+        "NERLWORLD_FAKE_PHASE_S=3; export NERLWORLD_FAKE_PHASE_S",
+    );
+    let fast = host.ssh("ssh-fast", true, None);
+
+    // a finished run first (for fetch and gc)
+    let mut done = RunController::default();
+    done.start(
+        host.prepare(&results),
+        host.spec(fast.clone()),
+        options(false),
+        Vec::new(),
+        Arc::new(|| {}),
+    );
+    assert_eq!(drive(&mut done, |_| {}), Some(Outcome::Completed));
+    let done_id = done
+        .run
+        .as_ref()
+        .unwrap()
+        .remote
+        .as_ref()
+        .unwrap()
+        .run_id
+        .clone();
+
+    let mut a = RunController::default();
+    a.start(
+        host.prepare(&results),
+        host.spec(slow.clone()),
+        options(false),
+        Vec::new(),
+        Arc::new(|| {}),
+    );
+    wait_for(&mut a, 60, "the first run to start", |c| {
+        state_of(c) == Some(RunState::Running) && attached(c)
+    });
+    let a_id = a
+        .run
+        .as_ref()
+        .unwrap()
+        .remote
+        .as_ref()
+        .unwrap()
+        .run_id
+        .clone();
+
+    let mut b = RunController::default();
+    b.start(
+        host.prepare(&results),
+        host.spec(fast.clone()),
+        options(false),
+        Vec::new(),
+        Arc::new(|| {}),
+    );
+    assert_eq!(drive(&mut b, |_| {}), Some(Outcome::Failed));
+    let errors = format!("{:?}", b.run.as_ref().unwrap().errors);
+    assert!(
+        errors.contains(&format!("busy: run {a_id} started at")),
+        "{errors}"
+    );
+
+    // detach, then Stop on host: the run host is killed (verified by its start time)
+    a.detach().unwrap();
+    wait_for(&mut a, 30, "detached", |c| {
+        state_of(c) == Some(RunState::Detached)
+    });
+    a.cancel();
+    assert_eq!(state_of(&a), Some(RunState::Finished(Outcome::Cancelled)));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let runs = admin_json(&host, &fast, &["runs", "--json"]);
+        if host_run(&runs, &a_id)["alive"] == false && runs["lock"].is_null() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the run host was not stopped: {runs}"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+
+    // a run fetched into a new folder (as for a run started from another computer)
+    let elsewhere = host.root.join("elsewhere");
+    let spec = host.spec(fast.clone()).remote.unwrap();
+    let files = crate::remote::fetch::fetch_run(&spec, &done_id, &elsewhere, true).unwrap();
+    assert!(
+        elsewhere.join("results.json").is_file() && elsewhere.join("configs/exp.json").is_file()
+    );
+    assert!(files.len() >= 4);
+
+    // retention: everything finished goes
+    let gc = admin_json(
+        &host,
+        &fast,
+        &[
+            "gc",
+            "--keep-runs",
+            "0",
+            "--keep-days",
+            "0",
+            "--cache-max-gib",
+            "0",
+        ],
+    );
+    let removed: Vec<String> = gc["removed_runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        removed.contains(&done_id) && removed.contains(&a_id),
+        "{gc}"
+    );
+}
+
+/// Every run host's log of the fake host (for failure messages).
+fn host_logs(host: &FakeHost) -> String {
+    let mut out = String::new();
+    for e in std::fs::read_dir(host.runtime.join("nerlworld/runs"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        if let Ok(t) = std::fs::read_to_string(e.path().join("host.log")) {
+            out.push_str(&format!("== {}\n{t}\n", e.path().display()));
+        }
+        if let Ok(t) = std::fs::read_to_string(e.path().join("state.json")) {
+            out.push_str(&format!("state: {t}\n"));
+        }
+    }
+    out
 }

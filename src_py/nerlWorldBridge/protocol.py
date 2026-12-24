@@ -32,20 +32,25 @@ PROTOCOL_VERSION = 2
 # 1.1: discover, device_sessions, end_session, run option end_session_after_run
 # 1.2: protocol 2 - hello, preflight, stage_query/stage_put, workdir_create, results_list,
 #      file_read, cleanup; init accepts base_dir; `bridge.py probe`
-BRIDGE_VERSION = "1.2.0"
+# 1.3: detached runs - run_spawn, runs_list, kill_run, detach; the run host (runhost.py),
+#      `bridge.py --attach`, `runs`, `kill`, `gc`; event lines carry "seq" from a run host
+BRIDGE_VERSION = "1.3.0"
 
 # Features a protocol 2 bridge announces in `ready` and `hello` (clients test these, never the
-# version numbers). M2 adds "detach" (run host, attach/replay with event sequence numbers).
-CAPABILITIES = ("hello", "preflight", "stage", "workdir", "fetch", "cleanup", "base_dir", "session_end")
+# version numbers). "detach": run hosts that outlive the connection (run_spawn, --attach with
+# replay by sequence number, runs/kill/gc).
+CAPABILITIES = ("hello", "preflight", "stage", "workdir", "fetch", "cleanup", "base_dir", "session_end",
+                "detach", "runs")
 
 # Commands handled synchronously by the stdin loop (never queued behind a run).
 # The remote-controller transfer commands are short (one chunk each) and must not wait for a phase.
-IMMEDIATE_COMMANDS = ("ping", "env", "cancel", "shutdown",
-                      "hello", "stage_query", "stage_put", "workdir_create", "results_list", "file_read")
+IMMEDIATE_COMMANDS = ("ping", "env", "cancel", "shutdown", "detach",
+                      "hello", "stage_query", "stage_put", "workdir_create", "results_list", "file_read",
+                      "runs_list")
 # Commands executed sequentially by the session worker thread.
 SESSION_COMMANDS = ("init", "send_jsons", "run_phase", "run_all", "export", "statistics", "end_session")
 # Commands answered from a thread of their own (network queries that may run during a run).
-BACKGROUND_COMMANDS = ("discover", "device_sessions", "preflight", "cleanup")
+BACKGROUND_COMMANDS = ("discover", "device_sessions", "preflight", "cleanup", "run_spawn", "kill_run")
 ALL_COMMANDS = IMMEDIATE_COMMANDS + SESSION_COMMANDS + BACKGROUND_COMMANDS
 
 # Ordered steps of a single experiment phase (mirrors ApiServer.run_current_experiment_phase).
@@ -139,6 +144,15 @@ class Emitter():
         obj = {"event": event}
         obj.update(fields)
         self._write(obj)
+
+    def write_raw(self, line: str):
+        """Write an already serialized protocol line (a relay passing lines through)."""
+        with self.lock:
+            try:
+                self.stream.write(line + "\n")
+                self.stream.flush()
+            except (BrokenPipeError, ValueError):
+                pass
 
     def respond_ok(self, cmd_id, data=None):
         self._write({"event": "response", "id": cmd_id, "ok": True, "data": data if data is not None else {}})

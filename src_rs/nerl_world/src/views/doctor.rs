@@ -349,6 +349,16 @@ fn controller_card(app: &mut NerlWorldApp, ui: &mut Ui) {
                     .on_hover_text("The experiment's csvFilePath is used on the host as written").changed();
             });
             ui.end_row();
+            ui.label("Disconnect");
+            ui.horizontal(|ui| {
+                changed |= ui
+                    .checkbox(&mut s.detach, "keep the run going when the connection drops")
+                    .on_hover_text("A run host on the host owns the run; NerlWorld reconnects, and you can detach and reattach. Off: the run is cancelled when the connection drops")
+                    .changed();
+                ui.label("end an idle run host after");
+                changed |= ui.add(egui::DragValue::new(&mut s.idle_exit_min).range(1..=10080).suffix(" min")).changed();
+            });
+            ui.end_row();
             ui.label("Keep on the host");
             ui.horizontal(|ui| {
                 changed |= ui.add(egui::DragValue::new(&mut s.retention.keep_runs).range(1..=1000).suffix(" runs")).changed();
@@ -358,7 +368,7 @@ fn controller_card(app: &mut NerlWorldApp, ui: &mut Ui) {
             ui.end_row();
         });
         ui.label(
-            RichText::new("NerlWorld logs in with your SSH keys (never a password) and starts `nerlnet bridge` on the host for each run. The inputs are uploaded to the host, the results come back into this workspace. Closing the connection cancels the run.")
+            RichText::new("NerlWorld logs in with your SSH keys (never a password) and starts `nerlnet bridge` on the host for each run. The inputs are uploaded to the host, the results come back into this workspace. With “keep running” the run goes on when the connection drops or NerlWorld closes (reattach from the Run page or Runs › Remote runs).")
                 .size(11.5)
                 .color(col.text_faint),
         );

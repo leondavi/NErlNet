@@ -483,6 +483,7 @@ pub fn remote_checks(input: &RemoteDoctor) -> (Vec<Check>, Option<RemoteFacts>) 
             settings: input.settings.ssh.clone(),
             repo: PathBuf::new(),
         }),
+        remote_args: Vec::new(),
     };
     match bridge_round_trip(&spec) {
         std::result::Result::Ok(rtt) => {
@@ -537,7 +538,7 @@ fn bridge_round_trip(spec: &crate::bridge::BridgeSpec) -> std::result::Result<Du
         let mut exited = None;
         for m in client.poll() {
             match m {
-                BridgeMsg::Event(ev) => {
+                BridgeMsg::Event(ev, _) => {
                     if let BridgeEvent::Ready {
                         protocol,
                         capabilities,

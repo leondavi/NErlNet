@@ -141,7 +141,11 @@ class BridgeServer():
             "workdir_create": lambda a: self.workroot.workdir_create(a.get("run_id"), a.get("files")),
             "results_list": lambda a: self.workroot.results_list(a.get("run_id")),
             "file_read": lambda a: self.workroot.file_read(a.get("run_id"), a.get("name"), a.get("offset", 0),
-                                                           a.get("length", 1024 * 1024)),
+                                                           a.get("length", 1024 * 1024), a.get("area", "results")),
+            "run_spawn": self.run_spawn,
+            "runs_list": lambda a: __import__("runhost").runs_report(self.workroot),
+            "kill_run": lambda a: __import__("runhost").kill_run(self.workroot, a.get("run_id"),
+                                                                 float(a.get("grace_s", 8.0))),
             "preflight": self.preflight,
             "cleanup": lambda a: self.workroot.cleanup(a.get("keep_runs", 10), a.get("keep_days", 14),
                                                        a.get("cache_max_gib", 10), a.get("protect") or ()),
@@ -165,6 +169,12 @@ class BridgeServer():
         facts = host_facts(self.nerlnet_path, self.workroot)
         facts["client_protocol"] = args.get("protocol")
         return facts
+
+    def run_spawn(self, args: dict) -> dict:
+        """Start the detached run host of runs/<run_id> (runhost.py); refused while another run holds the host."""
+        import runhost
+        return runhost.spawn_host(self.workroot, self.nerlnet_path, args.get("run_id"), str(args.get("ui_host") or "?"),
+                                  float(args.get("idle_exit_s", runhost.DEFAULT_IDLE_EXIT_S)))
 
     @staticmethod
     def preflight(args: dict) -> dict:
@@ -225,7 +235,7 @@ class BridgeServer():
             self.emitter.respond_ok(cmd.id, environment_report(self.nerlnet_path))
         elif cmd.name == "cancel":
             self.emitter.respond_ok(cmd.id, self.session.cancel())
-        elif cmd.name == "shutdown":
+        elif cmd.name in ("shutdown", "detach"):
             self.session.cancel()
             if self.worker is not None:
                 self.worker.stop()
@@ -308,6 +318,61 @@ def testing_api_factory():
     return getattr(importlib.import_module(module_name), function or "make")
 
 
+def run_attach(nerlnet_path: str, args) -> int:
+    """`bridge.py --attach RUN_ID`: stdio <-> the run host's socket (see runhost.relay)."""
+    import runhost
+    out = claim_stdout()
+    configure_python_path(nerlnet_path)
+    os.chdir(nerlnet_path)
+    workroot = Workroot(args.workroot) if args.workroot else Workroot()
+    try:
+        return runhost.relay(nerlnet_path, workroot, args.attach, args.from_seq, args.replay, out, sys.stdin,
+                             lambda emitter: BridgeServer(emitter, nerlnet_path, workroot=workroot))
+    except Exception as err:  # an invalid run id, an unsafe work root, ...
+        Emitter(out).emit("error", **describe_exception(err))
+        return 3
+
+
+def run_admin(command: str, nerlnet_path: str, argv, workroot_path=None) -> int:
+    """`runs [--json]`, `kill RUN_ID`, `gc [--keep-runs N --keep-days D --cache-max-gib G]` and the internal
+    `host` (one JSON object on stdout, except `host` which logs to host.log)."""
+    import runhost
+    configure_python_path(nerlnet_path)
+    parser = argparse.ArgumentParser(prog=f"nerlnet bridge {command}")
+    parser.add_argument("--json", action="store_true", help="print one JSON object (the only format)")
+    parser.add_argument("--workroot", default=workroot_path, help=argparse.SUPPRESS)
+    if command in ("kill", "host"):
+        parser.add_argument("run_id", nargs="?" if command == "host" else None)
+    if command == "kill":
+        parser.add_argument("--grace", type=float, default=8.0, help="seconds before SIGKILL (default 8)")
+    if command == "gc":
+        parser.add_argument("--keep-runs", type=int, default=10)
+        parser.add_argument("--keep-days", type=float, default=14)
+        parser.add_argument("--cache-max-gib", type=float, default=10)
+    if command == "host":
+        parser.add_argument("--run-id", dest="host_run_id")
+        parser.add_argument("--ui-host", default="?")
+        parser.add_argument("--idle-exit", type=float, default=runhost.DEFAULT_IDLE_EXIT_S)
+    args = parser.parse_args(argv)
+    workroot = Workroot(args.workroot) if args.workroot else Workroot()
+    if command == "host":
+        os.chdir(nerlnet_path)
+        return runhost.run_host(nerlnet_path, args.host_run_id or args.run_id, args.ui_host, args.idle_exit, workroot,
+                                api_factory=testing_api_factory())
+    try:
+        if command == "runs":
+            report = runhost.runs_report(workroot)
+        elif command == "kill":
+            report = runhost.kill_run(workroot, args.run_id, args.grace)
+        else:
+            report = workroot.cleanup(args.keep_runs, args.keep_days, args.cache_max_gib)
+    except Exception as err:
+        print(json.dumps({"error": str(err), "kind": type(err).__name__, "hint": getattr(err, "hint", "")}), flush=True)
+        return 1
+    print(json.dumps(report), flush=True)
+    return 0
+
+
 def run_probe(nerlnet_path: str, argv) -> int:
     """`bridge.py probe [--json] [--bind IP:PORT]...`: the host facts NerlWorld's Doctor checks (one JSON line)."""
     from probe import parse_bind, probe_report
@@ -330,14 +395,25 @@ def main(argv=None) -> int:
     parser.add_argument("--nerlnet-path", default=default_nerlnet_path_from_env(),
                         help="root of the NErlNet checkout (default: $NERLNET_HOME, else $NERLNET_PATH, "
                              "else two levels above this file)")
-    parser.add_argument("command", nargs="?", choices=["stdio", "probe"], default="stdio",
-                        help="stdio (default): serve the protocol on stdin/stdout; probe: print the host facts")
+    parser.add_argument("command", nargs="?", choices=["stdio", "probe", "runs", "kill", "gc", "host"], default="stdio",
+                        help="stdio (default): serve the protocol on stdin/stdout; probe: print the host facts; "
+                             "runs: list the runs of this host; kill RUN_ID: stop a run host; gc: apply retention; "
+                             "host: a run host (started by run_spawn)")
+    parser.add_argument("--attach", metavar="RUN_ID", help="relay stdio to the run host of RUN_ID (detached runs)")
+    parser.add_argument("--from-seq", type=int, default=1, help="with --attach: replay from this sequence number")
+    parser.add_argument("--replay", choices=["full", "state", "none"], default="full",
+                        help="with --attach: full replay, or state (every non-log event and the last 2000 log lines)")
+    parser.add_argument("--workroot", help=argparse.SUPPRESS)
     args, rest = parser.parse_known_args(argv)
     nerlnet_path = os.path.abspath(args.nerlnet_path)
     if args.command == "probe":
         return run_probe(nerlnet_path, rest)
+    if args.command in ("runs", "kill", "gc", "host"):
+        return run_admin(args.command, nerlnet_path, rest, args.workroot)
     if rest:
         parser.error(f"unrecognized arguments: {' '.join(rest)}")
+    if args.attach:
+        return run_attach(nerlnet_path, args)
 
     emitter = Emitter(claim_stdout())
     configure_python_path(nerlnet_path)

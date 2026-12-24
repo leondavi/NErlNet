@@ -42,11 +42,42 @@ fn controls(app: &mut NerlWorldApp, ui: &mut Ui) {
         |ui| {
             if busy {
                 let cancelling = app.runs.run.as_ref().is_some_and(ActiveRun::is_cancelling);
+                let detached_run = app
+                    .runs
+                    .run
+                    .as_ref()
+                    .and_then(|r| r.remote.as_ref())
+                    .is_some_and(|r| r.detached_mode && r.attach.spawned);
                 let label = if app.sweep.is_some() {
                     format!("{} Stop sweep", nerl_theme::icons::STOP)
+                } else if detached_run {
+                    format!("{} Stop on host", nerl_theme::icons::STOP)
                 } else {
                     format!("{} Cancel", nerl_theme::icons::STOP)
                 };
+                if detached_run {
+                    let state = app.runs.run.as_ref().map(|r| r.state.clone());
+                    let attached = app
+                        .runs
+                        .run
+                        .as_ref()
+                        .and_then(|r| r.remote.as_ref())
+                        .is_some_and(|r| r.attach.attached);
+                    if matches!(state, Some(RunState::Detached | RunState::Disconnected)) {
+                        if primary_button(ui, "Reattach").clicked() {
+                            app.runs.reattach_now();
+                        }
+                    } else if attached
+                        && ui
+                            .button("Detach")
+                            .on_hover_text("Let go of the run: it continues on the host (reattach here or from Runs › Remote runs)")
+                            .clicked()
+                    {
+                        if let Err(e) = app.runs.detach() {
+                            app.toasts.warn(e);
+                        }
+                    }
+                }
                 if ui
                     .add_enabled(
                         !cancelling,
@@ -339,6 +370,33 @@ fn dashboard(app: &mut NerlWorldApp, ui: &mut Ui) {
                         .on_hover_text("The run's work directory on the host");
                 }
             });
+            if run.state == RunState::Disconnected {
+                let next = r
+                    .attach
+                    .next_attempt
+                    .map(|t| {
+                        t.saturating_duration_since(std::time::Instant::now())
+                            .as_secs()
+                    })
+                    .unwrap_or(0);
+                let text = if r.attach.gave_up {
+                    format!("Connection to {} lost for 30 minutes – the run may still go on there. Reattach, or Stop on host.", r.label)
+                } else {
+                    format!(
+                        "Connection to {} lost – the experiment continues there; reconnecting (attempt {}, next in {next} s)…",
+                        r.label, r.attach.attempt
+                    )
+                };
+                ui.label(RichText::new(text).color(palette::WARNING));
+            } else if run.state == RunState::Detached {
+                ui.label(
+                    RichText::new(format!(
+                        "Detached – the run continues on {}. Reattach to follow it, or Stop on host.",
+                        r.label
+                    ))
+                    .color(col.text_weak),
+                );
+            }
             ui.add_space(6.0);
         }
 

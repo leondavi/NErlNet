@@ -28,6 +28,46 @@ pub struct PreparedRun {
     pub exp: Experiment,
 }
 
+impl PreparedRun {
+    /// A run folder written by [`prepare`], read back (reattaching to a detached remote run
+    /// after NerlWorld was closed): its manifest and config copies.
+    pub fn load(dir: &Path) -> Result<PreparedRun, String> {
+        let text = std::fs::read_to_string(dir.join("manifest.json"))
+            .map_err(|e| format!("cannot read {}: {e}", dir.join("manifest.json").display()))?;
+        let manifest: Manifest =
+            serde_json::from_str(&text).map_err(|e| format!("manifest.json is invalid: {e}"))?;
+        let copy = |kind: &str| {
+            manifest
+                .configs
+                .iter()
+                .find(|f| f.kind == kind)
+                .map(|f| dir.join(&f.copy))
+                .ok_or_else(|| format!("the manifest lists no {kind} copy"))
+        };
+        let configs = [copy("dc")?, copy("conn")?, copy("exp")?];
+        let set = ConfigSet::load(Some(&configs[0]), Some(&configs[1]), Some(&configs[2]));
+        if let Some((k, e)) = set.load_errors.first() {
+            return Err(format!("{}: {e}", k.label()));
+        }
+        let (Some(dc), Some(exp)) = (set.dc, set.exp) else {
+            return Err("the run's configs could not be read".into());
+        };
+        Ok(PreparedRun {
+            dir: dir.to_path_buf(),
+            configs,
+            csv: (!manifest.csv.is_empty()).then(|| PathBuf::from(&manifest.csv)),
+            experiment_name: manifest.experiment_name.clone(),
+            variant: Variant {
+                label: manifest.variant.clone(),
+                ..Default::default()
+            },
+            manifest,
+            dc: dc.value,
+            exp: exp.value,
+        })
+    }
+}
+
 /// Inputs of [`prepare`].
 pub struct PrepareInput<'a> {
     pub set: &'a ConfigSet,

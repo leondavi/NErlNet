@@ -124,8 +124,12 @@ folder (*Fetching results*). What was sent is kept in the run folder's
 `controller` section. The Doctor adds *Remote controller* checks and *Test
 connection*; in this mode the main server device's IP must be an address of
 the host, not of this computer. Logins use SSH keys only (`BatchMode=yes`).
-A dropped connection cancels the run. Setup, settings, security model and
-troubleshooting: [docs/RemoteController.md](../../docs/RemoteController.md).
+On the host a run host owns the run, so the run goes on when the connection
+drops: NerlWorld reconnects and replays what it missed; **Detach** /
+**Reattach** / **Stop on host** are on the Run page, and **Runs › Remote runs**
+reattaches to or fetches the results of the host's runs after NerlWorld
+restarted (`remote.json` in the run folder). Setup, settings, security model
+and troubleshooting: [docs/RemoteController.md](../../docs/RemoteController.md).
 
 ## A run folder
 
@@ -142,6 +146,7 @@ troubleshooting: [docs/RemoteController.md](../../docs/RemoteController.md).
 ├── figures/*.svg            loss curves, confusion matrices, FL accuracy when reported (+ “Save PNG” screenshots)
 ├── monitor/                 monitoring recordings made during the run
 ├── remote/                  remote runs: configs as sent to the host + bundle.json (files, sha256, sources)
+├── remote.json              remote runs: run id, host, work directory, last event (reattach)
 └── nerlworld_console.log
 ```
 

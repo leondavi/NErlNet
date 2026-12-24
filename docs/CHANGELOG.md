@@ -20,9 +20,22 @@ Development continues on the 1.7.x line.
   -R`, `nerlnet upgrade`). Logins use your SSH keys with `BatchMode=yes`; no password is asked or
   stored and no secret is put on a command line. This is the attached mode: a dropped connection
   cancels the run, as closing NerlWorld does during a local run.
-- **Bridge protocol 2** (`src_py/nerlWorldBridge`): `hello`, `preflight`, `stage_query`,
-  `stage_put`, `workdir_create`, `results_list`, `file_read` and `cleanup`; `init` accepts
-  `base_dir`; `ready` lists `capabilities`. Protocol 1 commands and events are unchanged.
+- **Remote runs survive the connection.** On the main server's host each run is owned by a run
+  host started detached from the SSH login (`run_spawn`, src_py/nerlWorldBridge/runhost.py); it
+  numbers and keeps every event (`events.ndjson`), never cancels the run when NerlWorld goes away,
+  and holds a host lock (one run per host: "busy: run X started at T from H"). When the connection
+  drops, NerlWorld reconnects with backoff (2 s … 60 s, for 30 minutes), replays the events it
+  missed and resends commands that did not arrive (the host ignores ids it has handled). The Run
+  page has **Detach**, **Reattach** and **Stop on host**; after NerlWorld restarts, **Runs › Remote
+  runs** lists the host's runs to reattach (state replay), fetch results (also of runs started
+  from another computer) or stop them. Stop on host and a cancel that does not stop in time run
+  `nerlnet bridge kill` on the host, which checks the run host's pid against its start time.
+  `nerlnet bridge --attach RUN_ID`, `runs --json`, `kill RUN_ID` and `gc` are the host side;
+  `controller.ssh.detach` (default on) and `idle_exit_min` are the settings.
+- **Bridge protocol 2** (`src_py/nerlWorldBridge`, bridge 1.3): `hello`, `preflight`,
+  `stage_query`, `stage_put`, `workdir_create`, `results_list`, `file_read`, `cleanup`,
+  `run_spawn`, `runs_list`, `kill_run` and `detach`; `init` accepts `base_dir`; `ready` lists
+  `capabilities`; a run host's lines carry a sequence number (`seq`, `replay` while replaying). Protocol 1 commands and events are unchanged.
   `nerlnet bridge` (scripts/nerlnet_bridge.sh) starts the bridge with the Nerlnet venv and keeps
   stdout for the protocol; `nerlnet bridge probe --json` prints the host facts.
 - NerlWorld writes bridge commands from a writer thread, so a slow connection never blocks the

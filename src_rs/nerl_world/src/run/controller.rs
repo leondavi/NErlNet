@@ -83,6 +83,10 @@ pub enum RunState {
     Staging,
     /// Remote run: copying the results back into the run folder.
     Fetching,
+    /// Detached remote run: the connection dropped; reconnecting (the run goes on on the host).
+    Disconnected,
+    /// Detached remote run: NerlWorld let go of it; it runs on the host (Reattach / Stop on host).
+    Detached,
     Finished(Outcome),
 }
 
@@ -100,6 +104,8 @@ impl RunState {
             RunState::Connecting => "Connecting to the main server host",
             RunState::Staging => "Uploading inputs",
             RunState::Fetching => "Fetching results",
+            RunState::Disconnected => "Connection lost – reconnecting",
+            RunState::Detached => "Running on the host (detached)",
             RunState::Finished(Outcome::Completed) => "Completed",
             RunState::Finished(Outcome::Failed) => "Failed",
             RunState::Finished(Outcome::Cancelled) => "Cancelled",
@@ -159,9 +165,44 @@ pub struct ActiveRun {
 enum RemoteStep {
     /// hello answer and the devices that did not answer from the host.
     Connected(Result<(Value, Vec<String>), BridgeError>),
-    /// work directory, bundle, upload report.
-    Staged(Result<(String, Bundle, UploadReport), BridgeError>),
+    /// work directory, bundle, upload report, run host started (detached runs).
+    Staged(Result<(String, Bundle, UploadReport, bool), BridgeError>),
     Fetched(Result<Vec<PathBuf>, BridgeError>),
+}
+
+/// Reconnect backoff of a detached run: 2, 4, 8 … 60 s, for up to 30 minutes.
+pub const RECONNECT_GIVE_UP: Duration = Duration::from_secs(30 * 60);
+
+pub fn reconnect_delay(attempt: u32) -> Duration {
+    Duration::from_secs((2u64 << attempt.min(5)).min(60))
+}
+
+/// The connection of a detached run (bridge 1.3 run host, `--attach`).
+#[derive(Clone, Debug, Default)]
+pub struct AttachState {
+    /// The run host was started (from then on the bridge connection is an `--attach` relay).
+    pub spawned: bool,
+    /// The connection announced `attached` (it is not just an ssh that may still fail).
+    pub attached: bool,
+    /// Lines up to `replay_done` are replayed.
+    pub replaying: bool,
+    /// The host is alive (`attached.host_alive`).
+    pub host_alive: bool,
+    /// The highest sequence number received.
+    pub last_seq: u64,
+    /// The highest command id the host has received.
+    pub host_last_cmd_id: u64,
+    /// The highest response id seen (replayed or live).
+    pub max_seen_id: u64,
+    /// When the connection dropped, reconnect attempts so far, next attempt, given up.
+    pub lost_since: Option<Instant>,
+    pub attempt: u32,
+    pub next_attempt: Option<Instant>,
+    pub gave_up: bool,
+    /// The user detached (or another NerlWorld took over): no reconnect.
+    pub user_detach: bool,
+    /// Replay mode of the next attach (`state` after a NerlWorld restart).
+    pub next_replay: &'static str,
 }
 
 /// State of a remote run (see [`crate::remote`]).
@@ -187,11 +228,83 @@ pub struct RemoteRun {
     fetched: bool,
     /// The last stderr lines (ssh's own messages explain a failed connection).
     stderr_tail: VecDeque<String>,
+    /// The run runs in a run host on the host (bridge capability `detach` and `detach: true`).
+    pub detached_mode: bool,
+    pub attach: AttachState,
+    /// Commands sent and not answered yet (resent after a reconnect, with their ids).
+    sent: std::collections::BTreeMap<u64, (String, Value)>,
+    /// The run finished on the host (the outcome), possibly while disconnected.
+    finished_seen: Option<Outcome>,
+    /// When remote.json was last written.
+    saved_at: Option<Instant>,
 }
 
 impl RemoteRun {
     pub fn is_busy(&self) -> bool {
         self.task.is_some()
+    }
+
+    fn new(label: String, run_id: String, preflight: Vec<(String, String)>) -> RemoteRun {
+        RemoteRun {
+            label,
+            run_id,
+            progress: Arc::new(Progress::default()),
+            host: Value::Null,
+            workdir: String::new(),
+            upload: None,
+            csv_rel: String::new(),
+            preflight,
+            cancel: Arc::new(AtomicBool::new(false)),
+            task: None,
+            pending_outcome: None,
+            fetched: false,
+            stderr_tail: VecDeque::new(),
+            detached_mode: false,
+            attach: AttachState {
+                next_replay: "full",
+                ..Default::default()
+            },
+            sent: Default::default(),
+            finished_seen: None,
+            saved_at: None,
+        }
+    }
+}
+
+/// `remote.json` in a run folder: how to find a detached run on its host again.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RemoteRecord {
+    pub run_id: String,
+    pub label: String,
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub user: String,
+    #[serde(default)]
+    pub port: u16,
+    #[serde(default)]
+    pub workdir: String,
+    #[serde(default)]
+    pub last_seq: u64,
+    /// running | disconnected | detached | finished
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub experiment_name: String,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+pub const REMOTE_RECORD: &str = "remote.json";
+
+impl RemoteRecord {
+    pub fn load(dir: &std::path::Path) -> Option<RemoteRecord> {
+        serde_json::from_str(&std::fs::read_to_string(dir.join(REMOTE_RECORD)).ok()?).ok()
+    }
+
+    /// Not finished locally: the run may still run (or have results) on its host.
+    pub fn pending(&self) -> bool {
+        self.state != "finished"
     }
 }
 
@@ -280,25 +393,15 @@ impl RunController {
                 SOURCE,
                 format!("Main server connection: SSH to {}", spec.target.label()),
             );
-            run.remote = Some(RemoteRun {
-                label: spec.target.label(),
-                run_id: Some(crate::remote::run_id_for(&run.prepared.dir))
+            run.remote = Some(RemoteRun::new(
+                spec.target.label(),
+                Some(crate::remote::run_id_for(&run.prepared.dir))
                     .filter(|id| crate::remote::ssh::valid_run_id(id))
                     .unwrap_or_else(|| {
                         format!("run-{}", chrono::Local::now().format("%Y%m%d-%H%M%S"))
                     }),
-                progress: Arc::new(Progress::default()),
-                host: Value::Null,
-                workdir: String::new(),
-                upload: None,
-                csv_rel: String::new(),
                 preflight,
-                cancel: Arc::new(AtomicBool::new(false)),
-                task: None,
-                pending_outcome: None,
-                fetched: false,
-                stderr_tail: VecDeque::new(),
-            });
+            ));
             request_spawn(&mut run);
         } else if preflight.is_empty() {
             request_spawn(&mut run);
@@ -382,6 +485,13 @@ impl RunController {
         if let Some(run) = &mut self.run {
             if let Some(r) = &run.remote {
                 r.cancel.store(true, Ordering::SeqCst);
+            }
+            let detached = run.remote.as_ref().is_some_and(|r| r.detached_mode);
+            if detached && matches!(run.state, RunState::Disconnected | RunState::Detached) {
+                // nothing is attached: stop the run host directly
+                stop_on_host(run);
+                finalize(run, Outcome::Cancelled, &mut notices, &mut self.retiring);
+                return;
             }
             match run.state {
                 RunState::Finished(_) => {}
@@ -482,13 +592,239 @@ impl RunController {
                     SOURCE,
                     "The ApiServer did not stop in time; killing the bridge",
                 );
+                if run.remote.as_ref().is_some_and(|r| r.detached_mode) {
+                    // killing the local ssh would leave the run host running
+                    stop_on_host(run);
+                }
                 if let Some(b) = &mut run.bridge {
                     b.kill();
                 }
                 finalize(run, Outcome::Cancelled, &mut notices, &mut self.retiring);
             }
         }
+        reconnect_step(run);
+        save_remote_record(run, false);
         notices
+    }
+
+    /// Detached remote run: let go of it (it continues on the host).
+    pub fn detach(&mut self) -> Result<(), String> {
+        let Some(run) = &mut self.run else {
+            return Err("no run".into());
+        };
+        let ok = run
+            .remote
+            .as_ref()
+            .is_some_and(|r| r.detached_mode && r.attach.attached)
+            && !run.state.is_finished();
+        if !ok {
+            return Err("only an attached remote run can be detached".into());
+        }
+        if let Some(r) = &mut run.remote {
+            r.attach.user_detach = true;
+        }
+        run.console
+            .info(SOURCE, "Detaching – the run continues on the host");
+        if let Some(b) = &mut run.bridge {
+            let _ = b.send("detach", json!({"end": false}));
+        }
+        Ok(())
+    }
+
+    /// Detached remote run: connect again now (after a detach, or when reconnecting gave up).
+    pub fn reattach_now(&mut self) {
+        let Some(run) = &mut self.run else { return };
+        if !matches!(run.state, RunState::Detached | RunState::Disconnected) {
+            return;
+        }
+        if let Some(r) = &mut run.remote {
+            r.attach.user_detach = false;
+            r.attach.gave_up = false;
+            r.attach.attempt = 0;
+            r.attach.lost_since = Some(Instant::now());
+            r.attach.next_attempt = Some(Instant::now());
+        }
+        run.state = RunState::Disconnected;
+    }
+
+    /// Reattach to a detached run whose NerlWorld was closed: the run folder (configs,
+    /// manifest, remote.json) and the run host on the main server's host.
+    pub fn reattach(
+        &mut self,
+        prepared: PreparedRun,
+        record: &RemoteRecord,
+        spec: BridgeSpec,
+        options: RunOptions,
+        waker: Waker,
+    ) {
+        if let Some(old) = self.run.take() {
+            if let Some(b) = old.bridge {
+                self.retiring.push(b);
+            }
+        }
+        let mut console = LogBuffer::default();
+        console.info(
+            SOURCE,
+            format!(
+                "Reattaching to run {} on {} ({})",
+                record.run_id,
+                record.label,
+                crate::paths::display(&prepared.dir)
+            ),
+        );
+        let timeline = Timeline::build(&prepared.exp);
+        let entities = EntityBoard::build(&prepared.dc, &prepared.exp);
+        let record_run = RunRecord {
+            experiment_name: prepared.experiment_name.clone(),
+            ..Default::default()
+        };
+        let mut remote = RemoteRun::new(record.label.clone(), record.run_id.clone(), Vec::new());
+        remote.detached_mode = true;
+        remote.attach.spawned = true;
+        remote.workdir = record.workdir.clone();
+        remote.attach.lost_since = Some(Instant::now());
+        remote.attach.next_attempt = Some(Instant::now());
+        remote.attach.next_replay = "state";
+        self.run = Some(ActiveRun {
+            prepared,
+            state: RunState::Disconnected,
+            timeline,
+            entities,
+            record: record_run,
+            fl_live: Vec::new(),
+            errors: Vec::new(),
+            console,
+            started: Instant::now(),
+            finished: None,
+            current_phase: None,
+            has_next_phase: true,
+            step_mode: false,
+            live_stats: None,
+            sessions_supported: Some(true),
+            ends_session: false,
+            remote: Some(remote),
+            bridge: None,
+            spec,
+            options,
+            pending: HashMap::new(),
+            cancel_at: None,
+            preflight_rx: None,
+            spawn_at: None,
+            waker,
+        });
+    }
+}
+
+/// Detached run, disconnected: try again when the backoff allows it.
+fn reconnect_step(run: &mut ActiveRun) {
+    if run.state != RunState::Disconnected || run.bridge.is_some() {
+        return;
+    }
+    let Some(r) = &mut run.remote else { return };
+    if r.attach.gave_up || r.attach.user_detach {
+        return;
+    }
+    let now = Instant::now();
+    if r.attach
+        .lost_since
+        .is_some_and(|t| now.duration_since(t) > RECONNECT_GIVE_UP)
+    {
+        r.attach.gave_up = true;
+        run.console.error(
+            SOURCE,
+            "Could not reconnect for 30 minutes – the run may still go on on the host: Reattach, or Stop on host",
+        );
+        return;
+    }
+    if r.attach.next_attempt.is_some_and(|t| now < t) {
+        return;
+    }
+    r.attach.attempt += 1;
+    r.attach.next_attempt = Some(now + reconnect_delay(r.attach.attempt));
+    let from = r.attach.last_seq + 1;
+    let mode = r.attach.next_replay;
+    spawn_attach(run, from, mode);
+}
+
+/// Open the event connection of a detached run: `nerlnet bridge --attach <id> --from-seq N`.
+fn spawn_attach(run: &mut ActiveRun, from_seq: u64, replay: &str) {
+    let Some(r) = &mut run.remote else { return };
+    r.attach.attached = false;
+    r.attach.replaying = false;
+    let mut spec = run.spec.clone();
+    spec.remote_args = vec![
+        "--attach".into(),
+        r.run_id.clone(),
+        "--from-seq".into(),
+        from_seq.to_string(),
+        "--replay".into(),
+        replay.to_string(),
+    ];
+    match BridgeClient::spawn(&spec, run.waker.clone()) {
+        Ok(b) => {
+            run.console.info(
+                SOURCE,
+                format!(
+                    "Attaching to run {} on {} (from event {from_seq}, {replay} replay)",
+                    r.run_id, r.label
+                ),
+            );
+            run.bridge = Some(b);
+        }
+        Err(e) => run.console.error(SOURCE, format!("cannot attach: {e}")),
+    }
+}
+
+/// `nerlnet bridge kill <run id>` on the host, in the background (a local ssh kill alone
+/// would leave the run host running).
+fn stop_on_host(run: &mut ActiveRun) {
+    let (Some(r), Some(spec)) = (&run.remote, &run.spec.remote) else {
+        return;
+    };
+    run.console
+        .warn(SOURCE, format!("Stopping run {} on {}…", r.run_id, r.label));
+    let spec = spec.clone();
+    let run_id = r.run_id.clone();
+    std::thread::spawn(move || {
+        let _ = crate::remote::admin(&spec, &["kill", &run_id, "--json"], Duration::from_secs(60));
+    });
+}
+
+/// Keep `remote.json` in the run folder current (every few seconds, or now with `force`).
+fn save_remote_record(run: &mut ActiveRun, force: bool) {
+    let (Some(r), Some(spec)) = (&mut run.remote, &run.spec.remote) else {
+        return;
+    };
+    if !r.detached_mode || r.run_id.is_empty() {
+        return;
+    }
+    if !force
+        && r.saved_at
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(3))
+    {
+        return;
+    }
+    r.saved_at = Some(Instant::now());
+    let state = match run.state {
+        RunState::Finished(_) => "finished",
+        RunState::Disconnected => "disconnected",
+        RunState::Detached => "detached",
+        _ => "running",
+    };
+    let rec = RemoteRecord {
+        run_id: r.run_id.clone(),
+        label: r.label.clone(),
+        host: spec.target.host.clone(),
+        user: spec.target.user.clone(),
+        port: spec.target.port,
+        workdir: r.workdir.clone(),
+        last_seq: r.attach.last_seq,
+        state: state.into(),
+        experiment_name: run.prepared.experiment_name.clone(),
+        updated_at: chrono::Local::now().to_rfc3339(),
+    };
+    if let Ok(text) = serde_json::to_string_pretty(&rec) {
+        let _ = crate::config::write_atomic(&run.prepared.dir.join(REMOTE_RECORD), &text);
     }
 }
 
@@ -574,9 +910,17 @@ fn send(run: &mut ActiveRun, cmd: &str, args: Value) {
     let Some(bridge) = &mut run.bridge else {
         return;
     };
+    let keep = run
+        .remote
+        .as_ref()
+        .is_some_and(|r| r.detached_mode)
+        .then(|| args.clone());
     match bridge.send(cmd, args) {
         Ok(id) => {
             run.pending.insert(id, cmd.to_string());
+            if let (Some(args), Some(r)) = (keep, &mut run.remote) {
+                r.sent.insert(id, (cmd.to_string(), args));
+            }
         }
         Err(e) => run
             .console
@@ -637,8 +981,32 @@ fn handle(
     notices: &mut Vec<RunNotice>,
     retiring: &mut Vec<BridgeClient>,
 ) {
+    let attach_mode = run
+        .remote
+        .as_ref()
+        .is_some_and(|r| r.detached_mode && r.attach.spawned);
     match msg {
-        BridgeMsg::Event(ev) => handle_event(run, *ev, notices, retiring),
+        BridgeMsg::Event(ev, env) if attach_mode => {
+            if let Some(r) = &mut run.remote {
+                if let Some(s) = env.seq {
+                    r.attach.last_seq = r.attach.last_seq.max(s);
+                }
+                if let BridgeEvent::Response { id, .. } = &*ev {
+                    r.attach.max_seen_id = r.attach.max_seen_id.max(*id);
+                    r.sent.remove(id);
+                }
+            }
+            match *ev {
+                // the run host's ready (replayed): the run is driven by attached / replay_done
+                BridgeEvent::Ready { .. } => {}
+                ev @ (BridgeEvent::Attached { .. }
+                | BridgeEvent::ReplayDone { .. }
+                | BridgeEvent::Detached { .. }
+                | BridgeEvent::HostExited { .. }) => on_relay_event(run, ev, notices, retiring),
+                ev => handle_event(run, ev, notices, retiring),
+            }
+        }
+        BridgeMsg::Event(ev, _) => handle_event(run, *ev, notices, retiring),
         BridgeMsg::BadLine { line, error } => run.console.warn(
             "bridge",
             format!("unparsable protocol line ({error}): {line}"),
@@ -658,7 +1026,18 @@ fn handle(
             run.console.push(Level::guess(&l), src, l)
         }
         BridgeMsg::Exited(_) if run.state == RunState::Fetching => {
-            // the fetch task reports the lost connection and finalizes the run
+            // the fetch task reports the lost connection and finalizes the run (or reconnects)
+            if attach_mode {
+                if let Some(b) = run.bridge.take() {
+                    retiring.push(b);
+                }
+            }
+        }
+        BridgeMsg::Exited(code) if attach_mode => {
+            if let Some(b) = run.bridge.take() {
+                retiring.push(b);
+            }
+            on_attach_exited(run, code, notices, retiring);
         }
         BridgeMsg::Exited(code) => {
             let outcome = if run.cancel_at.is_some() {
@@ -748,17 +1127,7 @@ fn handle_event(
         BridgeEvent::Response { id, ok, data, .. } => {
             let cmd = run.pending.remove(&id).unwrap_or_default();
             match (cmd.as_str(), ok) {
-                ("init", true) => {
-                    if run.step_mode {
-                        send(run, "send_jsons", json!({}));
-                        run.state = RunState::SendingJsons;
-                    } else {
-                        let end = run.options.end_session_after_run && run.sessions_supported == Some(true);
-                        run.ends_session = end;
-                        send(run, "run_all", run_all_args(end));
-                        run.state = RunState::Running;
-                    }
-                }
+                ("init", true) => start_after_init(run),
                 ("init", false) | ("send_jsons", false) => finalize(run, Outcome::Failed, notices, retiring),
                 ("send_jsons", true) => {
                     run.state = RunState::Paused;
@@ -906,8 +1275,234 @@ fn handle_event(
             };
             finish(run, outcome, notices, retiring);
         }
-        BridgeEvent::Unknown => {}
+        BridgeEvent::Attached { .. }
+        | BridgeEvent::ReplayDone { .. }
+        | BridgeEvent::Detached { .. }
+        | BridgeEvent::HostExited { .. }
+        | BridgeEvent::Unknown => {}
     }
+}
+
+/// The ApiServer is initialized: send the configs (step mode) or run everything.
+fn start_after_init(run: &mut ActiveRun) {
+    if run.step_mode {
+        send(run, "send_jsons", json!({}));
+        run.state = RunState::SendingJsons;
+    } else {
+        let end = run.options.end_session_after_run && run.sessions_supported == Some(true);
+        run.ends_session = end;
+        send(run, "run_all", run_all_args(end));
+        run.state = RunState::Running;
+    }
+}
+
+/// The relay's own events of a detached run.
+fn on_relay_event(
+    run: &mut ActiveRun,
+    ev: BridgeEvent,
+    notices: &mut Vec<RunNotice>,
+    retiring: &mut Vec<BridgeClient>,
+) {
+    let Some(r) = &mut run.remote else { return };
+    match ev {
+        BridgeEvent::Attached {
+            last_cmd_id,
+            host_alive,
+            host_state,
+            last_seq,
+            ..
+        } => {
+            let was_lost = r.attach.lost_since.is_some() && run.state == RunState::Disconnected;
+            r.attach.attached = true;
+            r.attach.replaying = true;
+            r.attach.host_alive = host_alive;
+            r.attach.host_last_cmd_id = r.attach.host_last_cmd_id.max(last_cmd_id);
+            r.attach.lost_since = None;
+            r.attach.attempt = 0;
+            r.attach.next_attempt = None;
+            r.attach.gave_up = false;
+            r.stderr_tail.clear();
+            let next = r
+                .attach
+                .host_last_cmd_id
+                .max(r.attach.max_seen_id)
+                .max(r.sent.keys().last().copied().unwrap_or(0))
+                + 1;
+            let label = r.label.clone();
+            if let Some(b) = &run.bridge {
+                b.set_next_id(next);
+            }
+            if !host_alive {
+                run.console.warn(
+                    SOURCE,
+                    format!("The run host on {label} has ended ({host_state}); replaying its log (up to event {last_seq})"),
+                );
+            } else if was_lost {
+                run.console.ok(SOURCE, format!("Reconnected to {label}"));
+            } else {
+                run.console
+                    .ok(SOURCE, format!("Attached to the run on {label}"));
+            }
+        }
+        BridgeEvent::ReplayDone {
+            last_cmd_id,
+            session,
+            inflight,
+            ..
+        } => {
+            r.attach.replaying = false;
+            r.attach.next_replay = "full";
+            r.attach.host_last_cmd_id = r.attach.host_last_cmd_id.max(last_cmd_id);
+            let host_last = r.attach.host_last_cmd_id;
+            let next = host_last
+                .max(r.attach.max_seen_id)
+                .max(r.sent.keys().last().copied().unwrap_or(0))
+                + 1;
+            if let Some(b) = &run.bridge {
+                b.set_next_id(next);
+            }
+            if let Some(outcome) = r.finished_seen {
+                if !r.fetched {
+                    finish(run, outcome, notices, retiring);
+                }
+                return;
+            }
+            if !r.attach.host_alive {
+                return; // host_exited follows
+            }
+            // commands the host is still executing: their answers drive the run as usual
+            for (id, name) in inflight {
+                run.pending.entry(id).or_insert(name);
+            }
+            if host_last == 0 && r.sent.is_empty() {
+                // a new run host: start the experiment
+                let args = init_args(run);
+                send(run, "init", args);
+                run.state = RunState::Initializing;
+                return;
+            }
+            if r.sent.is_empty() && session == "initialized" {
+                // NerlWorld went away between init and the run: start it now
+                start_after_init(run);
+                save_remote_record(run, true);
+                return;
+            }
+            let resend: Vec<(u64, String, Value)> = r
+                .sent
+                .iter()
+                .filter(|(id, _)| **id > host_last)
+                .map(|(id, (c, a))| (*id, c.clone(), a.clone()))
+                .collect();
+            for (id, cmd, args) in resend {
+                run.console.info(
+                    SOURCE,
+                    format!("Resending '{cmd}' (it did not reach the host)"),
+                );
+                if let Some(b) = &mut run.bridge {
+                    let _ = b.send_with_id(id, &cmd, args);
+                }
+            }
+            if matches!(
+                run.state,
+                RunState::Connecting | RunState::Disconnected | RunState::Detached
+            ) {
+                run.state = RunState::Running;
+            }
+            save_remote_record(run, true);
+        }
+        BridgeEvent::HostExited { code } => {
+            r.attach.host_alive = false;
+            if run.state.is_finished() || run.state == RunState::Fetching {
+                return;
+            }
+            match r.finished_seen {
+                Some(outcome) => {
+                    if !r.fetched {
+                        finish(run, outcome, notices, retiring);
+                    }
+                }
+                None => {
+                    let label = r.label.clone();
+                    run.errors.push(BridgeError {
+                        kind: "RunHostExited".into(),
+                        message: format!(
+                            "the run host on {label} ended (exit code {}) before the run finished",
+                            code.map(|c| c.to_string()).unwrap_or_else(|| "none".into())
+                        ),
+                        hint: "It was stopped (nerlnet bridge kill), crashed, or the host restarted; the results it wrote are fetched. See host.log in the run's work directory on the host.".into(),
+                        ..Default::default()
+                    });
+                    finish(run, Outcome::Failed, notices, retiring);
+                }
+            }
+        }
+        BridgeEvent::Detached { reason } => {
+            if reason.contains("another") {
+                r.attach.user_detach = true;
+            }
+            run.console.warn(SOURCE, format!("Detached: {reason}"));
+        }
+        _ => {}
+    }
+}
+
+/// The event connection of a detached run ended.
+fn on_attach_exited(
+    run: &mut ActiveRun,
+    code: Option<i32>,
+    notices: &mut Vec<RunNotice>,
+    retiring: &mut Vec<BridgeClient>,
+) {
+    if run.state.is_finished() {
+        return;
+    }
+    let Some(r) = &mut run.remote else { return };
+    let tail: Vec<String> = r.stderr_tail.drain(..).collect();
+    if run.cancel_at.is_some() {
+        stop_on_host(run);
+        finalize(run, Outcome::Cancelled, notices, retiring);
+        return;
+    }
+    if r.attach.user_detach {
+        let label = r.label.clone();
+        run.state = RunState::Detached;
+        run.console.ok(
+            SOURCE,
+            format!("Detached – the run continues on {label} (Reattach here, or later from Runs › Remote runs)"),
+        );
+        save_remote_record(run, true);
+        return;
+    }
+    if !r.attach.attached && run.state == RunState::Disconnected {
+        // a reconnect attempt that failed
+        if let Some(spec) = &run.spec.remote {
+            let e = crate::remote::ssh_errors::error_for(code, &tail.join("\n"), &spec.target);
+            let wait = r
+                .attach
+                .next_attempt
+                .map(|t| t.saturating_duration_since(Instant::now()).as_secs())
+                .unwrap_or(0);
+            run.console.warn(
+                SOURCE,
+                format!(
+                    "Reconnect attempt {} failed: {} – next try in {wait} s",
+                    r.attach.attempt, e.message
+                ),
+            );
+        }
+        return;
+    }
+    let label = r.label.clone();
+    r.attach.attached = false;
+    r.attach.lost_since = Some(Instant::now());
+    r.attach.attempt = 0;
+    r.attach.next_attempt = Some(Instant::now() + reconnect_delay(0));
+    run.state = RunState::Disconnected;
+    run.console.warn(
+        SOURCE,
+        format!("Connection to {label} lost – the experiment continues there; reconnecting…"),
+    );
+    save_remote_record(run, true);
 }
 
 /// The run is over on the bridge's side: a remote run fetches its results
@@ -926,8 +1521,19 @@ fn finish(
         finalize(run, outcome, notices, retiring);
         return;
     };
+    if r.detached_mode && r.attach.spawned {
+        r.finished_seen.get_or_insert(outcome);
+    }
     let Some(req) = requester.filter(|q| q.is_alive() && !r.fetched && !r.workdir.is_empty())
     else {
+        if r.detached_mode
+            && r.attach.spawned
+            && !r.fetched
+            && run.cancel_at.is_none()
+            && matches!(run.state, RunState::Disconnected | RunState::Detached)
+        {
+            return; // the results are fetched once the connection is back
+        }
         finalize(run, outcome, notices, retiring);
         return;
     };
@@ -988,6 +1594,8 @@ fn on_remote_ready(
         .as_ref()
         .map(|s| s.settings.clone())
         .unwrap_or_default();
+    // a run host that outlives the connection, when the host offers it and the settings want it
+    r.detached_mode = settings.detach && capabilities.iter().any(|c| c == "detach");
     let preflight = if run.options.preflight {
         r.preflight.clone()
     } else {
@@ -1074,6 +1682,8 @@ fn start_staging(run: &mut ActiveRun) {
     let cancel = r.cancel.clone();
     let free = r.host["disk_free_bytes"].as_u64();
     let host = r.label.clone();
+    let detached = r.detached_mode;
+    let ui_host = run.prepared.manifest.host.clone();
     run.console
         .info(SOURCE, format!("Preparing the inputs for {host}…"));
     r.task = Some(Task::spawn(run.waker.clone(), move || {
@@ -1114,7 +1724,16 @@ fn start_staging(run: &mut ActiveRun) {
                 &cancel,
             )?;
             let workdir = stage::create_workdir(&req, &run_id, &bundle)?;
-            Ok((workdir, bundle, report))
+            if detached {
+                // the run host: owns the run on the host from now on (one run per host)
+                req.request(
+                    "run_spawn",
+                    json!({"run_id": run_id, "ui_host": if ui_host.is_empty() { "?".to_string() } else { ui_host },
+                           "idle_exit_s": u64::from(spec.settings.idle_exit_min) * 60}),
+                    Duration::from_secs(90),
+                )?;
+            }
+            Ok((workdir, bundle, report, detached))
         })())
     }));
 }
@@ -1197,7 +1816,7 @@ fn on_remote_step(
             }
         }
         RemoteStep::Staged(Err(e)) => fail(run, e, notices, retiring),
-        RemoteStep::Staged(Ok((workdir, bundle, report))) => {
+        RemoteStep::Staged(Ok((workdir, bundle, report, spawned))) => {
             for n in &bundle.notes {
                 run.console.info(SOURCE, n.clone());
             }
@@ -1214,6 +1833,29 @@ fn on_remote_step(
                 r.workdir = workdir;
                 r.csv_rel = bundle.csv_rel.clone();
                 r.upload = Some(report);
+                r.attach.spawned = spawned;
+            }
+            if spawned {
+                // the run host owns the run: close this session, attach to the host
+                let label = run
+                    .remote
+                    .as_ref()
+                    .map(|r| r.label.clone())
+                    .unwrap_or_default();
+                run.console.ok(
+                    SOURCE,
+                    format!(
+                        "Run host started on {label} – the run goes on if the connection drops"
+                    ),
+                );
+                if let Some(mut b) = run.bridge.take() {
+                    b.shutdown(Duration::from_secs(2));
+                    retiring.push(b);
+                }
+                run.state = RunState::Connecting;
+                spawn_attach(run, 1, "full");
+                save_remote_record(run, true);
+                return;
             }
             let args = init_args(run);
             send(run, "init", args);
@@ -1225,6 +1867,31 @@ fn on_remote_step(
                 .as_ref()
                 .and_then(|r| r.pending_outcome)
                 .unwrap_or(Outcome::Failed);
+            let connection_lost =
+                matches!(&result, Err(e) if e.kind == "BridgeGone" || e.kind == "BridgeTimeout");
+            let attach_mode = run
+                .remote
+                .as_ref()
+                .is_some_and(|r| r.detached_mode && r.attach.spawned);
+            if connection_lost && attach_mode && run.cancel_at.is_none() {
+                // the run is over on the host: fetch again once reconnected
+                if let Some(mut b) = run.bridge.take() {
+                    b.kill();
+                    retiring.push(b);
+                }
+                if let Some(r) = &mut run.remote {
+                    r.attach.attached = false;
+                    r.attach.lost_since = Some(Instant::now());
+                    r.attach.attempt = 0;
+                    r.attach.next_attempt = Some(Instant::now() + reconnect_delay(0));
+                }
+                run.state = RunState::Disconnected;
+                run.console.warn(
+                    SOURCE,
+                    "Connection lost while fetching the results; reconnecting…",
+                );
+                return;
+            }
             match result {
                 Ok(files) => {
                     run.console
@@ -1368,6 +2035,7 @@ fn finalize(
         b.shutdown(Duration::from_secs(2));
         retiring.push(b);
     }
+    save_remote_record(run, true);
     notices.push(RunNotice::Finished { dir, outcome });
 }
 

@@ -23,10 +23,13 @@ would carry the whole data stream. With the bridge on the host, only the
 protocol lines (events, a few hundred bytes each) and the inputs (once,
 cached by content) cross the SSH connection.
 
-This is **milestone 1: attached runs**. The SSH connection carries the whole
-run; if it drops, the run is cancelled, exactly as when NerlWorld closes
-during a local run. Keeping a run going across a disconnect (detach and
-reattach) is planned for a later release.
+**Runs survive the connection.** On the host, each run is owned by a *run
+host*, a process of its own started detached from the SSH login. When the
+network drops, NerlWorld reconnects by itself and replays the events it
+missed; you can also *Detach* on purpose, close NerlWorld, and *Reattach*
+later (Run page, or Runs › Remote runs), from this computer or another one.
+With `"detach": false` the run is attached to the connection instead and a
+dropped connection cancels it, as for a local run.
 
 ## Setup
 
@@ -63,7 +66,10 @@ reattach) is planned for a later release.
 
 5. **Run** as usual. The Run page shows *Connecting to the main server host*,
    *Uploading inputs* (with a progress bar), the run itself, and *Fetching
-   results*.
+   results*. While the run is on the host the Run page offers **Detach**
+   (let go: the run continues), **Reattach** (after a detach, or when
+   reconnecting gave up) and **Stop on host** (cancel the run and end its run
+   host).
 
 For one session (automation), the command line overrides the workspace:
 
@@ -81,7 +87,7 @@ nerlworld --controller ssh://pi@gpu-box:2222 --run --quit-when-done my_workspace
    the token (over stdin, never on a command line). The host answers with its
    Nerlnet and Python versions, addresses, work root and free disk space.
 3. **Retention.** Old work directories and unused cached inputs are removed
-   (see *Retention*).
+   (setting `retention`; a work directory whose run host is alive is kept).
 4. **Device check from the host.** The pre-flight TCP check of port 8484 runs
    on the main server host, which is where the ApiServer will connect from.
 5. **Stage.** NerlWorld resolves every model file of the DC (`pt_path` of torch
@@ -95,15 +101,50 @@ nerlworld --controller ssh://pi@gpu-box:2222 --run --quit-when-done my_workspace
    the host) and creates the run's work directory. The rewritten configs and
    `bundle.json` (every file, its sha256 and its local source) are kept in
    `<run folder>/remote/`; `<run folder>/configs/` stays as prepared.
-6. **Run.** `init` with `base_dir` set to the work directory, then the phases,
-   as for a local bridge.
-7. **Fetch.** The result files (`results.json`, `phase*_*.csv`) are copied into
+6. **Run host.** `run_spawn` starts the run host of the work directory,
+   detached from the SSH login (its own session, stdin closed, output in
+   `host.log`). It takes the host lock: a second run on the same host is
+   refused with *busy: run X started at T from H* (stop it, reattach to it, or
+   wait). NerlWorld closes this first session and attaches to the run host
+   (`nerlnet bridge --attach <run id>`).
+7. **Run.** `init` with `base_dir` set to the work directory, then the phases,
+   as for a local bridge. Every line the run host sends has a sequence number
+   and is kept in `events.ndjson`.
+8. **Fetch.** The result files (`results.json`, `phase*_*.csv`) are copied into
    the local run folder, each verified by sha256. If that fails, the record
    streamed during the run is written as `results.json` and the manifest notes
    it under partial results.
-8. **Finish.** The manifest gains a `controller` section: host, user, run id,
-   remote work directory, remote Nerlnet and Python, uploaded bytes and cached
-   files.
+9. **Finish.** NerlWorld ends the run host (it frees the host lock). The
+   manifest gains a `controller` section: host, user, run id, remote work
+   directory, remote Nerlnet and Python, uploaded bytes and cached files.
+
+## When the connection drops, or NerlWorld closes
+
+* **The run goes on.** The run host never cancels the run because a client went
+  away. It keeps every event in `events.ndjson` (flushed per line, synced to
+  disk at phase boundaries and when the run finished).
+* **Reconnect.** When the connection drops (ssh keepalives notice a dead link
+  in about a minute; a closed connection at once) the Run page shows
+  *Connection lost – reconnecting* and NerlWorld tries again after 2, 4, 8 …
+  60 s, for 30 minutes. It attaches *from the last event it has*: the host
+  replays what was missed, then the live stream continues. Commands that did
+  not reach the host are resent with their ids; the host ignores an id it has
+  already handled, so nothing runs twice. If the run finished meanwhile, the
+  results are fetched as usual.
+* **Detach / NerlWorld closed.** The run folder keeps `remote.json` (run id,
+  host, work directory, last event). After NerlWorld restarts, a notice points
+  to *Runs › Remote runs*: *Check the host* lists the host's runs; *Reattach*
+  replays the run's state (every event except all but the last 2000 log lines)
+  and follows it to the end; *Fetch results* copies the results of a finished
+  run, also of a run started from another computer (its configs come along
+  into a new run folder); *Stop on host* ends a run.
+* **The run host ended** (stopped, crashed, host restarted): attaching replays
+  its log, reports it, and the results it wrote are still fetched.
+* A run host whose run finished (or never started) ends by itself after
+  `idle_exit_min` minutes without NerlWorld attached.
+* **Stop on host** (or Cancel) asks the run host to cancel the run; if the run
+  does not stop in time, or nothing is attached, NerlWorld runs `nerlnet bridge
+  kill <run id>` on the host. Killing the local ssh alone would not stop it.
 
 ## On the host
 
@@ -120,7 +161,12 @@ nerlworld/
     ├── inputs/data/<file>.csv
     ├── inputs/models/<id>/<file>   model files, ONNX external data, training artifacts
     ├── results/                    results.json, phase*_*.csv
-    └── bridge.pid
+    ├── events.ndjson               every line of the run host, numbered ("seq")
+    ├── state.json                  run host: pid, process start time, state, last event, last command id
+    ├── host.log                    the run host's own output
+    ├── ctl.sock                    the run host's socket (mode 0600; below /tmp/nw-<uid>/ when this path is too long)
+    └── bridge.pid, host.pid
+controller.lock, controller.json    held by the running run host (one run per host)
 ```
 
 Files in a work directory are hard links into the cache, so a sweep of ten
@@ -155,7 +201,9 @@ variants uploads its dataset and models once.
 | `retention` | Keep at most `keep_runs` work directories, none older than `keep_days`, and at most `cache_max_gib` of cached inputs that no kept run uses. |
 | `upload` | Chunk size (KiB, 1-4096) and chunks in flight (1-64). |
 | `csv_location` | `local`: upload the dataset; `remote`: the dataset is already on the host and the experiment's `csvFilePath` is used there as written (use an absolute path, `~` or `$NERLNET_DATA_DIR`). |
-| `multiplex`, `detach` | Read but not used yet (planned: one shared SSH connection; runs that survive a disconnect). |
+| `detach` | `true` (default): runs are owned by a run host and survive the connection; `false`: attached runs, cancelled when the connection drops. A Nerlnet 1.7.3 development build without run hosts is driven attached. |
+| `idle_exit_min` | A run host whose run finished (or never started) ends after this many minutes without NerlWorld (default 30). |
+| `multiplex` | Read but not used (one shared SSH connection for the bridge and the Doctor is not implemented). |
 
 ## Security model
 
@@ -173,7 +221,9 @@ variants uploads its dataset and models once.
   `ssh` in a terminal; choose `strict` to require `known_hosts`. A changed key
   always fails.
 * **No new ports.** Nothing listens on either computer besides what Nerlnet
-  already uses; the bridge talks over the SSH channel only.
+  already uses; the bridge talks over the SSH channel only. The run host
+  listens on a unix socket of mode 0600 in a 0700 directory, so only your user
+  on the host can attach to a run.
 * **On the host.** Uploads are named by their sha256 and verified; work
   directory paths from NerlWorld must be relative without `..`; symlinks are
   never followed; only plain file names (`[A-Za-z0-9._-]`) are fetched back,
@@ -196,7 +246,10 @@ The run and the Doctor turn ssh's messages into a fix:
 | *python3 was not found* | Install Python 3 on the host, then `nerlnet install` |
 | Remote Python: *missing …* | `nerlnet jupyter --env-only` on the host (creates the Nerlnet venv) |
 | *API endpoint … not an address of the host* | Set the main server device's IPv4 to the host's address (Setup › Devices) |
-| *the connection … closed* during a run | The network dropped or the bridge stopped; the run was cancelled. End the session on the devices (Cluster step) and run again |
+| *Connection lost – reconnecting* | The run goes on on the host; NerlWorld reconnects by itself (Reattach to try now) |
+| *busy: run X started at T from H* | Another run holds the host: wait, reattach to it (Runs › Remote runs), or `nerlnet bridge kill X` on the host |
+| *the run host … ended before the run finished* | It was stopped or crashed: see `host.log` in the run's work directory on the host |
+| *the connection … closed* during an attached run (`detach: false`) | The network dropped or the bridge stopped; the run was cancelled. End the session on the devices (Cluster step) and run again |
 
 Run `nerlnet bridge probe --json` on the host to see what NerlWorld sees.
 
@@ -212,12 +265,15 @@ ssh -N -L 8888:127.0.0.1:8888 user@host      # then open http://127.0.0.1:8888
 
 (or open the folder on the host with VS Code Remote-SSH).
 
-## Limits of milestone 1
+## Limits
 
-* A dropped connection cancels the run (no detach / reattach yet).
 * The Cluster, Machines and Monitor steps still probe the devices from this
   computer, and LAN discovery sees this computer's network.
-* One bridge per run: start the next run after the previous one finished.
+* One run per host at a time (the host lock).
+* A run reattached after NerlWorld restarted continues as a full run; a run in
+  step mode cannot be paused again from the reattached session.
+* Each NerlWorld session opens its own SSH connections (no ControlMaster
+  sharing).
 * NerlWorld still needs a local NErlNet checkout (the configs and relative model
   paths resolve there).
 
@@ -237,14 +293,33 @@ The bridge protocol is newline-delimited JSON
 | `results_list` | `{run_id}` → `{files: [{name, size, sha256}]}` |
 | `file_read` | `{run_id, name, offset, length ≤ 1 MiB}` → `{data (base64), size, eof}` |
 | `cleanup` | `{keep_runs, keep_days, cache_max_gib, protect}` → `{removed_runs, removed_parts, removed_cache_bytes}` |
+| `run_spawn` | `{run_id, ui_host, idle_exit_s}` → `{run_id, pid, socket, workdir, started_at}`; error `Busy` |
+| `runs_list` | → `{runs: [{run_id, state, alive, ok, cancelled, started_at, ui_host, last_seq, exit_code, has_results}], lock}` |
+| `kill_run` | `{run_id, grace_s}` → `{killed, was_running, forced}` (SIGTERM, SIGKILL after the grace; the pid is checked against its start time) |
+| `detach` | `{end}`: to a run host, `end: false` closes this connection (the run goes on), `end: true` ends the run host |
 
 `init` accepts `base_dir`: relative `dc`, `conn`, `exp`, `csv_path` and
 `results_dir` resolve against it and `results_dir` defaults to
 `<base_dir>/results`. `ready` lists `capabilities`; clients test those, not
 version numbers. Every protocol 1 command and event is unchanged, so a local
-NerlWorld 1.7.2 keeps working with a 1.7.3 bridge. Lines may carry an envelope
-(`seq`, `replay`) that clients ignore unless they resume a stream; that is the
-base of the later detach / reattach.
+NerlWorld 1.7.2 keeps working with a 1.7.3 bridge.
+
+**Attaching to a run host.** `nerlnet bridge --attach RUN_ID [--from-seq N]
+[--replay full|state|none]` relays stdio to the run host's socket. The first
+line is `{"event":"attached","run_id","last_seq","host_state","last_cmd_id","host_alive"}`,
+then the replayed lines (with `"replay": true`), then
+`{"event":"replay_done","last_seq","last_cmd_id","session","inflight"}` and the
+live stream. Logged lines carry `"seq"`; answers to transfer commands
+(`file_read` …) are not numbered or logged. `session` (new, initializing,
+initialized, running, finished) and `inflight` (session commands the host is
+executing) let a NerlWorld that restarted continue the run. A newer client
+replaces an older one (`{"event":"detached","reason"}`); when the run host has
+ended, the relay replays its log, sends `{"event":"host_exited","code"}` and
+then answers the transfer commands itself.
+
+**Host commands** (one JSON object on stdout): `nerlnet bridge runs --json`,
+`nerlnet bridge kill RUN_ID [--grace S]`, `nerlnet bridge gc [--keep-runs N]
+[--keep-days D] [--cache-max-gib G]`.
 
 `nerlnet bridge probe --json [--bind IP:PORT]` prints the host facts plus the
 interpreter report, whether the work root is writable, bind checks and (Linux)

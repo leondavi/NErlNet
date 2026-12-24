@@ -45,6 +45,10 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
             }
         },
     );
+    if app.controller().is_remote() {
+        remote_card(app, ui);
+        ui.add_space(8.0);
+    }
     if app.history.is_empty() {
         if empty_state(
             ui,
@@ -195,5 +199,134 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
             "{} selected for comparison",
             nerl_theme::text::plural(app.compare.selected.len(), "run")
         ));
+    }
+}
+
+/// Runs of the main server host (remote controller): reattach, fetch results, stop.
+fn remote_card(app: &mut NerlWorldApp, ui: &mut Ui) {
+    let col = c(ui);
+    let label = app
+        .remote_target()
+        .map(|(_, t)| t.label())
+        .unwrap_or_default();
+    let busy = app.runs.is_busy();
+    let checking = app.remote_runs_checking();
+    let acting = app.remote_action_running();
+    let pending: Vec<(String, String)> = app
+        .local_remote_records()
+        .into_iter()
+        .filter(|(_, r)| r.pending())
+        .map(|(_, r)| (r.run_id, r.state))
+        .collect();
+    let mut action: Option<(&'static str, String)> = None;
+    card(ui, Some(&format!("Remote runs on {label}")), |ui| {
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(!checking, |ui| {
+                if ui
+                    .button(format!(
+                        "{} Check the host",
+                        nerl_theme::icons::ARROWS_CLOCKWISE
+                    ))
+                    .clicked()
+                {
+                    action = Some(("check", String::new()));
+                }
+            });
+            if checking || acting {
+                ui.add(egui::Spinner::new());
+            }
+            if !pending.is_empty() {
+                ui.label(
+                    RichText::new(format!(
+                        "{} run(s) of this workspace may still be on the host",
+                        pending.len()
+                    ))
+                    .color(nerl_theme::palette::WARNING),
+                );
+            }
+        });
+        match &app.remote_runs {
+            None => {
+                ui.label(
+                    RichText::new("Runs keep going on the host when the connection drops or NerlWorld closes: check the host to reattach to them or fetch their results.")
+                        .size(11.5)
+                        .color(col.text_faint),
+                );
+            }
+            Some(Err(e)) => {
+                ui.label(RichText::new(e).color(nerl_theme::palette::ERROR));
+            }
+            Some(Ok(entries)) if entries.is_empty() => {
+                ui.label(RichText::new("No runs on the host.").color(col.text_faint));
+            }
+            Some(Ok(entries)) => {
+                egui::Grid::new("remote_runs_grid")
+                    .num_columns(5)
+                    .spacing([14.0, 6.0])
+                    .striped(true)
+                    .show(ui, |ui| {
+                        for e in entries {
+                            ui.label(RichText::new(&e.run_id).monospace().size(11.5));
+                            let (text, color) = match (e.alive, e.state.as_str()) {
+                                (true, "finished") => ("finished, host waiting", nerl_theme::palette::SUCCESS),
+                                (true, _) => ("running", nerl_theme::palette::INFO),
+                                (false, _) if e.cancelled => ("cancelled", nerl_theme::palette::WARNING),
+                                (false, _) if e.ok == Some(false) => ("failed", nerl_theme::palette::ERROR),
+                                (false, "exited") => ("ended", col.text_weak),
+                                _ => ("not started", col.text_weak),
+                            };
+                            pill(ui, text, color);
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} · from {}",
+                                    e.started_at,
+                                    if e.ui_host.is_empty() { "?" } else { &e.ui_host }
+                                ))
+                                .size(11.5)
+                                .color(col.text_weak),
+                            );
+                            ui.label(
+                                RichText::new(if e.local.is_some() { "in this workspace" } else { "started elsewhere" })
+                                    .size(11.5)
+                                    .color(col.text_faint),
+                            );
+                            ui.horizontal(|ui| {
+                                if e.alive
+                                    && e.local.is_some()
+                                    && ui.add_enabled(!busy, egui::Button::new("Reattach")).clicked()
+                                {
+                                    action = Some(("reattach", e.run_id.clone()));
+                                }
+                                if e.has_results
+                                    && ui
+                                        .add_enabled(!acting, egui::Button::new("Fetch results"))
+                                        .on_hover_text("Copy the run's results into this workspace")
+                                        .clicked()
+                                {
+                                    action = Some(("fetch", e.run_id.clone()));
+                                }
+                                if e.alive
+                                    && ui
+                                        .add_enabled(!acting, egui::Button::new("Stop on host"))
+                                        .on_hover_text("Cancel the run and end its run host (nerlnet bridge kill)")
+                                        .clicked()
+                                {
+                                    action = Some(("stop", e.run_id.clone()));
+                                }
+                            });
+                            ui.end_row();
+                        }
+                    });
+            }
+        }
+    });
+    match action {
+        Some(("check", _)) => app.check_remote_runs(),
+        Some(("reattach", id)) => {
+            app.reattach_remote(&id);
+        }
+        Some(("fetch", id)) => app.fetch_remote(&id),
+        Some(("stop", id)) => app.stop_remote(&id),
+        _ => {}
     }
 }

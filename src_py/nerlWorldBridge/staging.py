@@ -36,6 +36,7 @@ SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
 RESULT_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 
+CONFIG_NAMES = ("dc.json", "conn.json", "exp.json")
 MAX_CHUNK_BYTES = 4 * 1024 * 1024        # one stage_put (decoded)
 MAX_READ_BYTES = 1024 * 1024             # one file_read
 MAX_WORKDIR_FILES = 4096
@@ -351,14 +352,22 @@ class Workroot():
                 break
         return {"run_id": run_id, "files": files}
 
-    def file_read(self, run_id, name, offset=0, length=MAX_READ_BYTES) -> dict:
-        """At most 1 MiB of results/<name> from offset, base64: {data, offset, size, eof}."""
+    def file_read(self, run_id, name, offset=0, length=MAX_READ_BYTES, area="results") -> dict:
+        """
+        At most 1 MiB of results/<name> from offset, base64: {data, offset, size, eof}. area "configs"
+        reads the run's dc.json / conn.json / exp.json instead (a run fetched without its local folder).
+        """
         name = check_result_name(name)
+        if area not in ("results", "configs"):
+            raise UnsafePath(f"unknown file area {area!r}")
+        if area == "configs" and name not in CONFIG_NAMES:
+            raise UnsafePath(f"{name} is not a run config", f"Configs are {', '.join(CONFIG_NAMES)}.")
         if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
             raise StagingError(f"invalid offset {offset!r}")
         if not isinstance(length, int) or isinstance(length, bool) or length <= 0 or length > MAX_READ_BYTES:
             raise StagingError(f"length must be 1..{MAX_READ_BYTES} bytes (got {length!r})")
-        path = os.path.join(self.results_dir(run_id), name)
+        folder = self.results_dir(run_id) if area == "results" else self.run_dir(run_id)
+        path = os.path.join(folder, name)
         try:
             fd = os.open(path, os.O_RDONLY | _O_NOFOLLOW | _O_CLOEXEC)
         except OSError as err:
@@ -434,9 +443,13 @@ class Workroot():
 
     @staticmethod
     def _bridge_alive(run_dir: str) -> bool:
-        try:
-            with open(os.path.join(run_dir, "bridge.pid"), encoding="utf-8") as handle:
-                pid = int(handle.read().strip() or 0)
-        except (OSError, ValueError):
-            return False
-        return _pid_alive(pid)  # this bridge's own runs count as alive too
+        """The bridge that created the run, or its run host (state.json), is still running."""
+        for name in ("bridge.pid", "host.pid"):
+            try:
+                with open(os.path.join(run_dir, name), encoding="utf-8") as handle:
+                    pid = int(handle.read().strip() or 0)
+            except (OSError, ValueError):
+                continue
+            if _pid_alive(pid):  # this bridge's own runs count as alive too
+                return True
+        return False
