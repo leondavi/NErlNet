@@ -1221,3 +1221,103 @@ html[data-theme="light"] .journey__icon--violet { color: #6d28d9; }
 html[data-theme="light"] .tag { background: var(--surface); }
 html[data-theme="light"] .tag--new, html[data-theme="light"] .tag--crimson { background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--surface); }
 html[data-theme="light"] .vswitch__opt:not([aria-selected="true"]) { background: var(--surface); }
+
+/* --------------------------------------------------------------------------
+   Logo glow and depth (shared spec: website and apps only)
+   -------------------------------------------------------------------------- */
+/* Nerlnet logo: glow and depth (website). Values from the SPEC table in docs/tools/gen_logo_glow.py;
+   the bright layer uses a lighter tint of the brand crimson (oklch mix of #A90533 with 30% white). Author: David Leon.
+   Markup: <span class="nl-glow" style="--d: 160px"><img src="assets/nerlnet-mark.svg" alt="Nerlnet"></span>
+   --d is the mark's diameter (the outer black ring fills the image box). */
+.nl-glow { --d: 160px; position: relative; display: inline-grid; place-items: center; isolation: isolate; }
+.nl-glow > img { width: var(--d); height: var(--d); display: block; border-radius: 50%; box-shadow: var(--nl-depth); }
+/* halo: four offset radial gradients, painted on a pseudo-element 0.95R (= 0.475 d) larger on each side */
+.nl-glow::before {
+  content: ""; position: absolute; inset: calc(var(--d) * -0.475); z-index: -1;
+  border-radius: 50%; background: var(--nl-halo); pointer-events: none;
+}
+/* dark only: faint rim highlight just outside the black ring, lit from the top */
+html[data-theme="dark"] .nl-glow::after, html:not([data-theme]) .nl-glow::after {
+  content: ""; position: absolute; inset: calc(var(--d) * -0.009); border-radius: 50%; pointer-events: none;
+  border-top: max(1px, calc(var(--d) * 0.009)) solid rgb(255 255 255 / .3);
+}
+/* compact halo for marks under ~64 px (header, footer, chips): clear space 0.55R (= 0.275 d) */
+.nl-glow--compact::before { inset: calc(var(--d) * -0.275); }
+
+/* --- dark (default) --- */
+html[data-theme="dark"] .nl-glow, html:not([data-theme]) .nl-glow {
+  --nl-halo:
+    radial-gradient(circle calc(var(--d) * 0.725) at calc(50% + var(--d) * 0.03) calc(50% + var(--d) * 0.2), rgb(34 211 238 / 0.7) 0%, rgb(34 211 238 / 0.658) 20%, rgb(34 211 238 / 0.539) 40%, rgb(34 211 238 / 0.358) 60%, rgb(34 211 238 / 0.203) 75%, rgb(34 211 238 / 0.058) 90%, rgb(34 211 238 / 0) 100%),
+    radial-gradient(circle calc(var(--d) * 0.75) at calc(50% + var(--d) * 0.15) calc(50% - var(--d) * 0.02), rgb(167 139 250 / 0.7) 0%, rgb(167 139 250 / 0.658) 20%, rgb(167 139 250 / 0.539) 40%, rgb(167 139 250 / 0.358) 60%, rgb(167 139 250 / 0.203) 75%, rgb(167 139 250 / 0.058) 90%, rgb(167 139 250 / 0) 100%),
+    radial-gradient(circle calc(var(--d) * 0.8) at calc(50% - var(--d) * 0.11) calc(50% - var(--d) * 0.1), rgb(202 100 108 / 0.8) 0%, rgb(202 100 108 / 0.752) 20%, rgb(202 100 108 / 0.616) 40%, rgb(202 100 108 / 0.41) 60%, rgb(202 100 108 / 0.232) 75%, rgb(202 100 108 / 0.066) 90%, rgb(202 100 108 / 0) 100%),
+    radial-gradient(circle calc(var(--d) * 0.925) at 50% 50%, rgb(169 5 51 / 0.62) 0%, rgb(169 5 51 / 0.583) 20%, rgb(169 5 51 / 0.477) 40%, rgb(169 5 51 / 0.317) 60%, rgb(169 5 51 / 0.179) 75%, rgb(169 5 51 / 0.051) 90%, rgb(169 5 51 / 0) 100%);
+  --nl-depth:
+    0 0 calc(var(--d) * 0.1) rgb(202 100 108 / 0.55),
+    0 calc(var(--d) * 0.025) calc(var(--d) * 0.07) rgb(0 0 0 / 0.45);
+}
+html[data-theme="dark"] .nl-glow--compact, html:not([data-theme]) .nl-glow--compact {
+  --nl-halo:
+    radial-gradient(circle calc(var(--d) * 0.58) at calc(50% + var(--d) * 0.024) calc(50% + var(--d) * 0.16), rgb(34 211 238 / 0.7) 0%, rgb(34 211 238 / 0.658) 20%, rgb(34 211 238 / 0.539) 40%, rgb(34 211 238 / 0.358) 60%, rgb(34 211 238 / 0.203) 75%, rgb(34 211 238 / 0.058) 90%, rgb(34 211 238 / 0) 100%),
+    radial-gradient(circle calc(var(--d) * 0.6) at calc(50% + var(--d) * 0.12) calc(50% - var(--d) * 0.016), rgb(167 139 250 / 0.7) 0%, rgb(167 139 250 / 0.658) 20%, rgb(167 139 250 / 0.539) 40%, rgb(167 139 250 / 0.358) 60%, rgb(167 139 250 / 0.203) 75%, rgb(167 139 250 / 0.058) 90%, rgb(167 139 250 / 0) 100%),
+    radial-gradient(circle calc(var(--d) * 0.64) at calc(50% - var(--d) * 0.088) calc(50% - var(--d) * 0.08), rgb(202 100 108 / 0.8) 0%, rgb(202 100 108 / 0.752) 20%, rgb(202 100 108 / 0.616) 40%, rgb(202 100 108 / 0.41) 60%, rgb(202 100 108 / 0.232) 75%, rgb(202 100 108 / 0.066) 90%, rgb(202 100 108 / 0) 100%),
+    radial-gradient(circle calc(var(--d) * 0.74) at 50% 50%, rgb(169 5 51 / 0.62) 0%, rgb(169 5 51 / 0.583) 20%, rgb(169 5 51 / 0.477) 40%, rgb(169 5 51 / 0.317) 60%, rgb(169 5 51 / 0.179) 75%, rgb(169 5 51 / 0.051) 90%, rgb(169 5 51 / 0) 100%);
+  --nl-depth:
+    0 0 calc(var(--d) * 0.1) rgb(202 100 108 / 0.55),
+    0 calc(var(--d) * 0.025) calc(var(--d) * 0.07) rgb(0 0 0 / 0.45);
+}
+/* --- light --- */
+html[data-theme="light"] .nl-glow {
+  --nl-halo:
+    radial-gradient(circle calc(var(--d) * 0.7) at calc(50% + var(--d) * 0.03) calc(50% + var(--d) * 0.2), rgb(8 145 178 / 0.4) 0%, rgb(8 145 178 / 0.376) 20%, rgb(8 145 178 / 0.308) 40%, rgb(8 145 178 / 0.205) 60%, rgb(8 145 178 / 0.116) 75%, rgb(8 145 178 / 0.033) 90%, rgb(8 145 178 / 0) 100%),
+    radial-gradient(circle calc(var(--d) * 0.725) at calc(50% + var(--d) * 0.15) calc(50% - var(--d) * 0.02), rgb(139 92 246 / 0.4) 0%, rgb(139 92 246 / 0.376) 20%, rgb(139 92 246 / 0.308) 40%, rgb(139 92 246 / 0.205) 60%, rgb(139 92 246 / 0.116) 75%, rgb(139 92 246 / 0.033) 90%, rgb(139 92 246 / 0) 100%),
+    radial-gradient(circle calc(var(--d) * 0.775) at calc(50% - var(--d) * 0.11) calc(50% - var(--d) * 0.1), rgb(214 34 79 / 0.44) 0%, rgb(214 34 79 / 0.414) 20%, rgb(214 34 79 / 0.339) 40%, rgb(214 34 79 / 0.225) 60%, rgb(214 34 79 / 0.127) 75%, rgb(214 34 79 / 0.036) 90%, rgb(214 34 79 / 0) 100%),
+    radial-gradient(circle calc(var(--d) * 0.9) at 50% 50%, rgb(169 5 51 / 0.22) 0%, rgb(169 5 51 / 0.207) 20%, rgb(169 5 51 / 0.169) 40%, rgb(169 5 51 / 0.113) 60%, rgb(169 5 51 / 0.064) 75%, rgb(169 5 51 / 0.018) 90%, rgb(169 5 51 / 0) 100%);
+  --nl-depth:
+    0 0 calc(var(--d) * 0.1) rgb(169 5 51 / 0.26),
+    0 calc(var(--d) * 0.02) calc(var(--d) * 0.035) rgb(20 24 40 / 0.3),
+    0 calc(var(--d) * 0.06) calc(var(--d) * 0.16) rgb(169 5 51 / 0.22);
+}
+html[data-theme="light"] .nl-glow--compact {
+  --nl-halo:
+    radial-gradient(circle calc(var(--d) * 0.56) at calc(50% + var(--d) * 0.024) calc(50% + var(--d) * 0.16), rgb(8 145 178 / 0.4) 0%, rgb(8 145 178 / 0.376) 20%, rgb(8 145 178 / 0.308) 40%, rgb(8 145 178 / 0.205) 60%, rgb(8 145 178 / 0.116) 75%, rgb(8 145 178 / 0.033) 90%, rgb(8 145 178 / 0) 100%),
+    radial-gradient(circle calc(var(--d) * 0.58) at calc(50% + var(--d) * 0.12) calc(50% - var(--d) * 0.016), rgb(139 92 246 / 0.4) 0%, rgb(139 92 246 / 0.376) 20%, rgb(139 92 246 / 0.308) 40%, rgb(139 92 246 / 0.205) 60%, rgb(139 92 246 / 0.116) 75%, rgb(139 92 246 / 0.033) 90%, rgb(139 92 246 / 0) 100%),
+    radial-gradient(circle calc(var(--d) * 0.62) at calc(50% - var(--d) * 0.088) calc(50% - var(--d) * 0.08), rgb(214 34 79 / 0.44) 0%, rgb(214 34 79 / 0.414) 20%, rgb(214 34 79 / 0.339) 40%, rgb(214 34 79 / 0.225) 60%, rgb(214 34 79 / 0.127) 75%, rgb(214 34 79 / 0.036) 90%, rgb(214 34 79 / 0) 100%),
+    radial-gradient(circle calc(var(--d) * 0.72) at 50% 50%, rgb(169 5 51 / 0.22) 0%, rgb(169 5 51 / 0.207) 20%, rgb(169 5 51 / 0.169) 40%, rgb(169 5 51 / 0.113) 60%, rgb(169 5 51 / 0.064) 75%, rgb(169 5 51 / 0.018) 90%, rgb(169 5 51 / 0) 100%);
+  --nl-depth:
+    0 0 calc(var(--d) * 0.1) rgb(169 5 51 / 0.26),
+    0 calc(var(--d) * 0.02) calc(var(--d) * 0.035) rgb(20 24 40 / 0.3),
+    0 calc(var(--d) * 0.06) calc(var(--d) * 0.16) rgb(169 5 51 / 0.22);
+}
+/* optional: the hero halo breathes like the easySSH hero (static everywhere else) */
+@media (prefers-reduced-motion: no-preference) {
+  .nl-glow--hero::before { animation: nl-breathe 5.5s ease-in-out infinite; }
+}
+@keyframes nl-breathe { 0%, 100% { transform: scale(1); opacity: .9; } 50% { transform: scale(1.06); opacity: 1; } }
+
+/* hero: the large glowing mark beside the headline */
+.hero__top { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: clamp(24px, 4vw, 64px); align-items: center; }
+.hero__mark { display: grid; place-items: center; padding: 48px; }
+.hero__mark .nl-glow { --d: clamp(150px, 15vw, 220px); }
+@media (max-width: 1100px) {
+  .hero__top { grid-template-columns: 1fr; }
+  .hero__mark { order: -1; justify-self: start; padding: 28px 28px 4px; margin: -12px 0 0 -20px; }
+  .hero__mark .nl-glow { --d: 96px; }
+}
+@media (max-width: 560px) { .hero__mark .nl-glow { --d: 76px; } }
+
+/* header, rail and footer badge: the logo stays on white; a soft brand-tinted shadow gives it depth */
+html[data-theme="dark"] .brand__badge, html:not([data-theme]) .brand__badge {
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, .06), 0 0 16px rgb(202 100 108 / .45), 0 8px 22px -8px rgb(169 5 51 / .6), 0 2px 6px rgb(0 0 0 / .45);
+}
+html[data-theme="light"] .brand__badge {
+  box-shadow: 0 0 12px rgb(169 5 51 / .16), 0 2px 4px rgb(20 24 40 / .14), 0 8px 22px -8px rgb(169 5 51 / .28);
+}
+.brand:hover .brand__badge { box-shadow: 0 0 22px rgb(202 100 108 / .55), 0 10px 26px -10px rgb(169 5 51 / .7), 0 2px 6px rgb(0 0 0 / .35); }
+html[data-theme="light"] .brand:hover .brand__badge { box-shadow: 0 0 18px rgb(169 5 51 / .24), 0 2px 4px rgb(20 24 40 / .14), 0 10px 26px -8px rgb(169 5 51 / .34); }
+
+/* Landing — questions and the maker note */
+.faq { display: grid; max-width: 880px; }
+.faq .acc > summary { font-size: 15.5px; }
+.faq .acc__body p { color: var(--text-2); }
+.maker { display: grid; gap: 8px; padding: 18px 20px; border-radius: var(--radius-lg); border: 1px solid var(--line-2); background: var(--surface); }
+.maker p { color: var(--text-2); font-size: 15px; }

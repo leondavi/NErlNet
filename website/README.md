@@ -52,12 +52,15 @@ website/
 │   └── citation.js       # BibTeX / APA / CFF generated from CITATION.cff data
 ├── assets/
 │   ├── fonts/            # Inter + JetBrains Mono (Latin subset woff2, SIL OFL; from src_rs/assets/fonts)
-│   ├── shots/            # app screenshots (WebP, 1440×872, status bars cropped)
+│   ├── shots/            # app screenshots (WebP; NerlDesigner 1440×872, NerlWorld 1440×854; status bar / footer cropped)
+│   │                     #   nd-*: NerlDesigner pages · nw-*: NerlWorld steps · ex-*: each example opened in NerlDesigner
 │   ├── nerlnet-mark.svg          # the mark, original colours, white gaps, thin black outer ring, transparent outside
 │   ├── nerlnet-mark-on-dark.svg  # the same ringed mark (kept for links; identical to nerlnet-mark.svg)
 │   ├── nerlnet-logo.svg          # mark + wordmark (NERL black, NET crimson), stacked like the raster logo
 │   ├── nerlnet-logo-on-dark.svg  # the whole logo on a white card, for dark backgrounds
 │   ├── nerlnet-lockup.svg        # mark + wordmark side by side (site header and footer, always on white)
+│   ├── nerlnet-mark-glow.svg · nerlnet-mark-glow-light.svg   # the mark with its halo and depth (website and apps only)
+│   ├── nerlnet-logo-glow.svg · nerlnet-logo-glow-light.svg   # the stacked logo with halo, dark and light grounds
 │   ├── favicon.svg · favicon-16.png · favicon-32.png · apple-touch-icon.png · icon-512.png
 │   └── og-image.png              # 1200×630 social preview
 └── .nojekyll
@@ -90,19 +93,22 @@ The current page and its table of contents are set by `site.js` from
 
 ## Screenshots
 
-`assets/shots/` holds WebP captures of the release builds of the desktop apps, taken
-on a scratch copy of `examples/local_single_machine`:
+`assets/shots/` holds WebP captures of the release builds of the desktop apps, taken on
+scratch copies of the examples (`local_single_machine`, its `fedavg` variant, `routing_ring`,
+`torch/*`, `onnx/*`, `tiles_fusion_synthetic`, `tiles3_mnist_example`) with a scratch `HOME`:
 
 - NerlDesigner: `NERLDESIGNER_SIZE=1440x900 NERLDESIGNER_SNAPSHOT=<dir> nerldesigner <project>`
-  (optionally `NERLDESIGNER_SNAPSHOT_ONLY=02,07,…` to pick steps; see `src_rs/nerl_designer/src/snapshot.rs`).
-- NerlWorld: `nerlworld --size 1440x900 --page <step> [--card prepare] --screenshot <file.png> <workspace>`
-  (use a separate `XDG_CONFIG_HOME` to keep your recent-workspace list clean; `{"dark_mode": false}`
-  in its `nerlworld/settings.json` gives the light theme).
+  (`NERLDESIGNER_SNAPSHOT_ONLY=02,27,…` picks steps, `NERLDESIGNER_SNAPSHOT_THEME=light` forces a
+  theme; see `src_rs/nerl_designer/src/snapshot.rs` and `src_rs/tools/ui_snapshots.sh`).
+- NerlWorld: `nerlworld --size 1440x900 [--theme light] --page <step> [--tab <tab>] [--card prepare]
+  --screenshot <file.png> <workspace>`. The Network map, Monitor and Run shots are taken during real
+  runs of `routing_ring` (`--run --page <step> --screenshot-after <s>`); Runs, Results and Compare
+  come from real runs of the precision and federated variants of `local_single_machine`.
 
-Then crop the bottom status bar (it shows local paths and IP addresses), blur any LAN
-address, and encode with `cwebp -q 80 -m 6 -sharp_yuv`. Keep each image well under
-300 KB. The Runs / Results / Compare screenshots of the NerlWorld guide use
-demonstration run data and are labelled as such on the page.
+Then crop the NerlDesigner status bar (to 1440×872) or the NerlWorld footer (to 1440×854): they show
+local paths and addresses. Blur any host name, LAN address or path that remains, and encode with
+`cwebp -q 80 -m 6 -sharp_yuv`. Keep each image well under 300 KB. The Discover hosts window of
+NerlDesigner shows the demonstration hosts of its snapshot mode.
 
 Annotated screenshots place numbered `.pin` elements with `--x` / `--y` percentages over
 the image and explain them in a matching `.legend-list`.

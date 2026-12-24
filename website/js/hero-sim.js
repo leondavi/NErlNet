@@ -1018,8 +1018,8 @@ export class NerlnetSim {
           ctx.stroke();
           ctx.fillStyle = COLORS.text;
           ctx.font = `${this.font}px ui-monospace, SFMono-Regular, Menlo, monospace`;
-          ctx.fillText(n.id, p.x, p.y + 0.5);
-          this._caption('router', p.x, p.y + r + this.font * 0.85);
+          ctx.fillText(n.id.slice(1), p.x, p.y + 0.5);
+          this._caption(this._name(n.id), p.x, p.y + r + this.font * 0.85, true);
           break;
         }
         case 'source': {
@@ -1051,8 +1051,8 @@ export class NerlnetSim {
           }
           ctx.fillStyle = COLORS.amber;
           ctx.font = `${this.font}px ui-monospace, SFMono-Regular, Menlo, monospace`;
-          ctx.fillText(n.id, p.x, p.y + 0.5);
-          this._caption('source', p.x, p.y + r + this.font * 0.85);
+          ctx.fillText(n.id.slice(1), p.x, p.y + 0.5);
+          this._caption(this._name(n.id), p.x, p.y + r + this.font * 0.85, true);
           break;
         }
         case 'client': {
@@ -1065,8 +1065,8 @@ export class NerlnetSim {
           ctx.stroke();
           ctx.fillStyle = COLORS.text;
           ctx.font = `${this.font}px ui-monospace, SFMono-Regular, Menlo, monospace`;
-          ctx.fillText(n.id, p.x, p.y + 0.5);
-          this._caption('client', p.x, p.y + h / 2 + this.font * 0.85);
+          ctx.fillText(n.id.slice(1), p.x, p.y + 0.5);
+          this._caption(this._name(n.id), p.x, p.y + h / 2 + this.font * 0.85, true);
           break;
         }
         case 'worker': {
@@ -1117,8 +1117,8 @@ export class NerlnetSim {
             }
           }
           ctx.fillStyle = COLORS.muted;
-          ctx.font = `${this.font * 0.88}px ui-monospace, SFMono-Regular, Menlo, monospace`;
-          ctx.fillText(n.id, p.x, p.y + r + this.font * 0.95);
+          ctx.font = `${this.font * 0.8}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+          ctx.fillText(this._name(n.id), p.x, p.y + r + this.font * 0.95);
           break;
         }
         case 'ps': {
@@ -1152,10 +1152,10 @@ export class NerlnetSim {
           }
           ctx.fillStyle = COLORS.cyan;
           ctx.font = `600 ${this.font * 0.92}px ui-monospace, SFMono-Regular, Menlo, monospace`;
-          ctx.fillText('ws', p.x, p.y + 0.5);
+          ctx.fillText('avg', p.x, p.y + 0.5);
           ctx.fillStyle = COLORS.muted;
           ctx.font = `${this.font * 0.82}px ui-monospace, SFMono-Regular, Menlo, monospace`;
-          ctx.fillText('param server', p.x, p.y + r + this.font * 1.05);
+          ctx.fillText('fed_server', p.x, p.y + r + this.font * 1.05);
           break;
         }
         default: break;
@@ -1164,10 +1164,10 @@ export class NerlnetSim {
     ctx.restore();
   }
 
-  _caption(text, x, y) {
+  _caption(text, x, y, strong = false) {
     const { ctx } = this;
     ctx.save();
-    ctx.fillStyle = COLORS.faint;
+    ctx.fillStyle = strong ? COLORS.text2 : COLORS.faint;
     ctx.font = `${this.font * 0.82}px ui-monospace, SFMono-Regular, Menlo, monospace`;
     ctx.fillText(text, x, y);
     ctx.restore();

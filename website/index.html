@@ -125,6 +125,7 @@
     <!-- ============================================================ Hero -->
     <section class="hero snap-start" aria-labelledby="hero-title">
       <div class="wrap">
+        <div class="hero__top">
         <div class="hero__copy">
           <a class="hero__announce" href="https://github.com/leondavi/NErlNet/blob/master/docs/CHANGELOG.md" rel="noopener">
             <span class="tag tag--new">Nerlnet <span data-version></span> · <span data-codename>Serotonin</span></span><span>One-line installer, NerlDesigner &amp; NerlWorld desktop apps</span>
@@ -154,6 +155,11 @@
             <div><dt>Backends</dt><dd>libtorch · ONNX Runtime</dd></div>
             <div><dt>License</dt><dd>GPL-3.0</dd></div>
           </dl>
+        </div>
+
+        <div class="hero__mark" aria-hidden="true">
+          <span class="nl-glow nl-glow--hero"><img src="assets/nerlnet-mark.svg" alt="" width="200" height="200"></span>
+        </div>
         </div>
 
         <!-- Interactive cluster model -->
@@ -403,38 +409,38 @@
             <span class="eyebrow"><span class="num">03</span> Why Nerlnet</span>
             <h2 class="h2" id="why-title">A laboratory for distributed ML <span class="grad">that behaves like the real thing.</span></h2>
           </div>
-          <p class="lede">Every entity is a real Erlang process exchanging messages over HTTP, whether the whole cluster runs on your laptop or is spread over a lab of edge boards. Throughput, dropped batches, loss and accuracy come from an actual running system.</p>
+          <p class="lede">Nothing here is pretend. Every part of the cluster is a real Erlang process sending real messages over HTTP, on your laptop or across a shelf of edge boards. So the throughput, the dropped batches, the loss and the accuracy you see come from a system that actually ran.</p>
         </div>
         <div class="why-grid">
           <article class="why" data-reveal>
             <div class="icon-tile" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="4" width="7" height="6" rx="1.5"/><rect x="14" y="4" width="7" height="6" rx="1.5"/><rect x="8.5" y="14" width="7" height="6" rx="1.5"/><path d="M6.5 10v2h11v-2M12 12v2"/></svg></div>
             <span class="kicker">Real devices</span>
             <h3 class="h3">Not only simulation</h3>
-            <p>The same experiment files run on a laptop (<code class="inline">127.0.0.1</code>), a lab of edge devices or cloud VMs — move entities between devices, nothing else changes.</p>
+            <p>Start on your laptop (<code class="inline">127.0.0.1</code>), then move the same experiment to a lab of edge boards or cloud VMs. You change where things run; nothing else changes.</p>
           </article>
           <article class="why" data-reveal style="--d:.06s">
             <div class="icon-tile icon-tile--teal" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg></div>
             <span class="kicker">Network as a variable</span>
             <h3 class="h3">Measure the network, not just the model</h3>
-            <p>Per-link statistics, network emulation (latency, jitter, bandwidth, loss) and quantized wire formats make communication a first-class experimental variable.</p>
+            <p>On the edge, the network is half the story. Per-link statistics, emulated latency, jitter, bandwidth and loss, and compact number formats on the wire let you study it as carefully as the model.</p>
           </article>
           <article class="why" data-reveal style="--d:.12s">
             <div class="icon-tile icon-tile--violet" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="3"/><circle cx="4.5" cy="5" r="2"/><circle cx="19.5" cy="5" r="2"/><circle cx="4.5" cy="19" r="2"/><circle cx="19.5" cy="19" r="2"/><path d="M6 6.5l3.8 3.6M18 6.5l-3.8 3.6M6 17.5l3.8-3.6M18 17.5l-3.8-3.6"/></svg></div>
             <span class="kicker">Federated learning</span>
             <h3 class="h3">Collaborations, built in</h3>
-            <p>Strategies, privacy, compression, topologies and non-IID partitioning are declared in JSON and wired automatically — federated, hierarchical, gossip or fusion.</p>
+            <p>Federated, hierarchical, gossip or fusion: describe how your models should work together, with the strategy, privacy, compression and how the data is split, and Nerlnet wires it up.</p>
           </article>
           <article class="why" data-reveal>
             <div class="icon-tile icon-tile--amber" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg></div>
             <span class="kicker">No glue code</span>
             <h3 class="h3">From design to results</h3>
-            <p>NerlDesigner builds and validates the cluster, NerlWorld runs it and compares results, and the Python API exposes every statistic.</p>
+            <p>Draw and check the cluster in NerlDesigner, run and compare it in NerlWorld, or script everything in Python. Every statistic is within reach either way.</p>
           </article>
           <article class="why" data-reveal style="--d:.06s">
             <div class="icon-tile" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 3l7.5 4.3v9.4L12 21l-7.5-4.3V7.3z"/><path d="M12 8v4l3 2"/></svg></div>
             <span class="kicker">Erlang/OTP</span>
             <h3 class="h3">A control plane built on OTP</h3>
-            <p>Main server, routers, sources, clients and workers are OTP behaviours under a supervision tree; every entity is an HTTP server on Cowboy.</p>
+            <p>Erlang/OTP was made for systems that keep going when parts fail. The main server, routers, sources, clients and workers are OTP processes under a supervisor, and each one serves HTTP with Cowboy.</p>
           </article>
           <article class="why" data-reveal style="--d:.12s">
             <div class="icon-tile icon-tile--teal" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 3v11M7.5 9.5L12 14l4.5-4.5M4 17v3h16v-3" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
@@ -452,7 +458,7 @@
         <div class="sec__head" data-reveal>
           <span class="eyebrow"><span class="num">04</span> Architecture</span>
           <h2 class="h2" id="arch-title">A handful of entities. <span class="grad">One cluster you can reason about.</span></h2>
-          <p class="lede">Select any block to see its role, where it lives in the source tree and how it is configured.</p>
+          <p class="lede">Nerlnet is a handful of parts, each with one clear job. Click a block to meet it: what it does, where its code lives and how you set it up.</p>
         </div>
 
         <div class="arch" data-reveal>
@@ -838,7 +844,7 @@
         <div class="sec__head" data-reveal>
           <span class="eyebrow"><span class="num">05</span> Workflow</span>
           <h2 class="h2" id="flow-title">From a cluster design to analysed results, <span class="grad">in four steps.</span></h2>
-          <p class="lede">The same loop serves a quick single-machine baseline and a multi-device study. Use the desktop apps, or drive every step from Python.</p>
+          <p class="lede">A quick test on one laptop or a study across many devices: the loop is the same. Use the desktop apps, or do every step from Python. Both read and write the same files.</p>
         </div>
         <div class="flow" data-vswitch data-reveal>
           <div class="steps" role="tablist" aria-label="Workflow steps" aria-orientation="vertical">
@@ -862,7 +868,7 @@
           <div class="vswitch__panels">
             <div class="flow__panel vswitch__panel" role="tabpanel" id="flow-1" aria-labelledby="step-1">
               <figure class="shot">
-                <button class="shot__frame" type="button"><img src="assets/shots/nd-cluster.webp" width="1440" height="872" loading="lazy" decoding="async" alt="NerlDesigner cluster canvas: one device at 127.0.0.1 with the main server and its docked API endpoint (port 8082), router r1, sources s1 and s2 and clients c1 and c2 hosting workers w1 to w4; the inspector shows client c1."><span class="visually-hidden"> (enlarge)</span></button>
+                <button class="shot__frame" type="button"><img src="assets/shots/nd-cluster.webp" width="1440" height="872" loading="lazy" decoding="async" alt="NerlDesigner on the Cluster page with the single-machine example: device local at 127.0.0.1 holding the main server with its docked API endpoint (port 8082), router_1, source_1 and source_2, and client_1 and client_2 hosting worker_1 to worker_4, drawn as glassy spheres joined by tubes; the inspector shows client_1 with its hosted workers and router link."><span class="visually-hidden"> (enlarge)</span></button>
                 <figcaption>NerlDesigner — the single-machine example on the cluster canvas</figcaption>
               </figure>
               <p class="flow__note">Open a project folder with <code class="inline">nerlnet designer examples/local_single_machine</code>. <a class="link" href="nerldesigner.html">Read the NerlDesigner guide →</a></p>
@@ -923,7 +929,7 @@ train_stats.get_fl_rounds_df()                                   # federated rou
             <span class="eyebrow"><span class="num">06</span> Capabilities</span>
             <h2 class="h2" id="cap-title">Knobs a distributed-systems <span class="grad">researcher actually wants.</span></h2>
           </div>
-          <p class="lede">Everything below is selectable in the JSON configuration — and therefore scriptable, comparable and reproducible across runs.</p>
+          <p class="lede">Each of these is a setting in the JSON files. That means you can script it, compare it side by side, and run it again tomorrow and get the same thing.</p>
         </div>
         <div class="features">
           <article class="card feature feature--wide" data-reveal>
@@ -976,20 +982,20 @@ train_stats.get_fl_rounds_df()                                   # federated rou
         <div class="sec__head" data-reveal>
           <span class="eyebrow"><span class="num">07</span> Desktop apps</span>
           <h2 class="h2" id="apps-title">Design it. Run it. <span class="grad">Compare it.</span></h2>
-          <p class="lede">Two native Rust apps for Linux and macOS cover the whole loop. They read and write the same JSON files as the Python API, so you can switch between GUI and code at any time.</p>
+          <p class="lede">Two native apps for Linux and macOS cover the whole loop: one to design, one to run and compare. They share their files with the Python API, so you can move between clicking and coding whenever you like.</p>
         </div>
         <div class="apps">
           <article class="app" data-reveal>
             <figure class="shot">
-              <button class="shot__frame" type="button"><img src="assets/shots/nd-workers.webp" width="1440" height="872" loading="lazy" decoding="async" alt="NerlDesigner workers page: a libtorch CNN shown as a layer graph with shape inference, a layer palette and the layer list with output shapes and parameter counts."><span class="visually-hidden"> (enlarge)</span></button>
+              <button class="shot__frame" type="button"><img src="assets/shots/nd-workers.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Workers page editing worker_torch_cnn.json: libtorch backend, the architecture drawn as a layer graph (conv2d, batch norm, ReLU, max pooling) with shapes along the way, 13 layers and about 207k parameters, the layer palette and the layer list with output shapes."><span class="visually-hidden"> (enlarge)</span></button>
               <figcaption>Layer designer with shape inference and parameter counts</figcaption>
             </figure>
             <div class="app__body">
               <span class="tag tag--crimson" style="justify-self:start">NerlDesigner</span>
               <h3>Design and validate clusters</h3>
-              <p>Place devices, servers, routers, sources and clients on a canvas, design worker models layer by layer, plan the experiment phases and generate federated clusters with a wizard — validated live.</p>
+              <p>Lay out your machines and what runs on them, design each worker's model layer by layer, plan which data goes where, or let the wizard build a federated cluster for you. It checks everything as you go.</p>
               <ul class="checks">
-                <li>Cluster canvas with router links, port-conflict fixes and LAN scan</li>
+                <li>A cluster canvas with routers, the routes overlay, host discovery and one-click port fixes</li>
                 <li>libtorch layer designer and ONNX models, including FP16 variants</li>
                 <li>Experiment flow: dataset, data split, phases, source → worker mapping</li>
               </ul>
@@ -998,13 +1004,13 @@ train_stats.get_fl_rounds_df()                                   # federated rou
           </article>
           <article class="app app--flip" data-reveal>
             <figure class="shot">
-              <button class="shot__frame" type="button"><img src="assets/shots/nw-network.webp" width="1440" height="872" loading="lazy" decoding="async" alt="NerlWorld Machines and network step showing the network map of the single-machine cluster: the main server with its API endpoint pill, router r1, clients, sources and workers with link status colours (captured with the Nerlnet node stopped, so links show an end down)."><span class="visually-hidden"> (enlarge)</span></button>
-              <figcaption>NerlWorld — network map of the single-machine cluster</figcaption>
+              <button class="shot__frame" type="button"><img src="assets/shots/nw-network.webp" width="1440" height="854" loading="lazy" decoding="async" alt="NerlWorld Network map during a real run of the routing_ring example: the main server and API endpoint, router_1 to router_4 on a ring, source_1, client_1 and client_2 with their workers, live traffic dots on the links and per-link message and byte counters."><span class="visually-hidden"> (enlarge)</span></button>
+              <figcaption>NerlWorld — the network map of the routing ring during a run</figcaption>
             </figure>
             <div class="app__body">
               <span class="tag tag--teal" style="justify-self:start">NerlWorld</span>
               <h3>Run, monitor and compare</h3>
-              <p>Prepare a workspace, start Nerlnet locally or over SSH, run the experiment with live progress and alerts, and compare runs side by side — every run with its configs and a reproducibility manifest.</p>
+              <p>Check your setup, start Nerlnet here or over SSH, and watch the experiment run: live progress, traffic on every link and an alert when something goes wrong. Every run is kept with its settings and results, so you can compare it and run it again later.</p>
               <ul class="checks">
                 <li>Prepare → Execution → Results, with status LEDs and hover cards</li>
                 <li>Precision variants, federated overrides and sweeps</li>
@@ -1025,7 +1031,7 @@ train_stats.get_fl_rounds_df()                                   # federated rou
             <span class="eyebrow"><span class="num">08</span> Examples</span>
             <h2 class="h2" id="ex-title">Start from a working <span class="grad">experiment.</span></h2>
           </div>
-          <p class="lede">The repository ships experiments from a seconds-long single-machine baseline to 13-device studies. Each one is three JSON files you can open in NerlDesigner and run in NerlWorld.</p>
+          <p class="lede">You never start from a blank page. The repository ships working experiments, from a single-machine baseline that runs in seconds to studies on 13 devices. Open one in NerlDesigner, run it in NerlWorld, then make it yours.</p>
         </div>
         <div class="grid grid--4">
           <a class="card" href="examples.html#local" data-reveal>
@@ -1060,7 +1066,7 @@ train_stats.get_fl_rounds_df()                                   # federated rou
         <div class="sec__head" data-reveal>
           <span class="eyebrow"><span class="num">09</span> Get started</span>
           <h2 class="h2" id="start-title">One command to install. <span class="grad">Three steps to a first result.</span></h2>
-          <p class="lede">macOS, Ubuntu or Debian. Nerlnet installs per user under <code class="inline">~/.local</code>; the only <code class="inline">sudo</code> is an optional, confirmed <code class="inline nowrap">apt-get</code> for missing system packages on Ubuntu and Debian. For a first experiment, one machine is enough.</p>
+          <p class="lede">All you need is a Mac, or a Linux machine with Ubuntu or Debian. Nerlnet installs for your user only, under <code class="inline">~/.local</code>; the only <code class="inline">sudo</code> is an optional, confirmed <code class="inline nowrap">apt-get</code> for missing system packages on Ubuntu and Debian. One machine is enough for your first experiment.</p>
         </div>
         <div class="install">
           <ol class="vsteps" data-reveal>
@@ -1125,15 +1131,66 @@ train_stats.get_fl_rounds_df()                                   # federated rou
       </div>
     </section>
 
+    <!-- ============================================================ Questions -->
+    <section class="sec snap-start" id="faq" data-toc="Questions" aria-labelledby="faq-title">
+      <div class="wrap">
+        <div class="sec__head sec__head--split" data-reveal>
+          <div style="display:grid;gap:18px">
+            <span class="eyebrow"><span class="num">10</span> Questions people ask</span>
+            <h2 class="h2" id="faq-title">Before you start, <span class="grad">the honest answers.</span></h2>
+          </div>
+          <p class="lede">The questions we hear most often from people trying Nerlnet for the first time. The <a href="https://github.com/leondavi/NErlNet/wiki/FAQ" rel="noopener">FAQ on the wiki</a> has more, and the <a href="https://github.com/leondavi/NErlNet/wiki/Glossary" rel="noopener">glossary</a> explains the words.</p>
+        </div>
+        <div class="faq" data-reveal>
+          <details class="acc">
+            <summary>Do I need a lab full of devices to try it?</summary>
+            <div class="acc__body"><p>No. Everything can run on one computer, with every entity on <code class="inline">127.0.0.1</code>; the single-machine example is made for exactly that. When you are ready, give each device a real address and start Nerlnet on each machine.</p></div>
+          </details>
+          <details class="acc">
+            <summary>Which computers does it run on?</summary>
+            <div class="acc__body"><p>macOS 13 or newer, Ubuntu and Debian. The one-line installer sets everything up for your user only; the desktop apps are native on Linux and macOS.</p></div>
+          </details>
+          <details class="acc">
+            <summary>Is this a simulator?</summary>
+            <div class="acc__body"><p>Not in the usual sense. Each part of the cluster is a real program that sends real messages, so what you measure comes from a running system. You can still add latency, jitter, bandwidth limits or loss to any link when you want to test harder conditions.</p></div>
+          </details>
+          <details class="acc">
+            <summary>What kind of models can the workers run?</summary>
+            <div class="acc__body"><p>Two backends. libtorch workers build a model from a short layer description (dense, convolution, LSTM and GRU, attention and transformers) or load a TorchScript file, and run on CPU, CUDA or Apple MPS. ONNX Runtime workers load ONNX models and run on CPU, CoreML or CUDA.</p></div>
+          </details>
+          <details class="acc">
+            <summary>In federated learning, where does my data go?</summary>
+            <div class="acc__body"><p>Inside a Nerlnet cluster, sources stream batches to the workers you assign them. In a federated collaboration the workers then share model updates, not their data, with a server worker that combines them. Local or central differential privacy can add noise to those updates.</p></div>
+          </details>
+          <details class="acc">
+            <summary>Do I have to use the desktop apps?</summary>
+            <div class="acc__body"><p>No. Everything the apps do, you can do from Python or a Jupyter notebook through the same API. Many people sketch in NerlDesigner and then script their experiments.</p></div>
+          </details>
+          <details class="acc">
+            <summary>Is it free?</summary>
+            <div class="acc__body"><p>Yes. Nerlnet is free software under the GNU GPL v3.0. Academic researchers can use it for free, provided they cite the repository.</p></div>
+          </details>
+          <details class="acc">
+            <summary>Where can I ask for help?</summary>
+            <div class="acc__body"><p>Start with the <a href="https://github.com/leondavi/NErlNet/wiki" rel="noopener">wiki</a> and <code class="inline">nerlnet doctor</code>, which suggests a fix for every problem it finds. You can also ask on <a href="https://discord.gg/xwBTbzER" rel="noopener">Discord</a> or open an <a href="https://github.com/leondavi/NErlNet/issues" rel="noopener">issue on GitHub</a>.</p></div>
+          </details>
+        </div>
+      </div>
+    </section>
+
     <!-- ============================================================ Cite -->
     <section class="sec snap-start" id="cite" data-toc="Cite" aria-labelledby="cite-title">
       <div class="wrap">
         <div class="cite">
           <div class="cite__copy" data-reveal>
-            <span class="eyebrow"><span class="num">10</span> Research &amp; citation</span>
+            <span class="eyebrow"><span class="num">11</span> Research &amp; citation</span>
             <h2 class="h2" id="cite-title">Free for academic research. <span class="grad">Please cite it.</span></h2>
             <blockquote class="quote">“Academic researchers can use Nerlnet for free, provided they cite this repository.”</blockquote>
-            <p class="lede" style="font-size:1.04rem">Nerlnet is developed by David Leon, Dr. Yehuda Ben-Shimol, and the community of Nerlnet open-source contributors. The citation is generated from the repository's <code class="inline">CITATION.cff</code>.</p>
+            <div class="maker">
+              <h3 class="h3">Who makes Nerlnet</h3>
+              <p>Nerlnet was created by David Leon, who leads its development, with Dr. Yehuda Ben-Shimol as co-author. It grows with the help of its open-source contributors, and cloud-credit grants keep its test clusters running. It is free for academic research; if it helps your work, please cite it, so that others can find it too.</p>
+            </div>
+            <p class="muted small">The citation below is generated from the repository's <code class="inline">CITATION.cff</code>.</p>
             <ul class="authors" id="authors"></ul>
             <p class="grants">Supported by cloud-credit grants: Amazon AWS (AWSOpen program, 2025–2027) and Microsoft Azure credits for open-source projects (2024–2025).</p>
           </div>
@@ -1173,9 +1230,9 @@ train_stats.get_fl_rounds_df()                                   # federated rou
     <section class="sec snap-start" id="community" data-toc="Community" aria-labelledby="comm-title">
       <div class="wrap">
         <div class="sec__head" data-reveal>
-          <span class="eyebrow"><span class="num">11</span> Community</span>
+          <span class="eyebrow"><span class="num">12</span> Community</span>
           <h2 class="h2" id="comm-title">Built in the open, <span class="grad">with its contributors.</span></h2>
-          <p class="lede">Questions, experiments, bug reports and pull requests are welcome. Read the contribution guide and code of conduct before opening a PR.</p>
+          <p class="lede">Whether you have a question, a result to share, a bug or an idea, you are welcome here. Please read the contribution guide and the code of conduct before you open a pull request.</p>
         </div>
         <div class="community" data-reveal>
           <a class="comm" href="https://github.com/leondavi/NErlNet" rel="noopener">
@@ -1213,8 +1270,8 @@ train_stats.get_fl_rounds_df()                                   # federated rou
         </div>
         <div class="cta-band" data-reveal>
           <div>
-            <h3>Run your first distributed experiment today.</h3>
-            <p>One machine, three JSON files and two commands are all it takes to start.</p>
+            <h3>Your first distributed experiment is closer than you think.</h3>
+            <p>One machine, one example and two commands. The get-started guide walks you through it.</p>
           </div>
           <div class="row">
             <a class="btn btn--primary" href="get-started.html">Get started</a>

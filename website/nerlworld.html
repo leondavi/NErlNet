@@ -126,7 +126,7 @@
         <div class="page-hero__grid">
           <nav class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">Nerlnet</a><span aria-hidden="true">/</span><span>Guides</span><span aria-hidden="true">/</span><span>NerlWorld</span></nav>
           <h1>NerlWorld, <span class="grad">step by step.</span></h1>
-          <p class="lede">NerlWorld is the native desktop app for running Nerlnet: it prepares a workspace, checks your environment, brings Nerlnet up on every device — locally or over SSH — runs the experiment with live progress, and keeps every run with its configs, results and a reproducibility manifest.</p>
+          <p class="lede">NerlWorld is where an experiment comes to life. It checks your setup, starts Nerlnet on each machine (this one or others over SSH), runs the experiment while you watch, and keeps every run with its settings and results, so you can compare and reproduce it later.</p>
           <div class="hero-note"><span class="hero-note__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5a2 2 0 012-2h12v16H6a2 2 0 00-2 2zM4 5v16M8 7h6"/></svg></span><p><b>Think of NerlWorld as the control room.</b> It checks that everything is in place, brings your devices up, runs the experiment while you watch, and keeps every run so you can come back and compare. Curious what is happening underneath? <a href="https://github.com/leondavi/NErlNet/wiki/Transport-Layer-Explained" rel="noopener">The transport layer, explained</a> and <a href="https://github.com/leondavi/NErlNet/wiki/Statistics-and-Results" rel="noopener">Statistics and results</a> on the wiki walk through it.</p></div>
           <div class="page-hero__meta"><span class="tag tag--teal">Rust · egui</span><span class="tag">Linux · macOS</span><span class="tag">src_rs/nerl_world</span><span class="tag">drives the Python ApiServer</span></div>
         </div>
@@ -172,16 +172,16 @@ nerlworld --sweep --quit-when-done my_experiment   # run the saved sweep unatten
         <div class="prose">
           <figure class="shot">
             <button class="shot__frame" type="button">
-              <img src="assets/shots/nw-setup.webp" width="1440" height="872" loading="lazy" decoding="async" alt="NerlWorld window on the Setup step with numbered callouts: section chips, the step list with LEDs, the step bar, the Setup tabs, Open in NerlDesigner, the validation panel, the Run experiment button, the machine strip and the footer navigation."><span class="visually-hidden"> (enlarge)</span>
-              <span class="pin" style="--x:26.4%;--y:3.2%" aria-hidden="true">1</span>
-              <span class="pin" style="--x:12.2%;--y:32.6%" aria-hidden="true">2</span>
-              <span class="pin" style="--x:57.6%;--y:9.2%" aria-hidden="true">3</span>
-              <span class="pin" style="--x:57.6%;--y:25.2%" aria-hidden="true">4</span>
-              <span class="pin" style="--x:72.4%;--y:18.5%" aria-hidden="true">5</span>
-              <span class="pin" style="--x:91%;--y:30.5%" aria-hidden="true">6</span>
-              <span class="pin" style="--x:12.6%;--y:80%" aria-hidden="true">7</span>
-              <span class="pin" style="--x:82.4%;--y:3.2%" aria-hidden="true">8</span>
-              <span class="pin" style="--x:77%;--y:94.4%" aria-hidden="true">9</span>
+              <img src="assets/shots/nw-setup.webp" width="1440" height="854" loading="lazy" decoding="async" alt="NerlWorld Setup step with the single-machine example: the three experiment files loaded, the dataset data/local_blobs_5f_3c.csv with 5 features and 3 labels, batch settings, the Setup tabs, Open in NerlDesigner, and a ready-to-run validation of 12,000 rows by 8 columns."><span class="visually-hidden"> (enlarge)</span>
+              <span class="pin" style="--x:21.5%;--y:3.2%" aria-hidden="true">1</span>
+              <span class="pin" style="--x:6.6%;--y:18.7%" aria-hidden="true">2</span>
+              <span class="pin" style="--x:58.0%;--y:9.6%" aria-hidden="true">3</span>
+              <span class="pin" style="--x:37.5%;--y:25.8%" aria-hidden="true">4</span>
+              <span class="pin" style="--x:79.0%;--y:18.9%" aria-hidden="true">5</span>
+              <span class="pin" style="--x:85.1%;--y:31.1%" aria-hidden="true">6</span>
+              <span class="pin" style="--x:6.5%;--y:81.7%" aria-hidden="true">7</span>
+              <span class="pin" style="--x:87.8%;--y:3.2%" aria-hidden="true">8</span>
+              <span class="pin" style="--x:93.9%;--y:96.4%" aria-hidden="true">9</span>
             </button>
             <figcaption>The single-machine example on the Setup step</figcaption>
           </figure>
@@ -208,7 +208,7 @@ nerlworld --sweep --quit-when-done my_experiment   # run the saved sweep unatten
         </div>
         <div class="prose">
           <figure class="shot">
-            <button class="shot__frame" type="button"><img src="assets/shots/nw-workspace.webp" width="1440" height="872" loading="lazy" decoding="async" alt="NerlWorld Workspace step: Open a workspace card with Open folder and Create a new empty workspace, the Recent workspaces card and Start from an example listing the example folders of the repository with their dc, conn and exp files and Use buttons."><span class="visually-hidden"> (enlarge)</span></button>
+            <button class="shot__frame" type="button"><img src="assets/shots/nw-workspace.webp" width="1440" height="854" loading="lazy" decoding="async" alt="NerlWorld Workspace step: open a workspace folder or create one, recent workspaces under ~/NErlNet/examples, and Start from an example with the bundled examples and their files."><span class="visually-hidden"> (enlarge)</span></button>
             <figcaption>Workspace — open, create or start from an example</figcaption>
           </figure>
           <ul>
@@ -242,7 +242,7 @@ nerlworld --sweep --quit-when-done my_experiment   # run the saved sweep unatten
             <p><b>The API server runs here.</b> NerlWorld hosts the apiServer itself, so the device that hosts <code>apiServer</code> must be this computer — validation reports an error otherwise. Port 8484 is reserved for each device's Nerlnet initiator.</p>
           </div>
           <figure class="shot">
-            <button class="shot__frame" type="button"><img src="assets/shots/nw-setup-light.webp" width="1440" height="872" loading="lazy" decoding="async" alt="The Setup step in NerlWorld's light theme with the experiment files, dataset and batches cards."><span class="visually-hidden"> (enlarge)</span></button>
+            <button class="shot__frame" type="button"><img src="assets/shots/nw-setup-light.webp" width="1440" height="854" loading="lazy" decoding="async" alt="NerlWorld Setup step in the light theme."><span class="visually-hidden"> (enlarge)</span></button>
             <figcaption>Setup in the light theme (<em>Doctor › Settings › Theme</em>, or the sun/moon button)</figcaption>
           </figure>
         </div>
@@ -267,7 +267,7 @@ nerlworld --sweep --quit-when-done my_experiment   # run the saved sweep unatten
               <p>Tick several wire types, strategies, Dirichlet α values or seeds and press <em>▶&#xFE0E; Run sweep (N runs)</em>. Runs execute back to back — managed devices are restarted between them — and Compare opens with the sweep pre-selected.</p>
             </div>
             <figure class="shot">
-              <button class="shot__frame" type="button"><img src="assets/shots/nw-variants.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Variants step: the Precision card with wire types as configured, FP32, FP16, BF16, UINT8, INT8, INT16, INT32 and FP64, model dtype choices and the estimated wire volume, and the Federated learning and data partitioning card."><span class="visually-hidden"> (enlarge)</span></button>
+              <button class="shot__frame" type="button"><img src="assets/shots/nw-variants.webp" width="1440" height="854" loading="lazy" decoding="async" alt="NerlWorld Variants step: precision (wire type for all pieces, model dtype, estimated wire volume) and federated learning and data partitioning options, applied to a copy of the configs for each run."><span class="visually-hidden"> (enlarge)</span></button>
               <figcaption>Variants — precision and federated overrides</figcaption>
             </figure>
           </div>
@@ -284,7 +284,7 @@ nerlworld --sweep --quit-when-done my_experiment   # run the saved sweep unatten
         <div class="prose">
           <div class="split">
             <figure class="shot">
-              <button class="shot__frame" type="button"><img src="assets/shots/nw-doctor.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Environment doctor: the Ready to run checklist with workspace open, configs loaded, no validation errors, Nerlnet listening on 0 of 1 devices and environment checks, followed by the Settings card with the repository, Python interpreter, reduce motion and theme."><span class="visually-hidden"> (enlarge)</span></button>
+              <button class="shot__frame" type="button"><img src="assets/shots/nw-doctor.webp" width="1440" height="854" loading="lazy" decoding="async" alt="NerlWorld Environment doctor: the ready-to-run checklist (workspace open, files loaded, no validation errors, one environment note) with Go to Execution and Run experiment, and the settings: repository, Python for the bridge, motion and theme."><span class="visually-hidden"> (enlarge)</span></button>
               <figcaption>Doctor — “Ready to run?” and settings</figcaption>
             </figure>
             <div class="prose" style="gap:12px">
@@ -305,7 +305,7 @@ nerlworld --sweep --quit-when-done my_experiment   # run the saved sweep unatten
         </div>
         <div class="prose">
           <figure class="shot">
-            <button class="shot__frame" type="button"><img src="assets/shots/nw-cluster.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Cluster step: a gauge of devices ready, the device card local at 127.0.0.1 with its entities, Check, Launch, Stop and Restart buttons, the launch mode set to This machine with run arguments --run-mode release and bind IP 127.0.0.1 (auto), and the device log below."><span class="visually-hidden"> (enlarge)</span></button>
+            <button class="shot__frame" type="button"><img src="assets/shots/nw-cluster.webp" width="1440" height="854" loading="lazy" decoding="async" alt="NerlWorld Cluster step: session controls, the device local at 127.0.0.1 in manual launch mode with Check, Launch, Stop and Restart, its entities, and the device log."><span class="visually-hidden"> (enlarge)</span></button>
             <figcaption>Cluster — the single-machine device set to “This machine”</figcaption>
           </figure>
           <p>Each device card has a launch mode. The default is <strong>Manual</strong>; choose <strong>This machine</strong> or <strong>SSH</strong> to let NerlWorld start and stop Nerlnet (<em>Launch managed</em>, <em>Stop managed</em>, <em>Check all</em>). If a device already answers on port 8484, NerlWorld does not start a second instance.</p>
@@ -338,18 +338,23 @@ nerlworld --sweep --quit-when-done my_experiment   # run the saved sweep unatten
         <div class="prose">
           <div class="split">
             <figure class="shot">
-              <button class="shot__frame" type="button"><img src="assets/shots/nw-machines.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Machines tab right after a run: 1 of 1 machines up, one reachable, none degraded, unreachable or unknown, and the row for device local at 127.0.0.1 — reachable, initiator running, Nerlnet 1.7.1, its entities, ports 6 of 6 open, p50 latency 0.2 ms — with Probe, Logs, Start, Stop, Restart and Reset actions."><span class="visually-hidden"> (enlarge)</span></button>
-              <figcaption>Machines — the local node with all entity ports open</figcaption>
+              <button class="shot__frame" type="button"><img src="assets/shots/nw-machines.webp" width="1440" height="854" loading="lazy" decoding="async" alt="NerlWorld Machines tab after a run of the routing_ring example: 1 of 1 machines reachable; device local at 127.0.0.1 waiting for its next configs, Nerlnet 1.7.2, its entities, and Probe, Logs, Start, Stop, Restart and Reset actions."><span class="visually-hidden"> (enlarge)</span></button>
+              <figcaption>Machines — the local node between two runs</figcaption>
             </figure>
             <figure class="shot">
-              <button class="shot__frame" type="button"><img src="assets/shots/nw-network.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Network map tab: the single-machine cluster drawn as a graph with mainServer and its docked API endpoint pill, router r1, clients c1 and c2, sources s1 and s2 and workers w1 to w4, a link-status legend, Auto layout and Fit buttons and a minimap. Captured with the Nerlnet node stopped, so the links show an end down."><span class="visually-hidden"> (enlarge)</span></button>
-              <figcaption>Network map — the API endpoint is drawn on the main server; click a source to highlight its routes</figcaption>
+              <button class="shot__frame" type="button"><img src="assets/shots/nw-network.webp" width="1440" height="854" loading="lazy" decoding="async" alt="NerlWorld Network map during a real run of the routing_ring example: the main server and API endpoint, router_1 to router_4 on a ring, source_1, client_1 and client_2 with their workers, live traffic dots on the links and per-link message and byte counters."><span class="visually-hidden"> (enlarge)</span></button>
+              <figcaption>Network map during a real run of the routing ring — live traffic and per-link counters</figcaption>
             </figure>
           </div>
           <ul>
             <li><strong>Machines</strong> are <em>reachable</em>, <em>degraded</em> (init port closed, some entity ports closed, or median latency above 250 ms), <em>unreachable</em> or <em>unknown</em>. Each row shows the Nerlnet version, entities, open ports, p50 latency and the last error, with Reset, Restart, Stop, Start, Logs and Probe. <kbd>F5</kbd> probes now.</li>
-            <li><strong>Network map</strong> — drag nodes, scroll or pinch to zoom, <em>Auto layout</em>, <em>Fit</em>, hide link labels. Links are coloured by state (both ends up, waiting for configs, an end is down); the line under the toolbar summarises link emulation from the connection map.</li>
+            <li><strong>Network map</strong> — drag nodes, scroll or pinch to zoom, <em>Auto layout</em>, <em>Fit</em>, hide link labels. Links are coloured by state (both ends up, waiting for configs, an end is down); during a run, moving dots show live traffic (more dots, more bytes) and each link carries its message and byte counters. Click a source or a client to highlight its routes.</li>
+            <li><strong>Discover &amp; map</strong> — finds the Nerlnet hosts of your network (UDP discovery, with a TCP sweep of the local /24 when nothing answers, or other subnets by address or range) and matches every device of the DC to the host answering its address. Point a device at another host or address and the runs use it in their <em>copy</em> of the DC; your file is not changed.</li>
           </ul>
+          <figure class="shot">
+            <button class="shot__frame" type="button"><img src="assets/shots/nw-hosts.webp" width="1440" height="854" loading="lazy" decoding="async" alt="NerlWorld Discover and map tab: the DC device local matched to the host that answered (host name and address blurred), its address for runs, reachability, version and session, and the Nerlnet hosts found on the network with version, state, backends and system."><span class="visually-hidden"> (enlarge)</span></button>
+            <figcaption>Discover &amp; map — the DC device matched to the host that answered (name and address blurred)</figcaption>
+          </figure>
         </div>
       </section>
 
@@ -368,12 +373,12 @@ nerlworld --sweep --quit-when-done my_experiment   # run the saved sweep unatten
           </ol>
           <div class="split">
             <figure class="shot">
-              <button class="shot__frame" type="button"><img src="assets/shots/nw-run.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Run step before a run: the Run experiment button, collapsible Run options and the Ready to run checklist, with a note that a run never modifies your files."><span class="visually-hidden"> (enlarge)</span></button>
-              <figcaption>Run — the checklist before the first run</figcaption>
+              <button class="shot__frame" type="button"><img src="assets/shots/nw-run.webp" width="1440" height="854" loading="lazy" decoding="async" alt="NerlWorld Run step during a real run of the routing_ring example: running, phase 2 of 2, mean loss 0.1444, accuracy 0.925, 6.1 MB on the wire, 93 percent progress, the live cluster map and the timeline of steps."><span class="visually-hidden"> (enlarge)</span></button>
+              <figcaption>Run — a real run of the routing ring, near the end</figcaption>
             </figure>
             <figure class="shot">
-              <button class="shot__frame" type="button"><img src="assets/shots/nw-monitor.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Monitor step at the end of a run of the single-machine example: 1 of 1 devices and 6 of 6 entities up, no active alerts, 34 events, init latency 0.3 ms, initiator running Nerlnet 1.7.1, and the live cluster map with the device local and every entity running."><span class="visually-hidden"> (enlarge)</span></button>
-              <figcaption>Monitor — the live cluster during a run</figcaption>
+              <button class="shot__frame" type="button"><img src="assets/shots/nw-monitor.webp" width="1440" height="854" loading="lazy" decoding="async" alt="NerlWorld Monitor step during a real run of the routing_ring example: 1 of 1 devices and 8 of 8 entities up, no alerts, response time 0.3 ms, the start-up service running, and the live cluster with every router, source, client and worker and traffic on the links."><span class="visually-hidden"> (enlarge)</span></button>
+              <figcaption>Monitor — every entity up and traffic flowing during a run</figcaption>
             </figure>
           </div>
           <p><strong>Monitor</strong> probes every 1–30 s (default 3 s) and can <em>Record</em> metrics and events next to the current run's results. Its tabs are <em>Events</em>, <em>Alerts</em> (rules: entity or device down for longer than N s, batch drop rate, stragglers per FL round, main-server errors, worker NIF timeouts, optional desktop notifications), <em>Daemon logs</em> (fetch or follow a device's log) and <em>Controls</em> (daemon status/start/restart/stop per device, reset the cluster, collect statistics in step mode, stop the run).</p>
@@ -389,8 +394,8 @@ nerlworld --sweep --quit-when-done my_experiment   # run the saved sweep unatten
         </div>
         <div class="prose">
           <figure class="shot">
-            <button class="shot__frame" type="button"><img src="assets/shots/nw-runs.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Runs step of the single-machine example after a precision sweep: three completed runs of local_blobs_mlp with variants BF16, FP16 and FP32, durations of 6.0 to 6.4 s and the estimated wire volume, each with Open, Compare and folder buttons."><span class="visually-hidden"> (enlarge)</span></button>
-            <figcaption>Runs — the three runs of the <a href="#example-sweep">example sweep</a></figcaption>
+            <button class="shot__frame" type="button"><img src="assets/shots/nw-runs.webp" width="1440" height="854" loading="lazy" decoding="async" alt="NerlWorld Runs step: three completed runs of local_blobs_mlp with the wire types BF16, FP32 and FP16, durations of 9.3 to 9.5 s and the estimated wire volume, each with Open, Compare and folder buttons."><span class="visually-hidden"> (enlarge)</span></button>
+            <figcaption>Runs — the three precision runs of the example</figcaption>
           </figure>
           <ul>
             <li><strong>Runs</strong> — when, experiment, variant, status, duration and wire format; <em>Open</em>, <em>+ Compare</em> and the run folder. A <strong>⚠&#xFE0E; Partial results</strong> badge marks runs where a results chunk never reached the API server — the statistics then use the received batches only, and the Results LED turns amber.</li>
@@ -400,22 +405,22 @@ nerlworld --sweep --quit-when-done my_experiment   # run the saved sweep unatten
           </ul>
           <div class="split">
             <figure class="shot">
-              <button class="shot__frame" type="button"><img src="assets/shots/nw-results.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Results step, Overview tab of the BF16 run: duration 6.0 s, 2 phases, accuracy 0.921, F1 0.921, final loss 0.3765 with a loss sparkline, wire volume 1.0 MB measured, precision BF16, and a phases table with the training phase (1.4 s) and the prediction phase (2.7 s)."><span class="visually-hidden"> (enlarge)</span></button>
+              <button class="shot__frame" type="button"><img src="assets/shots/nw-results.webp" width="1440" height="854" loading="lazy" decoding="async" alt="NerlWorld Results, Overview tab of the BF16 run: duration 9.5 s, 2 phases, accuracy 0.921, F1 0.921, final loss 0.3765, wire volume 5.8 MB measured, precision BF16, and the phases table."><span class="visually-hidden"> (enlarge)</span></button>
               <figcaption>Results — the Overview tab</figcaption>
             </figure>
             <figure class="shot">
-              <button class="shot__frame" type="button"><img src="assets/shots/nw-results-training.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Results step, Training tab of the BF16 run: training loss per worker for w1 to w4 and their mean over 60 batches, falling from about 1.1 to between 0.1 and 0.3, with smoothing, log scale, series, reset view and export controls, and the minimum loss and batches received / dropped cards below."><span class="visually-hidden"> (enlarge)</span></button>
+              <button class="shot__frame" type="button"><img src="assets/shots/nw-results-training.webp" width="1440" height="854" loading="lazy" decoding="async" alt="NerlWorld Results, Training tab of the BF16 run: training loss per worker for worker_1 to worker_4 and their mean over 60 batches, with smoothing, log scale, series and export controls, and the minimum loss and batches received or dropped below."><span class="visually-hidden"> (enlarge)</span></button>
               <figcaption>Results — training loss per worker</figcaption>
             </figure>
           </div>
           <div class="split">
             <figure class="shot">
-              <button class="shot__frame" type="button"><img src="assets/shots/nw-results-federated-light.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Results step, Federated tab of the FedAvg run with alpha 1.0 in the light theme: 7 rounds, global model accuracy 0.932 from the server worker ws, update norm 0.368 in the last round, round duration p50 and p95 0.11 s, 117.6 KB up and down, no stragglers, a note that the rounds carry no global accuracy or loss, the mean update norm falling from 2 to about 0.4 over the rounds, and samples per round with 3, 3, 3, 3, 3, 2 and 2 participants."><span class="visually-hidden"> (enlarge)</span></button>
+              <button class="shot__frame" type="button"><img src="assets/shots/nw-results-federated-light.webp" width="1440" height="854" loading="lazy" decoding="async" alt="NerlWorld Results, Federated tab of the FedAvg run with alpha 1 in the light theme: 7 rounds, global model accuracy 0.932 from fed_server, update norm 0.368 in the last round, round duration 0.11 to 0.15 s, 117.6 KB up and down, no stragglers, the mean update norm per round and samples and participants per round."><span class="visually-hidden"> (enlarge)</span></button>
               <figcaption>Results — the Federated tab of a FedAvg run (light theme)</figcaption>
             </figure>
             <figure class="shot">
-              <button class="shot__frame" type="button"><img src="assets/shots/nw-compare.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Compare step with the precision sweep: BF16, FP16 and FP32 with accuracy 0.9211, 0.9208 and 0.9209, F1, final loss, phase time about 4 s, measured bytes 1.0 MB, 1.0 MB and 1.6 MB and throughput near 5,900 samples per second, above bar charts of accuracy, bytes on the wire and duration."><span class="visually-hidden"> (enlarge)</span></button>
-              <figcaption>Compare — the precision sweep side by side</figcaption>
+              <button class="shot__frame" type="button"><img src="assets/shots/nw-compare.webp" width="1440" height="854" loading="lazy" decoding="async" alt="NerlWorld Compare step with the precision runs: BF16, FP32 and FP16 with accuracy 0.9211, 0.9209 and 0.9208, F1, final loss, phase time about 4 s, measured bytes and throughput near 5,900 samples per second, above bar charts of accuracy, bytes on the wire and duration."><span class="visually-hidden"> (enlarge)</span></button>
+              <figcaption>Compare — the precision runs side by side</figcaption>
             </figure>
           </div>
           <ul>
@@ -424,7 +429,7 @@ nerlworld --sweep --quit-when-done my_experiment   # run the saved sweep unatten
           </ul>
 
           <h3 id="example-sweep">Example sweep</h3>
-          <p>Two sweeps of <a href="examples.html#local"><code>examples/local_single_machine</code></a>, as saved on the Variants step and run with <code class="inline">nerlworld --sweep --quit-when-done</code> — the same path as <em>▶&#xFE0E; Run sweep</em>: NerlWorld starts Nerlnet on <em>This machine</em> (<code>--device-ip 127.0.0.1</code>), runs each variant on a fresh copy of the configs and restarts Nerlnet between runs.</p>
+          <p>Two sweeps of <a href="examples.html#local"><code>examples/local_single_machine</code></a>, as they are saved on the Variants step. <em>▶&#xFE0E; Run sweep</em> (or <code class="inline">nerlworld --sweep --quit-when-done</code>) runs each variant on a fresh copy of the configs. The numbers and screenshots on this page come from real runs of these variants, one after another, on a Nerlnet started on this machine (<code>--device-ip 127.0.0.1</code>).</p>
           <div class="code"><div class="code__head"><span class="file">nerlworld.json of local_single_machine (3 runs), then of local_single_machine/fedavg (4 runs)</span>
             <button class="copy-btn" type="button"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="2"/><path d="M11 5V3.5A1.5 1.5 0 009.5 2h-6A1.5 1.5 0 002 3.5v6A1.5 1.5 0 003.5 11H5"/></svg><span>Copy</span></button></div>
 <pre class="hl" data-lang="json" tabindex="0"><code>"sweep": { "wires": ["float", "float16", "bfloat16"] }
@@ -435,9 +440,9 @@ nerlworld --sweep --quit-when-done my_experiment   # run the saved sweep unatten
               <caption class="visually-hidden">Measured results of the precision sweep</caption>
               <thead><tr><th scope="col">Wire type</th><th scope="col">Run</th><th scope="col">Phases</th><th scope="col">Loss first → last</th><th scope="col">Accuracy</th><th scope="col">Macro F1</th><th scope="col">Received by clients (training)</th></tr></thead>
               <tbody>
-                <tr><td>FP32</td><td>6.4 s</td><td>4.05 s</td><td>0.92 → 0.23</td><td>92.09 %</td><td>0.921</td><td>417 kB</td></tr>
-                <tr><td>FP16</td><td>6.0 s</td><td>4.07 s</td><td>0.92 → 0.23</td><td>92.08 %</td><td>0.921</td><td>226 kB</td></tr>
-                <tr><td>BF16</td><td>6.0 s</td><td>4.06 s</td><td>0.92 → 0.23</td><td>92.11 %</td><td>0.921</td><td>226 kB</td></tr>
+                <tr><td>FP32</td><td>9.3 s</td><td>4.04 s</td><td>0.92 → 0.22</td><td>92.09 %</td><td>0.921</td><td>425 kB</td></tr>
+                <tr><td>FP16</td><td>9.4 s</td><td>4.07 s</td><td>0.92 → 0.22</td><td>92.08 %</td><td>0.921</td><td>233 kB</td></tr>
+                <tr><td>BF16</td><td>9.5 s</td><td>4.01 s</td><td>0.92 → 0.23</td><td>92.11 %</td><td>0.921</td><td>233 kB</td></tr>
               </tbody>
             </table>
           </div>
@@ -447,22 +452,22 @@ nerlworld --sweep --quit-when-done my_experiment   # run the saved sweep unatten
               <caption class="visually-hidden">Measured results of the federated sweep</caption>
               <thead><tr><th scope="col">Strategy</th><th scope="col">Dirichlet alpha</th><th scope="col">Rounds</th><th scope="col">Loss first → last</th><th scope="col">Global model (<code>fed_server</code>)</th><th scope="col">Mean of workers</th><th scope="col">Macro F1</th></tr></thead>
               <tbody>
-                <tr><td>fedavg</td><td>0.1</td><td>10</td><td>0.84 → 0.44</td><td>64.1 %</td><td>62.4 %</td><td>0.504</td></tr>
-                <tr><td>median</td><td>0.1</td><td>10</td><td>0.84 → 0.44</td><td>64.0 %</td><td>62.9 %</td><td>0.512</td></tr>
+                <tr><td>fedavg</td><td>0.1</td><td>10</td><td>0.84 → 0.43</td><td>64.1 %</td><td>62.4 %</td><td>0.504</td></tr>
+                <tr><td>median</td><td>0.1</td><td>10</td><td>0.84 → 0.43</td><td>64.0 %</td><td>62.9 %</td><td>0.512</td></tr>
                 <tr><td>fedavg</td><td>1.0</td><td>7</td><td>0.91 → 0.17</td><td>93.2 %</td><td>93.1 %</td><td>0.931</td></tr>
                 <tr><td>median</td><td>1.0</td><td>7</td><td>0.91 → 0.17</td><td>93.0 %</td><td>93.1 %</td><td>0.931</td></tr>
               </tbody>
             </table>
           </div>
-          <p class="muted small">Measured on an Apple Silicon Mac (CPU workers). <em>Run</em> is the whole run including the ApiServer start; <em>Phases</em> the training plus prediction phases. Loss is the mean of the first / last 10 % of each worker's training batches; accuracy is the share of held-out samples classified correctly. Each federated run takes 5.3–5.7 s.</p>
+          <p class="muted small">Measured on an Apple Silicon Mac (CPU workers). <em>Run</em> is the whole run including the ApiServer start; <em>Phases</em> the training plus prediction phases. Loss is the mean of the first / last 10 % of each worker's training batches; accuracy is the share of held-out samples classified correctly. Each federated run takes 9.1–10.2 s.</p>
           <div class="split">
             <div class="prose" style="gap:12px">
               <p>FP16 and BF16 almost halve what the clients receive while the accuracy stays within 0.03 points of FP32. With α = 1.0 the global model reaches 93 % although every client trains on a skewed label mix; with α = 0.1 one client receives a single batch (the clients get 96, 82 and 1), most rounds run with two clients and the global model stops at 64 %. With three clients the global models of coordinate-wise median and FedAvg end within 0.2 points of each other.</p>
               <p>The Federated tab and the Compare step show what the rounds report — participants, samples, bytes, durations and the mean update norm — and the global model's accuracy from the server worker's prediction phase.</p>
             </div>
             <figure class="shot">
-              <button class="shot__frame" type="button"><img src="assets/shots/nw-compare-fl.webp" width="1440" height="872" loading="lazy" decoding="async" alt="Compare step with the federated sweep: median and fedavg at alpha 1.0 and 0.1, accuracy 0.9311, 0.6294, 0.9313 and 0.6241, F1, final loss, phase time 3.5 to 3.8 s, 1.7 MB measured each, throughput and the global model accuracy 0.930, 0.640, 0.932 and 0.641, above bar charts of accuracy, bytes on the wire and duration."><span class="visually-hidden"> (enlarge)</span></button>
-              <figcaption>Compare — the federated sweep</figcaption>
+              <button class="shot__frame" type="button"><img src="assets/shots/nw-compare-fl.webp" width="1440" height="854" loading="lazy" decoding="async" alt="NerlWorld Compare step with the federated runs: fedavg at alpha 1 (accuracy 0.9312, global model 0.932), median at alpha 0.1 (0.6294, 0.640), median at alpha 1 (0.9311, 0.930) and fedavg at alpha 0.1 (0.6241, 0.641), and bar charts of accuracy, bytes on the wire and duration."><span class="visually-hidden"> (enlarge)</span></button>
+              <figcaption>Compare — the federated runs</figcaption>
             </figure>
           </div>
         </div>
@@ -492,7 +497,7 @@ nerlworld --sweep --quit-when-done my_experiment   # run the saved sweep unatten
               </table>
             </div>
             <figure class="shot">
-              <button class="shot__frame" type="button"><img src="assets/shots/nw-card-prepare.webp" width="1440" height="872" loading="lazy" decoding="async" alt="The Prepare section card opened from its chip: state OK, valid and ready to run, the four steps with their tips, and Configuration, Environment and Variant details."><span class="visually-hidden"> (enlarge)</span></button>
+              <button class="shot__frame" type="button"><img src="assets/shots/nw-card-prepare.webp" width="1440" height="854" loading="lazy" decoding="async" alt="The Prepare status card over the Setup step: its four steps with LEDs, configuration with no errors or warnings, and the environment checks (Erlang/OTP, rebar3, libtorch and ONNX Runtime backends, the source NIF; repository paths blurred), with one note about subnets.nerlconfig on a single machine."><span class="visually-hidden"> (enlarge)</span></button>
               <figcaption>The Prepare card — steps, configuration, environment and variant</figcaption>
             </figure>
           </div>

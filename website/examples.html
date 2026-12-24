@@ -126,7 +126,7 @@
         <div class="page-hero__grid">
           <nav class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">Nerlnet</a><span aria-hidden="true">/</span><span>Examples</span></nav>
           <h1>Experiments you can <span class="grad">run today.</span></h1>
-          <p class="lede">Every example is a folder of three JSON files — a distributed config (<code class="inline">dc_</code>), a connection map (<code class="inline">conn_</code>) and an experiment flow (<code class="inline">exp_</code>). Open one in NerlDesigner to explore it, run it in NerlWorld or from Python, then make it your own.</p>
+          <p class="lede">Every example is a folder with three JSON files: where things run (<code class="inline">dc_</code>), how they connect (<code class="inline">conn_</code>) and which data flows where (<code class="inline">exp_</code>). Open one in NerlDesigner to look around, run it in NerlWorld or from Python, then change it and make it your own.</p>
           <div class="hero-note"><span class="hero-note__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5a2 2 0 012-2h12v16H6a2 2 0 00-2 2zM4 5v16M8 7h6"/></svg></span><p><b>Not sure where to begin?</b> Start with the single-machine example: everything runs on your own computer, the dataset is in the folder, and its README lists the results it should give, so you know when it worked. Then try the federated variant, or the four-router ring to see routing at work.</p></div>
           <div class="page-hero__meta">
             <span class="tag tag--mint">single machine</span><span class="tag tag--violet">federated</span><span class="tag tag--teal">libtorch · ONNX Runtime</span><span class="tag tag--amber">FP16 on the wire</span><span class="tag">multi-device</span>
@@ -237,10 +237,16 @@ nerlnet world examples/local_single_machine     # NerlWorld: press "Run experime
               <p class="muted small">Measured on an Apple Silicon laptop (CPU workers, one thread each); both phases take a few seconds. Loss is the mean of the first / last 10 % of each worker's batches; accuracy is on the 3,000 held-out samples. Small differences between runs are normal.</p>
             </div>
           </div>
-          <figure class="shot">
-            <button class="shot__frame" type="button"><img src="assets/shots/nw-setup.webp" width="1440" height="872" loading="lazy" decoding="async" alt="NerlWorld Setup step with the single-machine example loaded: the three experiment files, the dataset local_blobs_5f_3c.csv with 5 features and 3 labels, batch size 50, and a ready-to-run validation badge."><span class="visually-hidden"> (enlarge)</span></button>
+          <div class="split">
+            <figure class="shot">
+            <button class="shot__frame" type="button"><img src="assets/shots/ex-local-single-machine.webp" width="1440" height="872" loading="lazy" decoding="async" alt="examples/local_single_machine opened in NerlDesigner: one device on 127.0.0.1 with the main server and its API endpoint, router_1, source_1 and source_2, and client_1 and client_2 hosting worker_1 to worker_4."><span class="visually-hidden"> (enlarge)</span></button>
+            <figcaption>Opened in NerlDesigner — the cluster on one device</figcaption>
+          </figure>
+            <figure class="shot">
+            <button class="shot__frame" type="button"><img src="assets/shots/nw-setup.webp" width="1440" height="854" loading="lazy" decoding="async" alt="NerlWorld Setup step with the single-machine example: the three experiment files loaded, the dataset data/local_blobs_5f_3c.csv with 5 features and 3 labels, batch settings, the Setup tabs, Open in NerlDesigner, and a ready-to-run validation of 12,000 rows by 8 columns."><span class="visually-hidden"> (enlarge)</span></button>
             <figcaption>The example opened in NerlWorld — files loaded, dataset scanned, ready to run</figcaption>
           </figure>
+          </div>
         </article>
 
         <article class="ex" id="fedavg" aria-labelledby="fedavg-title">
@@ -281,6 +287,10 @@ nerlnet world examples/local_single_machine/fedavg
               <p class="muted small">From the example README: three participants per round until the client with the least data runs out of batches; every client trained on a skewed label mix. Inspect rounds with <code class="inline">train_stats.get_fl_rounds_df()</code> and the label mix with <code class="inline">get_partition_histograms_df()</code>.</p>
             </div>
           </div>
+          <figure class="shot">
+            <button class="shot__frame" type="button"><img src="assets/shots/ex-fedavg.webp" width="1440" height="872" loading="lazy" decoding="async" alt="examples/local_single_machine/fedavg opened in NerlDesigner: router_1, source_1 to source_3, client_1 and client_2 hosting worker_1 to worker_3 and fed_server, with the collaboration fedLocal (FedAvg) selected in the inspector."><span class="visually-hidden"> (enlarge)</span></button>
+            <figcaption>Opened in NerlDesigner — the FedAvg collaboration fedLocal selected</figcaption>
+          </figure>
         </article>
 
         <article class="ex" id="routing" aria-labelledby="routing-title">
@@ -335,6 +345,10 @@ nerlnet run daemon start --device-ip 127.0.0.1
               </figure>
             </div>
           </div>
+          <figure class="shot">
+            <button class="shot__frame" type="button"><img src="assets/shots/ex-routing-ring.webp" width="1440" height="872" loading="lazy" decoding="async" alt="examples/routing_ring opened in NerlDesigner with the Routes overlay: router_1 to router_4 on a ring, the main server and source_1 on router_1, client_1 and client_2 on router_3, and the equal-cost paths around the ring."><span class="visually-hidden"> (enlarge)</span></button>
+            <figcaption>Opened in NerlDesigner with the Routes overlay — two equal-cost ways round the ring</figcaption>
+          </figure>
         </article>
       </section>
 
@@ -370,6 +384,10 @@ nerlnet run daemon start --device-ip 127.0.0.1
               <li><b>doc</b><code>README.md</code></li>
             </ul>
           </div>
+          <figure class="shot">
+            <button class="shot__frame" type="button"><img src="assets/shots/ex-torch-s1-w4-spec-fp16.webp" width="1440" height="872" loading="lazy" decoding="async" alt="examples/torch/s1_w4_spec_fp16 opened in NerlDesigner: device pc1 with the main server, router r1, source s1 and clients c1 and c2 hosting four libtorch workers; the inspector shows client c1."><span class="visually-hidden"> (enlarge)</span></button>
+            <figcaption>Opened in NerlDesigner</figcaption>
+          </figure>
         </article>
 
         <article class="ex" id="torchscript" aria-labelledby="ts-title">
@@ -391,6 +409,10 @@ nerlnet run daemon start --device-ip 127.0.0.1
               <li><b>nb</b><code>TorchS1W4Synthetic.ipynb</code></li>
             </ul>
           </div>
+          <figure class="shot">
+            <button class="shot__frame" type="button"><img src="assets/shots/ex-torch-s1-w4-syntetic.webp" width="1440" height="872" loading="lazy" decoding="async" alt="examples/torch/s1_w4_syntetic opened in NerlDesigner: device pc1 with the main server, router r1, source s1 and clients c1 and c2 hosting four libtorch workers."><span class="visually-hidden"> (enlarge)</span></button>
+            <figcaption>Opened in NerlDesigner</figcaption>
+          </figure>
         </article>
 
         <article class="ex" id="onnx" aria-labelledby="onnx-title">
@@ -420,6 +442,10 @@ nerlnet run daemon start --device-ip 127.0.0.1
               </div>
             </div>
           </div>
+          <figure class="shot">
+            <button class="shot__frame" type="button"><img src="assets/shots/ex-onnx-s1-w4-synthetic.webp" width="1440" height="872" loading="lazy" decoding="async" alt="examples/onnx/s1_w4_synthetic opened in NerlDesigner: device pc1 with the main server, router r1, source s1 and clients c1 and c2 hosting four ONNX Runtime workers."><span class="visually-hidden"> (enlarge)</span></button>
+            <figcaption>Opened in NerlDesigner</figcaption>
+          </figure>
         </article>
       </section>
 
@@ -446,8 +472,42 @@ nerlnet run daemon start --device-ip 127.0.0.1
           <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M10 9v5M10 6.2v.1" stroke-linecap="round"/></svg>
           <p><b>Dataset path.</b> These files point at <code class="inline">/tmp/nerlnet/data/…/synthetic_norm/synthetic_full.csv</code>. Download the dataset (index 2) and choose the CSV in NerlWorld's Setup step (run-time override) or edit <code class="inline">csvFilePath</code>. Prefer building your own? NerlDesigner's FL wizard generates a complete federated cluster from a recipe.</p>
         </div>
+
+        <article class="ex" id="tiles-fusion" aria-labelledby="tilesf-title" style="margin-top:20px">
+          <div class="ex__head">
+            <div><h3 id="tilesf-title">Image tiles with prediction fusion</h3><p class="ex__path">examples/tiles_fusion_synthetic/</p></div>
+            <div class="ex__tags"><span class="tag tag--violet">fusion</span><span class="tag">image tiles</span><span class="tag">libtorch</span><span class="tag">1 device</span></div>
+          </div>
+          <p class="ex__lead">A small story about seeing only part of the picture. Every synthetic 16×16 image has a bright blob in one quadrant, and the quadrant is the class. The fusion collaboration <code class="inline">quadrantTiles</code> cuts each image into four 8×8 tiles and the source sends each member only its own tile. Alone, a member is right about half of the time; the fuser, which averages the members' predictions, sees the whole image.</p>
+          <div class="ex__grid">
+            <div class="ex__col">
+              <dl class="facts">
+                <dt>Topology</dt><dd>1 device · 1 source · 2 clients · 4 tile members (tile_0 to tile_3) and 1 fuser</dd>
+                <dt>Data</dt><dd>6,000 images written by <code class="inline">make_dataset.py</code>; 100 training and 20 prediction batches</dd>
+                <dt>Fusion</dt><dd><code class="inline">sum_prob</code>: the fuser averages the members' log probabilities per batch; it holds the same model and never trains</dd>
+                <dt>Needs</dt><dd>a libtorch build (<code class="inline">nerlnet build --infra torch</code> or <code class="inline">all</code>)</dd>
+              </dl>
+              <div class="results" aria-label="Documented results">
+                <div><b>0.48–0.51</b><span>accuracy of each tile member</span></div>
+                <div><b>1.00</b><span>accuracy of the fuser</span></div>
+              </div>
+              <p class="muted small">From the example README. More on tiles and geometry in <code class="inline">docs/ImageTiles.md</code>.</p>
+            </div>
+            <div class="ex__col">
+              <div class="code"><div class="code__head"><span class="file">Run it and check it</span>
+                <button class="copy-btn" type="button"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="2"/><path d="M11 5V3.5A1.5 1.5 0 009.5 2h-6A1.5 1.5 0 002 3.5v6A1.5 1.5 0 003.5 11H5"/></svg><span>Copy</span></button></div>
+<pre class="hl" data-lang="bash" tabindex="0"><code>./NerlnetRun.sh daemon start --device-ip 127.0.0.1
+python3 examples/tiles_fusion_synthetic/run_tiles_fusion.py --check
+./NerlnetRun.sh daemon stop</code></pre></div>
+            </div>
+          </div>
+          <figure class="shot">
+            <button class="shot__frame" type="button"><img src="assets/shots/ex-tiles-fusion-synthetic.webp" width="1440" height="872" loading="lazy" decoding="async" alt="examples/tiles_fusion_synthetic opened in NerlDesigner: the fusion collaboration quadrantTiles with workers tile_0 to tile_3 and the fuser."><span class="visually-hidden"> (enlarge)</span></button>
+            <figcaption>Opened in NerlDesigner — the fusion collaboration quadrantTiles with its tile members and the fuser</figcaption>
+          </figure>
+        </article>
         <figure class="shot" style="margin-top:20px">
-          <button class="shot__frame" type="button"><img src="assets/shots/nd-fl-cluster.webp" width="1440" height="872" loading="lazy" decoding="async" alt="NerlDesigner cluster canvas with a federated cluster generated by the FL wizard: a coordinator client cs hosting server worker ws, four clients and four sources, with the collaboration hull and its inspector showing the FedAvg strategy and round settings."><span class="visually-hidden"> (enlarge)</span></button>
+          <button class="shot__frame" type="button"><img src="assets/shots/nd-fl-cluster.webp" width="1440" height="872" loading="lazy" decoding="async" alt="The cluster created by the FedAvg recipe of the FL wizard: router_1, source_1 to source_4, server_client hosting fed_server, and client_1 to client_4 hosting worker_1 to worker_4, with the collaboration fedavg4 drawn as a shaded group; its inspector shows the paradigm, roles, the FedAvg strategy and the round settings."><span class="visually-hidden"> (enlarge)</span></button>
           <figcaption>A FedAvg cluster generated by NerlDesigner's FL wizard (recipe “FedAvg · 4 clients”)</figcaption>
         </figure>
       </section>
@@ -502,6 +562,10 @@ nerlnet run daemon start --device-ip 127.0.0.1
               <li><b>nb</b><code>tiles_3_multiple_training.ipynb</code></li>
             </ul>
           </div>
+          <figure class="shot">
+            <button class="shot__frame" type="button"><img src="assets/shots/ex-tiles3-mnist.webp" width="1440" height="872" loading="lazy" decoding="async" alt="examples/tiles3_mnist_example opened in NerlDesigner: 13 devices, 4 routers, 4 sources and 12 clients, with the toolbar offering Convert legacy tiles to fusion with tiles."><span class="visually-hidden"> (enlarge)</span></button>
+            <figcaption>Opened in NerlDesigner — the toolbar offers to convert the legacy tiles to a fusion collaboration</figcaption>
+          </figure>
         </article>
       </section>
 
