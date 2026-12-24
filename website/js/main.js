@@ -6,7 +6,6 @@
 
 import { reduceMotion } from './site.js';
 import { CFF, toBibTeX, toAPA, toCFF } from './citation.js';
-import { initArchitecture } from './architecture.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -197,12 +196,36 @@ async function initHero() {
   window.__nerlSim = sim; // handy for debugging in the console
 }
 
+/* ------------------------------------------------------------ architecture explorer (loaded when it nears the viewport) */
+function initArchitectureLazy() {
+  const root = $('#arch-explorer');
+  if (!root) return;
+  let started = false;
+  let wantRemote = false;
+  const start = () => {
+    if (started) return;
+    started = true;
+    import('./architecture.js').then(({ initArchitecture }) => {
+      initArchitecture(root, { reduceMotion });
+      if (wantRemote) window.__nerlArch?.setView('remote');
+    }).catch((err) => console.error('Architecture explorer failed to start', err));
+  };
+  // links that open the explorer on its remote (SSH) view
+  $$('[data-goto-remote]').forEach((a) => a.addEventListener('click', () => {
+    wantRemote = true;
+    if (window.__nerlArch) window.__nerlArch.setView('remote'); else start();
+  }));
+  if (location.hash === '#remote' || location.hash === '#architecture' || !('IntersectionObserver' in window)) { start(); return; }
+  const io = new IntersectionObserver((en) => { if (en.some((e) => e.isIntersecting)) { io.disconnect(); start(); } }, { rootMargin: '600px 0px' });
+  io.observe(root);
+}
+
 /* ------------------------------------------------------------ boot */
 function boot() {
   document.documentElement.classList.add('snap');
   initCitation();
   initPolicyDemo();
-  initArchitecture($('#arch-diagram'), $('#arch-panel'));
+  initArchitectureLazy();
   // The cluster model is the heaviest script: load and start it once the page is idle.
   const startHero = () => initHero().catch((err) => console.error('Hero simulation failed to start', err));
   if ('requestIdleCallback' in window) requestIdleCallback(startHero, { timeout: 1500 });

@@ -21,6 +21,7 @@
   <meta property="og:image:alt" content="The Nerlnet logo next to the words: Distributed machine learning, on real devices.">
   <link rel="preload" href="assets/fonts/Inter-Regular.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="assets/fonts/Inter-SemiBold.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/fonts/JetBrainsMono-Regular.woff2" as="font" type="font/woff2" crossorigin>
   <script src="js/boot.js"></script>
   <link rel="stylesheet" href="css/styles.css">
   <script type="module" src="js/site.js"></script>
@@ -83,6 +84,12 @@
               <span class="page__text"><b>NerlWorld</b><small>Run, monitor &amp; compare</small></span>
             </a>
           </li>
+          <li class="page" data-page="state-machines">
+            <a class="page__link" href="state-machines.html">
+              <span class="page__icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="1.8" y="7" width="7" height="6" rx="3"/><rect x="11.2" y="7" width="7" height="6" rx="3"/><path d="M5.3 7V5.2c0-1 .8-1.7 1.7-1.7h6c1 0 1.7.8 1.7 1.7V7M14.7 13v1.8c0 1-.8 1.7-1.7 1.7H7c-1 0-1.7-.8-1.7-1.7V13" stroke-linecap="round"/></svg></span>
+              <span class="page__text"><b>State machines</b><small>What each entity is doing</small></span>
+            </a>
+          </li>
         </ol>
       </nav>
       <p class="rail__label" id="rail-res">Resources</p>
@@ -126,7 +133,7 @@
         <div class="page-hero__grid">
           <nav class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">Nerlnet</a><span aria-hidden="true">/</span><span>Examples</span></nav>
           <h1>Experiments you can <span class="grad">run today.</span></h1>
-          <p class="lede">Every example is a folder with three JSON files: where things run (<code class="inline">dc_</code>), how they connect (<code class="inline">conn_</code>) and which data flows where (<code class="inline">exp_</code>). Open one in NerlDesigner to look around, run it in NerlWorld or from Python, then change it and make it your own.</p>
+          <p class="lede">The quickest way to learn Nerlnet is to start from something that already works. Every example is a folder with three JSON files: where things run (<code class="inline">dc_</code>), how they connect (<code class="inline">conn_</code>) and which data flows where (<code class="inline">exp_</code>). Open one in NerlDesigner to look around, run it in NerlWorld or from Python, then change it and make it your own.</p>
           <div class="hero-note"><span class="hero-note__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5a2 2 0 012-2h12v16H6a2 2 0 00-2 2zM4 5v16M8 7h6"/></svg></span><p><b>Not sure where to begin?</b> Start with the single-machine example: everything runs on your own computer, the dataset is in the folder, and its README lists the results it should give, so you know when it worked. Then try the federated variant, or the four-router ring to see routing at work.</p></div>
           <div class="page-hero__meta">
             <span class="tag tag--mint">single machine</span><span class="tag tag--violet">federated</span><span class="tag tag--teal">libtorch · ONNX Runtime</span><span class="tag tag--amber">FP16 on the wire</span><span class="tag">multi-device</span>
@@ -627,6 +634,7 @@ python3 examples/tiles_fusion_synthetic/run_tiles_fusion.py --check
               <li><a href="examples.html">Examples</a></li>
               <li><a href="nerldesigner.html">NerlDesigner guide</a></li>
               <li><a href="nerlworld.html">NerlWorld guide</a></li>
+              <li><a href="state-machines.html">State machines</a></li>
             </ul>
           </div>
           <div>
