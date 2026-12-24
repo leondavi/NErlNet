@@ -77,8 +77,17 @@ idle/stopped, pulsing blue = starting/deploying, pulsing green = running, red =
 failed, teal = finished. Results: green = results ready, amber = partial, grey
 = not ready. Pulsing respects “reduce motion”.
 
-**Keyboard.** ⌘1 / ⌘2 / ⌘3 jump to a section, ⌘[ / ⌘] previous / next step,
-⌘↩ runs the experiment, F5 probes the machines (Machines & network).
+**Keyboard.** ⌘K opens the command palette (every step and the common actions,
+filtered as you type), ⌘/ lists the shortcuts, ⌘1 / ⌘2 / ⌘3 jump to a section,
+⌘[ / ⌘] previous / next step, ⌘↩ runs the experiment, F5 probes the machines
+(Machines & network). The header has buttons for the palette and the shortcuts.
+
+**First run.** The Workspace step shows a four-step checklist (Nerlnet installed,
+the single-machine example open, a run, its results) with the action of each
+step; Hide puts it away, ⌘K › “Show the first-experiment checklist” brings it
+back. **Run experiment** starts Nerlnet on the managed devices first when it
+does not listen yet (local main server), then runs; if the run's device check
+fails, “Start Nerlnet and continue” does the same for that run.
 
 **Deep links.** `--page` accepts the step names (`workspace`, `setup`,
 `variants`, `doctor`, `cluster`, `machines`, `network`, `hosts` (Discover &
@@ -86,8 +95,8 @@ map, starts a discovery), `run`, `monitor`,
 `runs`, `results`, `compare`, `export`) and the older names (`home`, `plan`);
 `--tab` picks the Results tab (`overview`, `training`, `prediction`,
 `communication`, `federated`, `reproducibility`). For screenshots, `--theme dark|light`
-sets the theme for that session only (not saved), `--dialog about` opens the
-About window and `--card prepare|execution|results` a section's status card.
+sets the theme for that session only (not saved), `--dialog about|shortcuts|palette|stop-on-host` opens
+that window and `--card prepare|execution|results` a section's status card.
 
 **Sessions between runs.** With a bridge 1.1 (`ready.commands` lists
 `end_session`) and Nerlnet 1.7.2 devices, every run asks the bridge to end the

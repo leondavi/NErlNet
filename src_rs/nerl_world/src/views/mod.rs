@@ -15,6 +15,7 @@ pub mod led;
 pub mod machines;
 pub mod monitor;
 pub mod network;
+pub mod palette;
 pub mod plan;
 pub mod results;
 pub mod run;
@@ -38,4 +39,8 @@ pub struct UiState {
     pub machines_tab: machines::Tab,
     pub hosts: hosts::HostsUi,
     pub network: network::NetworkUi,
+    /// Stop on host asked: `Some("")` for the current run, `Some(run id)` for a run of Runs › Remote runs.
+    pub confirm_stop_on_host: Option<String>,
+    /// Runs › Remote runs looked at the host once by itself (runs of this workspace were pending).
+    pub remote_runs_auto_checked: bool,
 }

@@ -235,3 +235,22 @@ pub fn severity_color(level: &str) -> Color32 {
         _ => palette::SUCCESS,
     }
 }
+
+/// Base address of the Nerlnet wiki (append a page name, e.g. `"Quick-Start"`).
+pub const WIKI: &str = "https://github.com/leondavi/NErlNet/wiki/";
+
+/// A small "what is this?" button: hovering explains `text` in plain words,
+/// a click opens the wiki page `page` (a name under [`WIKI`]).
+pub fn help(ui: &mut Ui, text: &str, page: &str) -> Response {
+    let c = crate::colors(crate::ThemeMode::of_ui(ui));
+    let r = ui.add(egui::Button::new(RichText::new(crate::icons::QUESTION).size(13.0).color(c.text_weak)).frame(false)).on_hover_ui(|ui| {
+        ui.set_max_width(340.0);
+        ui.label(text);
+        ui.add_space(4.0);
+        ui.label(RichText::new("Click to read more in the wiki").size(11.5).color(c.text_weak));
+    });
+    if r.clicked() {
+        ui.ctx().open_url(egui::OpenUrl::new_tab(format!("{WIKI}{page}")));
+    }
+    r
+}

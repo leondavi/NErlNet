@@ -91,7 +91,13 @@ pub fn ensure_selected(app: &mut NerlWorldApp) {
         }
     }
     if app.results.selected.is_none() {
-        app.results.selected = app.history.first().map(|e| e.dir.clone());
+        // the newest run that has results (an unfinished run folder has none)
+        app.results.selected = app
+            .history
+            .iter()
+            .find(|e| e.has_results)
+            .or_else(|| app.history.first())
+            .map(|e| e.dir.clone());
     }
     if let Some(dir) = app.results.selected.clone() {
         if app.results.record.is_none()

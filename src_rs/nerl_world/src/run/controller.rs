@@ -410,8 +410,8 @@ impl RunController {
             run.console.info(
                 SOURCE,
                 format!(
-                    "Checking {} device(s) on port {}…",
-                    preflight.len(),
+                    "Checking {} on port {}…",
+                    nerl_theme::text::plural(preflight.len(), "device"),
                     crate::paths::NERLNET_INIT_PORT
                 ),
             );
@@ -1823,8 +1823,8 @@ fn on_remote_step(
             run.console.ok(
                 SOURCE,
                 format!(
-                    "Inputs on the host: {} file(s), {} already cached, {} uploaded – work directory {workdir}",
-                    report.files,
+                    "Inputs on the host: {}, {} already cached, {} uploaded – work directory {workdir}",
+                    nerl_theme::text::plural(report.files, "file"),
                     report.cached,
                     human_bytes(report.bytes_sent)
                 ),
@@ -1894,8 +1894,13 @@ fn on_remote_step(
             }
             match result {
                 Ok(files) => {
-                    run.console
-                        .ok(SOURCE, format!("Fetched {} result file(s)", files.len()));
+                    run.console.ok(
+                        SOURCE,
+                        format!(
+                            "Fetched {}",
+                            nerl_theme::text::plural(files.len(), "result file")
+                        ),
+                    );
                 }
                 Err(e) => {
                     run.console.warn(

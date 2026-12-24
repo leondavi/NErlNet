@@ -8,6 +8,7 @@ use indexmap::IndexMap;
 use nerl_model::collab::Collaboration;
 use nerl_model::tiles::{self, TilesSpec};
 use nerl_theme::palette;
+use nerl_theme::widgets as tw;
 use serde_json::Value;
 
 /// Edit the `tiles` section of collaboration `c` (index `idx`).
@@ -17,14 +18,17 @@ pub fn editor(ui: &mut Ui, idx: usize, c: &mut Collaboration) {
     let present = c.sections.contains_key(tiles::KEY);
     let title = if present { "Image tiles  ·  set" } else { "Image tiles  ·  off" };
     egui::CollapsingHeader::new(RichText::new(title).strong()).id_salt(("tiles", idx)).default_open(present).show(ui, |ui| {
-        ui.add(
-            egui::Label::new(
-                RichText::new("Cut every image into a grid of tiles: each member learns from one tile, the fuser fuses their predictions.")
-                    .small()
-                    .color(col.text_weak),
-            )
-            .wrap(),
-        );
+        ui.horizontal_wrapped(|ui| {
+            ui.add(
+                egui::Label::new(
+                    RichText::new("Cut every image into a grid of tiles: each member learns from one tile, the fuser fuses their predictions.")
+                        .small()
+                        .color(col.text_weak),
+                )
+                .wrap(),
+            );
+            tw::help(ui, "Each member worker sees only its own tile of every image (for example the top-left quarter). A fuser worker combines the members' predictions into one answer. Overlap shares a border of pixels between neighbouring tiles.", "Image-Tiles-and-Fusion");
+        });
         if !present {
             if ui.button("\u{E3D4} Use image tiles").on_hover_text("Adds a tiles section (1x28x28 image, one tile per member)").clicked() {
                 let n = c.roles.members.as_ref().map(Vec::len).unwrap_or(0).max(1) as u32;

@@ -364,14 +364,20 @@ const FIELDS: &[(&str, Label)] = &[
     ("mix_every_steps", l("mix_every_steps", "Steps between exchanges", "Local steps between gossip rounds", "steps", "20")),
     ("eval_model", l("eval_model", "Evaluate with", "The global or the local model", "", "")),
     ("server_lr", l("server_lr", "Server learning rate", "Step size of the server optimizer", "", "0.01")),
-    ("server_momentum", l("server_momentum", "Server momentum", "Momentum of the server update", "", "0.9")),
+    ("strategy.momentum", l("momentum", "Server momentum", "Momentum of the server update, in [0, 1)", "", "0.9")),
+    ("strategy.server_lr", l("server_lr", "Server learning rate", "Step size of the server optimizer (> 0)", "", "0.01")),
+    ("strategy.mu", l("mu", "Proximal term μ", "Weight of the FedProx proximal term, >= 0 (torch workers)", "", "0.01")),
+    ("strategy.beta1", l("beta1", "β1 (first moment)", "Decay of the first moment, in [0, 1)", "", "0.9")),
+    ("strategy.beta2", l("beta2", "β2 (second moment)", "Decay of the second moment, in [0, 1)", "", "0.99")),
+    ("strategy.tau", l("tau", "Adaptivity τ", "Adaptivity of adaptive server optimizers (> 0)", "", "0.001")),
+    ("strategy.beta", l("beta", "Trim ratio", "Fraction trimmed at each end, in [0, 0.5)", "", "0.1")),
+    ("strategy.f", l("f", "Tolerated faulty clients", "Byzantine clients Krum tolerates (integer >= 0)", "clients", "1")),
+    ("strategy.m", l("m", "Selected updates", "Updates Multi-Krum averages (integer >= 1)", "updates", "2")),
     ("mu", l("mu", "Proximal term μ", "Weight of the FedProx proximal term (torch workers)", "", "0.01")),
     ("beta1", l("beta1", "β1 (first moment)", "Decay of the first moment", "", "0.9")),
     ("beta2", l("beta2", "β2 (second moment)", "Decay of the second moment", "", "0.99")),
     ("tau", l("tau", "Adaptivity τ", "Adaptivity of adaptive server optimizers", "", "0.001")),
-    ("trim_ratio", l("trim_ratio", "Trim ratio", "Fraction trimmed at each end", "", "0.1")),
     ("f", l("f", "Tolerated faulty clients", "Byzantine clients Krum tolerates", "clients", "1")),
-    ("multi_k", l("multi_k", "Selected updates", "Updates Multi-Krum averages", "updates", "2")),
     // ---- sensor drivers
     ("driver", l("driver", "Driver", "How the source obtains samples on its device", "", "")),
     ("shape", l("shape", "Sample shape", "Shape of one sample", "", "1x5x1")),
@@ -801,7 +807,7 @@ mod tests {
         }
         for s in collab::STRATEGIES.iter().chain(collab::FUSION_METHODS) {
             for (k, _, _) in collab::strategy_params(s) {
-                check(k);
+                check(&format!("strategy.{k}"));
             }
         }
         for d in sensor::DRIVERS {

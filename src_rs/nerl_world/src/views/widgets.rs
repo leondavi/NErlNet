@@ -305,6 +305,40 @@ pub fn ink(ui: &Ui, color: Color32) -> Color32 {
     nerl_theme::palette::ink(nerl_theme::ThemeMode::of_ui(ui), color)
 }
 
+/// A small modal asking before a destructive action. `Some(true)`: confirmed,
+/// `Some(false)`: cancelled (button, Esc or a click outside), `None`: still open.
+pub fn confirm(
+    ctx: &egui::Context,
+    id: &str,
+    title: &str,
+    body: &str,
+    action: &str,
+) -> Option<bool> {
+    let col = nerl_theme::colors(nerl_theme::ThemeMode::of(ctx));
+    let mut answer = None;
+    let r = egui::Modal::new(egui::Id::unique(id))
+        .backdrop_color(Color32::from_black_alpha(150))
+        .show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.label(RichText::new(title).size(17.0).strong().color(col.text));
+            ui.add_space(6.0);
+            ui.add(egui::Label::new(RichText::new(body).color(col.text_weak)).wrap());
+            ui.add_space(12.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if nerl_theme::widgets::primary_button(ui, action).clicked() {
+                    answer = Some(true);
+                }
+                if ui.button("Keep it running").clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+    if answer.is_none() && r.should_close() {
+        answer = Some(false);
+    }
+    answer
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -316,5 +350,22 @@ mod tests {
         assert_eq!(fmt_duration(Duration::from_secs(3725)), "1h 02m 05s");
         assert_eq!(fmt_opt(None, 2), "—");
         assert_eq!(fmt_opt(Some(0.12345), 3), "0.123");
+    }
+
+    #[test]
+    fn confirm_stays_open_until_answered() {
+        for dark in [true, false] {
+            let answer =
+                nerl_theme::text::headless_frames(dark, egui::vec2(1440.0, 900.0), 3, |ui| {
+                    confirm(
+                        ui.ctx(),
+                        "t-confirm",
+                        "Stop the run on the host?",
+                        "This cannot be undone.",
+                        "Stop on host",
+                    )
+                });
+            assert_eq!(answer, None);
+        }
     }
 }

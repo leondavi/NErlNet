@@ -24,8 +24,13 @@ pub struct HomeView {
 fn examples(root: &str) -> Vec<(String, PathBuf)> {
     let root = PathBuf::from(root);
     [
-        ("Synthetic 3-gaussians (debug, 1 device)", "inputJsonsFiles/debug"),
+        // the first one is the beginner example of the docs and the Quick Start
+        ("Start here · single machine, 4 workers", "examples/local_single_machine"),
+        ("Federated averaging (FedAvg) · single machine", "examples/local_single_machine/fedavg"),
+        ("Image tiles with prediction fusion", "examples/tiles_fusion_synthetic"),
+        ("Routing on a ring: ECMP vs shortest path", "examples/routing_ring"),
         ("libtorch · 1 source, 4 workers", "examples/torch/s1_w4_syntetic"),
+        ("Synthetic 3-gaussians (debug, 1 device)", "inputJsonsFiles/debug"),
         ("MNIST vision (3 devices)", "inputJsonsFiles/vision"),
         ("Tiles MNIST (distributed)", "examples/tiles3_mnist_example"),
         ("Synthetic 8 devices", "examples/syntetic_norm/8DevicesTest"),
@@ -39,6 +44,89 @@ fn examples(root: &str) -> Vec<(String, PathBuf)> {
 impl HomeView {
     pub fn take_action(&mut self) -> Option<Action> {
         self.action.take()
+    }
+
+    /// The first-cluster checklist: a cluster with workers, an experiment, no
+    /// validation errors, saved and run in NerlWorld. Each open step has its action.
+    fn welcome(&mut self, ui: &mut Ui, st: &mut State, c: &nerl_theme::Colors) {
+        use crate::palette_cmd::Command;
+        let dc = st.project.dc.as_ref();
+        let cluster = dc.is_some_and(|d| !d.devices.is_empty() && !d.clients.is_empty() && !d.workers.is_empty());
+        let experiment = st.project.exp.as_ref().is_some_and(|e| !e.phases.is_empty());
+        let (errors, _) = st.issue_counts();
+        let valid = cluster && errors == 0;
+        let saved = st.dir.is_some() && !st.dirty();
+        let steps = [
+            (cluster, "Place devices, entities and workers", "open an example, use the FL wizard, or add them on the Cluster page"),
+            (experiment, "Describe the experiment", "the dataset, a training and a prediction phase, which source feeds which workers"),
+            (valid, "Fix what validation finds", "most messages come with a one-click fix"),
+            (saved, "Save and run it in NerlWorld", "NerlWorld starts Nerlnet, runs every phase and keeps the results"),
+        ];
+        let done = steps.iter().filter(|s| s.0).count();
+        let first_open = steps.iter().position(|s| !s.0);
+        let root = st.settings.nerlnet_root.clone();
+        tw::card_full(ui, None, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(nerl_theme::icons::GRADUATION_CAP).size(20.0).color(c.accent_ink));
+                ui.label(RichText::new("Your first cluster").size(17.0).strong().color(c.text));
+                ui.label(RichText::new(format!("{done} of 4 done")).color(c.text_weak));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .small_button("Hide")
+                        .on_hover_text("Hide this checklist (View menu › Hide the first-cluster checklist brings it back)")
+                        .clicked()
+                    {
+                        st.settings.hide_welcome = true;
+                    }
+                    ui.hyperlink_to("NerlDesigner guide", "https://github.com/leondavi/NErlNet/wiki/NerlDesigner");
+                });
+            });
+            ui.add_space(4.0);
+            for (i, (ok, title, detail)) in steps.iter().enumerate() {
+                ui.horizontal_top(|ui| {
+                    let (sym, color) =
+                        if *ok { (nerl_theme::icons::CHECK_CIRCLE, palette::SUCCESS) } else { (nerl_theme::icons::CIRCLE, c.text_weak) };
+                    ui.add_space(0.0);
+                    ui.label(RichText::new(sym).size(16.0).color(color));
+                    ui.add_space(4.0);
+                    // text column, then the step's buttons at a fixed place on the right
+                    let text_w = (ui.available_width() - 260.0).max(220.0);
+                    ui.allocate_ui_with_layout(egui::vec2(text_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                        ui.set_width(text_w);
+                        ui.label(RichText::new(format!("{}. {title}", i + 1)).strong().color(c.text));
+                        ui.add(egui::Label::new(RichText::new(*detail).size(12.0).color(c.text_weak)).wrap());
+                    });
+                    let current = first_open == Some(i);
+                    let button = |ui: &mut Ui, text: &str| if current { tw::primary_button(ui, text) } else { ui.button(text) };
+                    match i {
+                        0 if !ok => {
+                            let example = PathBuf::from(&root).join("examples/local_single_machine");
+                            if example.is_dir() && button(ui, "Open the example").on_hover_text(example.display().to_string()).clicked() {
+                                self.action = Some(Action::OpenExample(example));
+                            }
+                            if ui.button("FL wizard").on_hover_text("Generate a federated or collaborative cluster from a recipe").clicked()
+                            {
+                                st.request_command = Some(Command::FlWizard);
+                            }
+                        }
+                        // the guard draws the step's button (only for its own row)
+                        1 if !ok && button(ui, "Open Experiment").clicked() => st.view = View::Experiment,
+                        2 if !ok && button(ui, "Show validation").clicked() => st.view = View::Validation,
+                        3 if ui
+                            .add_enabled_ui(valid, |ui| button(ui, "Run in NerlWorld"))
+                            .inner
+                            .on_disabled_hover_text("Finish the steps above first")
+                            .clicked() =>
+                        {
+                            st.request_command = Some(Command::RunInWorld)
+                        }
+                        _ => {}
+                    }
+                });
+                ui.add_space(4.0);
+            }
+        });
+        ui.add_space(16.0);
     }
 
     pub fn ui(&mut self, ui: &mut Ui, st: &mut State) {
@@ -74,6 +162,9 @@ impl HomeView {
                 });
             });
             ui.add_space(16.0);
+            if !st.settings.hide_welcome {
+                self.welcome(ui, st, &c);
+            }
 
             // stats
             let p = &st.project;

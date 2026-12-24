@@ -317,7 +317,14 @@ impl DistributedConfig {
         if let Some(list) = top.get("collaborations").and_then(Value::as_array) {
             for (i, c) in list.iter().enumerate() {
                 match Collaboration::from_value(c) {
-                    Some(c) => dc.collaborations.push(c),
+                    Some(mut c) => {
+                        // parameter names of NerlDesigner < 1.7.3 the runtime never read
+                        let name = c.name.clone();
+                        if let Some(s) = c.strategy.as_mut() {
+                            warnings.extend(crate::collab::migrate_strategy_params(&name, s));
+                        }
+                        dc.collaborations.push(c)
+                    }
                     None => warnings.push(format!("collaborations[{i}] is not an object and was dropped")),
                 }
             }

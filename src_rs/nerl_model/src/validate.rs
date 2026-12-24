@@ -1168,6 +1168,16 @@ pub fn validate_collaborations(dc: &DistributedConfig, exp: Option<&Experiment>)
                     );
                 }
             }
+            // the parameter rules and messages of the runtime (nerlFedConfig, collaboration_params.py)
+            if c.paradigm != "fusion" && collab::STRATEGIES.contains(&s.name.as_str()) {
+                let chk = collab::check_strategy_params(&s.name, &s.params);
+                if let Some(e) = chk.error {
+                    add(Error, loc(c), format!("collaboration {}: {e}", c.name));
+                }
+                for w in chk.warnings {
+                    add(Warning, loc(c), format!("collaboration {}: {w}", c.name));
+                }
+            }
             if s.name == "krum" || s.name == "multi_krum" {
                 let n = c.trainers().len() as i64;
                 let fz = s.params.get("f").map(crate::pyjson::scalar_to_string).and_then(|v| v.parse::<i64>().ok()).unwrap_or(1);
@@ -1175,6 +1185,9 @@ pub fn validate_collaborations(dc: &DistributedConfig, exp: Option<&Experiment>)
                     add(Warning, loc(c), format!("collaboration {}: Krum needs n > 2f + 2 clients (n={n}, f={fz})", c.name));
                 }
             }
+        }
+        if let Some(e) = c.sections.get("participation").and_then(|p| collab::check_participation(p).error) {
+            add(Error, loc(c), format!("collaboration {}: {e}", c.name));
         }
         let r = &c.roles;
         let len = |l: &Option<Vec<String>>| l.as_ref().map(Vec::len).unwrap_or(0);

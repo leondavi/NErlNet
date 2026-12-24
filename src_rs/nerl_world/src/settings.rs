@@ -32,6 +32,9 @@ pub struct AppSettings {
     /// `NERLNET_TOKEN_FILE` is set. Only the path is stored, never the secret.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_file: Option<PathBuf>,
+    /// The first-run checklist of the Workspace step was hidden.
+    #[serde(default)]
+    pub hide_welcome: bool,
 }
 
 impl Default for AppSettings {
@@ -44,6 +47,7 @@ impl Default for AppSettings {
             show_splash: true,
             reduce_motion: false,
             token_file: None,
+            hide_welcome: false,
         }
     }
 }

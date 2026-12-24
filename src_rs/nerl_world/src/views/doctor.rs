@@ -55,10 +55,36 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
         .show(ui, |ui| {
             super::run::readiness(app, ui, true);
             ui.add_space(10.0);
-            settings_card(app, ui);
-            ui.add_space(10.0);
-            controller_card(app, ui);
-            ui.add_space(10.0);
+            if app.ui.doctor_filter_problems {
+                // the checks that need attention come right under the checklist
+                let fails = app
+                    .doctor_checks
+                    .iter()
+                    .filter(|c| c.status >= CheckStatus::Warn)
+                    .count();
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(if fails == 0 {
+                            "Nothing needs attention.".to_string()
+                        } else {
+                            format!(
+                                "Showing {} that need attention; each says how to fix it.",
+                                nerl_theme::text::plural(fails, "check")
+                            )
+                        })
+                        .color(c(ui).text_weak),
+                    );
+                    if ui.small_button("Show everything").clicked() {
+                        app.ui.doctor_filter_problems = false;
+                    }
+                });
+                ui.add_space(6.0);
+            } else {
+                settings_card(app, ui);
+                ui.add_space(10.0);
+                controller_card(app, ui);
+                ui.add_space(10.0);
+            }
             let checks = app.doctor_checks.clone();
             let mut categories: Vec<&str> = checks.iter().map(|c| c.category).collect();
             categories.dedup();
@@ -242,6 +268,7 @@ fn controller_card(app: &mut NerlWorldApp, ui: &mut Ui) {
         };
         let c = &mut ws.file.controller;
         ui.horizontal(|ui| {
+            nerl_theme::widgets::help(ui, "The main server collects the results through its API endpoint (a Python program NerlWorld starts). Normally it runs on this computer. When the main server's device is another machine, NerlWorld can start it there over SSH and keep the run going even if your laptop disconnects.", "NerlWorld");
             changed |= ui
                 .selectable_value(&mut c.mode, ControllerMode::Local, "This computer")
                 .on_hover_text("The main server's API endpoint (the Python ApiServer) runs here: the main server's device must be this computer")
@@ -272,20 +299,23 @@ fn controller_card(app: &mut NerlWorldApp, ui: &mut Ui) {
             }
         });
         if let Some(url) = &override_url {
-            ui.label(
-                RichText::new(format!(
-                    "--controller {url} is in effect for this session (not saved)"
-                ))
-                .size(11.5)
-                .color(palette::WARNING),
+            ui.add_space(4.0);
+            super::widgets::note(
+                ui,
+                palette::INFO,
+                &format!(
+                    "This session runs the main server on {url} (nerlworld --controller). The choice above is what the workspace saves; it applies again when NerlWorld starts without --controller."
+                ),
             );
         }
         if c.mode == ControllerMode::Local {
-            ui.label(
-                RichText::new("The main server and its API endpoint run on this computer.")
-                    .size(11.5)
-                    .color(col.text_faint),
-            );
+            if override_url.is_none() {
+                ui.label(
+                    RichText::new("The main server and its API endpoint run on this computer. Pick SSH host when the main server's device is another machine.")
+                        .size(11.5)
+                        .color(col.text_faint),
+                );
+            }
             return;
         }
         let hint_host = defaults

@@ -117,6 +117,8 @@ pub struct State {
     pub routes_to: Option<String>,
     /// Nerlnet hosts found on the LAN (shared by the toolbar window and the inspectors).
     pub discovery: crate::views::cluster::discover_panel::Discovery,
+    /// A page asks the shell to run a command (Run in NerlWorld, Save, …).
+    pub request_command: Option<crate::palette_cmd::Command>,
 }
 
 impl State {
@@ -143,6 +145,7 @@ impl State {
             reveal_advanced_settings: false,
             reveal_tiles: false,
             routes_to: None,
+            request_command: None,
             reveal_settings_group: None,
             discovery: Default::default(),
         }

@@ -19,6 +19,8 @@ pub struct Settings {
     pub show_legend: bool,
     /// Disable pulses, flowing particles and other decorative motion.
     pub reduce_motion: bool,
+    /// The first-cluster checklist of the Overview page was hidden.
+    pub hide_welcome: bool,
 }
 
 impl Default for Settings {
@@ -32,6 +34,7 @@ impl Default for Settings {
             show_minimap: true,
             show_legend: true,
             reduce_motion: false,
+            hide_welcome: false,
         }
     }
 }

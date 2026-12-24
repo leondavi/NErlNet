@@ -751,7 +751,7 @@ fn canvas(v: &mut ExperimentView, ui: &mut Ui, e: &mut Experiment, env: &Env, pi
         if header_resp[gi].hovered() {
             let g = &groups[gi];
             header_resp[gi].clone().on_hover_cursor(CursorIcon::PointingHand).on_hover_text(format!(
-                "{}{}\nClick to connect / disconnect all of its workers to the selected slice(s)",
+                "{}{}\nClick to connect / disconnect all of its workers to the selected slices",
                 g.name,
                 if g.virtual_group { "" } else { " (client)" }
             ));
@@ -779,7 +779,7 @@ fn canvas(v: &mut ExperimentView, ui: &mut Ui, e: &mut Experiment, env: &Env, pi
                 };
                 r.clone()
                     .on_hover_cursor(CursorIcon::PointingHand)
-                    .on_hover_text(format!("{w}{client}{backend}\n{recv}\nClick to connect / disconnect the selected slice(s)"));
+                    .on_hover_text(format!("{w}{client}{backend}\n{recv}\nClick to connect / disconnect the selected slices"));
             }
         }
     }

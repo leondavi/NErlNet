@@ -249,16 +249,17 @@ pub fn card(v: &mut ExperimentView, ui: &mut Ui, e: &Experiment, env: &Env) {
             if oor > 0 {
                 ui.label(
                     RichText::new(format!(
-                        "{}  {oor} slice(s) read past the end of the file — the API server will refuse the experiment.",
-                        icons::WARNING_OCTAGON
+                        "{}  {} past the end of the file — the API server will refuse the experiment.",
+                        icons::WARNING_OCTAGON,
+                        if oor == 1 { "1 slice reads".to_string() } else { format!("{oor} slices read") }
                     ))
                     .size(12.0)
-                    .color(palette::ERROR),
+                    .color(common::ink(ui, palette::ERROR)),
                 );
             }
             if leaks > 0 {
                 ui.label(
-                    RichText::new(format!("{}  Prediction reuses training rows in {leaks} place(s): the scores will look better than they are. Move the prediction slices to unused rows unless this is intended.", icons::WARNING))
+                    RichText::new(format!("{}  Prediction reuses training rows in {}: the scores will look better than they are. Move the prediction slices to unused rows unless this is intended.", icons::WARNING, nerl_theme::text::plural(leaks, "place")))
                         .size(12.0)
                         .color(common::ink(ui, palette::WARNING)),
                 );

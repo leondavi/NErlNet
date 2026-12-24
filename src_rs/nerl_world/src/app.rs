@@ -18,7 +18,7 @@ use crate::proc::Waker;
 use crate::results::history::{self, RunEntry};
 use crate::run::prepare::{prepare, PrepareInput};
 use crate::run::sweep::Variant;
-use crate::run::{Outcome, RunController, RunNotice};
+use crate::run::{Outcome, RunController, RunNotice, RunState};
 use crate::settings::AppSettings;
 use crate::task::{take_done, Task};
 use crate::views;
@@ -65,6 +65,8 @@ pub struct LaunchOptions {
     pub controller: Option<String>,
     /// `--dialog about`: open the About window at start-up (docs / screenshots).
     pub about: bool,
+    /// `--dialog NAME`: the window opened at start-up (about, shortcuts, palette, stop-on-host).
+    pub dialog: Option<String>,
 }
 
 /// What `--run` / `--sweep` start once the start-up facts (build info) are known.
@@ -179,8 +181,8 @@ fn fetch_remote_into(
         }
     }
     Ok(format!(
-        "Fetched {} file(s) of {run_id} into {}",
-        files.len(),
+        "Fetched {} of {run_id} into {}",
+        nerl_theme::text::plural(files.len(), "file"),
         crate::paths::display(&dir)
     ))
 }
@@ -314,6 +316,11 @@ pub struct NerlWorldApp {
     pub session_reports: Vec<DeviceReport>,
     /// Session ids NerlWorld deployed (seen on the devices during its runs).
     pub our_sessions: std::collections::HashSet<String>,
+    /// Run experiment started Nerlnet on the managed devices first: the run
+    /// starts once they listen (see [`NerlWorldApp::run_now`]).
+    pub launching_for_run: Option<Instant>,
+    /// Command palette (⌘K) and keyboard shortcuts window.
+    pub palette: views::palette::CommandPalette,
 }
 
 impl NerlWorldApp {
@@ -415,6 +422,11 @@ impl NerlWorldApp {
             session_task: None,
             session_reports: Vec::new(),
             our_sessions: Default::default(),
+            launching_for_run: None,
+            palette: views::palette::CommandPalette::opened(
+                launch.dialog.as_deref() == Some("palette"),
+                launch.dialog.as_deref() == Some("shortcuts"),
+            ),
             settings,
             repo,
             python,
@@ -451,6 +463,9 @@ impl NerlWorldApp {
         if let Some(tab) = launch.results_tab {
             app.results.tab = tab;
         }
+        if launch.dialog.as_deref() == Some("stop-on-host") {
+            app.ui.confirm_stop_on_host = Some(String::new());
+        }
         app
     }
 
@@ -471,6 +486,7 @@ impl NerlWorldApp {
                 self.toasts
                     .info(format!("Workspace “{}” opened", ws.name()));
                 self.monitor.rules = ws.file.alerts.clone();
+                self.ui.remote_runs_auto_checked = false;
                 self.workspace = Some(ws);
                 if self.controller().is_remote() {
                     let pending: Vec<String> = self
@@ -480,9 +496,16 @@ impl NerlWorldApp {
                         .map(|(_, r)| r.run_id)
                         .collect();
                     if !pending.is_empty() {
+                        let what = if pending.len() == 1 {
+                            "1 remote run of this workspace may still be".to_string()
+                        } else {
+                            format!(
+                                "{} remote runs of this workspace may still be",
+                                pending.len()
+                            )
+                        };
                         self.toasts.info(format!(
-                            "{} remote run(s) may still be on the main server host – Runs › Remote runs",
-                            pending.len()
+                            "{what} on the main server host – Runs › Remote runs"
                         ));
                     }
                 }
@@ -652,9 +675,9 @@ impl NerlWorldApp {
             "session",
             "",
             format!(
-                "{} requested on {} device(s)",
+                "{} requested on {}",
                 action.label(),
-                targets.len()
+                nerl_theme::text::plural(targets.len(), "device")
             ),
             crate::console::Level::Info,
         );
@@ -1192,6 +1215,138 @@ impl NerlWorldApp {
         }
     }
 
+    /// Is Nerlnet listening on this device (init port open, or a session running)?
+    fn device_up(d: &crate::cluster::DeviceRuntime) -> bool {
+        matches!(
+            d.status,
+            crate::cluster::DeviceStatus::Ready | crate::cluster::DeviceStatus::Busy
+        )
+    }
+
+    /// Devices NerlWorld starts itself (launch mode other than Manual) that do not listen yet.
+    pub fn managed_devices_down(&self) -> usize {
+        let Some(ws) = &self.workspace else { return 0 };
+        self.cluster
+            .devices
+            .iter()
+            .filter(|d| ws.device_ref(&d.name).mode != LaunchMode::Manual && !Self::device_up(d))
+            .count()
+    }
+
+    /// "Run experiment" from the window (button, sidebar, ⌘↩): when Nerlnet does not
+    /// listen on every managed device yet, start it there first and begin the run once
+    /// they are ready; otherwise run right away. With the remote controller the main
+    /// server's host checks the devices, so the run starts directly.
+    pub fn run_now(&mut self) -> bool {
+        if self.launching_for_run.is_some() {
+            self.toasts
+                .info("Nerlnet is starting – the run begins as soon as it listens");
+            return false;
+        }
+        let v = self.base_variant();
+        if self.runs.is_busy()
+            || self.workspace.is_none()
+            || self.controller().is_remote()
+            || self.managed_devices_down() == 0
+        {
+            return self.start_run(&v, "");
+        }
+        let n = self.launch_idle_managed_devices();
+        if n == 0 {
+            return self.start_run(&v, "");
+        }
+        self.launching_for_run = Some(Instant::now());
+        self.page = Page::Run;
+        self.toasts.info(format!(
+            "Starting Nerlnet on {} – the run begins when it listens",
+            nerl_theme::text::plural(n, "device")
+        ));
+        true
+    }
+
+    /// Start Nerlnet on the managed devices that do not listen yet (no run).
+    pub fn start_nerlnet(&mut self) -> usize {
+        let n = self.launch_idle_managed_devices();
+        if n > 0 {
+            self.toasts.info(format!(
+                "Starting Nerlnet on {}",
+                nerl_theme::text::plural(n, "device")
+            ));
+        }
+        n
+    }
+
+    /// Stop waiting for Nerlnet before a run (the devices keep starting).
+    pub fn cancel_launch_for_run(&mut self) {
+        if self.launching_for_run.take().is_some() {
+            self.toasts
+                .info("Run not started – Nerlnet keeps starting on the devices");
+        }
+    }
+
+    /// [`Self::run_now`] waiting for the devices: run once every managed device listens,
+    /// stop with the cause when one failed to start, run anyway after two minutes (the
+    /// run's device check then says which device does not answer).
+    fn launch_for_run_step(&mut self) {
+        let Some(since) = self.launching_for_run else {
+            return;
+        };
+        let Some(ws) = self.workspace.as_ref() else {
+            self.launching_for_run = None;
+            return;
+        };
+        let managed: Vec<&crate::cluster::DeviceRuntime> = self
+            .cluster
+            .devices
+            .iter()
+            .filter(|d| ws.device_ref(&d.name).mode != LaunchMode::Manual)
+            .collect();
+        let failed: Vec<String> = managed
+            .iter()
+            .filter(|d| matches!(d.status, crate::cluster::DeviceStatus::Failed(_)))
+            .map(|d| d.name.clone())
+            .collect();
+        if !failed.is_empty() {
+            self.launching_for_run = None;
+            self.toasts.error(format!(
+                "Nerlnet did not start on {} – the Cluster step's log says why",
+                failed.join(", ")
+            ));
+            self.page = Page::Cluster;
+        } else if managed.iter().all(|d| Self::device_up(d))
+            || since.elapsed() > Duration::from_secs(120)
+        {
+            self.launching_for_run = None;
+            let preflight_failed = self
+                .runs
+                .run
+                .as_ref()
+                .is_some_and(|r| matches!(r.state, RunState::PreflightFailed(_)));
+            if preflight_failed {
+                // the run waiting on its device check goes on now
+                self.runs.continue_anyway();
+            } else if !self.runs.is_busy() {
+                let v = self.base_variant();
+                self.start_run(&v, "");
+            }
+        }
+    }
+
+    /// The run's device check failed: start Nerlnet on the managed devices and
+    /// continue that run once they listen.
+    pub fn start_nerlnet_and_continue(&mut self) {
+        let n = self.launch_idle_managed_devices();
+        if n == 0 {
+            self.toasts.warn("These devices are started by you (launch mode Manual) – start Nerlnet there, then Run anyway");
+            return;
+        }
+        self.launching_for_run = Some(Instant::now());
+        self.toasts.info(format!(
+            "Starting Nerlnet on {} – the run goes on when it listens",
+            nerl_theme::text::plural(n, "device")
+        ));
+    }
+
     /// `--run` / `--sweep`: start once the build info (recorded in the manifest) is known.
     fn autostart_step(&mut self) {
         let Some(what) = self.autostart else { return };
@@ -1550,6 +1705,7 @@ impl NerlWorldApp {
             }
             self.monitor.probe_now();
         }
+        self.launch_for_run_step();
         // Sweep: wait for restarted devices, then continue.
         let waiting = self.sweep.as_ref().and_then(|s| s.restarting_since);
         if let Some(since) = waiting {

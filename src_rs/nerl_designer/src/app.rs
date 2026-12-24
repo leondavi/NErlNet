@@ -372,6 +372,11 @@ impl DesignerApp {
             ui.checkbox(&mut self.st.settings.show_minimap, "Cluster minimap");
             ui.checkbox(&mut self.st.settings.show_legend, "Cluster legend");
             ui.checkbox(&mut self.st.settings.reduce_motion, "Reduce motion (no pulses / particles)");
+            if ui.checkbox(&mut self.st.settings.hide_welcome, "Hide the first-cluster checklist").clicked()
+                && !self.st.settings.hide_welcome
+            {
+                self.st.view = View::Home;
+            }
             ui.horizontal(|ui| {
                 ui.label("UI scale");
                 ui.add(egui::Slider::new(&mut self.st.settings.ui_scale, 0.8..=1.6).step_by(0.05));
@@ -381,6 +386,14 @@ impl DesignerApp {
             if ui.button("Keyboard shortcuts   F1").clicked() {
                 self.show_shortcuts = true;
             }
+            if ui.button("Command palette   ⌘K").clicked() {
+                self.commands.open = true;
+            }
+            ui.separator();
+            ui.hyperlink_to("NerlDesigner guide (wiki)", "https://github.com/leondavi/NErlNet/wiki/NerlDesigner");
+            ui.hyperlink_to("Quick Start", "https://github.com/leondavi/NErlNet/wiki/Quick-Start");
+            ui.hyperlink_to("Glossary of terms", "https://github.com/leondavi/NErlNet/wiki/Glossary");
+            ui.separator();
             if ui.button("About NerlDesigner").clicked() {
                 self.show_about = true;
             }
@@ -769,6 +782,9 @@ impl eframe::App for DesignerApp {
                 View::Run => self.run.ui(ui, &mut self.st),
             }
         });
+        if let Some(cmd) = self.st.request_command.take() {
+            self.run_command(cmd);
+        }
         // views may request file actions through the home view
         if let Some(a) = self.home.take_action() {
             match a {

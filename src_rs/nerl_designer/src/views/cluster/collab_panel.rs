@@ -123,13 +123,15 @@ pub fn strategy_editor(ui: &mut Ui, id: &str, paradigm: &str, strategy: &mut Opt
         ui.end_row();
         for (k, d, h) in collab::strategy_params(&s.name) {
             let _ = h;
-            crate::widgets::field_label(ui, k);
+            crate::widgets::field_label(ui, &format!("strategy.{k}"));
             let mut t = s.params.get(*k).map(scalar_to_string).unwrap_or_default();
             if ui.add(egui::TextEdit::singleline(&mut t).desired_width(110.0).hint_text(format!("{d} (default)"))).changed() {
                 if t.is_empty() {
                     s.params.shift_remove(*k);
                 } else {
-                    s.params.insert(k.to_string(), typed(FieldKind::Float, &t));
+                    // f and m are counts: the runtime wants integers
+                    let kind = if matches!(*k, "f" | "m") { FieldKind::Int } else { FieldKind::Float };
+                    s.params.insert(k.to_string(), typed(kind, &t));
                 }
             }
             ui.end_row();
