@@ -108,7 +108,14 @@ add_string(B, Acc) when is_binary(B) -> % comma separated lists of names are ato
   lists:foldl(fun(P, A) -> add_one(string:trim(P), add_one(P, A)) end, add_one(B, Acc), Pieces);
 add_string(_, Acc) -> Acc.
 
+%% an atom holds at most 255 characters: 255 bytes (list_to_atom of the bytes)
+%% or 255 UTF-8 characters, up to 1020 bytes (binary_to_atom/1)
 add_one(B, Acc) when is_binary(B), byte_size(B) =< 255 -> Acc#{B => true};
+add_one(B, Acc) when is_binary(B), byte_size(B) =< 1020 ->
+  case unicode:characters_to_list(B) of
+    L when is_list(L), length(L) =< 255 -> Acc#{B => true};
+    _ -> Acc
+  end;
 add_one(_, Acc) -> Acc.
 
 %%% ------------------------------------------------------------------

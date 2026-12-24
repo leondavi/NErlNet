@@ -33,13 +33,13 @@ init(Req0, [ApplicationPid]) ->
         cleanup_model_staging(),
         %% get files from Req
         case nerl_tools:multipart(Req0, []) of % multipart also save data to file      %% Data = [FileName1, FileName2]
-          {error, {too_large, Max} = Reason, Req} -> % a part above its size limit (nerl_tools:multipart/2)
-            {413, iolist_to_binary(io_lib:format("upload rejected: ~p (limit ~b bytes)", [Reason, Max])), Req};
-          {error, {upload_write_failed, _Path, {error, {too_large, Max}}} = Reason, Req} ->
-            {413, iolist_to_binary(io_lib:format("upload rejected: ~p (limit ~b bytes)", [Reason, Max])), Req};
+          {error, {too_large, _Max} = Reason, Req} -> % a part above its size limit (nerl_tools:multipart/2)
+            {413, reject_text(Reason), Req};
+          {error, {upload_write_failed, _Path, {error, {too_large, _Max}}} = Reason, Req} ->
+            {413, reject_text(Reason), Req};
           {error, Reason, Req} ->
             %% a destination outside the deployment files / staging dirs (nerl_tools:safe_upload_path/1)
-            {400, iolist_to_binary(io_lib:format("upload rejected: ~p", [Reason])), Req};
+            {400, reject_text(Reason), Req};
           {Req, [ArchPath, ConnPath | TorchPaths]} ->
             log_torch_payloads(TorchPaths),
             ApplicationPid ! {jsonAddress,{ArchPath,ConnPath}},
@@ -125,6 +125,31 @@ delete_dir_safely(Dir) ->
     {error, enoent} -> ok;
     {error, Reason} -> ?LOG_WARNING("Failed to delete Torch artifact directory ~p: ~p", [Dir, Reason])
   end.
+
+%% The reply to the sender names the part and the reason, never a path of
+%% this device (the runtime root holds the user's home directory); the
+%% details are in the log (nerl_tools:multipart/2).
+reject_text(Reason) -> iolist_to_binary(["upload rejected: ", reject_reason(Reason)]).
+
+reject_reason({too_large, Max}) ->
+  io_lib:format("a form field is larger than its limit (limit ~b bytes)", [Max]);
+reject_reason({upload_write_failed, Path, {error, {too_large, Max}}}) ->
+  io_lib:format("~ts is larger than its limit (limit ~b bytes)", [filename:basename(Path), Max]);
+reject_reason({upload_write_failed, Path, Why}) ->
+  io_lib:format("~ts could not be written (~ts)", [filename:basename(Path), why_text(Why)]);
+reject_reason({upload_path_rejected, FieldName, Why}) ->
+  io_lib:format("destination ~0P is refused (~ts)", [FieldName, 6, why_text(Why)]);
+reject_reason(_Other) -> "malformed multipart request".
+
+why_text({error, Why}) -> why_text(Why);
+why_text({symlink, _Path}) -> "a symbolic link in the runtime directory";
+why_text({not_under, _Root}) -> "outside the runtime directory";
+why_text({nerlnet_runtime_dir_unusable, _Root, _Why}) -> "the runtime directory is not usable";
+why_text({not_private, _Path}) -> "a staging directory that is not private to this user";
+why_text(Why) when is_atom(Why) -> atom_to_list(Why);
+why_text({Tag, N}) when is_atom(Tag), is_integer(N) -> io_lib:format("~s ~b", [Tag, N]);
+why_text(T) when is_tuple(T), tuple_size(T) > 0, is_atom(element(1, T)) -> atom_to_list(element(1, T)); % details may hold paths
+why_text(_) -> "error".
 
 log_torch_payloads([]) -> ok;
 log_torch_payloads(TorchPaths) ->

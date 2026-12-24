@@ -16,7 +16,7 @@
 %% Entities log their progress at info (the primary level is notice): kept
 %% unless NERLNET_LOG_LEVEL sets one level for every module.
 setup_logger(Module) ->
-  logger:set_handler_config(default, formatter, {logger_formatter, #{}}),
+  logger:set_handler_config(default, formatter, log_formatter()),
   case log_level() of
     undefined -> logger:set_module_level(Module, info);
     _Level -> ok
@@ -61,7 +61,7 @@ log_to_file(File) ->
   HandlerConfig = #{type => file, file => File,
                     max_no_bytes => env_pos_int("NERLNET_LOG_MAX_MB", 10) * 1024 * 1024,
                     max_no_files => env_pos_int("NERLNET_LOG_FILES", 5)},
-  Config = #{config => HandlerConfig, level => all, formatter => {logger_formatter, #{}}},
+  Config = #{config => HandlerConfig, level => all, formatter => log_formatter()},
   case logger:get_handler_config(default) of
     {ok, #{module := logger_std_h, config := #{type := file, file := File}}} -> ok; % already (application restart)
     _ ->
@@ -74,6 +74,13 @@ log_to_file(File) ->
       end
   end,
   ok.
+
+%% One log message is at most ?LOG_MAX_MESSAGE_CHARS characters: the formatter
+%% stops formatting there (io_lib chars_limit), so a ~p of a remote payload
+%% (a csv piece, a model) neither costs the logging process the formatting of
+%% megabytes nor writes a line larger than a rotated log file.
+log_formatter() ->
+  {logger_formatter, #{max_size => ?LOG_MAX_MESSAGE_CHARS}}.
 
 env_pos_int(Var, Default) ->
   case os:getenv(Var) of

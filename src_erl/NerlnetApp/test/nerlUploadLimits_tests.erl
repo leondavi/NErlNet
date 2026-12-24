@@ -33,8 +33,24 @@ limits_test_() ->
        {timeout, 60, fun() ->
            Port = wait_port(50),
            ?assertMatch({413, _}, post(Port, form(<<"x">>, binary:copy(<<"A">>, 70 * 1024)))),
-           ?assertMatch({413, _}, post(Port, file(<<"jsons/dc.json">>, binary:copy(<<" ">>, 16 * 1024 * 1024 + 1)))),
+           {413, TooLarge} = post(Port, file(<<"jsons/dc.json">>, binary:copy(<<" ">>, 16 * 1024 * 1024 + 1))),
            ?assertEqual({ok, []}, file:list_dir(nerl_paths:json_dir())),
+           %% the reply names the file and the limit, never a path of this device
+           Root = list_to_binary(nerl_paths:runtime_dir()),
+           ?assertEqual(nomatch, binary:match(TooLarge, Root)),
+           ?assertNotEqual(nomatch, binary:match(TooLarge, <<"dc.json">>)),
+           ?assertNotEqual(nomatch, binary:match(TooLarge, <<"16777216">>)),
+           {400, Refused} = post(Port, file(<<"/etc/passwd">>, <<"x">>)),
+           ?assertEqual(nomatch, binary:match(Refused, Root)),
+           %% a link in the runtime root: refused, the link target and the root are not shown
+           Target = nerl_test_runtime:scratch_dir("nerl-upload-link"),
+           Staging = filename:join(nerl_paths:runtime_dir(), "onnx"),
+           _ = file:del_dir_r(Staging),
+           ok = file:make_symlink(Target, Staging),
+           {400, Linked} = post(Port, file(<<"onnx/models/abc/model.onnx">>, <<"x">>)),
+           ok = file:delete(Staging),
+           _ = file:del_dir_r(Target),
+           ?assertEqual(nomatch, binary:match(Linked, Root)),
            %% small fields are still read (and the missing files reported)
            ?assertMatch({400, <<"missing dc/conn json files">>}, post(Port, form(<<"x">>, <<"small">>)))
        end}

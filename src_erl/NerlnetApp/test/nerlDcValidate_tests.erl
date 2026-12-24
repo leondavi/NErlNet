@@ -79,6 +79,17 @@ atomizable_strings_test() ->
   %% k, "a,b", a, b, " c" and its trimmed form c
   ?assertEqual(6, nerlDcValidate:atomizable_strings(#{<<"k">> => [<<"a,b">>, <<" c">>]})).
 
+%% atoms are limited to 255 characters, not bytes: a 128 character UTF-8
+%% string of 256 bytes becomes an atom (binary_to_atom/1) and must be counted
+%% (a source "type" of that kind was not); a 300 character one cannot be an atom
+atomizable_multibyte_test() ->
+  E128 = unicode:characters_to_binary(lists:duplicate(128, 16#e9)),
+  E300 = unicode:characters_to_binary(lists:duplicate(300, 16#e9)),
+  ?assertEqual(256, byte_size(E128)),
+  _ = binary_to_atom(E128), % an atom indeed
+  ?assertEqual(2, nerlDcValidate:atomizable_strings(#{<<"type">> => E128})),
+  ?assertEqual(1, nerlDcValidate:atomizable_strings(#{<<"type">> => E300})).
+
 format_error_test_() ->
   [?_assertEqual(<<"port 8083 of entity c1 is in use on this device (another program, or a second Nerlnet node); "
                    "free it or change the port in the DC file">>, nerlDcValidate:format_error({port_in_use, c1, 8083})),

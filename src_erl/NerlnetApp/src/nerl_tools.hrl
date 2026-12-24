@@ -50,6 +50,8 @@
 %% read_full_body/1: chunk size and the time cowboy waits for each chunk
 -define(HTTP_BODY_CHUNK_BYTES, 64*1000*1000).
 -define(HTTP_BODY_PERIOD_MS, 600000). % 10 minutes (large model weights on slow links)
+%% one log message is cut at this many characters (nerl_tools:log_formatter/0)
+-define(LOG_MAX_MESSAGE_CHARS, 65536).
 %% httpc request timeout between entities
 -define(HTTP_REQUEST_TIMEOUT_MS, 600000).
 %% /sendJsons destinations (nerl_tools:safe_upload_path/1), logical: the dc/conn

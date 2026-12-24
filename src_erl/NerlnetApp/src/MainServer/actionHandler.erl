@@ -119,7 +119,7 @@ valid_body(statistics, <<"getStatistics">>) -> true;  % request of the apiServer
 valid_body(statistics, <<>>) -> true;                  % logged as wrong by mainGenserver
 valid_body(statistics, Body) ->                        % term_to_binary({EntityName, StatsStr}) of an entity
   case nerl_tools:safe_binary_to_term(Body) of
-    {ok, {From, _Stats}} when is_atom(From) -> true;
+    {ok, {From, Stats}} when is_atom(From), is_list(Stats) -> io_lib:latin1_char_list(Stats); % joined into the report
     _ -> false
   end;
 valid_body(Action, Body) when Action =:= saveModels; Action =:= loadModels -> % json of the apiServer

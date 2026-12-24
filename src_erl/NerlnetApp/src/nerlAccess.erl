@@ -12,6 +12,10 @@
 %%%                         x-nerl-token: <secret> (401 otherwise). The main
 %%%                         server forwards it to the other devices, the
 %%%                         apiServer sends it when NERLNET_TOKEN is set.
+%%%                         A configured secret that cannot be used (file
+%%%                         missing or unreadable, empty, blank first line,
+%%%                         longer than 4096 bytes) refuses every control
+%%%                         request: the check is never turned off by it.
 %%%   NERLNET_CONTROL_ALLOW any (default) | private | comma separated list of
 %%%                         IPv4 CIDRs and addresses ("10.0.0.0/24,192.168.1.7").
 %%%                         Control requests from other sources get 403.
@@ -24,15 +28,17 @@
 -author("David Leon").
 
 -include("nerl_tools.hrl").
+-include_lib("kernel/include/file.hrl").
 
--export([check/1, check/3, token_headers/0, token/0, allow/0, source_allowed/2, parse_allow/1]).
+-export([check/1, check/3, token_headers/0, token/0, allow/0, source_allowed/2, parse_allow/1, private_file/1]).
 
 -define(TOKEN_ENV, "NERLNET_TOKEN").
 -define(TOKEN_FILE_ENV, "NERLNET_TOKEN_FILE").
 -define(ALLOW_ENV, "NERLNET_CONTROL_ALLOW").
 -define(TOKEN_HEADER, <<"x-nerl-token">>).
 -define(TOKEN_HEADER_STR, "x-nerl-token").
--define(TOKEN_MAX_BYTES, 256).
+-define(TOKEN_MAX_BYTES, 4096). % a longer configured secret refuses every control request
+-define(BLANKS, [$\s, $\t, $\r, $\n]).
 
 -type allow() :: any | private | [{inet:ip4_address(), 0..32}].
 
@@ -55,6 +61,10 @@ check(IP, Presented, Path) ->
     true ->
       case token() of
         undefined -> ok;
+        refuse -> % configured, but no usable secret (logged by token/0)
+          ?LOG_WARNING("Control request ~s from ~s refused: ~s / ~s holds no usable secret",
+                       [Path, inet:ntoa(IP), ?TOKEN_ENV, ?TOKEN_FILE_ENV]),
+          {deny, 401, <<"token_required">>};
         Token ->
           case is_binary(Presented) andalso equal(Presented, Token) of
             true -> ok;
@@ -69,29 +79,33 @@ check(IP, Presented, Path) ->
 -spec token_headers() -> [{string(), string()}].
 token_headers() ->
   case token() of
-    undefined -> [];
-    Token -> [{?TOKEN_HEADER_STR, binary_to_list(Token)}]
+    Token when is_binary(Token) -> [{?TOKEN_HEADER_STR, binary_to_list(Token)}];
+    _ -> [] % none, or refuse: the receiver refuses the request (and logs why)
   end.
 
-%% @doc The configured secret, undefined when none.
--spec token() -> binary() | undefined.
+%% @doc The configured secret, undefined when none, refuse when one is
+%% configured but unusable. Fail closed: a token file that cannot be read,
+%% is empty or has a blank first line, or a secret above ?TOKEN_MAX_BYTES,
+%% refuses every control request instead of turning the check off. The
+%% secret is compared as bytes (blanks around it are removed).
+-spec token() -> binary() | undefined | refuse.
 token() ->
-  case os:getenv(?TOKEN_ENV) of
-    V when is_list(V), V =/= "" -> clean_token(unicode:characters_to_binary(V));
-    _ ->
+  case blank(os:getenv(?TOKEN_ENV)) of
+    false ->
       case os:getenv(?TOKEN_FILE_ENV) of
-        F when is_list(F), F =/= "" ->
-          case file:read_file(F) of
-            {ok, Bin} -> clean_token(hd(binary:split(Bin, [<<"\n">>, <<"\r">>])));
-            {error, Reason} ->
-              %% fail closed: a configured but unreadable secret refuses every control request
-              ?LOG_ERROR("~s ~s cannot be read (~p): control requests are refused", [?TOKEN_FILE_ENV, F, Reason]),
-              <<0>>
-          end;
+        F when is_list(F), F =/= "" -> file_token(F);
         _ -> undefined
-      end
+      end;
+    V -> checked_token(env_bytes(V), ?TOKEN_ENV)
   end.
 
+%% @doc true when only the owner may read or write File (mode 0600 / 0400).
+-spec private_file(file:filename()) -> boolean().
+private_file(File) ->
+  case file:read_file_info(File) of
+    {ok, #file_info{mode = Mode}} -> Mode band 8#077 =:= 0;
+    {error, _} -> false
+  end.
 -spec allow() -> allow().
 allow() ->
   case os:getenv(?ALLOW_ENV) of
@@ -131,11 +145,60 @@ source_allowed(_IP, _Nets) -> false.
 %%% ------------------------------------------------------------------
 %%% Internal
 %%% ------------------------------------------------------------------
-clean_token(T) ->
-  case string:trim(T) of
-    <<>> -> undefined;
-    Clean when byte_size(Clean) =< ?TOKEN_MAX_BYTES -> Clean;
-    Clean -> binary:part(Clean, 0, ?TOKEN_MAX_BYTES)
+file_token(F) ->
+  case file:read_file(F) of
+    {ok, Bin} ->
+      warn_if_shared(F),
+      checked_token(trim(hd(binary:split(Bin, [<<"\n">>, <<"\r">>]))), ?TOKEN_FILE_ENV);
+    {error, Reason} ->
+      ?LOG_ERROR("~s ~s cannot be read (~p): control requests are refused", [?TOKEN_FILE_ENV, F, Reason]),
+      refuse
+  end.
+
+checked_token(<<>>, Source) ->
+  ?LOG_ERROR("~s holds no secret (empty, or a blank first line): control requests are refused", [Source]),
+  refuse;
+checked_token(Token, Source) when byte_size(Token) > ?TOKEN_MAX_BYTES ->
+  ?LOG_ERROR("~s: the secret is longer than ~b bytes: control requests are refused", [Source, ?TOKEN_MAX_BYTES]),
+  refuse;
+checked_token(Token, _Source) -> Token.
+
+%% false for an unset or blank variable, else its value
+blank(V) when is_list(V) ->
+  case lists:all(fun(C) -> lists:member(C, ?BLANKS) end, V) of
+    true -> false;
+    false -> V
+  end;
+blank(_) -> false.
+
+%% the bytes of an environment value (os:getenv/1 gives characters)
+env_bytes(V) ->
+  case unicode:characters_to_binary(V) of
+    B when is_binary(B) -> trim(B);
+    _ -> trim(list_to_binary([C band 16#ff || C <- V]))
+  end.
+
+%% blanks removed at both ends, byte by byte (the secret may be any bytes)
+trim(B) -> trim_trailing(trim_leading(B)).
+
+trim_leading(<<C, Rest/binary>>) when C =:= $\s; C =:= $\t; C =:= $\r; C =:= $\n -> trim_leading(Rest);
+trim_leading(B) -> B.
+
+trim_trailing(<<>>) -> <<>>;
+trim_trailing(B) ->
+  case binary:last(B) of
+    C when C =:= $\s; C =:= $\t; C =:= $\r; C =:= $\n -> trim_trailing(binary:part(B, 0, byte_size(B) - 1));
+    _ -> B
+  end.
+
+%% once per file: a secret that other users can read is not a secret
+warn_if_shared(F) ->
+  Key = {?MODULE, shared_token_file_warned, F},
+  case persistent_term:get(Key, false) orelse private_file(F) of
+    true -> ok;
+    false ->
+      persistent_term:put(Key, true),
+      ?LOG_WARNING("~s ~s can be read by other users: chmod 600 it", [?TOKEN_FILE_ENV, F])
   end.
 
 %% compares every byte (no early exit on the first difference)

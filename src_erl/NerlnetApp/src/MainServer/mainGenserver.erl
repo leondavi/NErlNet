@@ -116,10 +116,14 @@ handle_request({initCSV, _Index, TotalSources, SourceName, WorkersList, Phase, N
       {noreply, State}
   end;
 
-% TODO Guy - I think this pattern is redundant - it is not relevant to the main server state
-handle_request({initCSV, _Index, _TotalSources, _SourceName ,_SourceData}, State) ->
-  ?LOG_ERROR("initCSV is only applicalble when main server is in idle state!"),
-  {noreply, State#main_genserver_state{}};
+%% a source piece while the sources are casting: dropped (the piece holds the
+%% whole compressed csv: it is never written to the log)
+handle_request({initCSV, _Index, _TotalSources, SourceName, _WorkersList, _Phase, _NumOfBatches, _NerlTensorType, _DataCompressed},
+               State = #main_genserver_state{state = MainState}) ->
+  ?LOG_ERROR("updateCSV of source ~P dropped: the main server is ~p, pieces are accepted when it is idle",
+             [SourceName, 4, MainState]),
+  catch stats:increment_bad_messages(get_entity_stats_ets(?MAIN_SERVER_ATOM)),
+  {noreply, State};
 
 handle_request({restart, _Body} , State = #main_genserver_state{}) ->
   ?LOG_NOTICE("*************NERLNET RESTARTING*************"),
@@ -188,7 +192,7 @@ handle_request({clientsPhaseUpdate , Phase, PhaseOpts}, State = #main_genserver_
 
 handle_request({clientsTraining, Body}, State = #main_genserver_state{state = casting}) ->
   ?LOG_WARNING("Received training request during casting phase",[]),
-  ?LOG_INFO("Body content ~p",[Body]),
+  ?LOG_INFO("Body content ~P",[Body, 20]),
   StatsEts = get_entity_stats_ets(?MAIN_SERVER_ATOM),
   stats:increment_messages_received(StatsEts),
   stats:increment_bad_messages(StatsEts),
@@ -207,7 +211,7 @@ handle_request({clientsTraining, _Body}, State = #main_genserver_state{myName = 
 
 handle_request({clientsPredict, Body}, State = #main_genserver_state{state = casting}) ->
   ?LOG_WARNING("Received prediction request during casting phase",[]),
-  ?LOG_INFO("Body content ~p",[Body]),
+  ?LOG_INFO("Body content ~P",[Body, 20]),
   StatsEts = get_entity_stats_ets(?MAIN_SERVER_ATOM),
   stats:increment_messages_received(StatsEts),
   stats:increment_bad_messages(StatsEts),
@@ -246,7 +250,11 @@ handle_request({statistics,Body}, State = #main_genserver_state{myName = MyName}
           %% statistics arrived from Entity
           case nerl_tools:safe_binary_to_term(Body) of
             {ok, {From, StatsEtsEncStr}} when is_atom(From), is_list(StatsEtsEncStr) ->
-              entity_statistics_received(From, StatsEtsEncStr);
+              %% a flat character list: it is concatenated into the report (list_to_binary)
+              case io_lib:latin1_char_list(StatsEtsEncStr) of
+                true -> entity_statistics_received(From, StatsEtsEncStr);
+                false -> bad_message(statistics, {From, StatsEtsEncStr})
+              end;
             Bad -> bad_message(statistics, Bad)
           end
       end,
@@ -325,9 +333,10 @@ handle_request({lossFunction,<<>>}, State = #main_genserver_state{}) ->
 handle_request({lossFunction,Body}, State = #main_genserver_state{myName = MyName}) ->
   StatsEts = get_entity_stats_ets(?MAIN_SERVER_ATOM),
   stats:increment_messages_received(StatsEts),
-  try store_loss(MyName, binary_to_term(Body, [safe]))
+  try binary_to_term(Body, [safe]) of
+    Report -> store_loss(MyName, Report)
   catch Err:E ->
-        ?LOG_ERROR("~p Error receiving loss function ~p",[MyName, {Err,E}])
+        ?LOG_ERROR("~p Error receiving loss function ~P",[MyName, {Err,E}, 20])
   end,
   {noreply, State#main_genserver_state{}};
 
@@ -338,10 +347,10 @@ handle_request({lossFunctionBatch,Body}, State = #main_genserver_state{myName = 
   try binary_to_term(Body, [safe]) of
     Reports when is_list(Reports) -> lists:foreach(fun(Report) -> store_loss(MyName, Report) end, Reports);
     Other -> stats:increment_bad_messages(StatsEts),
-             ?LOG_ERROR("~p Wrong loss function batch received: ~p", [MyName, Other])
+             ?LOG_ERROR("~p Wrong loss function batch received: ~P", [MyName, Other, 20])
   catch Err:E ->
         stats:increment_bad_messages(StatsEts),
-        ?LOG_ERROR("~p Error receiving loss function batch ~p",[MyName, {Err,E}])
+        ?LOG_ERROR("~p Error receiving loss function batch ~P",[MyName, {Err,E}, 20])
   end,
   {noreply, State#main_genserver_state{}};
 
@@ -358,7 +367,7 @@ handle_request({predictRes,Body}, State) ->
       Key = nerlResultsCodec:result_key(WorkerName, SourceName, BatchID, BatchTS, TimeNIF, WorkerToken, NerlTensorType),
       store_phase_result_data_to_send_ets(Key, NerlTensor)
   catch Err:E ->  
-    ?LOG_ERROR(?LOG_HEADER++"Error receiving predict result ~p",[{Err,E}])
+    bad_message(predictRes, {Err, E})
   end,
   {noreply, State};
 
@@ -382,7 +391,7 @@ handle_request({api_notifier_report, Event}, State = #main_genserver_state{}) ->
   {noreply, State};
 
 handle_request(Request, State = #main_genserver_state{}) ->
-  ?LOG_ERROR("main server cast ignored request ~p",[Request]),
+  ?LOG_ERROR("main server cast ignored request ~P",[Request, 20]),
   {noreply, State}.
 
 %% @private
@@ -773,17 +782,23 @@ decoded_name(Body) ->
     _ -> undefined
   end.
 
-%% one loss report of a worker (lossFunction body, also an element of lossFunctionBatch)
-store_loss(_MyName, {WorkerName , SourceName , {LossNerlTensor , LossNerlTensorType} , TimeNIF , WorkerToken, BatchID , BatchTS}) ->
-  % data is encoded in key with separators as follows:
-  % WorkerName + SourceName + BatchID + BatchTS + TimeNIF + WorkerToken + LossNerlTensorType
-  Key = nerlResultsCodec:result_key(WorkerName, SourceName, BatchID, BatchTS, TimeNIF, WorkerToken, LossNerlTensorType),
-  store_phase_result_data_to_send_ets(Key, LossNerlTensor);
+%% one loss report of a worker (lossFunction body, also an element of lossFunctionBatch);
+%% remote input: a report the key cannot be made of is dropped (it crashed the
+%% main server inside a batch)
 store_loss(MyName, {WorkerName , SourceName , nan , _TimeNIF , _WorkerToken, BatchID , _BatchTS}) ->
   % diverged batch (loss is nan / inf): counted by the worker statistics (nan_loss_count)
   ?LOG_WARNING("~p: nan loss of worker ~p (source ~p, batch ~p)", [MyName, WorkerName, SourceName, BatchID]);
+store_loss(_MyName, {WorkerName , SourceName , {LossNerlTensor , LossNerlTensorType} , TimeNIF , WorkerToken, BatchID , BatchTS} = Report) ->
+  % data is encoded in key with separators as follows:
+  % WorkerName + SourceName + BatchID + BatchTS + TimeNIF + WorkerToken + LossNerlTensorType
+  try nerlResultsCodec:result_key(WorkerName, SourceName, BatchID, BatchTS, TimeNIF, WorkerToken, LossNerlTensorType) of
+    Key -> store_phase_result_data_to_send_ets(Key, LossNerlTensor)
+  catch error:_ -> bad_message(loss_report, Report)
+  end;
 store_loss(MyName, Other) ->
-  ?LOG_ERROR("~p Wrong loss function pattern received from client and its worker ~p", [MyName, Other]).
+  ?LOG_ERROR("~p Wrong loss function pattern received from client and its worker ~P", [MyName, Other, 20]),
+  catch stats:increment_bad_messages(get_entity_stats_ets(?MAIN_SERVER_ATOM)),
+  ok.
 
 %% a record the results codec cannot encode (remote input: a tensor that is
 %% not a binary, a key above ?NRES_MAX_KEY_BYTES) is dropped here; stored, it

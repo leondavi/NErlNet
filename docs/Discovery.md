@@ -310,7 +310,9 @@ stored in `$NERLNET_STATE_DIR/token` (mode 600), and the unit points to that fil
 **What is not covered.** The entities' own ports (the data plane: batches, results, statistics)
 are not authenticated; checking a token on every batch would cost too much. Keep the entity ports
 and 8484 inside the cluster network (see the firewall notes below). A configured token file that
-cannot be read makes the device refuse every control request instead of silently accepting them.
+cannot be read, is empty or has a blank first line (or a secret longer than 4096 bytes) makes the
+device refuse every control request instead of silently accepting them. The secret is compared as
+bytes, blanks around it removed; a token file that other users can read is reported in the log.
 
 **Built-in limits that are always on.** The DC and conn files are checked before they are parsed:
 at most 16384 distinct names and values per deployment (`NERLNET_DC_MAX_NAMES`), and a deployment

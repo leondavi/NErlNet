@@ -67,3 +67,44 @@ watch_test_() ->
            unregister(mainGenserver)
        end}
    end}.
+
+%% Background messages of a deployment that outlive its session: the failure
+%% of a /sendJsons that ends after the session ended is not reported (it
+%% failed the apiServer wait of the next session), and /jsonReceived is not
+%% retried into the next session of the main server.
+stale_session_test_() ->
+  {setup,
+   fun() ->
+       logger:set_primary_config(level, emergency),
+       {ok, _} = application:ensure_all_started(inets),
+       {ok, L} = gen_tcp:listen(0, []), {ok, Closed} = inet:port(L), gen_tcp:close(L), % nobody listens there
+       application:set_env(nerlnetApp, remote_init_port, Closed),
+       Tab = ets:new(nerlnet_initiator_status, [named_table, public, set]),
+       {Tab, Closed}
+   end,
+   fun({Tab, _}) ->
+       ets:delete(Tab),
+       application:unset_env(nerlnetApp, remote_init_port),
+       logger:set_primary_config(level, notice)
+   end,
+   fun({_Tab, Closed}) ->
+       {timeout, 30, fun() ->
+           register(mainGenserver, self()),
+           Device = {pc2, {"127.0.0.1", []}},
+           %% the session ended (s-2 runs now): nothing reported
+           ets:insert(nerlnet_initiator_status, {session, #{state => deployed, id => <<"s-2">>}}),
+           ok = nerlnetDeploy:send_jsons_to_device(Device, "text/plain", <<>>, <<"s-1">>),
+           receive {'$gen_cast', Unexpected} -> erlang:error({unexpected, Unexpected}) after 300 -> ok end,
+           %% the session runs: reported
+           ets:insert(nerlnet_initiator_status, {session, #{state => deployed, id => <<"s-1">>}}),
+           ok = nerlnetDeploy:send_jsons_to_device(Device, "text/plain", <<>>, <<"s-1">>),
+           receive {'$gen_cast', {device_deploy_failed, _}} -> ok after 5000 -> erlang:error(no_report) end,
+           unregister(mainGenserver),
+           %% jsonReceived: one attempt, no retries into session s-2 (retries wait 0.5 s + 1 s)
+           ets:insert(nerlnet_initiator_status, {session, #{state => deployed, id => <<"s-2">>}}),
+           URL = "http://127.0.0.1:" ++ integer_to_list(Closed) ++ "/jsonReceived",
+           T0 = erlang:monotonic_time(millisecond),
+           ok = nerlnetDeploy:post_json_received(URL, term_to_binary({pc2, 1}), 1, <<"s-1">>),
+           ?assert(erlang:monotonic_time(millisecond) - T0 < 1200)
+       end}
+   end}.
