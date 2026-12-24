@@ -3,8 +3,8 @@ import shutil
 import subprocess
 from logger import *
 
-VERSION = "1.7.3"
-NERLNET_VERSION_TESTED_WITH = "1.7.3"
+VERSION = "1.7.4"
+NERLNET_VERSION_TESTED_WITH = "1.7.4"
 NERLNET_TMP_PATH = "/tmp/nerlnet"
 NERLNET_GRAPHVIZ_OUTPUT_DIR = f"{NERLNET_TMP_PATH}/nerlplanner"
 # repository checkout this module belongs to (src_py/autogen/Definitions.py -> <repo>)

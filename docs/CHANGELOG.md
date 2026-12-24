@@ -2,7 +2,7 @@
 
 All notable changes to Nerlnet. Versions follow `VERSION` in the repository root.
 
-## 1.7.4 — Unreleased
+## 1.7.4 — Serotonin — 2026-12-24
 
 The federated roadmap is complete (buffered aggregation, downlink int8 deltas, global accuracy,
 gossip metrics and consensus, robust aggregation in constant memory), the routing TTL check
