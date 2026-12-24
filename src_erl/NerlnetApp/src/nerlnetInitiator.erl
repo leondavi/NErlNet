@@ -56,13 +56,15 @@
 -export([release_native_models/1]). %% unit tests: test/nerlnetInitiatorModels_tests.erl
 
 -record(state, {device_ip, port, deploy_fun, listeners = [] :: [atom()],
-                pending_meta = #{} :: map()}). % session id/name of the next /sendJsons
+                pending_meta = #{} :: map(), % session id/name of the next /sendJsons
+                monitors = #{} :: #{reference() => term()}}). % entities of the deployment -> child id
 
 -define(SESSION_ID_MAX, 64).
 -define(SESSION_NAME_MAX_CHARS, 96).
 -define(DC_SESSION_KEY, <<"nerlnetSession">>).
 -define(DC_MAX_BYTES, 16 * 1024 * 1024).
 -define(NO_SESSION, #{state => no_session}).
+-define(MAX_ENTITY_FAILURES, 32).
 
 %%% ------------------------------------------------------------------
 %%% API
@@ -99,12 +101,25 @@ status_json() ->
   Json0 = #{<<"state">> => atom_to_binary(maps:get(state, Status)),
             <<"version">> => list_to_binary(maps:get(version, Status))},
   Json1 = case maps:find(last_error, Status) of
-            {ok, Error} -> Json0#{<<"lastError">> => iolist_to_binary(io_lib:format("~0P", [Error, 30]))};
+            {ok, Error} -> Json0#{<<"lastError">> => nerlDcValidate:format_error(Error)}; % one line, no stack
             error -> Json0
           end,
+  %% health of the running deployment: entities that stopped (crashed) since it started
+  Failures = status_value(entity_failures, []),
+  Json2 = Json1#{<<"health">> => case {maps:get(state, Status), Failures} of
+                                   {running, []} -> <<"ok">>;
+                                   {running, _} -> <<"degraded">>;
+                                   _ -> null
+                                 end,
+                 <<"entityFailures">> => lists:reverse(Failures),
+                 %% clocks of this device when the reply was made: with the time of the request and
+                 %% of the reply a client estimates the offset of this device (timestamps of results)
+                 <<"clock">> => #{<<"system_time_us">> => erlang:system_time(microsecond),
+                                  <<"os_time_us">> => os:system_time(microsecond),
+                                  <<"time_warp">> => atom_to_binary(erlang:system_info(time_warp_mode))}},
   %% the fields of a discovery reply (nerlDiscovery), the legacy keys win
   Host = try nerlDiscovery:host_info() catch _:_ -> #{} end,
-  jsx:encode(maps:merge(Host, Json1#{<<"session">> => session_json()})).
+  jsx:encode(maps:merge(Host, Json2#{<<"session">> => session_json()})).
 
 -spec device_ip() -> string() | atom().
 device_ip() -> status_value(device_ip, undefined).
@@ -270,6 +285,23 @@ handle_info({jsonAddress, {ArchPath, ConnPath}}, State) ->
   Meta = ReadyState#state.pending_meta,
   begin_session(Meta),
   {noreply, deploy(ReadyState#state{pending_meta = #{}})};
+%% an entity of the running deployment stopped: GET /status health "degraded"
+handle_info({'DOWN', Ref, process, _Pid, Reason}, State = #state{monitors = Monitors}) when is_map_key(Ref, Monitors) ->
+  Entity = maps:get(Ref, Monitors),
+  case Reason of
+    normal -> ok;
+    shutdown -> ok;
+    {shutdown, _} -> ok;
+    _ ->
+      Failure = #{<<"entity">> => entity_name(Entity),
+                  <<"reason">> => iolist_to_binary(io_lib:format("~0P", [Reason, 8])),
+                  <<"at">> => now_rfc3339()},
+      ?LOG_ERROR("Entity ~ts stopped: ~0P (the deployment keeps running without it)", [entity_name(Entity), Reason, 20]),
+      nerlnetApp_app:start_log({entity_down, Entity}, Reason),
+      Failures = status_value(entity_failures, []),
+      ets:insert(?INITIATOR_STATUS_TAB, {entity_failures, lists:sublist([Failure | Failures], ?MAX_ENTITY_FAILURES)})
+  end,
+  {noreply, State#state{monitors = maps:remove(Ref, Monitors)}};
 handle_info({'EXIT', _Pid, _Reason}, State) ->
   {noreply, State}; % trap_exit side effect: unlinked helpers and cowboy are not our concern
 handle_info(Msg, State) ->
@@ -298,17 +330,18 @@ deploy(State = #state{device_ip = DeviceIP, deploy_fun = DeployFun}) ->
       ets:insert(?INITIATOR_STATUS_TAB, {deployment, read_deployment(DeviceIP)}),
       set_session_state(deployed),
       set_phase(?STATE_RUNNING),
+      Monitors = monitor_entities(),
       nerlnetApp_app:start_log(parsing_done, ok),
       nerlnetApp_app:start_log(deploy_done, Listeners),
       ?LOG_INFO("Deployment is running (listeners: ~p)", [Listeners]),
-      State#state{listeners = Listeners};
+      State#state{listeners = Listeners, monitors = Monitors};
     Failure ->
       Reason = case Failure of
                  {error, R} -> R;
                  Other -> {bad_deploy_return, Other}
                end,
       nerlnetApp_app:start_log(deploy_failed, Reason),
-      ?LOG_ERROR("Deployment failed: ~p", [Reason]),
+      ?LOG_ERROR("Deployment failed: ~ts~nDetail: ~P", [nerlDcValidate:format_error(Reason), Reason, 60]),
       CleanState = teardown(State#state{listeners = []}),
       close_session(deploy_failed),
       ets:insert(?INITIATOR_STATUS_TAB, {last_error, Reason}),
@@ -329,7 +362,9 @@ do_reset(State, EndReason) ->
   CleanState.
 
 %% Order matters: stop HTTP entry points, then entities, then their shared data.
-teardown(State = #state{listeners = Listeners}) ->
+teardown(State = #state{listeners = Listeners, monitors = Monitors}) ->
+  [erlang:demonitor(Ref, [flush]) || Ref <- maps:keys(Monitors)],
+  catch ets:delete(?INITIATOR_STATUS_TAB, entity_failures),
   Recorded = persistent_term:get(?DEPLOYED_LISTENERS_KEY, []),
   AllListeners = lists:usort(Listeners ++ Recorded ++ safe_device_listeners()) -- [?INITIATOR_LISTENER],
   lists:foreach(fun stop_listener/1, AllListeners),
@@ -339,7 +374,13 @@ teardown(State = #state{listeners = Listeners}) ->
   nerlnetDeploy:cleanup_data(),
   _ = persistent_term:erase(?DEPLOYED_LISTENERS_KEY),
   catch ets:delete(?INITIATOR_STATUS_TAB, deployment),
-  State#state{listeners = []}.
+  State#state{listeners = [], monitors = #{}}.
+
+monitor_entities() ->
+  maps:from_list([{erlang:monitor(process, Pid), Id} || {Id, Pid} <- nerlnetEntitiesSup:which_entities(), is_pid(Pid)]).
+
+entity_name({_Module, Name}) -> to_bin(Name);
+entity_name(Name) -> to_bin(Name).
 
 cleanup_stale_deployment() ->
   Recorded = persistent_term:get(?DEPLOYED_LISTENERS_KEY, []),

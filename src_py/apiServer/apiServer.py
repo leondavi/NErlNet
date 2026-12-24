@@ -337,8 +337,48 @@ class ApiServer(metaclass=Singleton):
             self.session_id, self.session_name = session_id, session_name
             with self._session_headers(session_id, session_name):
                 self.transmitter.send_jsons_to_devices(files)
-            self.apiserver_event_sync.sync_on_event(EventSync.SEND_JSONS)
+            # the main server reports the other devices; a failure of its own device is seen in its /status
+            stop_watch = self._watch_main_server_device(session_id)
+            try:
+                self.apiserver_event_sync.sync_on_event(EventSync.SEND_JSONS)
+            finally:
+                stop_watch.set()
             LOG_INFO(f"Sending distributed configurations to devices is completed (session {session_id})")
+
+    # GET /status of the main server device while send_jsons_to_devices() waits (seconds)
+    MAIN_DEVICE_WATCH_INTERVAL_S = 1.0
+    MAIN_DEVICE_WATCH_PORT = nerl_discovery.DEFAULT_PORT
+
+    def _watch_main_server_device(self, session_id: str) -> threading.Event:
+        """
+        Poll GET /status of the main server's device until it runs session_id: when its own
+        deployment of the session fails there is no main server to report it, so the wait for
+        received_jsons_done fails at once with the device's lastError instead of timing out.
+        Returns the event that stops the watch.
+        """
+        stop = threading.Event()
+        components = getattr(globe, 'components', None)
+        ip = getattr(components, 'mainServerIp', None) if components is not None else None
+        if not ip:
+            return stop
+        event_sync = self.apiserver_event_sync
+        port, interval = self.MAIN_DEVICE_WATCH_PORT, self.MAIN_DEVICE_WATCH_INTERVAL_S
+
+        def watch():
+            while not stop.wait(interval):
+                status = nerl_discovery.fetch_status(ip, port, timeout=min(3.0, max(interval, 0.5)))
+                session = (status or {}).get("session") or {}
+                if session.get("state") == "deployed" and session.get("id") == session_id:
+                    return
+                last = session.get("last") or {}
+                if session.get("state") == "no_session" and last.get("id") == session_id \
+                        and last.get("end_reason") == "deploy_failed":
+                    reason = status.get("lastError") or "no reason reported"
+                    event_sync.signal_error(f"device of the main server ({ip}): deployment failed: {reason}")
+                    return
+
+        threading.Thread(target=watch, name="nerl-main-device-watch", daemon=True).start()
+        return stop
 
     @staticmethod
     def _with_session_field(stack: ExitStack, dc_stream, session_id: str, session_name):

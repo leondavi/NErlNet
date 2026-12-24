@@ -187,6 +187,24 @@ Session object:
 `last` is the previous session (`null` before the first one); `end_reason` is `session_end`,
 `reset`, `redeploy` (new JSONs while deployed) or `deploy_failed`.
 
+**Health and errors in `GET /status`.**
+
+* `lastError` explains, in one line, why the last deployment failed, with the JSON path of a
+  configuration mistake. For example: `dc.json: clients[0] (c1): worker "w9" is not defined in
+  "workers"`, or `dc.json: devices: this device (10.0.0.7) is not listed; the devices are ...`.
+* `health` is `"ok"` while the deployment runs. It becomes `"degraded"` when one of the device's
+  entities stopped, and it is `null` when nothing is deployed.
+* `entityFailures` lists the entities that stopped, as `[{"entity","reason","at"}]`.
+* `clock` gives the device's clocks when the reply was made:
+  `{"system_time_us","os_time_us","time_warp"}`. A client that records when it sent the request
+  and when the reply arrived can estimate the device's clock offset, the same way NTP does.
+
+**Failed deployments reach the ApiServer at once.** When another device fails to deploy the
+session, the main server tells the ApiServer: the main server watches each device's `/status`
+after sending it the JSONs. The ApiServer itself watches the `/status` of the main server's own
+device. `send_jsons_to_devices()` then raises `NerlnetMainServerError` with the device and its
+`lastError`, instead of waiting for the 180 s timeout.
+
 **`/session/end` versus `/reset`.** Both share the teardown of a redeploy. `/session/end` also
 purges the staged model files, takes the optional `id` guard, answers `no_session` when nothing
 runs, and is what clients should use between experiments. `/reset` stays as it was (no guard,
@@ -252,10 +270,53 @@ device; a failure is logged and the run stays successful.
   ~35-byte request is bounded, and only towards private addresses).
 * **Turning it off.** `NERLNET_DISCOVERY=off ./NerlnetRun.sh ...` - the HTTP `/status` stays (it is
   part of the initiator), discovery then works only through `nerlnet discover --sweep`.
-* **Sessions.** `/session/end` has the same exposure as the existing `/reset` and `/sendJsons` on
-  port 8484: whoever can reach port 8484 can control the device. Keep port 8484 inside the cluster
-  network. The `id` guard prevents ending someone else's newer session by mistake; it is not an
-  authentication mechanism.
+* **Sessions.** `/session/end` has the same exposure as `/reset` and `/sendJsons` on port 8484:
+  without the settings below, whoever can reach port 8484 can control the device. The `id` guard
+  prevents ending someone else's newer session by mistake; it is not an authentication mechanism.
+
+## Securing a Nerlnet cluster on a shared LAN
+
+By default a Nerlnet device trusts its network, which is fine on a private lab network. On a
+shared network (a university or office LAN, Wi-Fi), turn on these two settings on every device.
+Both are off unless set, so existing setups keep working.
+
+**1. A shared token.** Choose one secret for the cluster and give it to every device and to the
+machine that runs the ApiServer:
+
+```bash
+openssl rand -hex 24 > ~/.nerlnet-token && chmod 600 ~/.nerlnet-token
+export NERLNET_TOKEN_FILE=~/.nerlnet-token        # or: export NERLNET_TOKEN=<the secret>
+./NerlnetRun.sh daemon start                       # the device now asks for the token
+```
+
+The device then refuses the requests that change it unless they carry the header
+`x-nerl-token: <secret>`. A request without the token, or with a wrong one, gets
+`401 {"error":"token_required"}`. These are `POST /sendJsons`, `POST /reset`, `POST /session/end`
+and the main server's `/restart`. Read-only requests stay open: `GET /status`, `GET /session`,
+discovery and `/isNerlnetDevice`. The main server passes the token on to the other devices when it
+deploys or restarts them. The Python ApiServer (and the NerlWorld bridge that uses it) sends the
+token when `NERLNET_TOKEN` is set in its environment.
+
+**2. An allow-list of senders.** `NERLNET_CONTROL_ALLOW` limits who may send those requests:
+`any` (the default), `private` (the private ranges listed above) or a comma-separated list of IPv4
+addresses and CIDRs, for example `NERLNET_CONTROL_ALLOW=10.0.0.0/24,192.168.1.7`. Any other sender
+gets `403 {"error":"source_not_allowed"}`.
+
+**Autostart.** `./NerlnetRun.sh daemon enable` writes `NERLNET_TOKEN_FILE`,
+`NERLNET_CONTROL_ALLOW` (and `NERLNET_LOG_LEVEL`) into the launchd or systemd unit when they are
+set. The secret itself never goes into the unit file: a `NERLNET_TOKEN` given without a file is
+stored in `$NERLNET_STATE_DIR/token` (mode 600), and the unit points to that file.
+
+**What is not covered.** The entities' own ports (the data plane: batches, results, statistics)
+are not authenticated; checking a token on every batch would cost too much. Keep the entity ports
+and 8484 inside the cluster network (see the firewall notes below). A configured token file that
+cannot be read makes the device refuse every control request instead of silently accepting them.
+
+**Built-in limits that are always on.** The DC and conn files are checked before they are parsed:
+at most 16384 distinct names and values per deployment (`NERLNET_DC_MAX_NAMES`), and a deployment
+that would fill the node's atom table is refused with "restart this node" instead of crashing the
+VM. In `/sendJsons`, a form field may be at most 64 KiB and the dc/conn JSONs at most 16 MiB each.
+Model files may be at most 8 GiB (`NERLNET_UPLOAD_MAX_FILE_MB`). Anything larger gets `413`.
 
 ## Firewall notes
 

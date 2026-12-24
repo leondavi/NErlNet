@@ -280,8 +280,11 @@ def _http(method: str, ip: str, port: int, path: str, timeout: float):
     """(status, parsed JSON or text or None); raises OSError / http.client errors."""
     conn = http.client.HTTPConnection(ip, port, timeout=timeout)
     try:
-        conn.request(method, path, body=b"" if method == "POST" else None,
-                     headers={"Content-Type": "text/plain"} if method == "POST" else {})
+        headers = {"Content-Type": "text/plain"} if method == "POST" else {}
+        token = os.environ.get("NERLNET_TOKEN", "").strip()
+        if token and method == "POST":
+            headers["x-nerl-token"] = token # control requests (POST /session/end)
+        conn.request(method, path, body=b"" if method == "POST" else None, headers=headers)
         response = conn.getresponse()
         body = response.read(MAX_STATUS_BYTES)
         try:

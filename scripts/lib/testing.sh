@@ -183,7 +183,11 @@ nerl__test_save_log()
     mkdir -p "$NERLNET_TEST_LOG_DIR"
     dest="$NERLNET_TEST_LOG_DIR/$name-$(date +%Y-%m-%d_%H_%M_%S).log"
     cp "$log" "$dest"
-    cp "$log" "$NERLNET_TEST_LOG_DIR/$name.log"
+    # standard output of the node (native libraries, start banner): after the Erlang log
+    if [ -f "$NERLNET_STATE_DIR/nerlnet.console.log" ]; then
+        { printf '\n===== standard output of the node (nerlnet.console.log) =====\n'; cat "$NERLNET_STATE_DIR/nerlnet.console.log"; } >> "$dest"
+    fi
+    cp "$dest" "$NERLNET_TEST_LOG_DIR/$name.log"
     nerl_info "NerlnetApp log: $dest (print it with tests/$( [ "$name" = fullflow ] && echo NerlnetFullFlowTestPost.sh || echo NerlnetFullFlowTorchTestPost.sh))"
 }
 

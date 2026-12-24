@@ -234,7 +234,7 @@ ensure_nif_loaded(Module) ->
     end.
 
 setup_logger_with_trap() ->
-    case catch nerl_tools:setup_logger(?MODULE) of
+    case catch begin nerl_tools:configure_logging(), nerl_tools:setup_logger(?MODULE) end of
         ok ->
             start_log(logger_ready, ok);
         {'EXIT', Reason} ->

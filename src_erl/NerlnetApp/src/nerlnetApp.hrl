@@ -58,5 +58,11 @@
 -define(DEPLOY_JSON_RECEIVED_ATTEMPTS, 3).
 -define(DEPLOY_JSON_RECEIVED_BACKOFF_MS, 500).
 -define(DEPLOY_JSON_RECEIVED_TIMEOUT_MS, 10000).
+%% main server device: GET /status of every other device until its deployment of the session ended
+-define(DEPLOY_WATCH_INTERVAL_MS, 500).
+-define(DEPLOY_WATCH_REQUEST_MS, 3000).
+-define(DEPLOY_WATCH_MAX_MS, 600000).
+-define(DEPLOY_FAILURE_MAX_BYTES, 900).
+-define(MAIN_SERVER_ATOM_GENSERVER, mainGenserver). % registered name of the main server process
 
 -endif.

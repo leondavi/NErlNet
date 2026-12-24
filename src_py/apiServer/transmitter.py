@@ -68,6 +68,9 @@ def create_http_session() -> requests.Session:
     adapter = HTTPAdapter(max_retries=retry)
     session.mount('http://', adapter)
     session.mount('https://', adapter)
+    token = os.environ.get(NERL_TOKEN_ENV, "").strip()
+    if token:
+        session.headers[NERL_TOKEN_HEADER] = token # control requests of devices with NERLNET_TOKEN set
     return session
 
 

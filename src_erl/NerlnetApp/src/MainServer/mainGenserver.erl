@@ -215,6 +215,11 @@ handle_request({statistics,Body}, State = #main_genserver_state{myName = MyName}
     if Body == <<"getStatistics">> ->   %% initial message from APIServer, get stats from entities
         %% a new request: replies still missing from an earlier one do not count for it
         ets:insert(get(main_server_ets), {stats_pending_entities, ets:lookup_element(get(main_server_ets), entities_names_list, ?DATA_IDX)}),
+        %% an entity that never answers (crashed, unreachable) must not cost the whole report:
+        %% at the deadline the statistics of the entities that answered are sent
+        Round = make_ref(),
+        put(stats_round, Round),
+        erlang:send_after(application:get_env(nerlnetApp, stats_collect_timeout_ms, ?STATS_COLLECT_TIMEOUT_MS), self(), {stats_deadline, Round}),
         statistics_requests_to_entities(), % Broadcast sends - worth 1 message
         stats:increment_messages_sent(StatsEts);
       Body == <<>> ->  ?LOG_ERROR("~p: Wrong statistics message",[MyName]);
@@ -340,6 +345,14 @@ handle_request({predictRes,Body}, State) ->
   {noreply, State};
 
 
+%% another device did not deploy this session (nerlnetDeploy): the apiServer
+%% raises it at once (main_server_error) instead of waiting for its timeout
+handle_request({device_deploy_failed, Msg}, State) when is_binary(Msg) ->
+  ?LOG_ERROR("~ts", [Msg]),
+  catch stats:increment_bad_messages(get_entity_stats_ets(?MAIN_SERVER_ATOM)),
+  mainApiNotifier:main_server_error(get(api_notifier), Msg),
+  {noreply, State};
+
 % outcome of a delivery of mainApiNotifier (statistics of the main server)
 handle_request({api_notifier_report, Event}, State = #main_genserver_state{}) ->
   StatsEts = get_entity_stats_ets(?MAIN_SERVER_ATOM),
@@ -365,6 +378,17 @@ handle_info(flush_results, State = #main_genserver_state{}) ->
   case get(results_format) =:= nres1 andalso ets:info(get(phase_res_data_ets), size) > 0 of
     true -> flush_results(false);
     false -> ok
+  end,
+  {noreply, State};
+handle_info({stats_deadline, Round}, State = #main_genserver_state{}) ->
+  MainServerEts = get(main_server_ets),
+  case get(stats_round) =:= Round andalso ets:lookup_element(MainServerEts, stats_pending_entities, ?DATA_IDX) of
+    Missing when is_list(Missing), Missing =/= [] ->
+      ?LOG_WARNING("Statistics: no answer from ~p within ~p ms - sending the statistics of the other entities",
+                   [Missing, application:get_env(nerlnetApp, stats_collect_timeout_ms, ?STATS_COLLECT_TIMEOUT_MS)]),
+      ets:insert(MainServerEts, {stats_pending_entities, []}),
+      send_statistics_report(ets:lookup_element(MainServerEts, entities_names_list, ?DATA_IDX) -- Missing);
+    _ -> ok % answered in time, or a newer request
   end,
   {noreply, State};
 handle_info(_Info, State = #main_genserver_state{}) ->
@@ -395,6 +419,7 @@ code_change(_OldVsn, State = #main_genserver_state{}, _Extra) ->
 
 %% the internal reports of mainApiNotifier are not communication
 count_received_bytes({api_notifier_report, _Event}) -> ok;
+count_received_bytes({device_deploy_failed, _Msg}) -> ok;
 count_received_bytes(Request) ->
   catch stats:add_bytes_received(get_entity_stats_ets(?MAIN_SERVER_ATOM), Request),
   ok.
@@ -517,22 +542,25 @@ entity_statistics_received(From, StatsEtsEncStr) ->
       case Pending -- [From] of
         [] ->  %% got stats from all entities
           ets:insert(MainServerEts, {stats_pending_entities, []}),
-          EntitiesNamesList = ets:lookup_element(MainServerEts, entities_names_list, ?DATA_IDX),
-          Func = fun(Entity) ->
-            EntityStatsEncStr = get_entity_stats_ets_str(Entity),
-            atom_to_list(Entity) ++ ?API_SERVER_WITHIN_ENTITY_SEPERATOR ++ EntityStatsEncStr ++ ?API_SERVER_ENTITY_SEPERATOR
-          end,
-          MainServerEncStatsEts = stats:encode_ets_to_http_bin_str(get_entity_stats_ets_str(?MAIN_SERVER_ATOM)),
-          MainServerStr = atom_to_list(?MAIN_SERVER_ATOM) ++ ?API_SERVER_WITHIN_ENTITY_SEPERATOR ++ MainServerEncStatsEts ++ ?API_SERVER_ENTITY_SEPERATOR,
-          StatsToSend = lists:flatten([Func(Entity) || Entity <- EntitiesNamesList] ++ MainServerStr), % add main server to the list
-          {RouterHost,RouterPort} = ets:lookup_element(MainServerEts, my_router, ?DATA_IDX),
-          ActionStr = atom_to_list(statistics),
-          router_request(RouterHost,RouterPort, [?API_SERVER_ATOM], ActionStr, list_to_binary(StatsToSend));
+          send_statistics_report(ets:lookup_element(MainServerEts, entities_names_list, ?DATA_IDX));
         StillPending ->
           ets:insert(MainServerEts, {stats_pending_entities, StillPending}),
           wait_for_more_stats
       end
   end.
+
+%% one statistics report to the apiServer: Entities (that answered this request) and the main server
+send_statistics_report(Entities) ->
+  MainServerEts = get(main_server_ets),
+  Func = fun(Entity) ->
+    EntityStatsEncStr = get_entity_stats_ets_str(Entity),
+    atom_to_list(Entity) ++ ?API_SERVER_WITHIN_ENTITY_SEPERATOR ++ EntityStatsEncStr ++ ?API_SERVER_ENTITY_SEPERATOR
+  end,
+  MainServerEncStatsEts = stats:encode_ets_to_http_bin_str(get_entity_stats_ets_str(?MAIN_SERVER_ATOM)),
+  MainServerStr = atom_to_list(?MAIN_SERVER_ATOM) ++ ?API_SERVER_WITHIN_ENTITY_SEPERATOR ++ MainServerEncStatsEts ++ ?API_SERVER_ENTITY_SEPERATOR,
+  StatsToSend = lists:flatten([Func(Entity) || Entity <- Entities] ++ MainServerStr), % add main server to the list
+  {RouterHost,RouterPort} = ets:lookup_element(MainServerEts, my_router, ?DATA_IDX),
+  router_request(RouterHost,RouterPort, [?API_SERVER_ATOM], atom_to_list(statistics), list_to_binary(StatsToSend)).
 
 %% a source finished casting; the last one moves the clients to idle. A
 %% sourceDone of a source that is not casting (a re-sent control message, a
@@ -768,7 +796,7 @@ restart_devices(NerlnetGraph, NotifierPid) ->
 
 reset_device(IP) ->
   URL = "http://" ++ IP ++ ":" ++ integer_to_list(?NERLNET_INIT_PORT) ++ ?DEVICE_RESET_PATH,
-  case httpc:request(post, {URL, [], ?HTTP_CONTENT_TYPE_FORM_URLENCODED, <<>>},
+  case httpc:request(post, {URL, nerlAccess:token_headers(), ?HTTP_CONTENT_TYPE_FORM_URLENCODED, <<>>},
                      [{timeout, ?DEVICE_RESET_TIMEOUT_MS}, {connect_timeout, ?DEVICE_RESET_CONNECT_TIMEOUT_MS}],
                      [{body_format, binary}]) of
     {ok, {{_, Code, _}, _, _}} when Code >= 200, Code < 300 -> ok;

@@ -28,23 +28,30 @@
 -define(JSON_HEADERS, #{<<"content-type">> => <<"application/json">>}).
 -define(MAX_BODY_BYTES, 65536).
 
-init(Req0, [send_jsons, InitiatorPid]) ->
+init(Req0, State = [Action, _InitiatorPid]) when Action =:= send_jsons; Action =:= session_end ->
+  case nerlAccess:check(Req0) of % control requests (NERLNET_TOKEN, NERLNET_CONTROL_ALLOW)
+    ok -> control(Req0, State);
+    {deny, Code, Why} ->
+      {ok, reply(Code, #{<<"error">> => Why}, Req0), State} % body not read: cowboy discards it or closes
+  end;
+init(Req0, State = [session, _InitiatorPid]) ->
+  Req1 = discard_body(Req0),
+  Req = cowboy_req:reply(200, ?JSON_HEADERS, jsx:encode(nerlnetInitiator:session_json()), Req1),
+  {ok, Req, State}.
+
+control(Req0, [send_jsons, InitiatorPid]) ->
   Meta = nerlnetInitiator:session_meta(cowboy_req:header(<<"x-nerl-session-id">>, Req0),
                                        cowboy_req:header(<<"x-nerl-session-name">>, Req0)),
   InitiatorPid ! {session_meta, Meta},
   {ok, Req, _} = jsonHandler:init(Req0, [InitiatorPid]),
   {ok, Req, [send_jsons, InitiatorPid]};
-init(Req0, State = [session_end, _InitiatorPid]) ->
+control(Req0, State = [session_end, _InitiatorPid]) ->
   Req1 = discard_body(Req0),
   Req = case cowboy_req:method(Req1) of
           <<"POST">> -> end_session(Req1);
           _ -> cowboy_req:reply(405, #{<<"content-type">> => <<"application/json">>, <<"allow">> => <<"POST">>},
                                 jsx:encode(#{<<"error">> => <<"method_not_allowed">>}), Req1)
         end,
-  {ok, Req, State};
-init(Req0, State = [session, _InitiatorPid]) ->
-  Req1 = discard_body(Req0),
-  Req = cowboy_req:reply(200, ?JSON_HEADERS, jsx:encode(nerlnetInitiator:session_json()), Req1),
   {ok, Req, State}.
 
 end_session(Req) ->

@@ -8,6 +8,36 @@ The 1.7 line is named **Serotonin**, following the release-name convention (Epin
 Oxytocin, Vasopressin, Endorphins, Neuropeptide, Dopamine). The release name is kept in
 `RELEASE_NAME`; `nerlnet --version` prints it.
 
+- **Configuration errors you can act on.** The dc and conn files are checked before a deployment.
+  A mistake is reported with its JSON path, for example `dc.json: clients[0] (c1): worker "w9" is
+  not defined in "workers"`, `this device (10.0.0.7) is not listed`, `entities c1 and c2 both use
+  port 8083`, or `connectionsMap leaves c2 unreachable`. Before, these were crashes with stack
+  traces. `GET /status` `lastError` is now one line of text. Names in the conn map or device
+  entities that the DC does not define give a warning and are ignored, as before.
+- **Safer on a shared LAN** (docs/Discovery.md, "Securing a Nerlnet cluster on a shared LAN"). A DC
+  file can no longer exhaust the Erlang atom table and crash the node: at most 16384 names per
+  deployment (`NERLNET_DC_MAX_NAMES`), and a node close to its atom limit asks to be restarted.
+  `/sendJsons` limits uploads to 64 KiB per form field, 16 MiB per dc/conn JSON and 8 GiB per model
+  file (`NERLNET_UPLOAD_MAX_FILE_MB`), and answers `413` above that. Two optional settings, both
+  off by default, protect the control requests (`/sendJsons`, `/reset`, `/session/end`, the main
+  server's `/restart`): a shared token (`NERLNET_TOKEN` or `NERLNET_TOKEN_FILE`, header
+  `x-nerl-token`, sent by the ApiServer and passed on by the main server) and an allow-list
+  (`NERLNET_CONTROL_ALLOW`). `daemon enable` writes both into the autostart unit (the secret stays
+  in a private file).
+- **Deployment failures are reported at once.** If a device fails to deploy, or cannot be reached,
+  `send_jsons_to_devices()` raises `NerlnetMainServerError` naming the device and the reason. This
+  also covers the main server's own device. Before, the run waited for the 180 s timeout.
+- **Health in `GET /status`**: `health` (`ok` / `degraded`) and `entityFailures` show the entities
+  that stopped during a run. `clock` lets clients estimate each device's clock offset.
+- **Statistics without one slow entity.** A statistics request is answered after 15 s with the
+  entities that replied. Before, one entity that did not answer cost the whole report after the
+  120 s timeout.
+- **Logs**: `NERLNET_LOG_LEVEL` sets the log level of the node (default unchanged: notice, with
+  the entities at info; they used to allow debug). The daemon log `nerlnet.log` is now written and
+  rotated by the node: 10 MB per file, 5 older files kept (`NERLNET_LOG_MAX_MB`,
+  `NERLNET_LOG_FILES`). Standard output of the node goes to `nerlnet.console.log`.
+  `NerlnetRun.sh daemon stop` waits 35 s (was 20 s) before SIGKILL, longer than the node's 30 s
+  shutdown allowance (`NERLNET_STOP_TIMEOUT`).
 - NerlWorld verified on real sweeps (variants across wire precision and FL strategy / Dirichlet α);
   sweeps no longer stall between runs, accuracy is the share of correctly classified samples,
   the Federated tab shows the global model, and new `--sweep` / `--quit-when-done` flags.

@@ -60,6 +60,13 @@
 -define(UPLOAD_EXTENSIONS, [".json", ".pt", ".pth", ".onnx", ".ckpt", ".data"]). % .data: ONNX external data
 -define(UPLOAD_BARE_NAMES, ["checkpoint"]). % ONNX Runtime training checkpoint (no extension)
 -define(UPLOAD_MAX_NAME_LEN, 128).
+%% /sendJsons size limits: a form field (not a file) is read into memory, the
+%% dc/conn JSONs are parsed in memory, model files are streamed to disk
+%% (NERLNET_UPLOAD_MAX_FILE_MB overrides the model file limit)
+-define(UPLOAD_MAX_FIELD_BYTES, 64 * 1024).
+-define(UPLOAD_MAX_JSON_BYTES, 16 * 1024 * 1024).
+-define(UPLOAD_MAX_FILE_MB_DEFAULT, 8192).
+-define(UPLOAD_MAX_FILE_MB_ENV, "NERLNET_UPLOAD_MAX_FILE_MB").
 %% max inflated size of a zlib CSV piece of a source (main server v1 body, source /csv)
 -define(CSV_PIECE_MAX_INFLATED_BYTES, (1 bsl 30)).
 

@@ -135,6 +135,50 @@ def test_send_jsons_starts_a_session(api, tmp_path):
     assert api.transmitter.headers_at_send["x-nerl-session-name"] == "Run  2"  # latin-1 safe header
 
 
+class SilentTransmitter(RecordingTransmitter):
+    """The main server never acks received_jsons_done (its own device failed to deploy)."""
+    def send_jsons_to_devices(self, files):
+        self.headers_at_send = dict(self.session.headers)
+
+
+def test_failed_deployment_of_the_main_server_device_is_reported(api, tmp_path, monkeypatch):
+    from nerl_errors import NerlnetMainServerError
+
+    class Components():
+        mainServerIp = "127.0.0.1"
+    monkeypatch.setattr(globe, "components", Components(), raising=False)
+    api.transmitter = SilentTransmitter(api)
+    api.MAIN_DEVICE_WATCH_INTERVAL_S = 0.05
+    statuses = []
+
+    def fake_status(ip, port, timeout):
+        statuses.append(ip)
+        if len(statuses) < 3:  # still deploying
+            return {"state": "deploying", "version": "1.7.2", "session": {"state": "deploying", "id": api.session_id}}
+        return {"state": "waiting_init", "version": "1.7.2", "lastError": "port 8081 of entity mainServer is in use",
+                "session": {"state": "no_session", "last": {"id": api.session_id, "end_reason": "deploy_failed"}}}
+    monkeypatch.setattr(nerl_discovery, "fetch_status", fake_status)
+    api.set_timeouts({"send_jsons": 20})
+    api._dc_path, api._conn_path = write_jsons(tmp_path)
+    with pytest.raises(NerlnetMainServerError) as error:
+        api.send_jsons_to_devices()
+    assert "device of the main server (127.0.0.1): deployment failed: port 8081 of entity mainServer is in use" in str(error.value)
+    assert set(statuses) == {"127.0.0.1"}
+
+
+def test_failure_of_an_older_session_is_not_reported(api, tmp_path, monkeypatch):
+    class Components():
+        mainServerIp = "127.0.0.1"
+    monkeypatch.setattr(globe, "components", Components(), raising=False)
+    api.MAIN_DEVICE_WATCH_INTERVAL_S = 0.01
+    monkeypatch.setattr(nerl_discovery, "fetch_status", lambda ip, port, timeout: {
+        "state": "waiting_init", "version": "1.7.2", "lastError": "old",
+        "session": {"state": "no_session", "last": {"id": "s-older", "end_reason": "deploy_failed"}}})
+    api._dc_path, api._conn_path = write_jsons(tmp_path)
+    api.send_jsons_to_devices()  # the recording transmitter acks: no error
+    assert api.apiserver_event_sync.get_error_status() is False
+
+
 def test_a_dc_stream_that_is_not_json_is_sent_as_is(api, tmp_path):
     dc_path, conn_path = write_jsons(tmp_path)
     (tmp_path / "dc.json").write_text("not json")

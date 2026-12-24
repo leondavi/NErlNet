@@ -33,6 +33,10 @@ init(Req0, [ApplicationPid]) ->
         cleanup_model_staging(),
         %% get files from Req
         case nerl_tools:multipart(Req0, []) of % multipart also save data to file      %% Data = [FileName1, FileName2]
+          {error, {too_large, Max} = Reason, Req} -> % a part above its size limit (nerl_tools:multipart/2)
+            {413, iolist_to_binary(io_lib:format("upload rejected: ~p (limit ~b bytes)", [Reason, Max])), Req};
+          {error, {upload_write_failed, _Path, {error, {too_large, Max}}} = Reason, Req} ->
+            {413, iolist_to_binary(io_lib:format("upload rejected: ~p (limit ~b bytes)", [Reason, Max])), Req};
           {error, Reason, Req} ->
             %% a destination outside the deployment files / staging dirs (nerl_tools:safe_upload_path/1)
             {400, iolist_to_binary(io_lib:format("upload rejected: ~p", [Reason])), Req};

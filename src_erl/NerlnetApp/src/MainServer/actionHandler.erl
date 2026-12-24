@@ -50,7 +50,15 @@ init(Req0, State = [clientsPhaseUpdate, MainGenserverPid]) ->
         end,
   {ok, Req, MainGenserverPid};
 
-init(Req0, State = [Action, MainGenserverPid]) ->
+init(Req0, [restart, MainGenserverPid] = State) ->
+  case nerlAccess:check(Req0) of % resets every device of the cluster: a control request
+    ok -> action(Req0, State);
+    {deny, Code, Why} ->
+      {ok, cowboy_req:reply(Code, #{<<"content-type">> => <<"text/plain">>}, Why, Req0), MainGenserverPid}
+  end;
+init(Req0, State) -> action(Req0, State).
+
+action(Req0, State = [Action, MainGenserverPid]) ->
   {Req1, Body} = nerl_tools:read_full_body(Req0), % no 8 MB truncation
   Code = case dispatch(Action, Body, State) of
            ok -> 200;
