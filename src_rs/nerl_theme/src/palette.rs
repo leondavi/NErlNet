@@ -136,7 +136,8 @@ pub fn colors(mode: ThemeMode) -> Colors {
             hairline: Color32::from_rgba_unmultiplied(255, 255, 255, 16),
             text: Color32::from_rgb(0xEE, 0xEF, 0xF4),
             text_weak: Color32::from_rgb(0xA6, 0xA9, 0xB8),
-            text_faint: Color32::from_rgb(0x70, 0x74, 0x86),
+            // 5.6:1 on dark cards (WCAG AA for small text)
+            text_faint: Color32::from_rgb(0x8A, 0x8F, 0xA3),
             accent: CRIMSON,
             accent_hover: CRIMSON_HOVER,
             accent_pressed: CRIMSON_PRESSED,
@@ -156,7 +157,8 @@ pub fn colors(mode: ThemeMode) -> Colors {
             hairline: Color32::from_rgba_unmultiplied(20, 24, 40, 18),
             text: Color32::from_rgb(0x12, 0x13, 0x1A),
             text_weak: Color32::from_rgb(0x4A, 0x4E, 0x5E),
-            text_faint: Color32::from_rgb(0x84, 0x88, 0x98),
+            // 4.9:1 on the light background
+            text_faint: Color32::from_rgb(0x64, 0x69, 0x79),
             accent: CRIMSON,
             accent_hover: CRIMSON_HOVER,
             accent_pressed: CRIMSON_PRESSED,

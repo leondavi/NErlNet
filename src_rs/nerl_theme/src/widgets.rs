@@ -66,10 +66,15 @@ pub fn card_full<R>(ui: &mut Ui, title: Option<&str>, add: impl FnOnce(&mut Ui) 
 /// Horizontal space a [`card`] adds around its content (margins and stroke).
 pub const CARD_CHROME: f32 = 34.0;
 
+/// Size of section captions (uppercase, letter-spaced).
+pub const CAPTION_SIZE: f32 = 10.5;
+/// Size of HUD tile captions.
+pub const HUD_CAPTION_SIZE: f32 = 10.0;
+
 /// An uppercase, letter-spaced section caption.
 pub fn caption(ui: &mut Ui, text: &str) {
     let c = colors(ThemeMode::of_ui(ui));
-    ui.add(egui::Label::new(RichText::new(spaced(&text.to_uppercase())).size(10.0).color(c.text_faint).strong()).truncate())
+    ui.add(egui::Label::new(RichText::new(spaced(&text.to_uppercase())).size(CAPTION_SIZE).color(c.text_faint).strong()).truncate())
         .on_hover_text(text);
 }
 
@@ -162,7 +167,7 @@ pub fn hud_tile(ui: &mut Ui, value: &str, label: &str, color: Color32, spark: Op
         rect.min + egui::vec2(14.0, 46.0),
         egui::Align2::LEFT_TOP,
         &caption,
-        FontId::proportional(9.5),
+        FontId::proportional(HUD_CAPTION_SIZE),
         c.text_faint,
         inner,
     );
@@ -196,7 +201,7 @@ pub fn brand_header(ui: &mut Ui, app_name: &str, tagline: &str) {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.label(RichText::new(app_name).font(FontId::new(16.0, heading_family())).color(c.text));
-            ui.label(RichText::new(spaced(&tagline.to_uppercase())).size(8.5).color(c.text_faint));
+            ui.label(RichText::new(spaced(&tagline.to_uppercase())).size(9.5).color(c.text_faint));
         });
     });
 }
