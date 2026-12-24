@@ -11,6 +11,9 @@ use nerl_model::{defs, Experiment, Phase, Severity, SourcePiece};
 use nerl_theme::palette::{self, alpha};
 use nerl_theme::{colors, icons, paint, widgets as tw, ThemeMode};
 
+/// Width the slices table needs with its full-size columns.
+const SLICES_FULL_W: f32 = 1000.0;
+
 const CARD_W: f32 = 228.0;
 const CARD_H: f32 = 92.0;
 
@@ -339,6 +342,8 @@ fn slices(v: &mut ExperimentView, ui: &mut Ui, e: &mut Experiment, env: &Env, pi
     let total = env.total_rows;
     let mut remove = None;
     let mut dup = None;
+    // narrow windows: smaller pickers and a one-line row range (the rest on hover)
+    let compact = ui.available_width() < SLICES_FULL_W;
     egui::Grid::new(("exp-slices", pi)).num_columns(8).spacing([12.0, 8.0]).min_row_height(30.0).show(ui, |ui| {
         for h in ["", "sourceName", "startingSample", "numOfBatches", "piece.rows", "nerltensorType", "piece.workers", ""] {
             if h.is_empty() {
@@ -374,7 +379,7 @@ fn slices(v: &mut ExperimentView, ui: &mut Ui, e: &mut Experiment, env: &Env, pi
             let src_name = sp.source_name.clone();
             egui::ComboBox::from_id_salt(("exp-src", pi, si))
                 .selected_text(shown)
-                .width(200.0)
+                .width(if compact { 130.0 } else { 200.0 })
                 .truncate()
                 .show_ui(ui, |ui| {
                     for s in &env.sources {
@@ -395,9 +400,9 @@ fn slices(v: &mut ExperimentView, ui: &mut Ui, e: &mut Experiment, env: &Env, pi
                 .response
                 .on_hover_text(src_name);
             let oor = notes.iter().find(|n| n.0 == Severity::Error).map(|n| n.1.clone());
-            common::int_field(ui, &mut sp.starting_sample, 0, 96.0, None).on_hover_text(common::tip("startingSample"));
+            common::int_field(ui, &mut sp.starting_sample, 0, if compact { 72.0 } else { 96.0 }, None).on_hover_text(common::tip("startingSample"));
             ui.horizontal(|ui| {
-                common::int_field(ui, &mut sp.num_of_batches, 1, 80.0, oor.as_deref());
+                common::int_field(ui, &mut sp.num_of_batches, 1, if compact { 60.0 } else { 80.0 }, oor.as_deref());
                 if let (Some(t), Some(r)) = (total, plan::piece_range(sp, bs)) {
                     if r.end > t && bs > 0 && t > r.start {
                         let fit = (t - r.start) / bs;
@@ -414,14 +419,19 @@ fn slices(v: &mut ExperimentView, ui: &mut Ui, e: &mut Experiment, env: &Env, pi
             });
             // rows streamed
             ui.horizontal(|ui| {
-                ui.set_min_width(210.0);
+                ui.set_min_width(if compact { 120.0 } else { 210.0 });
                 match plan::piece_range(sp, bs) {
                     Some(r) => {
+                        let share = total.map(|t| format!(" · {} of the dataset", pct(r.len(), t))).unwrap_or_default();
+                        let samples = format!("{} samples{share}", int(r.len()));
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
-                            ui.label(RichText::new(format!("rows {} – {}", int(r.start), int(r.last()))).size(12.5).color(c.text));
-                            let share = total.map(|t| format!(" · {} of the dataset", pct(r.len(), t))).unwrap_or_default();
-                            ui.label(faint(ui, format!("{} samples{share}", int(r.len()))));
+                            let rows = ui.label(RichText::new(format!("rows {} – {}", int(r.start), int(r.last()))).size(12.5).color(c.text));
+                            if compact {
+                                rows.on_hover_text(samples);
+                            } else {
+                                ui.label(faint(ui, samples));
+                            }
                         });
                     }
                     None => {
@@ -439,7 +449,8 @@ fn slices(v: &mut ExperimentView, ui: &mut Ui, e: &mut Experiment, env: &Env, pi
             let mut changed = false;
             egui::ComboBox::from_id_salt(("exp-nt", pi, si))
                 .selected_text(shown)
-                .width(150.0)
+                .width(if compact { 104.0 } else { 150.0 })
+                .truncate()
                 .show_ui(ui, |ui| {
                     for ty in defs::NERLTENSOR_TYPES {
                         let bytes = defs::nerltensor_bytes(ty).unwrap_or(0);
