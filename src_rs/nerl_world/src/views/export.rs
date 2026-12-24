@@ -59,6 +59,7 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
         "Export",
         "Figures, tables and manifests of the selected run – ready to share",
     );
+    super::results::ensure_selected(app);
     let Some(dir) = app.results.selected.clone() else {
         if empty_state(
             ui,

@@ -74,7 +74,9 @@ fn load(dir: &Path) -> Result<(RunRecord, Manifest), String> {
     Ok((record, manifest))
 }
 
-pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
+/// Select the newest run when none is selected and load the selected one
+/// in the background (Results and Export show the same run).
+pub fn ensure_selected(app: &mut NerlWorldApp) {
     // Finish background loads.
     if let Some((dir, r)) = take_done(&mut app.results.load_task) {
         if Some(&dir) == app.results.selected.as_ref() {
@@ -102,7 +104,10 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
             }));
         }
     }
+}
 
+pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
+    ensure_selected(app);
     run_picker(app, ui);
     egui::CentralPanel::default()
         .frame(egui::Frame::new())
@@ -723,15 +728,21 @@ fn communication(app: &mut NerlWorldApp, ui: &mut Ui, record: &RunRecord) {
         return;
     };
     app.results.phase = sel;
-    if app.results.comm_group.is_empty() {
-        app.results.comm_group = "workers".into();
+    // open on the first group with statistics (not on an empty one)
+    if app.results.comm_group.is_empty() || p.comm_rows(&app.results.comm_group).is_empty() {
+        if let Some(g) = ["main_server", "routers", "clients", "workers", "sources"].into_iter().find(|g| !p.comm_rows(g).is_empty()) {
+            app.results.comm_group = g.into();
+        } else if app.results.comm_group.is_empty() {
+            app.results.comm_group = "workers".into();
+        }
     }
     ui.horizontal(|ui| {
-        for g in ["main_server", "routers", "clients", "workers", "sources"] {
-            if ui
-                .selectable_label(app.results.comm_group == g, g.replace('_', " "))
-                .clicked()
-            {
+        for (g, title) in [("main_server", "Main server"), ("routers", "Routers"), ("clients", "Clients"), ("workers", "Workers"), ("sources", "Sources")] {
+            let n = p.comm_rows(g).len();
+            let text = if n == 0 { RichText::new(title).color(col.text_faint) } else { RichText::new(format!("{title} · {n}")) };
+            let r = ui.selectable_label(app.results.comm_group == g, text);
+            let r = if n == 0 { r.on_hover_text("No statistics reported for this group") } else { r };
+            if r.clicked() {
                 app.results.comm_group = g.into();
             }
         }
