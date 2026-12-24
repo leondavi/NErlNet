@@ -12,7 +12,7 @@
 <clipPath id="mk"><circle cx="50" cy="50" r="50"/></clipPath>
 </defs>
 <rect x="0.5" y="0.5" width="1599" height="1059" rx="24" class="bg"/>
-<circle cx="67" cy="57" r="28.4" fill="#FFFFFF"/>
+<circle cx="67" cy="57" r="29.16" fill="#000000"/>
 <g transform="translate(40 30) scale(0.54)" clip-path="url(#mk)"><rect x="-5" y="-5" width="110" height="110" fill="#FFFFFF"/><path fill="#A90533" d="M-5-5H6.8L82.1 100H74.3L18.6 21.6Q17.3 20.4 15.8 21.4Q14.4 22.6 14.4 24V105H-5Z"/><path fill="#A90533" d="M85.5-5H105V105H85.5Z"/><path fill="#000000" d="M13.7-5H79.7V86.7Z"/><path fill="#000000" d="M20.2 33.3L71 104.6H20.2Z"/></g>
 <text x="110" y="58" class="h1"><tspan fill="#A90533">Nerlnet</tspan> architecture</text>
 <text x="110" y="83" class="sub">Distributed machine learning on clusters of devices: Erlang/OTP entities over HTTP, workers driving C++ libtorch / ONNX Runtime engines through NIFs</text>

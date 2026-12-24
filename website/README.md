@@ -53,8 +53,8 @@ website/
 ├── assets/
 │   ├── fonts/            # Inter + JetBrains Mono (Latin subset woff2, SIL OFL; from src_rs/assets/fonts)
 │   ├── shots/            # app screenshots (WebP, 1440×872, status bars cropped)
-│   ├── nerlnet-mark.svg          # the mark, original colours, white gaps, transparent outside the circle
-│   ├── nerlnet-mark-on-dark.svg  # the same mark on a white disk with a margin, for dark backgrounds
+│   ├── nerlnet-mark.svg          # the mark, original colours, white gaps, thin black outer ring, transparent outside
+│   ├── nerlnet-mark-on-dark.svg  # the same ringed mark (kept for links; identical to nerlnet-mark.svg)
 │   ├── nerlnet-logo.svg          # mark + wordmark (NERL black, NET crimson), stacked like the raster logo
 │   ├── nerlnet-logo-on-dark.svg  # the whole logo on a white card, for dark backgrounds
 │   ├── nerlnet-lockup.svg        # mark + wordmark side by side (site header and footer, always on white)
@@ -153,7 +153,10 @@ under a project sub-path.
 The SVG mark is a vector re-drawing of `src_rs/assets/nerlnet_logo.png` in its original
 colours only: crimson `#A90533` N strokes, black triangles, white gaps. It was traced from
 the raster and checked against it (rendered at the PNG's size, per-colour intersection over
-union of at least 0.98 for the crimson and the black regions). Never recolour it: on dark
-backgrounds use `nerlnet-mark-on-dark.svg` or put the logo on a white card (the site header
-does that with `nerlnet-lockup.svg`). The faint mark behind every page is the same
-`nerlnet-mark.svg` at a few percent opacity (`html::before` in `css/styles.css`).
+union of at least 0.98 for the crimson and the black regions). Never recolour it. Every
+rendering of the mark carries the same thin black outer ring, 8% of the circle's radius (r 100
+to 108 in the SVG; at least one device pixel in the rasters), so it keeps its outline on light
+and dark backgrounds alike. The full logo with its black "NERL" still goes on a white card on
+dark backgrounds (the site header does that with `nerlnet-lockup.svg`). The faint mark behind
+every page is the same `nerlnet-mark.svg` at a few percent opacity (`html::before` in
+`css/styles.css`).
