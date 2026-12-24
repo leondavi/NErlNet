@@ -80,13 +80,50 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
     if app.show_about {
         super::about::window(app, &ctx);
     }
+    super::palette::show(app, &ctx);
+    if let Some(id) = app.ui.confirm_stop_on_host.clone() {
+        let host = app
+            .remote_target()
+            .map(|(_, t)| t.label())
+            .unwrap_or_else(|| "the host".into());
+        let body = format!(
+            "The experiment on {host} is cancelled and its run host ends. What ran so far stays on the host, and its results can still be fetched from Runs › Remote runs. This cannot be undone."
+        );
+        match super::widgets::confirm(
+            &ctx,
+            "nw-confirm-stop",
+            "Stop the run on the host?",
+            &body,
+            "Stop on host",
+        ) {
+            Some(true) => {
+                app.ui.confirm_stop_on_host = None;
+                if id.is_empty() {
+                    app.runs.cancel();
+                } else {
+                    app.stop_remote(&id);
+                }
+            }
+            Some(false) => app.ui.confirm_stop_on_host = None,
+            None => {}
+        }
+    }
 }
 
-/// ⌘1/⌘2/⌘3 sections, ⌘[ / ⌘] previous / next step, ⌘↩ run.
+/// ⌘1/⌘2/⌘3 sections, ⌘[ / ⌘] previous / next step, ⌘↩ run, ⌘K palette, ⌘/ shortcuts.
 fn shortcuts(app: &mut NerlWorldApp, ctx: &egui::Context) {
     use egui::{Key, KeyboardShortcut, Modifiers};
     let cmd = Modifiers::COMMAND;
     let pressed = |k: Key| ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(cmd, k)));
+    if pressed(Key::K) {
+        app.palette.open = !app.palette.open;
+    }
+    if pressed(Key::Slash) {
+        app.palette.shortcuts_open = !app.palette.shortcuts_open;
+    }
+    if app.palette.open || app.palette.shortcuts_open {
+        return;
+    }
     for (k, s) in [
         (Key::Num1, Section::Prepare),
         (Key::Num2, Section::Execution),
@@ -111,8 +148,7 @@ fn shortcuts(app: &mut NerlWorldApp, ctx: &egui::Context) {
         && app.configs.is_complete()
         && !app.runs.is_busy()
     {
-        let v = app.base_variant();
-        app.start_run(&v, "");
+        app.run_now();
     }
 }
 
@@ -144,6 +180,13 @@ fn header(app: &mut NerlWorldApp, ui: &mut Ui) {
                 .clicked()
             {
                 app.show_about = true;
+            }
+            if ui
+                .button(nerl_theme::icons::MAGNIFYING_GLASS)
+                .on_hover_text("Find a step or an action (⌘K) · keyboard shortcuts (⌘/)")
+                .clicked()
+            {
+                app.palette.open = true;
             }
             let icon = if app.mode.is_dark() {
                 nerl_theme::icons::SUN
@@ -466,7 +509,7 @@ fn footer(app: &mut NerlWorldApp, ui: &mut Ui) {
                 }
             }
             ui.label(
-                RichText::new("⌘1/2/3 sections · ⌘[ ⌘] steps")
+                RichText::new("⌘K find · ⌘/ shortcuts · ⌘1/2/3 sections · ⌘[ ⌘] steps")
                     .size(10.5)
                     .color(col.text_faint),
             );
@@ -536,18 +579,17 @@ fn nav(app: &mut NerlWorldApp, ui: &mut Ui) {
                 );
             }
             let run_ready =
-                app.workspace.is_some() && app.configs.is_complete() && !app.runs.is_busy();
+                app.workspace.is_some() && app.configs.is_complete() && !app.runs.is_busy() && app.launching_for_run.is_none();
             ui.add_enabled_ui(run_ready, |ui| {
                 ui.set_width(ui.available_width());
                 if nerl_theme::widgets::primary_button(
                     ui,
                     &format!("{}  Run experiment", nerl_theme::icons::PLAY),
                 )
-                .on_hover_text("Prepare a run folder and start the experiment (⌘↩)")
+                .on_hover_text("Prepare a run folder and start the experiment; starts Nerlnet on the devices first when needed (⌘↩)")
                 .clicked()
                 {
-                    let v = app.base_variant();
-                    app.start_run(&v, "");
+                    app.run_now();
                 }
             });
         });

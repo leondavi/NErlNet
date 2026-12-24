@@ -37,6 +37,7 @@ run_tests() ->
                {architectures, fun test_architectures/0},
                {weights_exchange, fun test_weights_exchange/0},
                {fedprox_proximal_term, fun test_fedprox_proximal_term/0},
+               {fedprox_anchor, fun test_fedprox_anchor/0},
                {update_and_checkpoint, fun test_update_and_checkpoint/0},
                {optimizers_and_schedules, fun test_optimizers_and_schedules/0},
                {negotiators, fun test_negotiators/0},
@@ -284,6 +285,36 @@ test_fedprox_proximal_term() ->
       expect(nerlTorchNIF:get_weights_nif(Zero) == nerlTorchNIF:get_weights_nif(Plain), fedprox_mu_zero_unchanged),
       {error, _} = nerlTorchNIF:new_nerlworker_nif(erlang:unique_integer([positive]), "0", "", Sgd#{"fedprox_mu" => "-1"}),
       lists:foreach(fun remove_worker/1, Workers).
+
+%% set_fedprox_anchor_nif: a client that keeps local work on top of the global model
+%% (w = global + progress) sets those weights and anchors the proximal term at the
+%% global model: its next step is pulled towards the global model; anchored at the
+%% set weights (set_weights_nif alone) the step is plain.
+test_fedprox_anchor() ->
+      Sgd = maps:merge(?TORCH_TEST_MLP_TRAIN_PARAMS, #{"optimizer" => "sgd", "momentum" => "0", "lr" => "0.1",
+                                                      "fedprox_mu" => lists:flatten(io_lib:format("~p", [float(0.5)]))}),
+      Plain = new_worker(maps:remove("fedprox_mu", Sgd)),
+      SetOnly = new_worker(Sgd),
+      Anchored = new_worker(Sgd),
+      Global = nerlTorchNIF:get_weights_nif(Plain),
+      {Bin1, float} = train_batch(blobs_rows(?TORCH_TEST_BATCH), float),
+      {nerlnif, _, float, _} = nerlTorchNIF:train_nif(Plain, Bin1, float),
+      {RBin, RType} = Rebased = nerlTorchNIF:get_weights_nif(Plain), % global + one batch of local progress
+      {GBin, GType} = Global,
+      [ok = nerlTorchNIF:set_weights_nif(W, RBin, RType) || W <- [Plain, SetOnly, Anchored]],
+      ok = nerlTorchNIF:set_fedprox_anchor_nif(Anchored, GBin, GType),
+      expect(nerlTorchNIF:get_weights_nif(Anchored) == Rebased, fedprox_anchor_keeps_weights),
+      {Bin2, float} = train_batch(blobs_rows(?TORCH_TEST_BATCH), float),
+      [{nerlnif, _, float, _} = nerlTorchNIF:train_nif(W, Bin2, float) || W <- [Plain, SetOnly, Anchored]],
+      Dist = fun(W) -> math:sqrt(lists:sum([(A - B) * (A - B) || {A, B} <- lists:zip(decode_values(nerlTorchNIF:get_weights_nif(W)),
+                                                                                       decode_values(Global))])) end,
+      expect(nerlTorchNIF:get_weights_nif(SetOnly) == nerlTorchNIF:get_weights_nif(Plain), fedprox_set_weights_anchor_plain_step),
+      expect(Dist(Anchored) < Dist(SetOnly), {fedprox_anchor_pulls_to_global, Dist(Anchored), Dist(SetOnly)}),
+      %% wrong sizes are rejected; a worker without fedprox_mu accepts and ignores an anchor
+      {Short, float} = nerlTorchNIF:encode_nif([3.0, 1.0, 1.0, 1.0, 2.0, 3.0], float),
+      {error, _} = nerlTorchNIF:set_fedprox_anchor_nif(Anchored, Short, float),
+      ok = nerlTorchNIF:set_fedprox_anchor_nif(Plain, GBin, GType),
+      lists:foreach(fun remove_worker/1, [Plain, SetOnly, Anchored]).
 
 test_update_and_checkpoint() ->
       ModelId = new_worker(?TORCH_TEST_MLP_TRAIN_PARAMS),

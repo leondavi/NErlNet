@@ -627,6 +627,15 @@ fn device_card(app: &mut NerlWorldApp, ui: &mut Ui, name: &str, selected: &mut O
                             cfg_changed = true;
                         }
                     }
+                    ui.label("jump");
+                    cfg_changed |= ui
+                        .add(
+                            egui::TextEdit::singleline(&mut cfg.ssh_jump)
+                                .hint_text("none")
+                                .desired_width(110.0),
+                        )
+                        .on_hover_text("ProxyJump host for reaching this device: [user@]host[:port], comma separated")
+                        .changed();
                     ui.label("remote NErlNet");
                     cfg_changed |= ui
                         .add(

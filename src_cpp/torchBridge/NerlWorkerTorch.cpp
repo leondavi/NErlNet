@@ -542,26 +542,34 @@ TorchTensor NerlWorkerTorch::get_weights()
     return torch::cat(parts).contiguous();
 }
 
-void NerlWorkerTorch::set_weights(const TorchTensor &flat_in)
+/// A flat weights vector (get_weights layout) checked against the model: floating point,
+/// one value per weight, finite.
+TorchTensor NerlWorkerTorch::checked_flat_weights(const TorchTensor &flat_in, const char *what) const
 {
-    std::lock_guard<std::mutex> lock(_mutex);
     if (!flat_in.is_floating_point())
     {
-        throw TorchBridgeError("set_weights: weights must be a floating point tensor, got " + std::string(c10::toString(flat_in.scalar_type())));
+        throw TorchBridgeError(std::string(what) + ": weights must be a floating point tensor, got " + std::string(c10::toString(flat_in.scalar_type())));
     }
     const TorchTensor flat = flat_in.reshape({-1});
-    const std::vector<TorchTensor> tensors = weight_tensors();
     int64_t expected = 0;
-    for (const auto &t : tensors) expected += t.numel();
+    for (const auto &t : weight_tensors()) expected += t.numel();
     if (flat.numel() != expected)
     {
-        throw TorchBridgeError("set_weights: expected " + std::to_string(expected) + " values (model weights), got " +
+        throw TorchBridgeError(std::string(what) + ": expected " + std::to_string(expected) + " values (model weights), got " +
                                std::to_string(flat.numel()));
     }
     if (!torch::isfinite(flat).all().item<bool>())
     {
-        throw TorchBridgeError("set_weights: weights contain NaN or inf values, model left unchanged");
+        throw TorchBridgeError(std::string(what) + ": weights contain NaN or inf values, model left unchanged");
     }
+    return flat;
+}
+
+void NerlWorkerTorch::set_weights(const TorchTensor &flat_in)
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    const TorchTensor flat = checked_flat_weights(flat_in, "set_weights");
+    const std::vector<TorchTensor> tensors = weight_tensors();
     torch::NoGradGuard no_grad;
     int64_t offset = 0;
     for (const auto &t : tensors)
@@ -581,6 +589,48 @@ void NerlWorkerTorch::set_weights(const TorchTensor &flat_in)
         _optimizer->zero_grad();
         _accum_count = 0;
     }
+}
+
+void NerlWorkerTorch::set_fedprox_anchor(const TorchTensor &flat_in)
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    const TorchTensor flat = checked_flat_weights(flat_in, "set_fedprox_anchor");
+    if (_config.fedprox_mu <= 0.0) return;
+    // the parameters lead the flat layout (named_parameters order); the anchor holds the
+    // trainable ones, in the model's dtype / device (like snapshot_global)
+    std::vector<TorchTensor> anchor;
+    torch::NoGradGuard no_grad;
+    int64_t offset = 0;
+    for (auto &entry : _model->named_parameters())
+    {
+        const TorchTensor &w = entry.second;
+        const int64_t n = w.numel();
+        if (w.requires_grad())
+        {
+            anchor.push_back(flat.narrow(0, offset, n).view(w.sizes()).to(w.device(), w.scalar_type()).clone());
+        }
+        offset += n;
+    }
+    _global_params = std::move(anchor);
+}
+
+double NerlWorkerTorch::proximal_term()
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    const double mu = _config.fedprox_mu;
+    if (mu <= 0.0 || _global_params.empty()) return 0.0;
+    torch::NoGradGuard no_grad;
+    double squared = 0.0;
+    size_t i = 0;
+    for (auto &entry : _model->named_parameters())
+    {
+        const TorchTensor &w = entry.second;
+        if (!w.requires_grad()) continue;
+        if (i == _global_params.size()) break;
+        const TorchTensor global = _global_params[i++].to(w.device(), w.scalar_type());
+        squared += (w.detach() - global).to(torch::kDouble).pow(2).sum().item<double>();
+    }
+    return 0.5 * mu * squared;
 }
 
 int64_t NerlWorkerTorch::param_count()

@@ -2,6 +2,98 @@
 
 All notable changes to Nerlnet. Versions follow `VERSION` in the repository root.
 
+## 1.7.3 — Serotonin — 2026-12-24
+
+NerlWorld can run with the main server on another computer, plus a round of reliability fixes.
+
+- **NerlWorld with the main server on another host** (docs/RemoteController.md). NerlWorld can
+  run on one computer while the main server and its API endpoint run on a host reached over SSH:
+  Doctor › *Main server connection* › *SSH host* (`"controller"` in `nerlworld.json`), or
+  `nerlworld --controller ssh://user@host:port` for one session. For each run NerlWorld starts
+  `nerlnet bridge` on the host, checks the devices from there, uploads the model files (including
+  ONNX external data and training artifacts) and the dataset into a cache on the host keyed by
+  sha256 (resumable, verified, uploaded once for a whole sweep), runs the experiment in a work
+  directory there, and fetches the results into the local run folder, so Results, Compare and
+  Export work unchanged. The manifest records the host, run id and remote versions. The Doctor
+  gains *Remote controller* checks (login, Nerlnet and Python on the host, the main server address,
+  the API port, a bridge round trip) and turns ssh errors into fixes (`ssh-copy-id`, `ssh-keygen
+  -R`, `nerlnet upgrade`). Logins use your SSH keys with `BatchMode=yes`; no password is asked or
+  stored and no secret is put on a command line. This is the attached mode: a dropped connection
+  cancels the run, as closing NerlWorld does during a local run.
+- **Remote runs survive the connection.** On the main server's host each run is owned by a run
+  host started detached from the SSH login (`run_spawn`, src_py/nerlWorldBridge/runhost.py); it
+  numbers and keeps every event (`events.ndjson`), never cancels the run when NerlWorld goes away,
+  and holds a host lock (one run per host: "busy: run X started at T from H"). When the connection
+  drops, NerlWorld reconnects with backoff (2 s … 60 s, for 30 minutes), replays the events it
+  missed and resends commands that did not arrive (the host ignores ids it has handled). The Run
+  page has **Detach**, **Reattach** and **Stop on host**; after NerlWorld restarts, **Runs › Remote
+  runs** lists the host's runs to reattach (state replay), fetch results (also of runs started
+  from another computer) or stop them. Stop on host and a cancel that does not stop in time run
+  `nerlnet bridge kill` on the host, which checks the run host's pid against its start time.
+  `nerlnet bridge --attach RUN_ID`, `runs --json`, `kill RUN_ID` and `gc` are the host side;
+  `controller.ssh.detach` (default on) and `idle_exit_min` are the settings.
+- **Bridge protocol 2** (`src_py/nerlWorldBridge`, bridge 1.3): `hello`, `preflight`,
+  `stage_query`, `stage_put`, `workdir_create`, `results_list`, `file_read`, `cleanup`,
+  `run_spawn`, `runs_list`, `kill_run` and `detach`; `init` accepts `base_dir`; `ready` lists
+  `capabilities`; a run host's lines carry a sequence number (`seq`, `replay` while replaying). Protocol 1 commands and events are unchanged.
+  `nerlnet bridge` (scripts/nerlnet_bridge.sh) starts the bridge with the Nerlnet venv and keeps
+  stdout for the protocol; `nerlnet bridge probe --json` prints the host facts.
+- NerlWorld writes bridge commands from a writer thread, so a slow connection never blocks the
+  window. Device SSH settings gain a jump host (`ssh_jump`, `ProxyJump`), and every SSH command
+  separates its options from the destination with `--`.
+
+- **Control plane hardening** (main server, initiator, access control, docs/Discovery.md).
+  Remote input no longer crashes the main server (which ended the experiment): a loss batch with a
+  report of wrong types, or entity statistics that are not a plain text. A token file that is
+  empty or has a blank first line now refuses control requests instead of turning the token check
+  off; a secret is compared as bytes (a secret that is not UTF-8 answered 500 and broke the main
+  server's resets) and whole (secrets above 256 bytes were cut and always refused); a token file
+  that other users can read is reported. Log messages are cut at 64 K characters, so a payload is
+  never logged whole (an updateCSV piece that arrived while casting was written to the log in
+  full). Replies to a rejected upload and `GET /status` failure reasons no longer show local
+  paths. A deployment message of a session that already ended (a failed send to another device,
+  a retried `/jsonReceived`) no longer reaches the next session. The DC atom budget counts UTF-8
+  names by characters.
+- **Uploads that cannot disturb a running session.** `/sendJsons` is received into a private
+  staging directory and installed only when complete: a rejected or interrupted upload leaves the
+  running session's JSONs and model files in place. One upload at a time per device (a concurrent
+  one gets `409`); at most 256 parts and 16 GiB per request (`NERLNET_UPLOAD_MAX_PARTS`,
+  `NERLNET_UPLOAD_MAX_TOTAL_MB`, `413`). An entity that stops while the deployment starts now marks
+  the health `degraded`.
+- A source `frequency` of 0, a negative or a non-numeric value is refused when the DC file is
+  checked (`dc.json: sources[0] (s1): "frequency" must be a positive integer`); it crashed the
+  source when it started.
+
+- **Data path fixes**: a timed-out prediction batch replays the worker buffer (the phase could
+  hang); the credit of a timed-out batch is returned once (each timeout used to cost a source a
+  credit for good); a buffered end of stream or empty batch no longer stops the replay; checkpoint
+  requests while a worker is degraded are deferred instead of blocking it; checkpoint saves are
+  atomic and a checkpoint that does not fit leaves the model untouched; per-phase credit counts
+  reset; a failed tile cut keeps its credit; after an `on_wait: continue` or `unselected: rebase`
+  rebase, FedProx is anchored at the received global model (new `set_fedprox_anchor` NIF).
+- **Frame wire fixes**: a chunked message still arriving after 30 s is delivered (the reassembly
+  timeout restarts with every chunk); a router waits for room at most 5 s per forwarded request;
+  failover on an emulated link detours instead of dropping; idle frame deliverers release memory;
+  `localFastPath` keeps order behind chunked messages; `ttl_expired` and router receive counts are
+  per message.
+- **Federated fixes**: hierarchical aggregation rebuilds a child delta on a parent model adopted
+  mid-round; aggregator round records no longer replace the root round in the FL database and
+  charts; fusers and gossip peers ignore predictions or models with other dims instead of crashing;
+  strategy and participation parameters are validated before deploy in Erlang and Python with the
+  same rules and messages (bad values used to crash at runtime); tiles numbers are read the same
+  way in Erlang and Python.
+- **Apps**: NerlWorld starts Nerlnet on managed devices when you press Run (Start Nerlnet & run), a
+  "Your first experiment" checklist, a command palette (Ctrl/Cmd+K) and a shortcuts window
+  (Ctrl/Cmd+/), a confirmation for Stop on host, readable Disconnected and Detached states,
+  Results opening the newest finished run and "Compare the latest N runs"; NerlDesigner gains a
+  first-cluster checklist and Run in NerlWorld up front; both apps gain small help buttons that
+  open the matching wiki page. NerlDesigner now writes the strategy parameter names the runtime
+  reads (`momentum`, `beta`, `m` instead of `server_momentum`, `trim_ratio`, `multi_k`, which were
+  silently ignored), renames old names on load and validates them like the runtime.
+- **Website**: a friendlier first-steps path, an interactive architecture explorer (including the
+  main server over SSH and a dropped-connection walk-through) and a new interactive State machines
+  page.
+
 ## 1.7.2 — Serotonin — 2026-12-24
 
 The 1.7 line is named **Serotonin**, following the release-name convention (Epinephrine,

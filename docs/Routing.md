@@ -179,6 +179,10 @@ Frames carry a TTL. A forwarder drops a frame that arrives with `ttl <= 1`
 H-hop path (H − 1 forwarders) delivers with `ttl >= H`. Validation computes
 the longest forwarding path over every origin, destination and ECMP branch
 (static routes included) and rejects `nerlnetSettings.routing.ttl` below it.
+Failover detours are not part of that check: a detoured frame keeps its TTL
+on a path that can be longer (in a ring of four routers with one leaf each,
+5 hops where the longest forwarding path is 4), so with failover on keep
+`routing.ttl` above that minimum (the default 16 covers it).
 New frames carry `routing.ttl` (default 16). Legacy messages have no TTL.
 
 ## Failover (loop-free alternates)
@@ -339,7 +343,7 @@ keys are 0; unknown keys become extra columns).
 | `router.policy` | effective policy (0 / 1) | `get_router_stats()` |
 | `router.forwarded` | messages forwarded (a whole frame or its first chunk, or a legacy message) | `get_router_stats()` |
 | `router.no_route` | messages dropped for lack of a route | `get_router_stats()` |
-| `ttl_expired` | frames dropped because their TTL ran out (reported today) | `get_router_stats()` |
+| `ttl_expired` | messages dropped because their TTL ran out (a chunked message counts once) | `get_router_stats()` |
 | `router.detours`, `router.detour_dropped` | frames handed to an alternate / dropped by the one-detour rule | `get_router_stats()` |
 | `router.failover_coverage_pct` | share of destinations with an alternate | `get_router_stats()` |
 | `route.<dest>.<hop>` | messages forwarded towards `dest` through `hop` (policy ≠ 0 or `routeStats`) | `get_route_stats()` |

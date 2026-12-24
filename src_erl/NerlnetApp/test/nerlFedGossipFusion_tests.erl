@@ -22,7 +22,8 @@ gossip_fusion_test_() ->
   {setup, fun() -> nerlFedTensor:set_backend(erlang) end, fun(_) -> nerlFedTensor:set_backend(auto) end,
    [fun mix_weights/0, fun mix_silent_neighbour/0, fun ring_consensus/0, fun fusion_sum_prob/0, fun fusion_majority/0,
     fun fuser_emits_each_batch_once/0, fun fuser_waits_for_members_not_started/0,
-    fun fuser_grace_for_member_without_stream/0, fun fuser_late_prediction_does_not_leak_into_next_phase/0]}.
+    fun fuser_grace_for_member_without_stream/0, fun fuser_late_prediction_does_not_leak_into_next_phase/0,
+    fun fuser_ignores_unfusable_predictions/0, fun peer_ignores_model_of_other_dims/0]}.
 
 mix_weights() ->
   W = nerlFedConfig:metropolis_weights(p1, ring([<<"p1">>, <<"p2">>, <<"p3">>, <<"p4">>])),
@@ -177,3 +178,47 @@ casts() ->
   end.
 
 flush_casts() -> _ = casts(), ok.
+
+%% A member prediction is remote input: one that is not a NerlTensor, or has
+%% other dims than the other members' predictions of the batch (a member model
+%% with another number of outputs), is ignored. Fused, it raised and ended the
+%% fuser worker and its client.
+fuser_ignores_unfusable_predictions() ->
+  Ets = ets:new(fuser_test, [set]),
+  ets:insert(Ets, [{client_pid, self()}, {worker_name, fz}]),
+  Collab = #{token => "tok", name => "fz", strategy => #{name => sum_prob}},
+  Fl = fun(Msg) -> nerlFedFusion:controller(fl, {Ets, Msg}) end,
+  ok = nerlFedFusion:controller(init, {Ets, {fuser, #{members => [m1, m2, m3]}, Collab, fz}}),
+  ok = Fl({fl_fusion, "tok", m1, s1, 0, t([0.2, 0.8])}),
+  ok = Fl({fl_fusion, "tok", m2, s1, 0, t([0.2, 0.8, 0.0])}),     % three outputs
+  ok = Fl({fl_fusion, "tok", m2, s1, 0, not_a_tensor}),
+  ok = Fl({fl_fusion, "tok", m2, s1, 0, {<<1, 2, 3>>, float}}),    % truncated
+  ok = Fl({fl_fusion, "tok", m3, s1, 0, t([0.6, 0.4])}),
+  ok = Fl({fl_fusion, "tok", m2, s1, 0, t([0.4, 0.6])}),           % m2's valid prediction completes the batch
+  [{0, Fused}] = fused(),
+  [?assert(abs(X - Y) < 1.0e-6) || {X, Y} <- lists:zip([0.4, 0.6], Fused)],
+  ets:delete(Ets),
+  erase(nerl_fed_fusion).
+
+%% A gossip peer ignores a neighbour model of other dims (e.g. another model):
+%% mixed in, the weighted sum raised and ended the worker.
+peer_ignores_model_of_other_dims() ->
+  nerlFedMockNif:start(),
+  nerlFedMockNif:new_model(pm, [1.0, 3.0]),
+  Ets = ets:new(peer_test, [set]),
+  ets:insert(Ets, [{client_pid, self()}, {worker_name, p1}, {nif_module, nerlFedMockNif}, {model_id, pm},
+                   {worker_stats_ets, ets:new(peer_stats, [set, public])}]),
+  Collab = #{token => "tok", name => "g", topology => #{mix_every_steps => 1}, compression => #{uplink => none}},
+  Neighbours = #{neighbours => [p2], weights => #{p1 => 0.5, p2 => 0.5}},
+  erase(nerl_fed_peer_shape),
+  ok = nerlFedPeer:controller(init, {Ets, {peer, Neighbours, Collab, p1}}),
+  ok = nerlFedPeer:controller(fl, {Ets, {fl_gossip, "tok", p2, 1, {full, t([1.0, 2.0, 3.0])}}}),
+  ok = nerlFedPeer:controller(fl, {Ets, {fl_gossip, "tok", p2, 1, {quant, sparse, {full, {<<0:32/little>>, <<1.0:32/float-little>>, {1, 4, 1}}}}}}),
+  train = nerlFedPeer:controller(post_train, {Ets, undefined}),
+  ?assertEqual([1.0, 3.0], nerlFedMockNif:values(pm)),             % nothing mixed in
+  ok = nerlFedPeer:controller(fl, {Ets, {fl_gossip, "tok", p2, 2, {full, t([3.0, 5.0])}}}),
+  train = nerlFedPeer:controller(post_train, {Ets, undefined}),
+  ?assertEqual([2.0, 4.0], nerlFedMockNif:values(pm)),
+  flush_casts(),
+  erase(nerl_fed_peer), erase(nerl_fed_peer_shape),
+  ets:delete(Ets).

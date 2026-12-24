@@ -17,6 +17,8 @@
         main server: it is part of it). Then the next phase (training ⇄
         prediction) begins.
 
+   Entities are drawn as the apps' half-transparent bubble spheres joined by
+   glassy tubes (the style of NerlDesigner, NerlWorld and the wiki figures).
    Numbers are simulated for illustration only.
    ========================================================================== */
 
@@ -95,6 +97,9 @@ const DEVICES = {
 const lerp = (a, b, t) => a + (b - a) * t;
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const easeInOut = (t) => (t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2);
+const hexRgb = (h) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
+/** The apps' entity colours (src_rs/nerl_theme/src/palette.rs), drawn as bubble spheres. */
+const SPHERE = { main: '#a90533', router: '#94a3b8', source: '#22d3ee', client: '#1f5be0', worker: '#f59e0b', fed: '#8b5cf6' };
 
 export class NerlnetSim {
   /**
@@ -611,6 +616,7 @@ export class NerlnetSim {
     this.font = clamp(this.S * 0.024, 10.5, 12); // readable on phones too
     this.pad = { l: this.R * 2.2, r: this.S * 0.17 + this.R * 1.2, t: this.R * 2.4, b: this.R * 2.6 };
     this.gridCache = null;
+    this.spriteCache = null;
     this.draw();
   }
 
@@ -628,7 +634,7 @@ export class NerlnetSim {
   /** Size of the main server box and of its docked API endpoint pill. */
   _serverBoxes() {
     const r = this.R * 1.45;
-    return { mw: r * 2.5, mh: r * 1.45, aw: this.R * 2.3, ah: this.R * 1.05 };
+    return { mw: r * 2, mh: r * 2, aw: this.R * 1.8, ah: this.R * 1.8 };
   }
 
   _pos(id) {
@@ -792,6 +798,7 @@ export class NerlnetSim {
 
     this._drawDevices();
     this._drawEdges();
+    this._drawDeviceLabels();
     this._drawPackets();
     this._drawNodes();
     this._drawEffects();
@@ -812,6 +819,7 @@ export class NerlnetSim {
   _drawDevices() {
     const { ctx } = this;
     const groups = new Map();
+    const labels = [];
     this.nodes.forEach((n) => {
       if (!groups.has(n.device)) groups.set(n.device, []);
       groups.get(n.device).push(n);
@@ -836,41 +844,107 @@ export class NerlnetSim {
       ctx.lineWidth = 1;
       ctx.stroke();
       ctx.setLineDash([]);
-      ctx.fillStyle = COLORS.faint;
-      ctx.textBaseline = 'top';
-      ctx.textAlign = 'left';
-      ctx.fillText(DEVICES[dev], x + 8, y + 5);
+      labels.push([DEVICES[dev], x + 8, y + 5]);
     });
     ctx.restore();
+    this._devLabels = labels;
+  }
+
+  /** Device names, drawn over the tubes on a small plate so they stay readable. */
+  _drawDeviceLabels() {
+    const { ctx } = this;
+    ctx.save();
+    ctx.font = `${this.font * 0.9}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+    ctx.textBaseline = 'top';
+    ctx.textAlign = 'left';
+    (this._devLabels || []).forEach(([t, x, y]) => {
+      const w = ctx.measureText(t).width;
+      ctx.fillStyle = 'rgba(11,11,16,0.85)';
+      this._roundRect(x - 3, y - 2, w + 6, this.font + 3, 4);
+      ctx.fill();
+      ctx.fillStyle = COLORS.faint;
+      ctx.fillText(t, x, y);
+    });
+    ctx.restore();
+  }
+
+  /* ------------------------------------------------------------ bubble spheres (the apps' entity style) */
+
+  /** A cached sprite of a half-transparent bubble sphere of radius r (css px) in colour col. */
+  _sprite(r, col) {
+    if (!this.spriteCache) this.spriteCache = new Map();
+    const key = `${col}|${Math.round(r * 10)}|${this.dpr}`;
+    let c = this.spriteCache.get(key);
+    if (c) return c;
+    const dpr = this.dpr;
+    const pad = r * 2.3;
+    const size = Math.ceil(pad * 2 * dpr);
+    c = document.createElement('canvas');
+    c.width = size; c.height = size;
+    const g = c.getContext('2d');
+    g.scale(dpr, dpr);
+    const cx = pad; const cy = pad;
+    const [R, G, B] = hexRgb(col);
+    const rgba = (a, m = 0) => `rgba(${Math.round(R + (255 - R) * m)},${Math.round(G + (255 - G) * m)},${Math.round(B + (255 - B) * m)},${a})`;
+    const disc = (x, y, rr) => { g.beginPath(); g.arc(x, y, rr, 0, Math.PI * 2); };
+    let gr = g.createRadialGradient(cx, cy, 0, cx, cy, r * 2.2);
+    gr.addColorStop(0, rgba(0.9 * 0.38)); gr.addColorStop(0.35, rgba(0.35 * 0.38)); gr.addColorStop(1, rgba(0));
+    g.fillStyle = gr; disc(cx, cy, r * 2.2); g.fill();
+    g.save(); g.translate(cx, cy + r * 0.98); g.scale(1, 0.26);
+    gr = g.createRadialGradient(0, 0, 0, 0, 0, r * 0.85); gr.addColorStop(0, 'rgba(0,0,0,0.5)'); gr.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = gr; disc(0, 0, r * 0.85); g.fill(); g.restore();
+    g.fillStyle = 'rgba(14,16,21,0.55)'; disc(cx, cy, r); g.fill();
+    gr = g.createRadialGradient(cx, cy, 0, cx, cy, r);
+    gr.addColorStop(0, rgba(0.24)); gr.addColorStop(0.7, rgba(0.32)); gr.addColorStop(1, rgba(0.62, 0.12));
+    g.fillStyle = gr; disc(cx, cy, r); g.fill();
+    gr = g.createRadialGradient(cx, cy + r * 0.76, 0, cx, cy + r * 0.76, r * 0.84);
+    gr.addColorStop(0, rgba(0.22, 0.55)); gr.addColorStop(1, rgba(0, 0.55));
+    g.fillStyle = gr; disc(cx, cy, r); g.fill();
+    gr = g.createRadialGradient(cx, cy, 0, cx, cy, r);
+    gr.addColorStop(0.72, 'rgba(255,255,255,0)'); gr.addColorStop(0.95, 'rgba(255,255,255,0.55)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = gr; disc(cx, cy, r); g.fill();
+    gr = g.createLinearGradient(cx - r, cy - r, cx + r, cy + r);
+    gr.addColorStop(0, 'rgba(34,211,238,0.34)'); gr.addColorStop(0.5, 'rgba(255,255,255,0.12)'); gr.addColorStop(1, 'rgba(167,139,250,0.34)');
+    g.strokeStyle = gr; g.lineWidth = Math.max(1.2, r * 0.07); disc(cx, cy, r * 0.92); g.stroke();
+    g.save(); g.translate(cx - r * 0.36, cy - r * 0.5); g.rotate(-32 * Math.PI / 180);
+    gr = g.createLinearGradient(0, -r * 0.16, 0, r * 0.16); gr.addColorStop(0, 'rgba(255,255,255,0.8)'); gr.addColorStop(1, 'rgba(255,255,255,0.03)');
+    g.fillStyle = gr; g.beginPath(); g.ellipse(0, 0, r * 0.38, r * 0.16, 0, 0, Math.PI * 2); g.fill(); g.restore();
+    g.save(); g.translate(cx + r * 0.55, cy + r * 0.52); g.rotate(-42 * Math.PI / 180);
+    g.fillStyle = 'rgba(255,255,255,0.55)'; g.beginPath(); g.ellipse(0, 0, r * 0.11, r * 0.055, 0, 0, Math.PI * 2); g.fill(); g.restore();
+    g.fillStyle = rgba(0.9); disc(cx, cy, r * 0.56); g.fill();
+    g.strokeStyle = rgba(0.7, 0.38); g.lineWidth = 1.1; disc(cx, cy, r - 0.5); g.stroke();
+    this.spriteCache.set(key, c);
+    return c;
+  }
+
+  _sphere(x, y, r, col) {
+    const c = this._sprite(r, col);
+    const s = c.width / this.dpr;
+    this.ctx.drawImage(c, x - s / 2, y - s / 2, s, s);
   }
 
   _drawEdges() {
     const { ctx } = this;
     const sel = this.selected;
+    const tw = clamp(this.R * 0.3, 3.5, 6);
+    const tubeLine = (pa, pb, w, lit) => {
+      ctx.lineWidth = w + 5; ctx.strokeStyle = lit ? 'rgba(224,54,95,0.32)' : 'rgba(0,0,0,0)';
+      if (lit) { ctx.beginPath(); ctx.moveTo(pa.x, pa.y); ctx.lineTo(pb.x, pb.y); ctx.stroke(); }
+      ctx.lineWidth = w; ctx.strokeStyle = lit ? 'rgba(122,40,62,0.95)' : '#2a303d';
+      ctx.beginPath(); ctx.moveTo(pa.x, pa.y); ctx.lineTo(pb.x, pb.y); ctx.stroke();
+      ctx.lineWidth = 1; ctx.strokeStyle = lit ? 'rgba(255,140,170,0.55)' : 'rgba(59,67,84,0.9)';
+      ctx.beginPath(); ctx.moveTo(pa.x, pa.y); ctx.lineTo(pb.x, pb.y); ctx.stroke();
+    };
     ctx.save();
     ctx.lineCap = 'round';
     this.edges.forEach(([a, b]) => {
       const pa = this._pos(a); const pb = this._pos(b);
       if (!pa || !pb) return;
-      const lit = sel && (a === sel || b === sel);
-      ctx.strokeStyle = lit ? 'rgba(224,54,95,0.75)' : 'rgba(255,255,255,0.14)';
-      ctx.lineWidth = lit ? 1.6 : 1.1;
-      ctx.beginPath();
-      ctx.moveTo(pa.x, pa.y);
-      ctx.lineTo(pb.x, pb.y);
-      ctx.stroke();
+      tubeLine(pa, pb, tw, !!sel && (a === sel || b === sel));
     });
-    // client ↔ worker links
     this.nodes.forEach((n) => {
       if (!n.client) return;
-      const pa = this._pos(n.client); const pb = this._pos(n.id);
-      const lit = sel && (n.id === sel || n.client === sel);
-      ctx.strokeStyle = lit ? 'rgba(224,54,95,0.6)' : 'rgba(255,255,255,0.09)';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(pa.x, pa.y);
-      ctx.lineTo(pb.x, pb.y);
-      ctx.stroke();
+      tubeLine(this._pos(n.client), this._pos(n.id), tw * 0.6, !!sel && (n.id === sel || n.client === sel));
     });
     ctx.restore();
   }
@@ -941,6 +1015,8 @@ export class NerlnetSim {
     const { ctx } = this;
     const order = ['client', 'router', 'source', 'mainServer', 'apiServer', 'worker', 'ps'];
     const list = [...this.nodes.values()].sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind));
+    const mono = (w, k = 1) => `${w} ${this.font * k}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+    const ring = (p, rr, style, width = 1.3) => { ctx.beginPath(); ctx.arc(p.x, p.y, rr, 0, Math.PI * 2); ctx.strokeStyle = style; ctx.lineWidth = width; ctx.stroke(); };
     ctx.save();
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -959,65 +1035,30 @@ export class NerlnetSim {
         ctx.beginPath();
         ctx.arc(p.x, p.y, r + 6 + (1 - n.flash) * (isSel ? 0 : 6), 0, Math.PI * 2);
         ctx.stroke();
-        if (isSel) {
-          ctx.globalAlpha = 0.12;
-          ctx.fillStyle = COLORS.crimsonGlow;
-          ctx.beginPath();
-          ctx.arc(p.x, p.y, r + 12, 0, Math.PI * 2);
-          ctx.fill();
-        }
         ctx.restore();
       }
 
-      const strokeHi = isHov ? 'rgba(255,255,255,0.75)' : null;
       switch (n.kind) {
         case 'mainServer': {
-          const { mw: w, mh: h } = this._serverBoxes();
-          this._roundRect(p.x - w / 2, p.y - h / 2, w, h, 8);
-          const g = ctx.createLinearGradient(p.x, p.y - h / 2, p.x, p.y + h / 2);
-          g.addColorStop(0, '#b8103f');
-          g.addColorStop(1, COLORS.crimson);
-          ctx.fillStyle = g;
-          ctx.fill();
-          ctx.strokeStyle = strokeHi || 'rgba(255,255,255,0.22)';
-          ctx.lineWidth = 1.2;
-          ctx.stroke();
-          ctx.fillStyle = COLORS.text;
-          ctx.font = `600 ${this.font}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+          this._sphere(p.x, p.y, r, SPHERE.main);
+          ctx.fillStyle = '#ffffff';
+          ctx.font = mono(600, 0.8);
           ctx.fillText('main', p.x, p.y + 0.5);
-          this._caption('main server + API', p.x, p.y + h / 2 + this.font * 0.9);
+          this._caption('main server + API', p.x, p.y + r + this.font * 0.9);
           break;
         }
         case 'apiServer': {
-          // the API endpoint pill, docked to the main server's side
-          const { aw: w, ah: h } = this._serverBoxes();
-          this._roundRect(p.x - w / 2, p.y - h / 2, w, h, h / 2);
-          ctx.fillStyle = COLORS.node;
-          ctx.fill();
-          ctx.strokeStyle = strokeHi || 'rgba(224,54,95,0.85)';
-          ctx.lineWidth = 1.2;
-          ctx.stroke();
-          ctx.fillStyle = COLORS.text2;
-          ctx.font = `600 ${this.font * 0.9}px ui-monospace, SFMono-Regular, Menlo, monospace`;
-          ctx.fillText('API', p.x - 2, p.y + 0.5);
+          this._sphere(p.x, p.y, r, SPHERE.main);
+          ctx.fillStyle = '#ffffff';
+          ctx.font = mono(600, 0.62);
+          ctx.fillText('API', p.x, p.y + 0.5);
           break;
         }
         case 'router': {
-          const pulse = n.pulse;
-          ctx.beginPath();
-          for (let i = 0; i < 6; i++) {
-            const a = Math.PI / 6 + (i * Math.PI) / 3;
-            const px = p.x + Math.cos(a) * r; const py = p.y + Math.sin(a) * r;
-            if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
-          }
-          ctx.closePath();
-          ctx.fillStyle = COLORS.node;
-          ctx.fill();
-          ctx.strokeStyle = strokeHi || `rgba(255,255,255,${0.42 + pulse * 0.45})`;
-          ctx.lineWidth = 1.3;
-          ctx.stroke();
-          ctx.fillStyle = COLORS.text;
-          ctx.font = `${this.font}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+          this._sphere(p.x, p.y, r, SPHERE.router);
+          if (n.pulse > 0) ring(p, r + 2.5, `rgba(255,255,255,${n.pulse * 0.55})`);
+          ctx.fillStyle = '#0a0b10';
+          ctx.font = mono(700, 0.86);
           ctx.fillText(n.id.slice(1), p.x, p.y + 0.5);
           this._caption(this._name(n.id), p.x, p.y + r + this.font * 0.85, true);
           break;
@@ -1026,140 +1067,100 @@ export class NerlnetSim {
           if (n.pulse > 0) {
             ctx.save();
             ctx.globalAlpha = n.pulse * 0.6;
-            ctx.strokeStyle = COLORS.amber;
-            ctx.lineWidth = 1.2;
-            ctx.beginPath();
-            ctx.arc(p.x, p.y, r + (1 - n.pulse) * r * 1.4, 0, Math.PI * 2);
-            ctx.stroke();
+            ring(p, r + (1 - n.pulse) * r * 1.4, SPHERE.source, 1.2);
             ctx.restore();
           }
-          ctx.beginPath();
-          ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
-          ctx.fillStyle = COLORS.node;
-          ctx.fill();
-          ctx.strokeStyle = strokeHi || COLORS.amber;
-          ctx.lineWidth = 1.5;
-          ctx.stroke();
-          // remaining budget arc
+          this._sphere(p.x, p.y, r, SPHERE.source);
           const frac = clamp(n.budget / BATCHES_PER_PHASE, 0, 1);
           if (frac > 0) {
             ctx.beginPath();
-            ctx.arc(p.x, p.y, r - 3.5, -Math.PI / 2, -Math.PI / 2 + frac * Math.PI * 2);
-            ctx.strokeStyle = 'rgba(244,178,74,0.35)';
+            ctx.arc(p.x, p.y, r + 3, -Math.PI / 2, -Math.PI / 2 + frac * Math.PI * 2);
+            ctx.strokeStyle = 'rgba(34,211,238,0.5)';
             ctx.lineWidth = 2;
             ctx.stroke();
           }
-          ctx.fillStyle = COLORS.amber;
-          ctx.font = `${this.font}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+          ctx.fillStyle = '#0a0b10';
+          ctx.font = mono(700, 0.86);
           ctx.fillText(n.id.slice(1), p.x, p.y + 0.5);
           this._caption(this._name(n.id), p.x, p.y + r + this.font * 0.85, true);
           break;
         }
         case 'client': {
-          const w = r * 1.9; const h = r * 1.35;
-          this._roundRect(p.x - w / 2, p.y - h / 2, w, h, 7);
-          ctx.fillStyle = COLORS.node;
-          ctx.fill();
-          ctx.strokeStyle = strokeHi || 'rgba(255,255,255,0.38)';
-          ctx.lineWidth = 1.2;
-          ctx.stroke();
-          ctx.fillStyle = COLORS.text;
-          ctx.font = `${this.font}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+          this._sphere(p.x, p.y, r, SPHERE.client);
+          ctx.fillStyle = '#ffffff';
+          ctx.font = mono(700, 0.86);
           ctx.fillText(n.id.slice(1), p.x, p.y + 0.5);
-          this._caption(this._name(n.id), p.x, p.y + h / 2 + this.font * 0.85, true);
+          this._caption(this._name(n.id), p.x, p.y + r + this.font * 0.85, true);
           break;
         }
         case 'worker': {
           const fed = this.mode === 'federated';
-          ctx.beginPath();
-          ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
-          ctx.fillStyle = n.busy > 0 ? '#2a2216' : '#1a1a22';
-          ctx.fill();
-          ctx.strokeStyle = strokeHi || (n.dropFlash > 0 ? `rgba(255,122,147,${0.5 + n.dropFlash * 0.5})` : fed ? 'rgba(111,210,245,0.55)' : 'rgba(255,255,255,0.45)');
-          ctx.lineWidth = 1.2;
-          ctx.stroke();
+          this._sphere(p.x, p.y, r, SPHERE.worker);
+          if (n.dropFlash > 0) ring(p, r + 1.5, `rgba(255,122,147,${0.5 + n.dropFlash * 0.5})`, 1.6);
           if (n.busy > 0) {
             const frac = 1 - n.busy / n.busyMax;
             ctx.beginPath();
-            ctx.arc(p.x, p.y, r + 2.5, -Math.PI / 2, -Math.PI / 2 + frac * Math.PI * 2);
+            ctx.arc(p.x, p.y, r + 3, -Math.PI / 2, -Math.PI / 2 + frac * Math.PI * 2);
             ctx.strokeStyle = this.phaseType === 'training' ? COLORS.amber : COLORS.mint;
             ctx.lineWidth = 2;
             ctx.stroke();
             ctx.beginPath();
-            ctx.arc(p.x, p.y, r * 0.42, 0, Math.PI * 2);
-            ctx.fillStyle = this.phaseType === 'training' ? COLORS.amber : COLORS.mint;
+            ctx.arc(p.x, p.y, r * 0.3, 0, Math.PI * 2);
+            ctx.fillStyle = '#fff7e6';
             ctx.fill();
           } else if (n.waiting) {
             ctx.save();
             ctx.setLineDash([2.5, 3]);
             ctx.lineDashOffset = -this.time * 14;
-            ctx.beginPath();
-            ctx.arc(p.x, p.y, r + 3, 0, Math.PI * 2);
-            ctx.strokeStyle = COLORS.cyan;
-            ctx.lineWidth = 1.4;
-            ctx.stroke();
+            ring(p, r + 3.5, COLORS.cyan, 1.4);
             ctx.restore();
-          } else {
-            ctx.beginPath();
-            ctx.arc(p.x, p.y, r * 0.28, 0, Math.PI * 2);
-            ctx.fillStyle = 'rgba(255,255,255,0.55)';
-            ctx.fill();
           }
-          // sync progress pips
           if (fed && this.phaseType === 'training') {
             for (let i = 0; i < SYNC_MAX_COUNT; i++) {
-              // pips on the upper arc of the worker: -135° … -45°
               const a = -Math.PI * 0.75 + (i / (SYNC_MAX_COUNT - 1)) * Math.PI * 0.5;
               ctx.beginPath();
-              ctx.arc(p.x + Math.cos(a) * (r + 6.5), p.y + Math.sin(a) * (r + 6.5), 1.4, 0, Math.PI * 2);
+              ctx.arc(p.x + Math.cos(a) * (r + 7), p.y + Math.sin(a) * (r + 7), 1.4, 0, Math.PI * 2);
               ctx.fillStyle = i < n.syncCount ? COLORS.cyan : 'rgba(255,255,255,0.15)';
               ctx.fill();
             }
           }
           ctx.fillStyle = COLORS.muted;
-          ctx.font = `${this.font * 0.8}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+          ctx.font = mono(400, 0.8);
           ctx.fillText(this._name(n.id), p.x, p.y + r + this.font * 0.95);
           break;
         }
         case 'ps': {
           const avg = n.avg > 0;
-          ctx.beginPath();
-          ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
-          ctx.fillStyle = avg ? '#10232c' : '#121a20';
-          ctx.fill();
-          ctx.strokeStyle = strokeHi || COLORS.cyan;
-          ctx.lineWidth = 1.5;
-          ctx.stroke();
-          // rotating orbit (spins fast while averaging)
+          this._sphere(p.x, p.y, r, SPHERE.fed);
           ctx.save();
           ctx.translate(p.x, p.y);
           ctx.rotate(n.spin);
           ctx.setLineDash([4, 5]);
           ctx.beginPath();
-          ctx.arc(0, 0, r + 4.5, 0, Math.PI * 2);
-          ctx.strokeStyle = `rgba(111,210,245,${avg ? 0.9 : 0.35})`;
+          ctx.arc(0, 0, r + 5, 0, Math.PI * 2);
+          ctx.strokeStyle = `rgba(167,139,250,${avg ? 0.95 : 0.4})`;
           ctx.lineWidth = 1.2;
           ctx.stroke();
           ctx.restore();
-          // inbox dots
           const total = this.workers().length;
           for (let i = 0; i < total; i++) {
             const a = -Math.PI / 2 + (i / total) * Math.PI * 2;
             ctx.beginPath();
-            ctx.arc(p.x + Math.cos(a) * (r - 4), p.y + Math.sin(a) * (r - 4), 1.3, 0, Math.PI * 2);
-            ctx.fillStyle = i < n.inbox.size ? COLORS.cyan : 'rgba(255,255,255,0.12)';
+            ctx.arc(p.x + Math.cos(a) * (r + 9), p.y + Math.sin(a) * (r + 9), 1.3, 0, Math.PI * 2);
+            ctx.fillStyle = i < n.inbox.size ? COLORS.cyan : 'rgba(255,255,255,0.14)';
             ctx.fill();
           }
-          ctx.fillStyle = COLORS.cyan;
-          ctx.font = `600 ${this.font * 0.92}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+          ctx.fillStyle = '#ffffff';
+          ctx.font = mono(600, 0.72);
           ctx.fillText('avg', p.x, p.y + 0.5);
           ctx.fillStyle = COLORS.muted;
-          ctx.font = `${this.font * 0.82}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+          ctx.font = mono(400, 0.82);
           ctx.fillText('fed_server', p.x, p.y + r + this.font * 1.05);
           break;
         }
         default: break;
       }
+      if (isHov) ring(p, r + 2, 'rgba(255,255,255,0.7)', 1.2);
     }
     ctx.restore();
   }

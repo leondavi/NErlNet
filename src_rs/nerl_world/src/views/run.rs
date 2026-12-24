@@ -42,20 +42,58 @@ fn controls(app: &mut NerlWorldApp, ui: &mut Ui) {
         |ui| {
             if busy {
                 let cancelling = app.runs.run.as_ref().is_some_and(ActiveRun::is_cancelling);
+                let detached_run = app
+                    .runs
+                    .run
+                    .as_ref()
+                    .and_then(|r| r.remote.as_ref())
+                    .is_some_and(|r| r.detached_mode && r.attach.spawned);
                 let label = if app.sweep.is_some() {
                     format!("{} Stop sweep", nerl_theme::icons::STOP)
+                } else if detached_run {
+                    format!("{} Stop on host", nerl_theme::icons::STOP)
                 } else {
                     format!("{} Cancel", nerl_theme::icons::STOP)
                 };
+                if detached_run {
+                    let state = app.runs.run.as_ref().map(|r| r.state.clone());
+                    let attached = app
+                        .runs
+                        .run
+                        .as_ref()
+                        .and_then(|r| r.remote.as_ref())
+                        .is_some_and(|r| r.attach.attached);
+                    if matches!(state, Some(RunState::Detached | RunState::Disconnected)) {
+                        if primary_button(ui, "Reattach").clicked() {
+                            app.runs.reattach_now();
+                        }
+                    } else if attached
+                        && ui
+                            .button("Detach")
+                            .on_hover_text("Let go of the run: it continues on the host (reattach here or from Runs › Remote runs)")
+                            .clicked()
+                    {
+                        if let Err(e) = app.runs.detach() {
+                            app.toasts.warn(e);
+                        }
+                    }
+                }
                 if ui
                     .add_enabled(
                         !cancelling,
                         egui::Button::new(RichText::new(label).color(palette::ERROR)),
                     )
+                    .on_hover_text(if detached_run {
+                        "End the experiment on the host (asks first)"
+                    } else {
+                        "Stop the run; what ran so far stays in its run folder"
+                    })
                     .clicked()
                 {
                     if app.sweep.is_some() {
                         app.cancel_sweep();
+                    } else if detached_run {
+                        app.ui.confirm_stop_on_host = Some(String::new());
                     } else {
                         app.runs.cancel();
                     }
@@ -84,14 +122,33 @@ fn controls(app: &mut NerlWorldApp, ui: &mut Ui) {
                         app.runs.next_phase();
                     }
                 }
+            } else if app.launching_for_run.is_some() {
+                if ui
+                    .button("Cancel")
+                    .on_hover_text("Do not start the run; Nerlnet keeps starting on the devices")
+                    .clicked()
+                {
+                    app.cancel_launch_for_run();
+                }
+                ui.label(RichText::new("Starting Nerlnet – the run begins when it listens").color(c(ui).text_weak));
+                ui.add(egui::Spinner::new());
             } else {
                 let ready = app.configs.is_complete();
+                let start_first = !app.controller().is_remote() && app.managed_devices_down() > 0;
+                let (label, tip) = if start_first {
+                    (
+                        format!("{}  Start Nerlnet & run", nerl_theme::icons::PLAY),
+                        "Nerlnet does not listen on every device yet: NerlWorld starts it, then runs the experiment (⌘↩)",
+                    )
+                } else {
+                    (
+                        format!("{}  Run experiment", nerl_theme::icons::PLAY),
+                        "Prepare a run folder and start the experiment (⌘↩)",
+                    )
+                };
                 ui.add_enabled_ui(ready, |ui| {
-                    if primary_button(ui, &format!("{}  Run experiment", nerl_theme::icons::PLAY))
-                        .clicked()
-                    {
-                        let v = app.base_variant();
-                        app.start_run(&v, "");
+                    if primary_button(ui, &label).on_hover_text(tip).clicked() {
+                        app.run_now();
                     }
                 });
                 if let Some(run) = &app.runs.run {
@@ -172,8 +229,15 @@ pub fn readiness(app: &mut NerlWorldApp, ui: &mut Ui, in_doctor: bool) {
         .iter()
         .filter(|c| c.status == crate::doctor::CheckStatus::Fail)
         .count();
+    let remote = app.controller().is_remote();
+    let checking_env = app.doctor_running();
+    let can_start = !remote && app.managed_devices_down() > 0 && app.launching_for_run.is_none();
+    let mut go: Option<Page> = None;
+    let mut start = false;
+    let mut show_problems = false;
     card(ui, Some("Ready to run?"), |ui| {
-        let mut item = |ok: bool, warn: bool, text: String, page: Option<Page>| {
+        // one row: status icon, text and, when not ok, the way to fix it
+        let mut item = |ui: &mut Ui, ok: bool, warn: bool, text: String, page: Option<Page>| {
             ui.horizontal(|ui| {
                 let (sym, color) = if ok {
                     (nerl_theme::icons::CHECK_CIRCLE, palette::SUCCESS)
@@ -184,26 +248,38 @@ pub fn readiness(app: &mut NerlWorldApp, ui: &mut Ui, in_doctor: bool) {
                 };
                 ui.label(RichText::new(sym).color(color).strong());
                 ui.label(RichText::new(text).color(col.text));
-                if let Some(p) = page {
-                    if !ok && ui.small_button(format!("{} →", p.title())).clicked() {
-                        app.page = p;
+                let Some(p) = page.filter(|_| !ok) else {
+                    return;
+                };
+                if p == Page::Doctor && in_doctor {
+                    if ui
+                        .small_button("Show them ↓")
+                        .on_hover_text("Show only the checks that need attention")
+                        .clicked()
+                    {
+                        show_problems = true;
                     }
+                } else if ui.small_button(format!("{} →", p.title())).clicked() {
+                    go = Some(p);
                 }
             });
         };
         item(
+            ui,
             app.workspace.is_some(),
             false,
             "Workspace open".into(),
             Some(Page::Home),
         );
         item(
+            ui,
             app.configs.is_complete(),
             false,
             "DC, connection map and experiment flow loaded".into(),
             Some(Page::Setup),
         );
         item(
+            ui,
             errors == 0,
             false,
             if errors == 0 {
@@ -213,19 +289,44 @@ pub fn readiness(app: &mut NerlWorldApp, ui: &mut Ui, in_doctor: bool) {
             },
             Some(Page::Setup),
         );
+        let listening = devices > 0 && ready == devices;
         item(
-            devices > 0 && ready == devices,
+            ui,
+            listening,
             true,
-            format!(
-                "Nerlnet listening on {ready}/{}",
-                nerl_theme::text::plural(devices, "device")
-            ),
+            if remote {
+                format!(
+                    "Nerlnet listening on {ready}/{} (the main server host checks again at run time)",
+                    nerl_theme::text::plural(devices, "device")
+                )
+            } else {
+                format!(
+                    "Nerlnet listening on {ready}/{}",
+                    nerl_theme::text::plural(devices, "device")
+                )
+            },
             Some(Page::Cluster),
         );
+        if !listening && can_start {
+            ui.horizontal(|ui| {
+                ui.add_space(22.0);
+                if ui
+                    .button(format!("{} Start Nerlnet now", nerl_theme::icons::ROCKET_LAUNCH))
+                    .on_hover_text("Start Nerlnet on the devices NerlWorld manages (this machine or SSH); Run experiment also does it for you")
+                    .clicked()
+                {
+                    start = true;
+                }
+                ui.label(RichText::new("or just press Run: NerlWorld starts it first").size(11.5).color(col.text_weak));
+            });
+        }
         item(
-            doctor_fail == 0,
+            ui,
+            doctor_fail == 0 && !checking_env,
             true,
-            if doctor_fail == 0 {
+            if checking_env {
+                "Checking the environment…".into()
+            } else if doctor_fail == 0 {
                 "Environment checks pass".into()
             } else {
                 nerl_theme::text::plural(doctor_fail, "environment problem")
@@ -257,13 +358,26 @@ pub fn readiness(app: &mut NerlWorldApp, ui: &mut Ui, in_doctor: bool) {
             if in_doctor {
                 ui.add_enabled_ui(app.configs.is_complete(), |ui| {
                     let label = format!("{}  Run experiment", nerl_theme::icons::PLAY);
-                    if ui.button(label).clicked() {
-                        app.start_run(&v, "");
+                    if ui
+                        .button(label)
+                        .on_hover_text("Starts Nerlnet on the devices first when needed (⌘↩)")
+                        .clicked()
+                    {
+                        app.run_now();
                     }
                 });
             }
         });
     });
+    if let Some(p) = go {
+        app.page = p;
+    }
+    if start {
+        app.start_nerlnet();
+    }
+    if show_problems {
+        app.ui.doctor_filter_problems = true;
+    }
     if in_doctor {
         return;
     }
@@ -289,6 +403,8 @@ fn dashboard(app: &mut NerlWorldApp, ui: &mut Ui) {
     let mut go_cluster = false;
     let mut continue_anyway = false;
     let mut abort = false;
+    let mut start_continue = false;
+    let waiting_launch = app.launching_for_run.is_some();
     {
         let Some(run) = &app.runs.run else { return };
         let col = c(ui);
@@ -314,18 +430,94 @@ fn dashboard(app: &mut NerlWorldApp, ui: &mut Ui) {
             }
         });
         ui.add_space(6.0);
+        if let Some(r) = &run.remote {
+            ui.horizontal(|ui| {
+                pill(ui, &format!("main server on {}", r.label), CYAN)
+                    .on_hover_text("The bridge and the ApiServer run on this SSH host; the results come back into this workspace");
+                if run.state == RunState::Staging {
+                    let total = r.progress.total.load(std::sync::atomic::Ordering::Relaxed);
+                    let done = r.progress.done.load(std::sync::atomic::Ordering::Relaxed);
+                    let text = if total == 0 {
+                        "hashing the inputs…".to_string()
+                    } else {
+                        format!("{} / {}", human_bytes(done as f64), human_bytes(total as f64))
+                    };
+                    ui.add(
+                        egui::ProgressBar::new(if total == 0 { 0.0 } else { r.progress.fraction() })
+                            .desired_width(280.0)
+                            .text(text),
+                    );
+                } else if r.is_busy() {
+                    ui.add(egui::Spinner::new());
+                }
+                if !r.workdir.is_empty() {
+                    ui.label(RichText::new(&r.workdir).size(11.5).color(col.text_faint))
+                        .on_hover_text("The run's work directory on the host");
+                }
+            });
+            if run.state == RunState::Disconnected {
+                let next = r
+                    .attach
+                    .next_attempt
+                    .map(|t| {
+                        t.saturating_duration_since(std::time::Instant::now())
+                            .as_secs()
+                    })
+                    .unwrap_or(0);
+                let text = if r.attach.gave_up {
+                    format!("Connection to {} lost for 30 minutes. The run may still go on there: press Reattach to follow it again, or Stop on host to end it.", r.label)
+                } else {
+                    format!(
+                        "Connection to {} lost. The experiment continues there and nothing is lost; NerlWorld reconnects by itself (attempt {}, next in {next} s).",
+                        r.label, r.attach.attempt
+                    )
+                };
+                ui.add_space(4.0);
+                note(ui, palette::WARNING, &text);
+            } else if run.state == RunState::Detached {
+                ui.add_space(4.0);
+                note(
+                    ui,
+                    palette::INFO,
+                    &format!(
+                        "Detached: the run continues on {} without NerlWorld. Press Reattach to follow it again (also from Runs › Remote runs); the results come back when you reattach.",
+                        r.label
+                    ),
+                );
+            }
+            ui.add_space(6.0);
+        }
 
         if let RunState::PreflightFailed(list) = &run.state {
             error_card(
                 ui,
                 "Some devices do not answer on the Nerlnet init port (8484)",
                 &list.join(", "),
-                "Start Nerlnet on them (Cluster page → Launch) – or continue if you are sure they are coming up.",
+                "Nerlnet is not running there yet. NerlWorld can start it on the devices it manages and then go on with this run.",
                 None,
             );
             ui.horizontal(|ui| {
-                go_cluster = primary_button(ui, "Open Cluster").clicked();
-                continue_anyway = ui.button("Run anyway").clicked();
+                if waiting_launch {
+                    ui.add(egui::Spinner::new());
+                    ui.label(
+                        RichText::new("Starting Nerlnet – the run goes on when it listens")
+                            .color(col.text_weak),
+                    );
+                } else {
+                    start_continue = primary_button(
+                        ui,
+                        &format!(
+                            "{} Start Nerlnet and continue",
+                            nerl_theme::icons::ROCKET_LAUNCH
+                        ),
+                    )
+                    .clicked();
+                }
+                go_cluster = ui.button("Open Cluster").clicked();
+                continue_anyway = ui
+                    .button("Run anyway")
+                    .on_hover_text("Go on without waiting: use it when Nerlnet is coming up there")
+                    .clicked();
                 abort = ui.button("Abort").clicked();
             });
             ui.add_space(6.0);
@@ -407,10 +599,15 @@ fn dashboard(app: &mut NerlWorldApp, ui: &mut Ui) {
     if go_cluster {
         app.page = Page::Cluster;
     }
+    if start_continue {
+        app.start_nerlnet_and_continue();
+    }
     if continue_anyway {
+        app.launching_for_run = None;
         app.runs.continue_anyway();
     }
     if abort {
+        app.launching_for_run = None;
         app.runs.cancel();
     }
     let Some(run) = &app.runs.run else { return };

@@ -18,6 +18,18 @@ pub struct ExecEnv<'a> {
     pub csv: Option<&'a CsvInfo>,
     /// Repository root (relative torch `pt_path`s are resolved against it).
     pub repo: &'a Path,
+    /// The main server connection is SSH: the API endpoint must be on that host, not here.
+    pub remote: Option<RemoteEnv<'a>>,
+}
+
+/// The SSH host of the main server (remote controller).
+pub struct RemoteEnv<'a> {
+    /// `user@host[:port]`.
+    pub label: &'a str,
+    /// The host's IPv4 addresses from the Doctor's probe; `None` until it ran.
+    pub ips: Option<&'a [String]>,
+    /// The dataset is read on the host (`csv_location: remote`): it need not exist here.
+    pub dataset_on_host: bool,
 }
 
 /// The CSV path the run will use: the override when set, else the
@@ -58,6 +70,33 @@ pub fn check(set: &ConfigSet, env: &ExecEnv) -> Vec<Finding> {
                 "the main server's API endpoint is not placed on a device".into(),
                 "Place the main server on the device that runs NerlWorld (Setup → Devices); its API endpoint moves with it.",
             ),
+            Some(dev) if env.remote.is_some() => {
+                let r = env.remote.as_ref().expect("checked above");
+                let ip = dev.ipv4.trim();
+                match r.ips {
+                    Some(ips) if ip != "127.0.0.1" && !ips.iter().any(|l| l == ip) => add(
+                        Error,
+                        "HOST",
+                        format!(
+                            "the main server runs on {} over SSH, but the API endpoint is on device '{}' ({ip}), not an address of that host ({})",
+                            r.label,
+                            dev.name,
+                            ips.join(", ")
+                        ),
+                        "Set that device's IPv4 to the host's address, or point the main server connection at that device.",
+                    ),
+                    Some(_) => {}
+                    None => add(
+                        Info,
+                        "HOST",
+                        format!(
+                            "the main server and its API endpoint run on {} over SSH; whether {ip} is its address is checked by the Doctor and at run time",
+                            r.label
+                        ),
+                        "Run the Doctor to check the main server host.",
+                    ),
+                }
+            }
             Some(dev) => {
                 let ip = dev.ipv4.trim();
                 if ip != "127.0.0.1"
@@ -163,7 +202,14 @@ pub fn check(set: &ConfigSet, env: &ExecEnv) -> Vec<Finding> {
     }
 
     // Dataset checks.
+    let on_host = env.remote.as_ref().is_some_and(|r| r.dataset_on_host);
     match env.csv_path {
+        Some(p) if on_host && !p.is_file() => add(
+            Info,
+            "CSV",
+            format!("the dataset is read on the main server host: {}", p.display()),
+            "",
+        ),
         None => add(Error, "CSV", "no dataset CSV configured".into(), "Set csvFilePath (or a CSV override) in Setup → Dataset."),
         Some(p) if !p.is_file() => add(
             Error,
@@ -308,10 +354,54 @@ mod tests {
                 csv_path: Some(missing),
                 csv: None,
                 repo: &repo,
+                remote: None,
             },
         );
         assert!(find(&f, "must be on this machine").is_some(), "{f:?}");
         assert!(find(&f, "dataset not found").is_some());
+    }
+
+    /// With the main server on an SSH host, the API endpoint must be one of
+    /// that host's addresses (known after the Doctor's probe), not this computer's.
+    #[test]
+    fn remote_controller_checks_the_host_addresses() {
+        let mut set = example_set();
+        let dc = &mut set.dc.as_mut().unwrap().value;
+        let api = dc.api_device().unwrap();
+        dc.devices[api].ipv4 = "10.0.0.5".into();
+        let ips = vec!["192.168.1.5".to_string()];
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let run = |remote_ips: Option<&[String]>| {
+            check(
+                &set,
+                &ExecEnv {
+                    local_ips: &ips,
+                    csv_path: None,
+                    csv: None,
+                    repo: &repo,
+                    remote: Some(RemoteEnv {
+                        label: "pi@gpu-box",
+                        ips: remote_ips,
+                        dataset_on_host: false,
+                    }),
+                },
+            )
+        };
+        let unknown = run(None);
+        assert!(
+            find(&unknown, "must be on this machine").is_none(),
+            "{unknown:?}"
+        );
+        assert!(find(&unknown, "checked by the Doctor").is_some());
+        let host = vec!["127.0.0.1".to_string(), "10.0.0.5".to_string()];
+        let ok = run(Some(&host));
+        assert!(find(&ok, "API endpoint").is_none(), "{ok:?}");
+        let other = vec!["10.0.0.9".to_string()];
+        let bad = run(Some(&other));
+        assert!(
+            find(&bad, "not an address of that host").is_some(),
+            "{bad:?}"
+        );
     }
 
     #[test]
@@ -337,6 +427,7 @@ mod tests {
                 csv_path: None,
                 csv: Some(&info),
                 repo: &repo,
+                remote: None,
             },
         );
         assert!(find(&f, "needs samples 0..10000").is_some(), "{f:?}");

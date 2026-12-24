@@ -11,8 +11,11 @@
 %%%        +---------------------------+<----resetting---+
 %%%
 %%% Routes on 8484:
-%%%   POST /sendJsons       multipart dc/conn JSONs (+ Torch artifacts) -> deploy
-%%%                         (a new session; headers x-nerl-session-id / -name)
+%%%   POST /sendJsons       multipart dc/conn JSONs (+ model files) -> deploy
+%%%                         (a new session; headers x-nerl-session-id / -name).
+%%%                         One upload at a time (409 otherwise), received into
+%%%                         <runtime>/upload/ and installed by this process
+%%%                         ({jsonUpload, Dir, Meta}) only once complete
 %%%   POST /isNerlnetDevice discovery reply "nerlnet_available#host_name#IP"
 %%%   POST /reset           tear the deployment down, back to waiting_init
 %%%   POST /session/end     end the session (?id=<session> guards a newer one)
@@ -212,6 +215,7 @@ init(Opts) ->
   ets:insert(?INITIATOR_STATUS_TAB, [{device_ip, DeviceIP}, {http_port, State#state.port}, {session, ?NO_SESSION}]),
   %% A previous initiator instance that was killed could not clean up
   cleanup_stale_deployment(),
+  catch jsonHandler:cleanup_upload_stage(), % uploads of a node that stopped while receiving them
   set_phase(?STATE_WAITING_INIT),
   {ok, State, {continue, open_listener}}.
 
@@ -272,7 +276,26 @@ handle_cast(Msg, State) ->
 %% (same process, so it arrives before the jsonAddress of that request)
 handle_info({session_meta, Meta}, State) when is_map(Meta) ->
   {noreply, State#state{pending_meta = Meta}};
-%% Sent by jsonHandler once the multipart JSONs were stored locally
+%% Sent by jsonHandler once an upload is complete: it is installed (it
+%% replaces the files of the previous session) and deployed with the session
+%% headers of its request (Meta)
+handle_info({jsonUpload, StageDir, Meta}, State) when is_map(Meta) ->
+  nerlnetApp_app:start_log(init_received, upload),
+  ReadyState = case current_phase() of
+                 ?STATE_RUNNING ->
+                   ?LOG_NOTICE("New init JSONs while running - redeploying", []),
+                   do_reset(State, redeploy);
+                 _ -> State
+               end,
+  case jsonHandler:install_upload(StageDir) of
+    ok ->
+      begin_session(Meta),
+      {noreply, deploy(ReadyState#state{pending_meta = #{}})};
+    {error, Why} ->
+      begin_session(Meta),
+      {noreply, deploy_failed(ReadyState#state{pending_meta = #{}}, Why)}
+  end;
+%% Older form (tests): the JSONs are already in the jsons dir
 handle_info({jsonAddress, {ArchPath, ConnPath}}, State) ->
   nerlnetApp_app:start_log(init_received, {ArchPath, ConnPath}),
   ?LOG_INFO("Init payload received (DC: ~p, communication map: ~p)", [ArchPath, ConnPath]),
@@ -293,13 +316,9 @@ handle_info({'DOWN', Ref, process, _Pid, Reason}, State = #state{monitors = Moni
     shutdown -> ok;
     {shutdown, _} -> ok;
     _ ->
-      Failure = #{<<"entity">> => entity_name(Entity),
-                  <<"reason">> => iolist_to_binary(io_lib:format("~0P", [Reason, 8])),
-                  <<"at">> => now_rfc3339()},
       ?LOG_ERROR("Entity ~ts stopped: ~0P (the deployment keeps running without it)", [entity_name(Entity), Reason, 20]),
       nerlnetApp_app:start_log({entity_down, Entity}, Reason),
-      Failures = status_value(entity_failures, []),
-      ets:insert(?INITIATOR_STATUS_TAB, {entity_failures, lists:sublist([Failure | Failures], ?MAX_ENTITY_FAILURES)})
+      record_failure(entity_name(Entity), iolist_to_binary(io_lib:format("~0P", [nerlDcValidate:without_paths(Reason), 8])))
   end,
   {noreply, State#state{monitors = maps:remove(Ref, Monitors)}};
 handle_info({'EXIT', _Pid, _Reason}, State) ->
@@ -331,6 +350,7 @@ deploy(State = #state{device_ip = DeviceIP, deploy_fun = DeployFun}) ->
       set_session_state(deployed),
       set_phase(?STATE_RUNNING),
       Monitors = monitor_entities(),
+      stopped_while_deploying(Listeners),
       nerlnetApp_app:start_log(parsing_done, ok),
       nerlnetApp_app:start_log(deploy_done, Listeners),
       ?LOG_INFO("Deployment is running (listeners: ~p)", [Listeners]),
@@ -340,14 +360,33 @@ deploy(State = #state{device_ip = DeviceIP, deploy_fun = DeployFun}) ->
                  {error, R} -> R;
                  Other -> {bad_deploy_return, Other}
                end,
-      nerlnetApp_app:start_log(deploy_failed, Reason),
-      ?LOG_ERROR("Deployment failed: ~ts~nDetail: ~P", [nerlDcValidate:format_error(Reason), Reason, 60]),
-      CleanState = teardown(State#state{listeners = []}),
-      close_session(deploy_failed),
-      ets:insert(?INITIATOR_STATUS_TAB, {last_error, Reason}),
-      set_phase(?STATE_WAITING_INIT),
-      CleanState
+      deploy_failed(State, Reason)
   end.
+
+deploy_failed(State, Reason) ->
+  nerlnetApp_app:start_log(deploy_failed, Reason),
+  ?LOG_ERROR("Deployment failed: ~ts~nDetail: ~P", [nerlDcValidate:format_error(Reason), Reason, 60]),
+  CleanState = teardown(State#state{listeners = []}),
+  close_session(deploy_failed),
+  ets:insert(?INITIATOR_STATUS_TAB, {last_error, Reason}),
+  set_phase(?STATE_WAITING_INIT),
+  CleanState.
+
+%% an entity of the deployment (one listener each, named after it) that
+%% stopped before monitor_entities/0 watched it: temporary children leave
+%% the supervisor when they stop, so it is found by its absence
+stopped_while_deploying(Listeners) ->
+  Alive = [Name || {{_Module, Name}, Pid} <- nerlnetEntitiesSup:which_entities(), is_pid(Pid)],
+  [begin
+     ?LOG_ERROR("Entity ~ts stopped during the deployment", [entity_name(L)]),
+     record_failure(entity_name(L), <<"stopped during the deployment">>)
+   end || L <- Listeners, is_atom(L), not lists:member(L, Alive)],
+  ok.
+
+record_failure(Entity, ReasonText) ->
+  Failure = #{<<"entity">> => Entity, <<"reason">> => ReasonText, <<"at">> => now_rfc3339()},
+  Failures = status_value(entity_failures, []),
+  ets:insert(?INITIATOR_STATUS_TAB, {entity_failures, lists:sublist([Failure | Failures], ?MAX_ENTITY_FAILURES)}).
 
 %% EndReason (reset | session_end | redeploy) is recorded in the last session
 do_reset(State, EndReason) ->

@@ -62,7 +62,7 @@ response_fields_test() ->
   Reply = nerlDiscovery:response(<<"00ff">>, nerlDiscovery:host_info()),
   ?assert(byte_size(Reply) =< 1200),
   Map = jsx:decode(Reply, [return_maps]),
-  ?assertMatch(#{<<"nerlnet">> := 1, <<"nonce">> := <<"00ff">>, <<"version">> := <<"1.7.2">>,
+  ?assertMatch(#{<<"nerlnet">> := 1, <<"nonce">> := <<"00ff">>, <<"version">> := <<"1.7.3">>,
                  <<"http_port">> := 8484, <<"state">> := <<"down">>,
                  <<"session">> := #{<<"state">> := <<"no_session">>}}, Map),
   Expected = case nerl_paths:home() of

@@ -31,8 +31,27 @@ failover_test_() ->
                                    {"outage windows fail requests without sending them", fun outages/0},
                                    {"revert auto returns to the primary after the outage", fun revert_auto/0},
                                    {"revert auto: a probe due while the link drains is not lost", fun probe_while_draining/0},
-                                   {"failover on an emulated link detours the delay line too", fun detour_emulated/0}]]}
+                                   {"failover on an emulated link detours the delay line too", fun detour_emulated/0},
+                                   {"emulated link going down mid-pump: the rest is detoured, not failed", fun emulated_down_mid_pump/0}]]}
    end}.
+
+%% an emulated link (bandwidth only: messages leave the emulation at once)
+%% in an outage: the first request fails and takes the link down; the
+%% requests the same pump pass released after it must go to the alternate,
+%% not be issued to the dead primary and dropped
+emulated_down_mid_pump() ->
+  {APid, APort} = raw_sink(a),
+  PPort = free_port(),
+  Conn = #{<<"linksProperties">> => #{<<"rf->p">> => #{<<"bandwidthKbps">> => 1000000,
+                                                       <<"outages">> => [[0, 60000]]}}},
+  Ctx = #{stats := Stats} = setup_rf(#{<<"failover">> => #{<<"failThreshold">> => 1}}, Conn, #{a => APort, p => PPort}),
+  {ok, Link} = nerlTransport:link_for({rf, ?HOST, PPort}, nerlTransport:config()),
+  Items = [nerlTransport:frame_item(?CLASS_DATA, "batch", <<"rf">>, [d], {data, N}) || N <- lists:seq(1, 5)],
+  ok = nerlLinkSender:enqueue_many(Link, Items, nowait), % one message: one pump pass
+  Got = [binary_to_term(F#nerl_frame.payload) || F <- rx_n_frames(a, 4)],
+  ?assertEqual([{data, N} || N <- lists:seq(2, 5)], Got),
+  ?assertEqual(1, link_stat(Stats, p, failed)),
+  teardown(Ctx, [APid]).
 
 %% failover on an emulated link (latency): the messages in the emulation
 %% delay line when the link goes down are handed to the alternate as well,

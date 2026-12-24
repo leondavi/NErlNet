@@ -25,11 +25,14 @@ std::string torch_message(const std::exception &e)
     return c10_error ? c10_error->what_without_backtrace() : e.what();
 }
 
-/// Copies src tensors into dst tensors with the same names (shapes must match).
-void copy_by_name(const NamedTensors &dst, const NamedTensors &src, const std::string &what, const std::string &path)
+/// Pairs every dst tensor with the src tensor of the same name; throws when one is
+/// missing or has another shape (before anything is copied).
+std::vector<std::pair<TorchTensor, TorchTensor>> match_by_name(const NamedTensors &dst, const NamedTensors &src,
+                                                               const std::string &what, const std::string &path)
 {
     std::map<std::string, TorchTensor> source(src.begin(), src.end());
-    torch::NoGradGuard no_grad;
+    std::vector<std::pair<TorchTensor, TorchTensor>> pairs;
+    pairs.reserve(dst.size());
     for (const auto &entry : dst)
     {
         auto it = source.find(entry.first);
@@ -42,8 +45,22 @@ void copy_by_name(const NamedTensors &dst, const NamedTensors &src, const std::s
             throw TorchBridgeError("checkpoint " + path + ": " + what + " '" + entry.first + "' has shape " +
                                    c10::str(it->second.sizes()) + ", model expects " + c10::str(entry.second.sizes()));
         }
-        entry.second.copy_(it->second);
+        pairs.emplace_back(entry.second, it->second);
     }
+    return pairs;
+}
+
+/// Copies the parameters and buffers of a loaded checkpoint into the model. Every
+/// tensor is checked first: a checkpoint that does not fit leaves the model untouched
+/// (a failed check half way through the copy would leave it half overwritten).
+void copy_checkpoint(const NamedTensors &dst_params, const NamedTensors &src_params, const NamedTensors &dst_buffers,
+                     const NamedTensors &src_buffers, const std::string &path)
+{
+    auto pairs = match_by_name(dst_params, src_params, "parameter", path);
+    auto buffer_pairs = match_by_name(dst_buffers, src_buffers, "buffer", path);
+    pairs.insert(pairs.end(), buffer_pairs.begin(), buffer_pairs.end());
+    torch::NoGradGuard no_grad;
+    for (auto &pair : pairs) pair.first.copy_(pair.second);
 }
 
 // ---------------------------------------------------------------------------
@@ -101,8 +118,7 @@ public:
         NamedTensors src_params, src_buffers;
         for (const auto &item : loaded->named_parameters(true)) src_params.emplace_back(item.key(), item.value());
         for (const auto &item : loaded->named_buffers(true)) src_buffers.emplace_back(item.key(), item.value());
-        copy_by_name(named_parameters(), src_params, "parameter", path);
-        copy_by_name(named_buffers(), src_buffers, "buffer", path);
+        copy_checkpoint(named_parameters(), src_params, named_buffers(), src_buffers, path);
     }
 
     std::vector<TorchTensor> layer_weights() const override
@@ -177,8 +193,7 @@ public:
         NamedTensors src_params, src_buffers;
         for (const auto &item : loaded.named_parameters(true)) src_params.emplace_back(item.name, item.value);
         for (const auto &item : loaded.named_buffers(true)) src_buffers.emplace_back(item.name, item.value);
-        copy_by_name(named_parameters(), src_params, "parameter", path);
-        copy_by_name(named_buffers(), src_buffers, "buffer", path);
+        copy_checkpoint(named_parameters(), src_params, named_buffers(), src_buffers, path);
     }
 
     std::vector<TorchTensor> layer_weights() const override

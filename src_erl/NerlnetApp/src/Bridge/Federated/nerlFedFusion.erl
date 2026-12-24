@@ -135,28 +135,57 @@ fuser_active_message(GenWorkerEts, {?FL_FUSION, Token, Member, SourceName, Batch
   case Token =:= MyToken andalso lists:member(Member, Members) andalso not Ended of
     false -> ?LOG_WARNING("fuser ~p ignored a prediction of ~p", [maps:get(name, S0), Member]);
     true ->
-      S = #{active := Active, pending := Pending} =
-        case maps:get(streaming, S0, false) of
-          false -> virtual_stream(GenWorkerEts, start_stream), S0#{streaming => true};
-          true -> S0
-        end,
-      Key = {SourceName, BatchID},
-      Got = maps:put(Member, NT, maps:get(Key, Pending, #{})),
-      %% a member that shows up cancels the grace timer (its message is ignored)
-      S1 = S#{active => lists:usort([Member | Active]), seen => lists:usort([Member | maps:get(seen, S, [])]),
-              grace => undefined},
-      Emitted = maps:get(emitted, S1, #{}),
-      case {maps:is_key(Key, Emitted), map_size(Got) =:= length(Members)} of
-        {true, _} -> ?LOG_WARNING("fuser ~p: late prediction of ~p for batch ~p of ~p dropped (already fused)",
-                                  [maps:get(name, S), Member, BatchID, SourceName]),
-                     put(?FUSION_KEY, S1);
-        {false, true} -> emit(GenWorkerEts, Key, Got, S1),
-                         put(?FUSION_KEY, S1#{pending => maps:remove(Key, Pending), emitted => Emitted#{Key => true}});
-        {false, false} -> put(?FUSION_KEY, S1#{pending => maps:put(Key, Got, Pending)})
+      case fusable(NT, maps:get({SourceName, BatchID}, maps:get(pending, S0), #{})) of
+        ok -> fuser_prediction(GenWorkerEts, Member, SourceName, BatchID, NT, S0);
+        {error, Reason} ->
+          %% remote input: fused, a prediction that is not a tensor or has other
+          %% dims than the other members' raises and ends the fuser worker (and its client)
+          ?LOG_WARNING("fuser ~p ignored a prediction of ~p for batch ~p of ~p: ~P",
+                       [maps:get(name, S0), Member, BatchID, SourceName, Reason, 10])
       end
   end,
   ok;
 fuser_active_message(_GenWorkerEts, _Other) -> ok.
+
+fuser_prediction(GenWorkerEts, Member, SourceName, BatchID, NT, S0 = #{members := Members}) ->
+  S = #{active := Active, pending := Pending} =
+    case maps:get(streaming, S0, false) of
+      false -> virtual_stream(GenWorkerEts, start_stream), S0#{streaming => true};
+      true -> S0
+    end,
+  Key = {SourceName, BatchID},
+  Got = maps:put(Member, NT, maps:get(Key, Pending, #{})),
+  %% a member that shows up cancels the grace timer (its message is ignored)
+  S1 = S#{active => lists:usort([Member | Active]), seen => lists:usort([Member | maps:get(seen, S, [])]),
+          grace => undefined},
+  Emitted = maps:get(emitted, S1, #{}),
+  case {maps:is_key(Key, Emitted), map_size(Got) =:= length(Members)} of
+    {true, _} -> ?LOG_WARNING("fuser ~p: late prediction of ~p for batch ~p of ~p dropped (already fused)",
+                              [maps:get(name, S), Member, BatchID, SourceName]),
+                 put(?FUSION_KEY, S1);
+    {false, true} -> emit(GenWorkerEts, Key, Got, S1),
+                     put(?FUSION_KEY, S1#{pending => maps:remove(Key, Pending), emitted => Emitted#{Key => true}});
+    {false, false} -> put(?FUSION_KEY, S1#{pending => maps:put(Key, Got, Pending)})
+  end.
+
+%% a prediction the fuser can combine with the ones it holds for the batch:
+%% a NerlTensor with the dims of the others (ok | {error, Reason})
+fusable(NT, Got) ->
+  try
+    {Bin, Type} = NT,
+    true = is_binary(Bin) andalso is_atom(Type),
+    Dims = nerlFedTensor:dims(NT),
+    _ = nerlFedTensor:to_list(NT),   % data of the size the dims declare
+    case maps:values(Got) of
+      [] -> ok;
+      [Other | _] ->
+        case nerlFedTensor:dims(Other) of
+          Dims -> ok;
+          OtherDims -> {error, {dims_mismatch, Dims, OtherDims}}
+        end
+    end
+  catch Class:Reason -> {error, {Class, Reason}}
+  end.
 
 %% every streaming member ended: flush and end the virtual stream once every
 %% configured member was heard from, otherwise give the silent ones grace_ms

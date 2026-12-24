@@ -237,3 +237,27 @@ def test_loss_metrics_kept():
     # Erlang sends null when no client reported a loss
     row = parse_fl_round_payload(json.dumps(dict(FULL_RECORD, mean_loss=None, global_loss=None)))[0].to_row()
     assert row["global_loss"] is None and row["client_loss"] == {}
+
+
+def test_hierarchical_aggregator_records_do_not_replace_the_root_rounds():
+    """A hierarchical aggregator numbers its own rounds under the collaboration's name and
+    reports after the root (it adopts the root's model): its record of round r must not
+    replace the root server's record of round r"""
+    db = NerlFLDB("training_phase_1")
+    root = dict(FULL_RECORD, round=0, server="wg", role="server", participants=["aggA", "aggB"], samples=40)
+    agg_a = dict(FULL_RECORD, round=0, server="aggA", role="aggregator", participants=["a1"], samples=10)
+    agg_b = dict(FULL_RECORD, round=0, server="aggB", role="aggregator", participants=["b1"], samples=30)
+    for record in (root, agg_a, agg_b):
+        db.add_round(record)
+    rows = db.get_rounds_rows()
+    assert len(rows) == 1
+    assert rows[0]["server"] == "wg" and rows[0]["samples"] == 40
+    assert [r.server for r in db.get_records(aggregators=True)] == ["aggA", "aggB", "wg"]
+    # a retransmitted aggregator record still replaces its own older copy
+    db.add_round(dict(agg_a, samples=11))
+    assert len(db.get_records(aggregators=True)) == 3
+    merged = NerlFLDB.merge([db])
+    assert len(merged.get_records(aggregators=True)) == 3 and len(merged.get_rounds_rows()) == 1
+    # records without a role (older servers) are root records
+    db.add_round(dict(FULL_RECORD, round=1, server="wg"))
+    assert [row["round"] for row in db.get_rounds_rows()] == [0, 1]

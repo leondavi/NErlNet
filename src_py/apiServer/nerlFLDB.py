@@ -12,10 +12,13 @@ aggregation round to the apiServer receiver route /flRound:
      "participants": ["w1","w2"], "stragglers": ["w3"], "samples": 1200,
      "bytes_up": 123456, "bytes_down": 234567, "update_norms": {"w1": 0.12, "w2": 0.3},
      "strategy": "fedavg", "version": 4, "skipped": false, "server": "ws",
-     "phase": "training_phase_1"}
+     "role": "server", "phase": "training_phase_1"}
 
 Only "collaboration" and "round" are mandatory, every other field may be
-missing.  Records are stored in a NerlFLDB attached to the experiment phase
+missing.  "role" is "aggregator" for the records of a hierarchical aggregator:
+it numbers its own rounds, so its records are kept apart (keyed by server) and
+the rows, DataFrames and charts describe the collaboration's rounds - those of
+the root server - unless aggregators are asked for.  Records are stored in a NerlFLDB attached to the experiment phase
 (ExperimentPhase.get_nerl_fl_db()) and are exposed as pandas DataFrames by
 Stats (get_fl_rounds_df, get_fl_communication_cost, get_fl_participation).
 
@@ -46,6 +49,8 @@ FL_ROUND_VERSION_FIELD = 'version'
 FL_ROUND_SKIPPED_FIELD = 'skipped'
 FL_ROUND_SERVER_FIELD = 'server'
 FL_ROUND_PHASE_FIELD = 'phase'
+FL_ROUND_ROLE_FIELD = 'role'                    # server (default) | aggregator (hierarchical)
+FL_ROLE_AGGREGATOR = 'aggregator'
 FL_ROUND_MEAN_LOSS_FIELD = 'mean_loss'          # mean of the clients' last local training loss
 FL_ROUND_GLOBAL_LOSS_FIELD = 'global_loss'      # loss of the round's starting global model on fresh client batches
 FL_ROUND_CLIENT_LOSS_FIELD = 'client_loss'      # {worker: last local training loss}
@@ -139,7 +144,8 @@ class FLRoundRecord():
     def __init__(self, collaboration: str, round_index: int, t_start_us = None, t_end_us = None, participants = None,
                  stragglers = None, samples = None, bytes_up = None, bytes_down = None, update_norms = None,
                  strategy = None, version = None, skipped = False, server = None, phase = None,
-                 mean_loss = None, global_loss = None, client_loss = None, closed_by = None, pseudo_gradient_norm = None):
+                 mean_loss = None, global_loss = None, client_loss = None, closed_by = None, pseudo_gradient_norm = None,
+                 role = None):
         self.collaboration = collaboration
         self.round = round_index
         self.t_start_us = t_start_us
@@ -160,6 +166,7 @@ class FLRoundRecord():
         self.client_loss = client_loss if client_loss is not None else OrderedDict()
         self.closed_by = closed_by
         self.pseudo_gradient_norm = pseudo_gradient_norm
+        self.role = role
 
     @staticmethod
     def from_dict(record_dict: dict):
@@ -188,9 +195,16 @@ class FLRoundRecord():
                              global_loss = _to_float(record_dict.get(FL_ROUND_GLOBAL_LOSS_FIELD)),
                              client_loss = _to_norms_dict(record_dict.get(FL_ROUND_CLIENT_LOSS_FIELD)),
                              closed_by = _to_str(record_dict.get(FL_ROUND_CLOSED_BY_FIELD)),
-                             pseudo_gradient_norm = _to_float(record_dict.get(FL_ROUND_PSEUDO_GRADIENT_NORM_FIELD)))
+                             pseudo_gradient_norm = _to_float(record_dict.get(FL_ROUND_PSEUDO_GRADIENT_NORM_FIELD)),
+                             role = _to_str(record_dict.get(FL_ROUND_ROLE_FIELD)))
+
+    def is_aggregator(self) -> bool:
+        """True for a record of a hierarchical aggregator (its own round numbers)"""
+        return self.role == FL_ROLE_AGGREGATOR
 
     def get_key(self):
+        if self.is_aggregator():
+            return (self.collaboration, self.round, self.server)
         return (self.collaboration, self.round)
 
     def to_row(self) -> OrderedDict:
@@ -231,7 +245,7 @@ class FLRoundRecord():
                 FL_ROUND_SKIPPED_FIELD: self.skipped, FL_ROUND_SERVER_FIELD: self.server, FL_ROUND_PHASE_FIELD: self.phase,
                 FL_ROUND_MEAN_LOSS_FIELD: self.mean_loss, FL_ROUND_GLOBAL_LOSS_FIELD: self.global_loss,
                 FL_ROUND_CLIENT_LOSS_FIELD: dict(self.client_loss), FL_ROUND_CLOSED_BY_FIELD: self.closed_by,
-                FL_ROUND_PSEUDO_GRADIENT_NORM_FIELD: self.pseudo_gradient_norm}
+                FL_ROUND_PSEUDO_GRADIENT_NORM_FIELD: self.pseudo_gradient_norm, FL_ROUND_ROLE_FIELD: self.role}
 
 
 def parse_fl_round_payload(payload) -> list:
@@ -262,10 +276,12 @@ class NerlFLDB():
     Thread safe in-memory store of FL round records (the receiver runs Flask
     threaded).  One record is kept per (collaboration, round): a record posted
     again for the same round (e.g. a retransmission) replaces the older one.
+    Records of hierarchical aggregators are kept per (collaboration, round, server)
+    and only returned when asked for (aggregators=True).
     """
     def __init__(self, phase_name: str = None):
         self.phase_name = phase_name
-        self.records = OrderedDict() # (collaboration, round) -> FLRoundRecord
+        self.records = OrderedDict() # (collaboration, round[, aggregator]) -> FLRoundRecord
         self.lock = threading.Lock()
 
     def __len__(self):
@@ -288,13 +304,18 @@ class NerlFLDB():
         with self.lock:
             self.records.clear()
 
-    def get_records(self, collaboration: str = None) -> list:
-        """Records sorted by (collaboration, round), optionally of a single collaboration"""
+    def get_records(self, collaboration: str = None, aggregators: bool = False) -> list:
+        """
+        Records sorted by (collaboration, round), optionally of a single collaboration.
+        The rounds of hierarchical aggregators are left out unless aggregators is True.
+        """
         with self.lock:
             records = list(self.records.values())
         if collaboration is not None:
             records = [record for record in records if record.collaboration == collaboration]
-        return sorted(records, key=lambda record: (record.collaboration, record.round))
+        if not aggregators:
+            records = [record for record in records if not record.is_aggregator()]
+        return sorted(records, key=lambda record: (record.collaboration, record.round, record.server or ''))
 
     def get_collaborations(self) -> list:
         return sorted({record.collaboration for record in self.get_records()})
@@ -304,8 +325,8 @@ class NerlFLDB():
         """Merges several DBs (e.g. of all phases) into a new DB keyed by (phase, collaboration, round)."""
         merged = NerlFLDB()
         for fl_db in fl_dbs:
-            for record in fl_db.get_records():
-                merged.records[(record.phase, record.collaboration, record.round)] = record
+            for record in fl_db.get_records(aggregators=True):
+                merged.records[(record.phase,) + record.get_key()] = record
         return merged
 
     # --- rows (pure python) ---

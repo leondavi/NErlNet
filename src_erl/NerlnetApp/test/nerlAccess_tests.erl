@@ -91,3 +91,70 @@ post(Port, Path, Headers) ->
 
 restore(Var, false) -> os:unsetenv(Var);
 restore(Var, Value) -> os:putenv(Var, Value).
+
+%% NERLNET_TOKEN_FILE: a configured file must never turn the check off. An
+%% empty file, or one whose first line is blank, refuses every control request
+%% (it used to disable the token); a secret with bytes that are not UTF-8 is
+%% compared as bytes (string:trim raised badarg on it: 500 on every request
+%% and token_headers/0 crashed the main server's resets); a secret longer
+%% than 256 bytes is compared whole (it was cut: the full secret got 401).
+token_file_test_() ->
+  {setup,
+   fun() ->
+       Old = {os:getenv("NERLNET_TOKEN"), os:getenv("NERLNET_TOKEN_FILE"), os:getenv("NERLNET_CONTROL_ALLOW")},
+       os:unsetenv("NERLNET_TOKEN"), os:unsetenv("NERLNET_CONTROL_ALLOW"),
+       logger:set_primary_config(level, emergency),
+       Dir = nerl_test_runtime:scratch_dir("nerl-access-token"),
+       {Old, Dir}
+   end,
+   fun({{T, F, A}, Dir}) ->
+       restore("NERLNET_TOKEN", T), restore("NERLNET_TOKEN_FILE", F), restore("NERLNET_CONTROL_ALLOW", A),
+       logger:set_primary_config(level, notice),
+       file:del_dir_r(Dir)
+   end,
+   fun({_Old, Dir}) ->
+       File = filename:join(Dir, "token"),
+       Use = fun(Bytes) -> ok = file:write_file(File, Bytes), ok = file:change_mode(File, 8#600),
+                           os:putenv("NERLNET_TOKEN_FILE", File) end,
+       IP = {10, 0, 0, 1},
+       Long = binary:copy(<<"k">>, 300),
+       [fun() -> Use(<<>>),
+                 ?assertMatch({deny, 401, _}, nerlAccess:check(IP, undefined, <<"/reset">>)),
+                 ?assertMatch({deny, 401, _}, nerlAccess:check(IP, <<>>, <<"/reset">>)) end,
+        fun() -> Use(<<"\n\nsecret\n">>),
+                 ?assertMatch({deny, 401, _}, nerlAccess:check(IP, undefined, <<"/reset">>)) end,
+        fun() -> Use(<<"   \n">>),
+                 ?assertMatch({deny, 401, _}, nerlAccess:check(IP, undefined, <<"/reset">>)) end,
+        fun() -> Use(<<255, 1, "abc", 200, "\n">>),
+                 ?assertEqual(ok, nerlAccess:check(IP, <<255, 1, "abc", 200>>, <<"/reset">>)),
+                 ?assertMatch({deny, 401, _}, nerlAccess:check(IP, <<"abc">>, <<"/reset">>)),
+                 ?assertEqual([{"x-nerl-token", [255, 1, $a, $b, $c, 200]}], nerlAccess:token_headers()) end,
+        fun() -> Use(<<"  s3cret \r\n">>),
+                 ?assertEqual(ok, nerlAccess:check(IP, <<"s3cret">>, <<"/reset">>)) end,
+        fun() -> Use(<<Long/binary, "\n">>),
+                 ?assertEqual(ok, nerlAccess:check(IP, Long, <<"/reset">>)),
+                 ?assertMatch({deny, 401, _}, nerlAccess:check(IP, binary:part(Long, 0, 256), <<"/reset">>)) end,
+        fun() -> os:putenv("NERLNET_TOKEN_FILE", filename:join(Dir, "missing")),
+                 ?assertMatch({deny, 401, _}, nerlAccess:check(IP, <<0>>, <<"/reset">>)) end,
+        %% a token file that others can read is reported (it still works)
+        fun() -> Use(<<"s3cret\n">>), ok = file:change_mode(File, 8#644),
+                 ?assertNot(nerlAccess:private_file(File)),
+                 ok = file:change_mode(File, 8#600),
+                 ?assert(nerlAccess:private_file(File)) end]
+   end}.
+
+%% an environment token of blanks is not a token: the file is used
+blank_env_token_test() ->
+  Old = {os:getenv("NERLNET_TOKEN"), os:getenv("NERLNET_TOKEN_FILE")},
+  Dir = nerl_test_runtime:scratch_dir("nerl-access-blank"),
+  File = filename:join(Dir, "token"),
+  try
+    logger:set_primary_config(level, emergency),
+    ok = file:write_file(File, <<"fromfile\n">>), ok = file:change_mode(File, 8#600),
+    os:putenv("NERLNET_TOKEN", "   "), os:putenv("NERLNET_TOKEN_FILE", File),
+    ?assertEqual(<<"fromfile">>, nerlAccess:token())
+  after
+    restore("NERLNET_TOKEN", element(1, Old)), restore("NERLNET_TOKEN_FILE", element(2, Old)),
+    logger:set_primary_config(level, notice),
+    file:del_dir_r(Dir)
+  end.

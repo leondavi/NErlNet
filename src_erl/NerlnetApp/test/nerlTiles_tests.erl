@@ -92,6 +92,19 @@ parse_errors_test() ->
                                    <<"tiles">> => Base}], #{})
                             end)).
 
+%% numbers given as text are plain ASCII digits, like the Python validator
+%% (tiles.py): "+1", "-0" or "1x+8x8" are not accepted
+text_numbers_are_ascii_digits_test() ->
+  Base = #{<<"image">> => <<"1x8x8">>, <<"grid">> => <<"2x2">>},
+  Members = [<<"a">>, <<"b">>, <<"c">>, <<"d">>],
+  ?assertMatch(#{overlap := 1}, maps:get(tiles, fusion(Members, Base#{<<"overlap">> => <<" 1 ">>}))),
+  [?assertMatch("collaboration tl: tiles.overlap must be a non negative integer" ++ _,
+                config_error(fun() -> fusion(Members, Base#{<<"overlap">> => V}) end)) || V <- [<<"+1">>, <<"-0">>, <<>>]],
+  ?assertMatch("collaboration tl: tiles.image must be a non negative integer" ++ _,
+               config_error(fun() -> fusion(Members, Base#{<<"image">> => <<"1x+8x8">>}) end)),
+  ?assertMatch("collaboration tl: tiles.assignment index must be a non negative integer" ++ _,
+               config_error(fun() -> fusion([<<"a">>], Base#{<<"assignment">> => #{<<"a">> => <<"+0">>}}) end)).
+
 no_tiles_section_keeps_fusion_unchanged_test() ->
   [C] = nerlFedConfig:parse_collaborations(
           [#{<<"name">> => <<"v">>, <<"paradigm">> => <<"fusion">>,

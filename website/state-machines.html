@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>State machines, step by step — Nerlnet</title>
+  <meta name="description" content="Interactive state machines of the Nerlnet entities: watch the main server, a source, a client and a worker move through one training phase, and explore sessions, federated learning and link failover, with the real message names from the code.">
+  <meta name="theme-color" content="#07070a">
+  <meta name="color-scheme" content="dark light">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="assets/favicon-32.png" sizes="32x32" type="image/png">
+  <link rel="icon" href="assets/favicon-16.png" sizes="16x16" type="image/png">
+  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="State machines, step by step — Nerlnet">
+  <meta property="og:description" content="Watch the entities of a Nerlnet cluster move through one phase, state by state.">
+  <meta property="og:image" content="https://leondavi.github.io/NErlNet/assets/og-image.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta property="og:image:alt" content="The Nerlnet logo next to the words: Distributed machine learning, on real devices.">
+  <link rel="preload" href="assets/fonts/Inter-Regular.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/fonts/Inter-SemiBold.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/fonts/JetBrainsMono-Regular.woff2" as="font" type="font/woff2" crossorigin>
+  <script src="js/boot.js"></script>
+  <link rel="stylesheet" href="css/styles.css">
+  <script type="module" src="js/site.js"></script>
+  <script type="module" src="js/state-machines.js"></script>
+</head>
+<body data-page="state-machines">
+  <div class="shell">
+<!-- RAIL:start (generated from one template; keep identical across pages) -->
+  <header class="topbar">
+    <a class="brand" href="index.html" aria-label="Nerlnet home">
+      <span class="brand__badge"><img src="assets/nerlnet-lockup.svg" alt="" width="100" height="30"></span>
+    </a>
+    <span class="topbar__page">State machines</span>
+    <span class="topbar__spacer"></span>
+    <button class="icon-btn theme-btn" type="button" aria-label="Switch theme">
+      <svg class="i-moon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M16.5 12.2A7 7 0 017.8 3.5a7 7 0 108.7 8.7z" stroke-linejoin="round"/></svg>
+      <svg class="i-sun" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 1.8v2M10 16.2v2M1.8 10h2M16.2 10h2M4.2 4.2l1.4 1.4M14.4 14.4l1.4 1.4M4.2 15.8l1.4-1.4M14.4 5.6l1.4-1.4" stroke-linecap="round"/></svg>
+    </button>
+    <button class="menu-btn" type="button" aria-expanded="false" aria-controls="rail" aria-label="Open navigation"><span></span></button>
+  </header>
+
+  <aside class="rail" id="rail" aria-label="Site">
+    <div class="rail__brand">
+      <a class="brand" href="index.html" aria-label="Nerlnet home">
+        <span class="brand__badge"><img src="assets/nerlnet-lockup.svg" alt="" width="113" height="34"></span>
+      </a>
+      <span class="brand__sub">distributed ML on the edge</span>
+    </div>
+    <div class="rail__scroll">
+      <p class="rail__label" id="rail-pages">Pages</p>
+      <nav aria-labelledby="rail-pages">
+        <ol class="pages">
+          <li class="page" data-page="index">
+            <a class="page__link" href="index.html">
+              <span class="page__icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M10 2.5l6.5 3.75v7.5L10 17.5l-6.5-3.75v-7.5z" stroke-linejoin="round"/><circle cx="10" cy="10" r="2.2"/></svg></span>
+              <span class="page__text"><b>Overview</b><small>Platform, install &amp; citation</small></span>
+            </a>
+          </li>
+          <li class="page" data-page="get-started">
+            <a class="page__link" href="get-started.html">
+              <span class="page__icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="2.5" y="3.5" width="15" height="13" rx="2.2"/><path d="M6 8l2.5 2L6 12M10.5 12.5H14" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+              <span class="page__text"><b>Get started</b><small>Install &amp; first experiment</small></span>
+            </a>
+          </li>
+          <li class="page" data-page="examples">
+            <a class="page__link" href="examples.html">
+              <span class="page__icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M7.5 2.5h5M8.5 2.5v5L4 15.2A1.5 1.5 0 005.3 17.5h9.4a1.5 1.5 0 001.3-2.3L11.5 7.5v-5" stroke-linejoin="round" stroke-linecap="round"/><path d="M6.2 12h7.6"/></svg></span>
+              <span class="page__text"><b>Examples</b><small>Ready-to-run experiments</small></span>
+            </a>
+          </li>
+          <li class="page" data-page="nerldesigner">
+            <a class="page__link" href="nerldesigner.html">
+              <span class="page__icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="2.5" y="3" width="5" height="4" rx="1.2"/><rect x="12.5" y="3" width="5" height="4" rx="1.2"/><rect x="7.5" y="13" width="5" height="4" rx="1.2"/><path d="M5 7v2.5h10V7M10 9.5V13"/></svg></span>
+              <span class="page__text"><b>NerlDesigner</b><small>Design &amp; validate clusters</small></span>
+            </a>
+          </li>
+          <li class="page" data-page="nerlworld">
+            <a class="page__link" href="nerlworld.html">
+              <span class="page__icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M2.5 10h15M10 2.5c2.2 2.3 3.2 4.8 3.2 7.5S12.2 15.2 10 17.5C7.8 15.2 6.8 12.7 6.8 10S7.8 4.8 10 2.5z"/></svg></span>
+              <span class="page__text"><b>NerlWorld</b><small>Run, monitor &amp; compare</small></span>
+            </a>
+          </li>
+          <li class="page" data-page="state-machines">
+            <a class="page__link" href="state-machines.html">
+              <span class="page__icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="1.8" y="7" width="7" height="6" rx="3"/><rect x="11.2" y="7" width="7" height="6" rx="3"/><path d="M5.3 7V5.2c0-1 .8-1.7 1.7-1.7h6c1 0 1.7.8 1.7 1.7V7M14.7 13v1.8c0 1-.8 1.7-1.7 1.7H7c-1 0-1.7-.8-1.7-1.7V13" stroke-linecap="round"/></svg></span>
+              <span class="page__text"><b>State machines</b><small>What each entity is doing</small></span>
+            </a>
+          </li>
+        </ol>
+      </nav>
+      <p class="rail__label" id="rail-res">Resources</p>
+      <ul class="pages" aria-labelledby="rail-res">
+        <li class="page"><a class="page__link" href="https://github.com/leondavi/NErlNet/wiki" rel="noopener">
+          <span class="page__icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3.5 4.5A1.5 1.5 0 015 3h4.2c.5 0 .8.2.8.6v12.9c0-.6-.5-1-1.1-1H5a1.5 1.5 0 01-1.5-1.5zM16.5 4.5A1.5 1.5 0 0015 3h-4.2c-.5 0-.8.2-.8.6v12.9c0-.6.5-1 1.1-1H15a1.5 1.5 0 001.5-1.5z" stroke-linejoin="round"/></svg></span>
+          <span class="page__text"><b>Wiki</b><small>Guides &amp; plain-language explainers</small></span></a></li>
+        <li class="page"><a class="page__link" href="https://github.com/leondavi/NErlNet/blob/master/docs/Install.md" rel="noopener">
+          <span class="page__icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M10 3v9M6 8.5l4 4 4-4M3.5 15.5h13" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+          <span class="page__text"><b>Install guide</b><small>docs/Install.md</small></span></a></li>
+        <li class="page"><a class="page__link" href="https://github.com/leondavi/NErlNet/blob/master/docs/CHANGELOG.md" rel="noopener">
+          <span class="page__icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M5 2.5h7l3.5 3.5v11.5H5z" stroke-linejoin="round"/><path d="M8 9.5h5M8 12.5h5"/></svg></span>
+          <span class="page__text"><b>Changelog</b><small>What changed per release</small></span></a></li>
+      </ul>
+    </div>
+    <div class="rail__foot">
+      <div class="rail__row">
+        <div class="stepper" role="group" aria-label="Move between sections">
+          <button type="button" data-step="prev" aria-label="Previous section"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 10l4-4 4 4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+          <button type="button" data-step="next" aria-label="Next section"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 6l4 4 4-4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+        </div>
+        <div class="stepper__label"><small>Section</small><span data-step-label>Top of page</span></div>
+      </div>
+      <div class="rail__row">
+        <a class="icon-btn" href="https://github.com/leondavi/NErlNet" rel="noopener" aria-label="Nerlnet on GitHub" title="GitHub">
+          <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+        </a>
+        <button class="icon-btn theme-btn" type="button" aria-label="Switch theme">
+          <svg class="i-moon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M16.5 12.2A7 7 0 017.8 3.5a7 7 0 108.7 8.7z" stroke-linejoin="round"/></svg>
+          <svg class="i-sun" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 1.8v2M10 16.2v2M1.8 10h2M16.2 10h2M4.2 4.2l1.4 1.4M14.4 14.4l1.4 1.4M4.2 15.8l1.4-1.4M14.4 5.6l1.4-1.4" stroke-linecap="round"/></svg>
+        </button>
+        <span class="grow"></span>
+        <span class="ver-badge">v<b data-version></b></span>
+      </div>
+    </div>
+  </aside>
+<!-- RAIL:end -->
+  <main class="main" id="main">
+    <header class="page-hero">
+      <div class="wrap">
+        <div class="page-hero__grid">
+          <nav class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">Nerlnet</a><span aria-hidden="true">/</span><span>How it works</span><span aria-hidden="true">/</span><span>State machines</span></nav>
+          <h1>What is my cluster <span class="grad">doing right now?</span></h1>
+          <p class="lede">You pressed <b>Run experiment</b> and the progress bar has been sitting on “phase 1” for a while. Is a worker still training? Is a source waiting for something? This page shows, step by step, what every part of a Nerlnet cluster is doing and what it is waiting for.</p>
+          <div class="hero-note"><span class="hero-note__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.8"/><path d="M12 7v5.2l3.4 2"/></svg></span><p><b>You do not need this page to run experiments.</b> It is for the moment you want to understand what is going on underneath. Every entity is a small Erlang process that is always in exactly one <a href="https://github.com/leondavi/NErlNet/wiki/Glossary" rel="noopener" title="A state tells you what the entity is doing now and which message moves it on">state</a>; the arrows carry the real message names from the code, so what you read here matches the logs.</p></div>
+          <div class="sm-legend" aria-label="How to read the diagrams">
+            <span><i class="sm-legend__pill"></i>main state</span>
+            <span><i class="sm-legend__pill sm-legend__pill--t"></i>short in-between state</span>
+            <span><i class="sm-legend__line sm-legend__line--ctl"></i>command</span>
+            <span><i class="sm-legend__line sm-legend__line--res"></i>reply or result</span>
+            <span><i class="sm-legend__line sm-legend__line--tmo"></i>timeout</span>
+            <span><i class="sm-legend__line sm-legend__line--fed"></i>federated</span>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <div class="wrap guide">
+      <div id="sm-sync" class="sm-sync">
+        <!-- ===================================================== the shared timeline -->
+        <section class="gsec" id="phase" data-toc="One phase, four actors" aria-labelledby="phase-title">
+          <div class="gsec__head">
+            <span class="gsec__num" aria-hidden="true">01</span>
+            <h2 id="phase-title">One phase, four actors</h2>
+            <p>Think of a phase as a short play. The main server directs, the source hands out the material, the client manages a small team and the worker does the learning. Press play and watch them stay in step.</p>
+          </div>
+          <div class="sm-bar" id="sm-bar" role="group" aria-label="Timeline of one training phase">
+            <div class="sm-bar__btns">
+              <button type="button" class="icon-btn" data-act="reset" aria-label="Back to the start"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M3 8a5 5 0 105-5H5M5 1v2.5h2.5" stroke-linecap="round" stroke-linejoin="round" transform="translate(0 .5)"/></svg></button>
+              <button type="button" class="icon-btn" data-act="prev" aria-label="Previous step"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M10 3.5L5.5 8l4.5 4.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+              <button type="button" class="icon-btn icon-btn--play" data-act="play" aria-label="Play" aria-pressed="false">
+                <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" data-icon="pause" hidden><rect x="4" y="3" width="3" height="10" rx="1"/><rect x="9" y="3" width="3" height="10" rx="1"/></svg>
+                <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" data-icon="play"><path d="M5 3.2v9.6a.6.6 0 00.9.5l7.4-4.8a.6.6 0 000-1L5.9 2.7a.6.6 0 00-.9.5z"/></svg>
+              </button>
+              <button type="button" class="icon-btn" data-act="next" aria-label="Next step"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+            </div>
+            <input type="range" min="0" max="14" step="1" value="0" aria-label="Step of the phase">
+            <span class="sm-bar__now"><span data-count>1 / 15</span> <b data-title>Ready</b></span>
+          </div>
+          <div class="sm-stage">
+            <div class="lanes" id="sm-lanes"></div>
+            <div class="sm-side">
+              <div class="sm-narr" id="sm-narration" aria-live="polite"></div>
+              <div class="sm-explain" id="sm-explain"><p class="sm-panel__kicker">Tip</p><p class="muted">Click a state in any lane to read what that entity is doing there and what it waits for.</p></div>
+            </div>
+          </div>
+          <details class="acc" style="margin-top:18px">
+            <summary>The main server’s steps as a table</summary>
+            <div class="acc__body">
+              <div class="table-wrap">
+                <table class="table">
+                  <caption class="visually-hidden">Main server steps, what it waits for and what it answers</caption>
+                  <thead><tr><th scope="col">Step</th><th scope="col">Starts with</th><th scope="col">Waits for</th><th scope="col">Then answers</th></tr></thead>
+                  <tbody>
+                    <tr><td>Devices</td><td>deployment</td><td><code class="inline">/jsonReceived</code> from every device</td><td><code class="inline">received_jsons_done</code></td></tr>
+                    <tr><td>Loading data</td><td><code class="inline">updateCSV</code> (one piece per source)</td><td><code class="inline">dataReady</code> from every source</td><td><code class="inline">update_csv_done</code></td></tr>
+                    <tr><td>Phase update</td><td><code class="inline">clientsPhaseUpdate</code></td><td><code class="inline">clientReady</code> from every client</td><td><code class="inline">update_phase_done</code></td></tr>
+                    <tr><td>Casting</td><td><code class="inline">startCasting</code>, only when nothing is pending</td><td><code class="inline">sourceDone</code> from every source</td><td>sends <code class="inline">clientIdle</code> to every client</td></tr>
+                    <tr><td>Closing phase</td><td>the last <code class="inline">sourceDone</code></td><td><code class="inline">clientReady</code> from every client</td><td>the last NRES chunk, then <code class="inline">start_casting_done</code></td></tr>
+                    <tr><td>Statistics</td><td><code class="inline">getStatistics</code></td><td>the statistics of every entity</td><td>one report to the API endpoint</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </details>
+        </section>
+
+      <!-- ===================================================== Main server -->
+      <section class="gsec" id="sm-main" data-toc="Main server">
+        <div class="gsec__head">
+          <span class="gsec__num" aria-hidden="true">02</span>
+          <h2>Main server: the conductor</h2>
+          <p>It does one thing at a time and, while it waits, keeps a list of who has not answered yet. When the list is empty, it moves on. Its own state is <code class="inline">idle</code> or <code class="inline">casting</code>; the waiting lists act as short states in between.</p>
+        </div>
+        <div class="sm-card" data-machine="main" data-sync>
+          <div class="sm-fig"></div>
+          <aside class="sm-panel">
+            <div class="sm-walk">
+              <div class="sm-walk__bar sm-bar sm-bar--mini" role="group" aria-label="Timeline of one training phase">
+                <div class="sm-bar__btns">
+                  <button type="button" class="icon-btn" data-act="reset" aria-label="Back to the start"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M3 8a5 5 0 105-5H5M5 1v2.5h2.5" stroke-linecap="round" stroke-linejoin="round" transform="translate(0 .5)"/></svg></button>
+                  <button type="button" class="icon-btn" data-act="prev" aria-label="Previous step"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M10 3.5L5.5 8l4.5 4.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+                  <button type="button" class="icon-btn icon-btn--play" data-act="play" aria-label="Play" aria-pressed="false"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" data-icon="pause" hidden><rect x="4" y="3" width="3" height="10" rx="1"/><rect x="9" y="3" width="3" height="10" rx="1"/></svg><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" data-icon="play"><path d="M5 3.2v9.6a.6.6 0 00.9.5l7.4-4.8a.6.6 0 000-1L5.9 2.7a.6.6 0 00-.9.5z"/></svg></button>
+                  <button type="button" class="icon-btn" data-act="next" aria-label="Next step"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+                </div>
+                <span class="sm-bar__now"><span data-count>1 / 1</span> <b data-title></b></span>
+              </div>
+              <p class="sm-walk__text" aria-live="polite"></p>
+            </div>
+            <div class="sm-panel__state" aria-live="polite"></div>
+          </aside>
+        </div>
+        <p class="sm-code">In the code: <a href="https://github.com/leondavi/NErlNet/blob/master/src_erl/NerlnetApp/src/MainServer/mainGenserver.erl" rel="noopener"><code class="inline">mainGenserver.erl</code></a></p>
+      </section>
+      <!-- ===================================================== Source -->
+      <section class="gsec" id="sm-source" data-toc="Source">
+        <div class="gsec__head">
+          <span class="gsec__num" aria-hidden="true">03</span>
+          <h2>Source: idle until it casts</h2>
+          <p>It gets its data, waits for the signal and streams. The sending is done by a helper, the <b>transmitter</b>, so the source keeps answering messages while batches go out.</p>
+        </div>
+        <div class="sm-card" data-machine="source" data-sync>
+          <div class="sm-fig"></div>
+          <aside class="sm-panel">
+            <div class="sm-walk">
+              <div class="sm-walk__bar sm-bar sm-bar--mini" role="group" aria-label="Timeline of one training phase">
+                <div class="sm-bar__btns">
+                  <button type="button" class="icon-btn" data-act="reset" aria-label="Back to the start"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M3 8a5 5 0 105-5H5M5 1v2.5h2.5" stroke-linecap="round" stroke-linejoin="round" transform="translate(0 .5)"/></svg></button>
+                  <button type="button" class="icon-btn" data-act="prev" aria-label="Previous step"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M10 3.5L5.5 8l4.5 4.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+                  <button type="button" class="icon-btn icon-btn--play" data-act="play" aria-label="Play" aria-pressed="false"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" data-icon="pause" hidden><rect x="4" y="3" width="3" height="10" rx="1"/><rect x="9" y="3" width="3" height="10" rx="1"/></svg><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" data-icon="play"><path d="M5 3.2v9.6a.6.6 0 00.9.5l7.4-4.8a.6.6 0 000-1L5.9 2.7a.6.6 0 00-.9.5z"/></svg></button>
+                  <button type="button" class="icon-btn" data-act="next" aria-label="Next step"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+                </div>
+                <span class="sm-bar__now"><span data-count>1 / 1</span> <b data-title></b></span>
+              </div>
+              <p class="sm-walk__text" aria-live="polite"></p>
+            </div>
+            <div class="sm-panel__state" aria-live="polite"></div>
+          </aside>
+        </div>
+        <p class="sm-code">In the code: <a href="https://github.com/leondavi/NErlNet/blob/master/src_erl/NerlnetApp/src/Source/sourceStatem.erl" rel="noopener"><code class="inline">sourceStatem.erl</code></a></p>
+      </section>
+      <!-- ===================================================== Client -->
+      <section class="gsec" id="sm-client" data-toc="Client">
+        <div class="gsec__head">
+          <span class="gsec__num" aria-hidden="true">04</span>
+          <h2>Client: keeping every worker in step</h2>
+          <p>A team lead: it makes sure every worker is ready before it tells the main server “we are ready”, and that nobody is cut off mid-batch when a phase ends.</p>
+        </div>
+        <div class="sm-card" data-machine="client" data-sync>
+          <div class="sm-fig"></div>
+          <aside class="sm-panel">
+            <div class="sm-walk">
+              <div class="sm-walk__bar sm-bar sm-bar--mini" role="group" aria-label="Timeline of one training phase">
+                <div class="sm-bar__btns">
+                  <button type="button" class="icon-btn" data-act="reset" aria-label="Back to the start"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M3 8a5 5 0 105-5H5M5 1v2.5h2.5" stroke-linecap="round" stroke-linejoin="round" transform="translate(0 .5)"/></svg></button>
+                  <button type="button" class="icon-btn" data-act="prev" aria-label="Previous step"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M10 3.5L5.5 8l4.5 4.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+                  <button type="button" class="icon-btn icon-btn--play" data-act="play" aria-label="Play" aria-pressed="false"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" data-icon="pause" hidden><rect x="4" y="3" width="3" height="10" rx="1"/><rect x="9" y="3" width="3" height="10" rx="1"/></svg><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" data-icon="play"><path d="M5 3.2v9.6a.6.6 0 00.9.5l7.4-4.8a.6.6 0 000-1L5.9 2.7a.6.6 0 00-.9.5z"/></svg></button>
+                  <button type="button" class="icon-btn" data-act="next" aria-label="Next step"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+                </div>
+                <span class="sm-bar__now"><span data-count>1 / 1</span> <b data-title></b></span>
+              </div>
+              <p class="sm-walk__text" aria-live="polite"></p>
+            </div>
+            <div class="sm-panel__state" aria-live="polite"></div>
+          </aside>
+        </div>
+        <p class="sm-code">In the code: <a href="https://github.com/leondavi/NErlNet/blob/master/src_erl/NerlnetApp/src/Client/clientStatem.erl" rel="noopener"><code class="inline">clientStatem.erl</code></a></p>
+      </section>
+      <!-- ===================================================== Worker -->
+      <section class="gsec" id="sm-worker" data-toc="Worker">
+        <div class="gsec__head">
+          <span class="gsec__num" aria-hidden="true">05</span>
+          <h2>Worker: one batch at a time</h2>
+          <p>Where learning happens. It works on one batch at a time and still listens while the backend is busy, so it never goes deaf. libtorch and ONNX Runtime workers share this machine.</p>
+        </div>
+        <div class="sm-card" data-machine="worker" data-sync>
+          <div class="sm-fig"></div>
+          <aside class="sm-panel">
+            <div class="sm-walk">
+              <div class="sm-walk__bar sm-bar sm-bar--mini" role="group" aria-label="Timeline of one training phase">
+                <div class="sm-bar__btns">
+                  <button type="button" class="icon-btn" data-act="reset" aria-label="Back to the start"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M3 8a5 5 0 105-5H5M5 1v2.5h2.5" stroke-linecap="round" stroke-linejoin="round" transform="translate(0 .5)"/></svg></button>
+                  <button type="button" class="icon-btn" data-act="prev" aria-label="Previous step"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M10 3.5L5.5 8l4.5 4.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+                  <button type="button" class="icon-btn icon-btn--play" data-act="play" aria-label="Play" aria-pressed="false"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" data-icon="pause" hidden><rect x="4" y="3" width="3" height="10" rx="1"/><rect x="9" y="3" width="3" height="10" rx="1"/></svg><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" data-icon="play"><path d="M5 3.2v9.6a.6.6 0 00.9.5l7.4-4.8a.6.6 0 000-1L5.9 2.7a.6.6 0 00-.9.5z"/></svg></button>
+                  <button type="button" class="icon-btn" data-act="next" aria-label="Next step"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+                </div>
+                <span class="sm-bar__now"><span data-count>1 / 1</span> <b data-title></b></span>
+              </div>
+              <p class="sm-walk__text" aria-live="polite"></p>
+            </div>
+            <div class="sm-panel__state" aria-live="polite"></div>
+          </aside>
+        </div>
+        <p class="sm-code">In the code: <a href="https://github.com/leondavi/NErlNet/blob/master/src_erl/NerlnetApp/src/Bridge/onnWorkers/workerGeneric.erl" rel="noopener"><code class="inline">workerGeneric.erl</code></a></p>
+      </section>
+
+      </div>
+
+      <!-- ===================================================== Sessions -->
+      <section class="gsec" id="sessions" data-toc="Sessions">
+        <div class="gsec__head">
+          <span class="gsec__num" aria-hidden="true">06</span>
+          <h2>Sessions: the life of a device</h2>
+          <p>Before any phase can run, a device needs an experiment. Each deployment is a <b>session</b>: it starts when the experiment files arrive and ends when the experiment is torn down, while Nerlnet keeps running.</p>
+        </div>
+        <div class="sm-card" data-machine="session" data-walk>
+          <div class="sm-fig"></div>
+          <aside class="sm-panel">
+            <div class="sm-walk">
+              <div class="sm-walk__bar sm-bar sm-bar--mini" role="group" aria-label="Walk through, step by step">
+                <div class="sm-bar__btns">
+                  <button type="button" class="icon-btn" data-act="reset" aria-label="Back to the start"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M3 8a5 5 0 105-5H5M5 1v2.5h2.5" stroke-linecap="round" stroke-linejoin="round" transform="translate(0 .5)"/></svg></button>
+                  <button type="button" class="icon-btn" data-act="prev" aria-label="Previous step"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M10 3.5L5.5 8l4.5 4.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+                  <button type="button" class="icon-btn icon-btn--play" data-act="play" aria-label="Play" aria-pressed="false"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" data-icon="pause" hidden><rect x="4" y="3" width="3" height="10" rx="1"/><rect x="9" y="3" width="3" height="10" rx="1"/></svg><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" data-icon="play"><path d="M5 3.2v9.6a.6.6 0 00.9.5l7.4-4.8a.6.6 0 000-1L5.9 2.7a.6.6 0 00-.9.5z"/></svg></button>
+                  <button type="button" class="icon-btn" data-act="next" aria-label="Next step"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+                </div>
+                <span class="sm-bar__now"><span data-count>1 / 1</span></span>
+              </div>
+              <p class="sm-walk__text" aria-live="polite"></p>
+            </div>
+            <div class="sm-panel__state" aria-live="polite"></div>
+          </aside>
+        </div>
+        <p class="sm-code">In the code: <a href="https://github.com/leondavi/NErlNet/blob/master/src_erl/NerlnetApp/src/nerlnetInitiator.erl" rel="noopener"><code class="inline">nerlnetInitiator.erl</code></a> · <a href="https://github.com/leondavi/NErlNet/blob/master/src_erl/NerlnetApp/src/nerlnetDeploy.erl" rel="noopener"><code class="inline">nerlnetDeploy.erl</code></a></p>
+      </section>
+      <!-- ===================================================== Federated server -->
+      <section class="gsec" id="fed-server" data-toc="Federated server">
+        <div class="gsec__head">
+          <span class="gsec__num" aria-hidden="true">07</span>
+          <h2>Federated server: one round after another</h2>
+          <p>In federated learning, workers train on their own data and share what they learned through a server worker (in the examples, <code class="inline">fed_server</code>). The server works in rounds. <a href="https://github.com/leondavi/NErlNet/wiki/Federated-Learning-Explained" rel="noopener">Federated learning, explained</a></p>
+        </div>
+        <div class="sm-card" data-machine="fedServer" data-walk>
+          <div class="sm-fig"></div>
+          <aside class="sm-panel">
+            <div class="sm-walk">
+              <div class="sm-walk__bar sm-bar sm-bar--mini" role="group" aria-label="Walk through, step by step">
+                <div class="sm-bar__btns">
+                  <button type="button" class="icon-btn" data-act="reset" aria-label="Back to the start"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M3 8a5 5 0 105-5H5M5 1v2.5h2.5" stroke-linecap="round" stroke-linejoin="round" transform="translate(0 .5)"/></svg></button>
+                  <button type="button" class="icon-btn" data-act="prev" aria-label="Previous step"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M10 3.5L5.5 8l4.5 4.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+                  <button type="button" class="icon-btn icon-btn--play" data-act="play" aria-label="Play" aria-pressed="false"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" data-icon="pause" hidden><rect x="4" y="3" width="3" height="10" rx="1"/><rect x="9" y="3" width="3" height="10" rx="1"/></svg><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" data-icon="play"><path d="M5 3.2v9.6a.6.6 0 00.9.5l7.4-4.8a.6.6 0 000-1L5.9 2.7a.6.6 0 00-.9.5z"/></svg></button>
+                  <button type="button" class="icon-btn" data-act="next" aria-label="Next step"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+                </div>
+                <span class="sm-bar__now"><span data-count>1 / 1</span></span>
+              </div>
+              <p class="sm-walk__text" aria-live="polite"></p>
+            </div>
+            <div class="sm-panel__state" aria-live="polite"></div>
+          </aside>
+        </div>
+        <p class="sm-code">In the code: <a href="https://github.com/leondavi/NErlNet/blob/master/src_erl/NerlnetApp/src/Bridge/Federated/nerlFedServer.erl" rel="noopener"><code class="inline">nerlFedServer.erl</code></a></p>
+      </section>
+      <!-- ===================================================== Federated client -->
+      <section class="gsec" id="fed-client" data-toc="Federated client">
+        <div class="gsec__head">
+          <span class="gsec__num" aria-hidden="true">08</span>
+          <h2>Federated client: join, train, share</h2>
+          <p>Each client is a worker with a small protocol on top: it joins, trains a few batches, sends its update and waits for the new global model.</p>
+        </div>
+        <div class="sm-card" data-machine="fedClient" data-walk>
+          <div class="sm-fig"></div>
+          <aside class="sm-panel">
+            <div class="sm-walk">
+              <div class="sm-walk__bar sm-bar sm-bar--mini" role="group" aria-label="Walk through, step by step">
+                <div class="sm-bar__btns">
+                  <button type="button" class="icon-btn" data-act="reset" aria-label="Back to the start"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M3 8a5 5 0 105-5H5M5 1v2.5h2.5" stroke-linecap="round" stroke-linejoin="round" transform="translate(0 .5)"/></svg></button>
+                  <button type="button" class="icon-btn" data-act="prev" aria-label="Previous step"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M10 3.5L5.5 8l4.5 4.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+                  <button type="button" class="icon-btn icon-btn--play" data-act="play" aria-label="Play" aria-pressed="false"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" data-icon="pause" hidden><rect x="4" y="3" width="3" height="10" rx="1"/><rect x="9" y="3" width="3" height="10" rx="1"/></svg><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" data-icon="play"><path d="M5 3.2v9.6a.6.6 0 00.9.5l7.4-4.8a.6.6 0 000-1L5.9 2.7a.6.6 0 00-.9.5z"/></svg></button>
+                  <button type="button" class="icon-btn" data-act="next" aria-label="Next step"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+                </div>
+                <span class="sm-bar__now"><span data-count>1 / 1</span></span>
+              </div>
+              <p class="sm-walk__text" aria-live="polite"></p>
+            </div>
+            <div class="sm-panel__state" aria-live="polite"></div>
+          </aside>
+        </div>
+        <p class="sm-code">In the code: <a href="https://github.com/leondavi/NErlNet/blob/master/src_erl/NerlnetApp/src/Bridge/onnWorkers/workerFederatedClient.erl" rel="noopener"><code class="inline">workerFederatedClient.erl</code></a></p>
+      </section>
+      <!-- ===================================================== Links & failover -->
+      <section class="gsec" id="links" data-toc="Links & failover">
+        <div class="gsec__head">
+          <span class="gsec__num" aria-hidden="true">09</span>
+          <h2>Links: health and failover</h2>
+          <p>Every link has a sender that watches it. With <code class="inline">"failover": true</code> on a router and the frame wire, traffic is detoured around a dead link and training goes on. <a href="https://github.com/leondavi/NErlNet/wiki/Router-Policies" rel="noopener">Router policies on the wiki</a></p>
+        </div>
+        <div class="sm-card" data-machine="link" data-walk>
+          <div class="sm-fig"></div>
+          <aside class="sm-panel">
+            <div class="sm-walk">
+              <div class="sm-walk__bar sm-bar sm-bar--mini" role="group" aria-label="Walk through, step by step">
+                <div class="sm-bar__btns">
+                  <button type="button" class="icon-btn" data-act="reset" aria-label="Back to the start"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M3 8a5 5 0 105-5H5M5 1v2.5h2.5" stroke-linecap="round" stroke-linejoin="round" transform="translate(0 .5)"/></svg></button>
+                  <button type="button" class="icon-btn" data-act="prev" aria-label="Previous step"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M10 3.5L5.5 8l4.5 4.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+                  <button type="button" class="icon-btn icon-btn--play" data-act="play" aria-label="Play" aria-pressed="false"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" data-icon="pause" hidden><rect x="4" y="3" width="3" height="10" rx="1"/><rect x="9" y="3" width="3" height="10" rx="1"/></svg><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" data-icon="play"><path d="M5 3.2v9.6a.6.6 0 00.9.5l7.4-4.8a.6.6 0 000-1L5.9 2.7a.6.6 0 00-.9.5z"/></svg></button>
+                  <button type="button" class="icon-btn" data-act="next" aria-label="Next step"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+                </div>
+                <span class="sm-bar__now"><span data-count>1 / 1</span></span>
+              </div>
+              <p class="sm-walk__text" aria-live="polite"></p>
+            </div>
+            <div class="sm-panel__state" aria-live="polite"></div>
+          </aside>
+        </div>
+        <p class="sm-code">In the code: <a href="https://github.com/leondavi/NErlNet/blob/master/src_erl/NerlnetApp/src/nerlLinkSender.erl" rel="noopener"><code class="inline">nerlLinkSender.erl</code></a></p>
+      </section>
+
+
+      <!-- ===================================================== questions -->
+      <section class="gsec" id="questions" data-toc="Questions people ask">
+        <div class="gsec__head">
+          <span class="gsec__num" aria-hidden="true">10</span>
+          <h2>Questions people ask</h2>
+          <p>The situations that send people to this page, and where to look.</p>
+        </div>
+        <div class="faq">
+          <details class="acc">
+            <summary>My run sits on “phase 1” and nothing moves. What is it waiting for?</summary>
+            <div class="acc__body"><p>Usually the main server is still waiting for someone: a source that never sent <code class="inline">dataReady</code>, or a client that never sent <code class="inline">clientReady</code> because one of its workers did not switch. If casting is refused for that reason, the main server’s log says <code class="inline">There are Sources and Clients that are still waiting!</code> followed by their names; read it with <code class="inline">nerlnet run daemon logs</code> on the main server’s device, or in NerlWorld’s Monitor › Daemon logs.</p></div>
+          </details>
+          <details class="acc">
+            <summary>What does “dropped” mean in the statistics?</summary>
+            <div class="acc__body"><p>A batch reached a worker while it was still busy with the previous one (state <code class="inline">wait</code>) and the worker’s <code class="inline">on_wait</code> policy is <code class="inline">block</code>, the default for plain workers. The source is sending faster than the worker can train. Lower the source’s frequency, use a smaller model, or choose <code class="inline">buffer</code>.</p></div>
+          </details>
+          <details class="acc">
+            <summary>My statistics show <code class="inline">nif_timeouts</code>. Is something broken?</summary>
+            <div class="acc__body"><p>No, the backend is slower than the timer: a batch took longer than <code class="inline">workerBatchTimeoutMs</code> (120000 ms by default; <code class="inline">0</code> turns it off). The worker went back to <code class="inline">train</code> in degraded mode and dropped new batches (<code class="inline">batches_dropped_degraded</code>) until the late result arrived (<code class="inline">late_nif_results</code>). Lower the frequency or use a smaller model.</p></div>
+          </details>
+          <details class="acc">
+            <summary>Why does a client never jump straight from training to predict?</summary>
+            <div class="acc__body"><p>Every phase passes through <code class="inline">idle</code>, and the client waits for every worker to confirm each switch. That keeps phases clean: no worker is still training while another already predicts.</p></div>
+          </details>
+          <details class="acc">
+            <summary>A federated round seems stuck. Does one slow device block everyone?</summary>
+            <div class="acc__body"><p>No. At the round’s deadline (<code class="inline">deadline_ms</code>, 30000 ms by default) the server closes the round anyway if at least <code class="inline">min_clients</code> updates arrived, and skips it otherwise. A client that waits too long for the global model carries on after its sync timeout.</p></div>
+          </details>
+          <details class="acc">
+            <summary>Where are these machines in the code?</summary>
+            <div class="acc__body"><p>Under <a href="https://github.com/leondavi/NErlNet/tree/master/src_erl/NerlnetApp/src" rel="noopener"><code class="inline">src_erl/NerlnetApp/src</code></a>; every section links its files. The wiki’s <a href="https://github.com/leondavi/NErlNet/wiki/State-Machines" rel="noopener">State Machines</a> page has the same story with static figures.</p></div>
+          </details>
+        </div>
+      </section>
+
+      <section class="gsec" id="next" data-toc="Next steps" data-toc-n="→">
+        <div class="gsec__head">
+          <span class="gsec__num" aria-hidden="true">→</span>
+          <h2>Next steps</h2>
+          <p>Seen enough of the inside? Put it to work.</p>
+        </div>
+        <div class="grid grid--3">
+          <a class="card" href="get-started.html"><span class="kicker">Try it</span><h3 class="h3">Run your first experiment</h3><p>Install, start Nerlnet and watch these states go by in NerlWorld, in about ten minutes.</p></a>
+          <a class="card" href="index.html#architecture"><span class="kicker">The big picture</span><h3 class="h3">Explore the architecture</h3><p>Every entity, where it runs and how a batch travels, including the remote main server over SSH.</p></a>
+          <a class="card" href="https://github.com/leondavi/NErlNet/wiki/Troubleshooting" rel="noopener"><span class="kicker">Wiki</span><h3 class="h3">Troubleshooting</h3><p>What to check when a phase does not finish.</p></a>
+        </div>
+      </section>
+    </div>
+<!-- FOOTER:start -->
+    <footer class="site-footer">
+      <div class="wrap">
+        <div class="footer__grid">
+          <div class="footer__about">
+            <a class="brand" href="index.html" aria-label="Nerlnet home">
+              <span class="brand__badge"><img src="assets/nerlnet-lockup.svg" alt="" width="100" height="30"></span>
+            </a>
+            <p>An open-source framework for researching and deploying distributed machine learning on IoT and edge devices. Version <span data-version></span>.</p>
+          </div>
+          <div>
+            <h2>Learn</h2>
+            <ul>
+              <li><a href="get-started.html">Get started</a></li>
+              <li><a href="examples.html">Examples</a></li>
+              <li><a href="nerldesigner.html">NerlDesigner guide</a></li>
+              <li><a href="nerlworld.html">NerlWorld guide</a></li>
+              <li><a href="state-machines.html">State machines</a></li>
+            </ul>
+          </div>
+          <div>
+            <h2>Docs</h2>
+            <ul>
+              <li><a href="https://github.com/leondavi/NErlNet/blob/master/docs/Install.md" rel="noopener">Install guide</a></li>
+              <li><a href="https://github.com/leondavi/NErlNet/wiki" rel="noopener">Wiki</a></li>
+              <li><a href="https://github.com/leondavi/NErlNet/wiki/Distributed-Machine-Learning-Explained" rel="noopener">Distributed ML, explained</a></li>
+              <li><a href="https://github.com/leondavi/NErlNet/blob/master/docs/DistributedLearning.md" rel="noopener">Distributed learning reference</a></li>
+              <li><a href="https://github.com/leondavi/NErlNet/blob/master/docs/CHANGELOG.md" rel="noopener">Changelog</a></li>
+              <li><a href="index.html#cite">Cite Nerlnet</a></li>
+            </ul>
+          </div>
+          <div>
+            <h2>Community</h2>
+            <ul>
+              <li><a href="https://github.com/leondavi/NErlNet" rel="noopener">GitHub</a></li>
+              <li><a href="https://discord.gg/xwBTbzER" rel="noopener">Discord</a></li>
+              <li><a href="https://github.com/leondavi/NErlNet/blob/master/docs/CONTRIBUTING.md" rel="noopener">Contributing</a></li>
+              <li><a href="https://github.com/leondavi/NErlNet/blob/master/docs/CODE_OF_CONDUCT.md" rel="noopener">Code of conduct</a></li>
+            </ul>
+          </div>
+        </div>
+        <div class="footer__legal">
+          <span>Nerlnet is free software released under the <a href="https://github.com/leondavi/NErlNet/blob/master/LICENSE" rel="noopener">GNU General Public License v3.0</a>.</span>
+          <span>© David Leon.</span>
+        </div>
+      </div>
+    </footer>
+<!-- FOOTER:end -->
+  </main>
+  </div>
+</body>
+</html>

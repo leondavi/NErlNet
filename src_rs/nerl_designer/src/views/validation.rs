@@ -110,6 +110,18 @@ impl ValidationView {
                     ui.label(
                         RichText::new("\u{E182}  Everything checks out — the project is ready to run.").size(15.0).color(palette::SUCCESS),
                     );
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if tw::primary_button(ui, &format!("{}  Run in NerlWorld", nerl_theme::icons::GLOBE_HEMISPHERE_WEST))
+                            .on_hover_text("Save the project and open it in NerlWorld, which starts Nerlnet and runs the experiment")
+                            .clicked()
+                        {
+                            st.request_command = Some(crate::palette_cmd::Command::RunInWorld);
+                        }
+                        if st.dirty() && ui.button(format!("{}  Save", nerl_theme::icons::FLOPPY_DISK)).clicked() {
+                            st.request_command = Some(crate::palette_cmd::Command::Save);
+                        }
+                    });
                 });
                 return;
             }

@@ -308,15 +308,27 @@ set. The secret itself never goes into the unit file: a `NERLNET_TOKEN` given wi
 stored in `$NERLNET_STATE_DIR/token` (mode 600), and the unit points to that file.
 
 **What is not covered.** The entities' own ports (the data plane: batches, results, statistics)
-are not authenticated; checking a token on every batch would cost too much. Keep the entity ports
+are not authenticated; checking a token on every batch would cost too much. This includes the
+main server's port: only its `/restart`, `/saveModels` and `/loadModels` need the token, while the
+phase and data requests of the ApiServer (`/clientsPhaseUpdate`, `/startCasting`, `/updateCSV`,
+statistics) are accepted like the sources' and clients' own routes, which take the same requests.
+Request bodies on these ports are not size limited either (model weights pass through routers). Keep the entity ports
 and 8484 inside the cluster network (see the firewall notes below). A configured token file that
-cannot be read makes the device refuse every control request instead of silently accepting them.
+cannot be read, is empty or has a blank first line (or a secret longer than 4096 bytes) makes the
+device refuse every control request instead of silently accepting them. The secret is compared as
+bytes, blanks around it removed; a token file that other users can read is reported in the log.
 
 **Built-in limits that are always on.** The DC and conn files are checked before they are parsed:
 at most 16384 distinct names and values per deployment (`NERLNET_DC_MAX_NAMES`), and a deployment
 that would fill the node's atom table is refused with "restart this node" instead of crashing the
 VM. In `/sendJsons`, a form field may be at most 64 KiB and the dc/conn JSONs at most 16 MiB each.
-Model files may be at most 8 GiB (`NERLNET_UPLOAD_MAX_FILE_MB`). Anything larger gets `413`.
+Model files may be at most 8 GiB (`NERLNET_UPLOAD_MAX_FILE_MB`), one request may hold at most 256
+parts (`NERLNET_UPLOAD_MAX_PARTS`) and 16 GiB in all (`NERLNET_UPLOAD_MAX_TOTAL_MB`). Anything larger
+gets `413`. An upload is received into a private staging directory and replaces the files of the
+running session only once it is complete, so a rejected upload changes nothing on the device. A
+device receives one upload at a time: a second `/sendJsons` while one is being received gets
+`409 {"error":"upload_in_progress"}`. Failure reasons in `GET /status` (`lastError`,
+`entityFailures`) never show local paths.
 
 ## Firewall notes
 

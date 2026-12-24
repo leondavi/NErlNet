@@ -337,6 +337,25 @@ fn counts_use_real_plurals() {
     assert!(bad.is_empty(), "\n{}", bad.join("\n"));
 }
 
+#[test]
+fn no_parenthesised_plurals_in_messages() {
+    // "3 run(s)" reads as unfinished: nerl_theme::text::plural says "3 runs" / "1 run"
+    let mut bad = Vec::new();
+    for (p, text) in sources() {
+        let n = name(&p);
+        for (i, l) in code_lines(&text) {
+            // inside a string literal: an odd number of quotes before it
+            let hit = l
+                .match_indices("(s)")
+                .any(|(k, _)| k > 0 && l.as_bytes()[k - 1].is_ascii_alphabetic() && l[..k].matches('"').count() % 2 == 1);
+            if hit {
+                bad.push(format!("{n}:{i}: {} (use nerl_theme::text::plural)", l.trim()));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "\n{}", bad.join("\n"));
+}
+
 // ----- A-11: page backgrounds stay on the page ---------------------------------
 
 #[test]
@@ -409,5 +428,15 @@ fn logo_halo_and_shadow_fit_their_room() {
             assert!(!out.shapes.is_empty(), "{mode:?} {size:?}: nothing painted");
             assert!(room.expand(0.6).contains_rect(painted), "{mode:?} {size:?} {shape:?}: paints {painted:?} outside its room {room:?}");
         }
+    }
+}
+
+#[test]
+fn help_buttons_stay_small_in_both_themes() {
+    for dark in [true, false] {
+        let w = nerl_theme::text::headless_frames(dark, vec2(600.0, 200.0), 2, |ui| {
+            widgets::help(ui, "A plain explanation.", "Glossary").rect.width()
+        });
+        assert!(w > 4.0 && w <= 26.0, "help button is {w} wide");
     }
 }

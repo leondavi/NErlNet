@@ -21,6 +21,7 @@
   <meta property="og:image:alt" content="The Nerlnet logo next to the words: Distributed machine learning, on real devices.">
   <link rel="preload" href="assets/fonts/Inter-Regular.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="assets/fonts/Inter-SemiBold.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/fonts/JetBrainsMono-Regular.woff2" as="font" type="font/woff2" crossorigin>
   <script src="js/boot.js"></script>
   <link rel="stylesheet" href="css/styles.css">
   <script type="module" src="js/get-started.js"></script>
@@ -84,6 +85,12 @@
               <span class="page__text"><b>NerlWorld</b><small>Run, monitor &amp; compare</small></span>
             </a>
           </li>
+          <li class="page" data-page="state-machines">
+            <a class="page__link" href="state-machines.html">
+              <span class="page__icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="1.8" y="7" width="7" height="6" rx="3"/><rect x="11.2" y="7" width="7" height="6" rx="3"/><path d="M5.3 7V5.2c0-1 .8-1.7 1.7-1.7h6c1 0 1.7.8 1.7 1.7V7M14.7 13v1.8c0 1-.8 1.7-1.7 1.7H7c-1 0-1.7-.8-1.7-1.7V13" stroke-linecap="round"/></svg></span>
+              <span class="page__text"><b>State machines</b><small>What each entity is doing</small></span>
+            </a>
+          </li>
         </ol>
       </nav>
       <p class="rail__label" id="rail-res">Resources</p>
@@ -127,7 +134,7 @@
         <div class="page-hero__grid">
           <nav class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">Nerlnet</a><span aria-hidden="true">/</span><span>Get started</span></nav>
           <h1>From zero to a first result, <span class="grad">in three steps.</span></h1>
-          <p class="lede">Install Nerlnet with one command, start it on this machine, and run a small example in NerlWorld. You will watch four models train side by side and see how each one did. One computer is enough: macOS, Ubuntu or Debian.</p>
+          <p class="lede">You have one computer and about ten minutes. Install Nerlnet with one command, start it, and run a small example in NerlWorld: you will watch four models train side by side and see how each one did. macOS, Ubuntu or Debian is all you need.</p>
           <ol class="gs-path" aria-label="The three steps">
             <li><a href="#install"><span class="n">1</span>Install</a></li>
             <li><a href="#start-nerlnet"><span class="n">2</span>Start Nerlnet</a></li>
@@ -308,6 +315,7 @@ bash install.sh</code></pre></div>
 <pre class="hl" data-lang="bash" tabindex="0"><code>nerlnet run daemon status     # running? PID, ports, log file
 nerlnet run daemon logs -f    # follow the log
 nerlnet run daemon stop       # when you are done</code></pre></div>
+          <p class="see"><b>What you’ll see:</b> the command returns once Nerlnet listens. <code class="inline">nerlnet run daemon status</code> then says it is running, with its process id, ports and log file.</p>
         </div>
       </section>
 
@@ -337,6 +345,7 @@ nerlnet run daemon stop       # when you are done</code></pre></div>
             <li><span><b>Validation</b> — “ready to run”, or the errors and warnings with hints.</span></li>
             <li><span><b>Machines</b> — “1/1 machines up” once the Nerlnet you started in step 2 answers.</span></li>
           </ol>
+          <p class="see"><b>What you’ll see:</b> “1/1 machines up”, then a timeline of the run (send configs, ship data, set the phase, stream batches, collect results) with live loss and accuracy. When it finishes, <em>Results</em> shows the loss of each of the four workers, accuracy, F1 and the confusion matrix, and every message and byte on the wire. The example’s README lists the results it should give, so you know it worked.</p>
           <p class="muted small">Installed somewhere else with <code>--dir</code>, or from your own clone? Run the command from that folder. The <a href="nerlworld.html">NerlWorld guide</a> explains every step of the window.</p>
           <div>
             <details class="acc">
@@ -395,10 +404,36 @@ train_stats.get_loss_ts(plot=True)</code></pre></div>
         </div>
       </section>
 
+      <!-- ===================================================== Questions -->
+      <section class="gsec" id="questions" data-toc="Questions people ask">
+        <div class="gsec__head">
+          <span class="gsec__num" aria-hidden="true">05</span>
+          <h2>Questions people ask</h2>
+          <p>What first-time users usually wonder, right after their first run.</p>
+        </div>
+        <div class="faq">
+          <details class="acc">
+            <summary>Did it work? How do I know?</summary>
+            <div class="acc__body"><p>The run ends with both phases done and Results filled in. Compare the accuracy with the results listed in <code class="inline">examples/local_single_machine/README.md</code>. Curious what each part was doing during the run? The <a href="state-machines.html">State machines</a> page plays one phase step by step.</p></div>
+          </details>
+          <details class="acc">
+            <summary>Do I need a GPU?</summary>
+            <div class="acc__body"><p>No. The single-machine example runs on the CPU. libtorch workers can also use CUDA or Apple MPS and ONNX Runtime workers CUDA or CoreML when you set it in the model.</p></div>
+          </details>
+          <details class="acc">
+            <summary>Can I try my own dataset?</summary>
+            <div class="acc__body"><p>Yes. Point the experiment flow at your CSV (in NerlWorld’s Setup, or in the <code class="inline">exp_</code> file), match the model’s input and label shapes, and run again. NerlDesigner checks the shapes as you edit.</p></div>
+          </details>
+          <details class="acc">
+            <summary>I want the run on a stronger machine, but to watch from my laptop.</summary>
+            <div class="acc__body"><p>Since 1.7.3 NerlWorld can drive a main server on another computer over SSH, and the run survives a dropped connection. See <a href="nerlworld.html#remote">The main server on another computer</a>.</p></div>
+          </details>
+        </div>
+      </section>
       <!-- ===================================================== 05 Uninstall -->
       <section class="gsec" id="uninstall" data-toc="Uninstall">
         <div class="gsec__head">
-          <span class="gsec__num" aria-hidden="true">05</span>
+          <span class="gsec__num" aria-hidden="true">06</span>
           <h2>Uninstall</h2>
           <p>Removes what the installer created in your home folder. System packages it installed with Homebrew or <code class="inline nowrap">apt-get</code> stay.</p>
         </div>
@@ -414,7 +449,7 @@ nerlnet uninstall --purge     # also deletes ~/.nerlnet, state and cache (asks f
       <!-- ===================================================== 06 Troubleshooting -->
       <section class="gsec" id="troubleshooting" data-toc="Troubleshooting">
         <div class="gsec__head">
-          <span class="gsec__num" aria-hidden="true">06</span>
+          <span class="gsec__num" aria-hidden="true">07</span>
           <h2>Troubleshooting</h2>
           <p><code class="inline">nerlnet doctor</code> prints a fix for every problem it finds. The usual first-install snags:</p>
         </div>
@@ -474,6 +509,7 @@ nerlnet uninstall --purge     # also deletes ~/.nerlnet, state and cache (asks f
               <li><a href="examples.html">Examples</a></li>
               <li><a href="nerldesigner.html">NerlDesigner guide</a></li>
               <li><a href="nerlworld.html">NerlWorld guide</a></li>
+              <li><a href="state-machines.html">State machines</a></li>
             </ul>
           </div>
           <div>

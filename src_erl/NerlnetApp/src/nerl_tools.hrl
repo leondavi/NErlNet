@@ -50,6 +50,8 @@
 %% read_full_body/1: chunk size and the time cowboy waits for each chunk
 -define(HTTP_BODY_CHUNK_BYTES, 64*1000*1000).
 -define(HTTP_BODY_PERIOD_MS, 600000). % 10 minutes (large model weights on slow links)
+%% one log message is cut at this many characters (nerl_tools:log_formatter/0)
+-define(LOG_MAX_MESSAGE_CHARS, 65536).
 %% httpc request timeout between entities
 -define(HTTP_REQUEST_TIMEOUT_MS, 600000).
 %% /sendJsons destinations (nerl_tools:safe_upload_path/1), logical: the dc/conn
@@ -67,6 +69,14 @@
 -define(UPLOAD_MAX_JSON_BYTES, 16 * 1024 * 1024).
 -define(UPLOAD_MAX_FILE_MB_DEFAULT, 8192).
 -define(UPLOAD_MAX_FILE_MB_ENV, "NERLNET_UPLOAD_MAX_FILE_MB").
+%% one /sendJsons request in all: parts (form fields and files) and bytes
+-define(UPLOAD_MAX_PARTS_DEFAULT, 256).
+-define(UPLOAD_MAX_PARTS_ENV, "NERLNET_UPLOAD_MAX_PARTS").
+-define(UPLOAD_MAX_TOTAL_MB_DEFAULT, 16384).
+-define(UPLOAD_MAX_TOTAL_MB_ENV, "NERLNET_UPLOAD_MAX_TOTAL_MB").
+%% /sendJsons uploads are received below <runtime>/upload/<id>/ (jsonHandler)
+-define(UPLOAD_STAGE_DIR, "upload").
+-define(UPLOAD_READY_SUFFIX, ".ready"). % a complete upload, waiting for the initiator
 %% max inflated size of a zlib CSV piece of a source (main server v1 body, source /csv)
 -define(CSV_PIECE_MAX_INFLATED_BYTES, (1 bsl 30)).
 

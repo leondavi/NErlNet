@@ -8,11 +8,12 @@ no CDN and no analytics — the folder can be served as-is.
 
 | Page | What it shows |
 |---|---|
-| `index.html` | Overview: hero with the interactive cluster model, a plain-language introduction to distributed learning (who it is for, paths for students, researchers and engineers, the first ten minutes), a batch's journey from a sensor to a result, why Nerlnet, the architecture explorer (NerlWorld and several routers included; a stacked layout on phones) with the routing_ring example as "a cluster in three files", workflow, capabilities, desktop apps, examples teaser, get started, citation and community |
+| `index.html` | Overview: hero (what Nerlnet is for and who it is for, "Start in 10 minutes") with the interactive cluster model drawn as bubble spheres, a band of facts about the project (research origin, GPL-3.0, real runs, cloud grants), "Your first experiment" in four steps with app screenshots and what you will see, a plain-language introduction, a batch's journey, why Nerlnet, the architecture explorer (bubbles and tubes; a "press Run" walk-through; the 1.7.3 remote main server over SSH with a dropped connection and a reattach; a stacked layout on phones) with the routing_ring example, workflow, capabilities (with the remote controller), desktop apps, examples teaser, get started, questions, citation and community |
 | `get-started.html` | From zero to a first result: the one-line installer (OS detected in the browser pre-selects the macOS / Ubuntu / Debian notes; what the guided installer asks; non-interactive and manual variants), starting Nerlnet, the first experiment in NerlWorld, what's next, uninstall and troubleshooting |
 | `examples.html` | Gallery of the repository's examples — what each shows, its files, how to run it (NerlWorld, Python/Jupyter, NerlDesigner) and documented results only |
 | `nerldesigner.html` | Step-by-step NerlDesigner guide with annotated screenshots |
-| `nerlworld.html` | Step-by-step NerlWorld guide with annotated screenshots |
+| `nerlworld.html` | Step-by-step NerlWorld guide with annotated screenshots, including the main server on another computer over SSH (1.7.3) |
+| `state-machines.html` | Interactive state machines: one training phase played on a shared timeline (main server, source, client, worker, in step), the four detailed machines, and walk-throughs of sessions, the federated server and client, and link health and failover; real message names from `src_erl` |
 
 ## Navigation model
 
@@ -37,7 +38,7 @@ starts paused).
 
 ```
 website/
-├── index.html · get-started.html · examples.html · nerldesigner.html · nerlworld.html
+├── index.html · get-started.html · examples.html · nerldesigner.html · nerlworld.html · state-machines.html
 ├── css/styles.css        # design system: tokens (dark + light), rail, components, pages
 ├── js/
 │   ├── version.js        # THE version shown on the site (see below)
@@ -47,13 +48,17 @@ website/
 │   ├── main.js           # landing page: citation, policy matrix, architecture, cluster model
 │   ├── get-started.js    # Get started page: pre-selects the OS panel (loaded before site.js)
 │   ├── hero-sim.js       # interactive canvas model of a Nerlnet cluster (loaded when idle)
-│   ├── architecture.js   # interactive architecture explorer (SVG + details panel)
+│   ├── architecture.js   # architecture explorer: bubbles and tubes, run walk-through, remote (SSH) view (lazy-loaded)
+│   ├── bubbles.js        # the figures' visual language in SVG: bubble spheres, glassy tubes, state pills, pulses
+│   ├── sm-data.js        # the state machines as data (states, transitions, message names, the shared timeline)
+│   ├── state-machines.js # the State machines page: lanes, timeline player, clickable machines, walk-throughs
 │   ├── highlight.js      # tiny syntax highlighter (python, bash, json, yaml, bibtex)
 │   └── citation.js       # BibTeX / APA / CFF generated from CITATION.cff data
 ├── assets/
 │   ├── fonts/            # Inter + JetBrains Mono (Latin subset woff2, SIL OFL; from src_rs/assets/fonts)
 │   ├── shots/            # app screenshots (WebP; NerlDesigner 1440×872, NerlWorld 1440×854; status bar / footer cropped)
 │   │                     #   nd-*: NerlDesigner pages · nw-*: NerlWorld steps · ex-*: each example opened in NerlDesigner
+│   │                     #   nw-remote-controller(-light): Doctor › Main server connection in SSH mode (1440×1100 capture, card cropped)
 │   ├── nerlnet-mark.svg          # the mark, original colours, white gaps, thin black outer ring, transparent outside
 │   ├── nerlnet-mark-on-dark.svg  # the same ringed mark (kept for links; identical to nerlnet-mark.svg)
 │   ├── nerlnet-logo.svg          # mark + wordmark (NERL black, NET crimson), stacked like the raster logo
@@ -86,7 +91,7 @@ from the same values.
 
 The rail and footer markup is identical on every page (between the
 `<!-- RAIL:start -->` / `<!-- RAIL:end -->` and `<!-- FOOTER:start -->` /
-`<!-- FOOTER:end -->` markers). When you change it, change all five pages the same way (and keep the page order in
+`<!-- FOOTER:end -->` markers). When you change it, change all six pages the same way (and keep the page order in
 `js/boot.js` in step with the rail).
 The current page and its table of contents are set by `site.js` from
 `<body data-page="…">` and the page's `data-toc` sections.
@@ -112,6 +117,21 @@ NerlDesigner shows the demonstration hosts of its snapshot mode.
 
 Annotated screenshots place numbered `.pin` elements with `--x` / `--y` percentages over
 the image and explain them in a matching `.legend-list`.
+
+## Bubbles, tubes and state machines
+
+`js/bubbles.js` draws entities as the apps' half-transparent bubble spheres (geometry and opacities of
+`docs/tools/nerl_figure_style.py`, colours of `src_rs/nerl_theme/src/palette.rs`) and links as glassy
+tubes. One shared `<defs>` block is injected per page; theme-dependent opacities are the `--bb-*`
+custom properties in `css/styles.css`. The architecture explorer and the State machines page use it;
+the hero model draws the same spheres on its canvas.
+
+The facts of `js/sm-data.js` come from `src_erl/NerlnetApp` (clientStatem, sourceStatem,
+workerGeneric, mainGenserver, nerlnetInitiator / nerlnetDeploy, nerlFedServer, workerFederatedClient,
+nerlLinkSender), as on the wiki's State-Machines page; re-check them when those modules change. Label
+positions are hand-placed (`at: [x, y, anchor]`); below 640 px each machine is shown as a list of
+states instead of a diagram. Everything is operable with the keyboard, and with reduced motion
+nothing autoplays and no pulse travels (the current state and transition are still highlighted).
 
 ## The hero simulation
 

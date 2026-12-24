@@ -18,7 +18,7 @@ use crate::proc::Waker;
 use crate::results::history::{self, RunEntry};
 use crate::run::prepare::{prepare, PrepareInput};
 use crate::run::sweep::Variant;
-use crate::run::{Outcome, RunController, RunNotice};
+use crate::run::{Outcome, RunController, RunNotice, RunState};
 use crate::settings::AppSettings;
 use crate::task::{take_done, Task};
 use crate::views;
@@ -61,8 +61,12 @@ pub struct LaunchOptions {
     pub python: Option<PathBuf>,
     /// `--theme dark|light`: theme for this session only (not saved).
     pub theme: Option<ThemeMode>,
+    /// `--controller ssh://[user@]host[:port]`: main server connection for this session (not saved).
+    pub controller: Option<String>,
     /// `--dialog about`: open the About window at start-up (docs / screenshots).
     pub about: bool,
+    /// `--dialog NAME`: the window opened at start-up (about, shortcuts, palette, stop-on-host).
+    pub dialog: Option<String>,
 }
 
 /// What `--run` / `--sweep` start once the start-up facts (build info) are known.
@@ -87,6 +91,100 @@ impl SweepRun {
     pub fn remaining(&self) -> usize {
         self.variants.len().saturating_sub(self.next)
     }
+}
+
+/// A run of the main server host (Runs › Remote runs).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RemoteRunEntry {
+    pub run_id: String,
+    /// running | finished | exited | staged
+    pub state: String,
+    pub alive: bool,
+    pub ok: Option<bool>,
+    pub cancelled: bool,
+    pub started_at: String,
+    /// The computer that started it.
+    pub ui_host: String,
+    pub has_results: bool,
+    /// Its run folder in this workspace, if any.
+    pub local: Option<PathBuf>,
+}
+
+/// Fetch a remote run's results (and, for a run without a local folder, its configs and a
+/// manifest) into the workspace. Blocking.
+fn fetch_remote_into(
+    spec: &crate::remote::RemoteSpec,
+    run_id: &str,
+    local: Option<PathBuf>,
+    results_root: &Path,
+    entry: &RemoteRunEntry,
+) -> Result<String, String> {
+    let fresh = local.is_none();
+    let dir = local.unwrap_or_else(|| results_root.join(run_id));
+    let files = crate::remote::fetch::fetch_run(spec, run_id, &dir, fresh)?;
+    let status = if entry.cancelled {
+        "cancelled"
+    } else if entry.ok == Some(false) {
+        "failed"
+    } else {
+        "completed"
+    };
+    let manifest_path = dir.join("manifest.json");
+    let mut m: crate::results::model::Manifest = std::fs::read_to_string(&manifest_path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    if fresh {
+        let exp: serde_json::Value = std::fs::read_to_string(dir.join("configs/exp.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        m.experiment_name = exp["experimentName"].as_str().unwrap_or(run_id).to_string();
+        m.created_at = entry.started_at.clone();
+        m.nerlworld_version = crate::buildinfo::NERLWORLD_VERSION.into();
+        m.notes.push(format!(
+            "fetched from {} (started from {})",
+            spec.target.label(),
+            entry.ui_host
+        ));
+        for (kind, name) in [
+            ("dc", "dc.json"),
+            ("conn", "conn.json"),
+            ("exp", "exp.json"),
+        ] {
+            m.configs.push(crate::results::model::ManifestFile {
+                kind: kind.into(),
+                source: format!("{}:{run_id}/{name}", spec.target.host),
+                copy: format!("configs/{name}"),
+                sha256: std::fs::read(dir.join("configs").join(name))
+                    .map(|b| crate::run::prepare::sha256_hex(&b))
+                    .unwrap_or_default(),
+            });
+        }
+    }
+    if m.status.is_empty() || !matches!(m.status.as_str(), "completed" | "failed" | "cancelled") {
+        m.status = status.into();
+    }
+    if m.finished_at.is_empty() {
+        m.finished_at = chrono::Local::now().to_rfc3339();
+    }
+    m.controller = serde_json::json!({"mode": "ssh", "host": spec.target.host, "user": spec.target.user,
+        "port": spec.target.port, "run_id": run_id, "fetched": true});
+    crate::results::export::write_manifest(&dir, &m)?;
+    if let Some(mut rec) = crate::run::controller::RemoteRecord::load(&dir) {
+        rec.state = "finished".into();
+        if let Ok(text) = serde_json::to_string_pretty(&rec) {
+            let _ = crate::config::write_atomic(
+                &dir.join(crate::run::controller::REMOTE_RECORD),
+                &text,
+            );
+        }
+    }
+    Ok(format!(
+        "Fetched {} of {run_id} into {}",
+        nerl_theme::text::plural(files.len(), "file"),
+        crate::paths::display(&dir)
+    ))
 }
 
 /// Result of loading a run folder in the background: (folder, record + manifest or error).
@@ -173,7 +271,16 @@ pub struct NerlWorldApp {
     pub results: ResultsState,
     pub compare: CompareState,
     pub doctor_checks: Vec<Check>,
-    doctor_task: Option<Task<Vec<Check>>>,
+    doctor_task: Option<Task<(Vec<Check>, Option<doctor::RemoteFacts>)>>,
+    /// What the Doctor learned about the main server host (remote controller).
+    pub remote_facts: Option<doctor::RemoteFacts>,
+    /// `--controller`: the main server connection of this session (wins over the workspace's).
+    pub controller_override: Option<String>,
+    /// Runs › Remote runs: the runs of the main server host (`nerlnet bridge runs --json`).
+    pub remote_runs: Option<Result<Vec<RemoteRunEntry>, String>>,
+    remote_runs_task: Option<Task<Result<serde_json::Value, String>>>,
+    /// Fetch results / Stop of a remote run: (run id, message or error).
+    remote_action: Option<Task<(String, Result<String, String>)>>,
     pub doctor_ran_at: Option<Instant>,
     pub toasts: Toasts,
     pub app_log: LogBuffer,
@@ -209,6 +316,11 @@ pub struct NerlWorldApp {
     pub session_reports: Vec<DeviceReport>,
     /// Session ids NerlWorld deployed (seen on the devices during its runs).
     pub our_sessions: std::collections::HashSet<String>,
+    /// Run experiment started Nerlnet on the managed devices first: the run
+    /// starts once they listen (see [`NerlWorldApp::run_now`]).
+    pub launching_for_run: Option<Instant>,
+    /// Command palette (⌘K) and keyboard shortcuts window.
+    pub palette: views::palette::CommandPalette,
 }
 
 impl NerlWorldApp {
@@ -271,6 +383,11 @@ impl NerlWorldApp {
             compare: CompareState::default(),
             doctor_checks: Vec::new(),
             doctor_task: None,
+            remote_facts: None,
+            controller_override: launch.controller.clone(),
+            remote_runs: None,
+            remote_runs_task: None,
+            remote_action: None,
             doctor_ran_at: None,
             toasts: Toasts::default(),
             app_log: LogBuffer::default(),
@@ -305,6 +422,11 @@ impl NerlWorldApp {
             session_task: None,
             session_reports: Vec::new(),
             our_sessions: Default::default(),
+            launching_for_run: None,
+            palette: views::palette::CommandPalette::opened(
+                launch.dialog.as_deref() == Some("palette"),
+                launch.dialog.as_deref() == Some("shortcuts"),
+            ),
             settings,
             repo,
             python,
@@ -341,6 +463,9 @@ impl NerlWorldApp {
         if let Some(tab) = launch.results_tab {
             app.results.tab = tab;
         }
+        if launch.dialog.as_deref() == Some("stop-on-host") {
+            app.ui.confirm_stop_on_host = Some(String::new());
+        }
         app
     }
 
@@ -361,7 +486,29 @@ impl NerlWorldApp {
                 self.toasts
                     .info(format!("Workspace “{}” opened", ws.name()));
                 self.monitor.rules = ws.file.alerts.clone();
+                self.ui.remote_runs_auto_checked = false;
                 self.workspace = Some(ws);
+                if self.controller().is_remote() {
+                    let pending: Vec<String> = self
+                        .local_remote_records()
+                        .into_iter()
+                        .filter(|(_, r)| r.pending())
+                        .map(|(_, r)| r.run_id)
+                        .collect();
+                    if !pending.is_empty() {
+                        let what = if pending.len() == 1 {
+                            "1 remote run of this workspace may still be".to_string()
+                        } else {
+                            format!(
+                                "{} remote runs of this workspace may still be",
+                                pending.len()
+                            )
+                        };
+                        self.toasts.info(format!(
+                            "{what} on the main server host – Runs › Remote runs"
+                        ));
+                    }
+                }
                 self.reload_configs();
                 self.refresh_history();
                 self.results = ResultsState::default();
@@ -528,9 +675,9 @@ impl NerlWorldApp {
             "session",
             "",
             format!(
-                "{} requested on {} device(s)",
+                "{} requested on {}",
                 action.label(),
-                targets.len()
+                nerl_theme::text::plural(targets.len(), "device")
             ),
             crate::console::Level::Info,
         );
@@ -570,11 +717,26 @@ impl NerlWorldApp {
     fn recompute_findings(&mut self) {
         let mut f = self.configs.model_findings();
         let csv_path = self.csv_for.clone();
+        let controller = self.controller();
+        let label = self
+            .remote_target()
+            .map(|(_, t)| t.label())
+            .unwrap_or_default();
+        let facts_ips = self
+            .remote_facts
+            .as_ref()
+            .filter(|r| r.label == label && !r.ips.is_empty())
+            .map(|r| r.ips.clone());
         let env = ExecEnv {
             local_ips: &self.local_ips,
             csv_path: csv_path.as_deref(),
             csv: self.csv_info.as_ref(),
             repo: &self.repo,
+            remote: controller.is_remote().then(|| exec_checks::RemoteEnv {
+                label: &label,
+                ips: facts_ips.as_deref(),
+                dataset_on_host: controller.ssh.csv_location == crate::remote::CsvLocation::Remote,
+            }),
         };
         if self.configs.is_loaded(Kind::Dc) || self.configs.is_loaded(Kind::Exp) {
             f.extend(exec_checks::check(&self.configs, &env));
@@ -615,14 +777,276 @@ impl NerlWorldApp {
         if self.doctor_task.is_some() {
             return;
         }
+        let controller = self.controller();
+        let remote = controller.is_remote().then(|| {
+            let api = self.effective_dc().and_then(|dc| {
+                let dev = dc.api_device().and_then(|i| dc.devices.get(i))?;
+                Some((dev.ipv4.trim().to_string(), dc.api_server.port.trim().to_string()))
+            });
+            doctor::RemoteDoctor {
+                target: self
+                    .remote_target()
+                    .map(|(_, t)| t)
+                    .ok_or_else(|| "no SSH host: set it in the main server connection, or place the main server on a device".to_string()),
+                settings: controller.clone(),
+                api,
+                local_version: self.local_nerlnet_version(),
+            }
+        });
         let input = DoctorInput {
             repo: self.repo.clone(),
             python: self.python.clone(),
             local_ips: self.local_ips.clone(),
+            remote,
         };
         self.doctor_task = Some(Task::spawn(self.waker.clone(), move || {
-            doctor::run_all(&input)
+            doctor::run_with_remote(&input)
         }));
+    }
+
+    /// The main server connection in effect: `--controller` for this session, else the workspace's.
+    pub fn controller(&self) -> crate::remote::ControllerSettings {
+        let mut c = self
+            .workspace
+            .as_ref()
+            .map(|w| w.file.controller.clone())
+            .unwrap_or_default();
+        if let Some(url) = &self.controller_override {
+            let _ = c.apply_url(url); // validated when parsed
+        }
+        c
+    }
+
+    /// The SSH target of the main server connection (defaults from the main
+    /// server's device); `None` in local mode or without any host.
+    pub fn remote_target(
+        &self,
+    ) -> Option<(
+        crate::remote::ControllerSettings,
+        crate::remote::ssh::SshTarget,
+    )> {
+        let c = self.controller();
+        if !c.is_remote() {
+            return None;
+        }
+        let dc = self.effective_dc();
+        let device = dc.as_ref().and_then(|dc| {
+            let d = dc.main_server_device().and_then(|i| dc.devices.get(i))?;
+            let launch = self
+                .workspace
+                .as_ref()
+                .map(|w| w.device_ref(&d.name))
+                .unwrap_or_default();
+            Some((d.ipv4.clone(), launch))
+        });
+        let t = c.target(device.as_ref().map(|(ip, l)| (ip.as_str(), l)));
+        (!t.host.is_empty()).then_some((c, t))
+    }
+
+    /// The validated SSH connection of the remote controller.
+    pub fn remote_spec(&mut self) -> Result<crate::remote::RemoteSpec, String> {
+        let Some((c, target)) = self.remote_target() else {
+            return Err("Main server connection: set the SSH host (Doctor › Main server connection) or place the main server on a device".into());
+        };
+        match c.validate(&target) {
+            Ok(warnings) => {
+                for w in warnings {
+                    self.app_log.warn("remote", w);
+                }
+            }
+            Err(e) => return Err(format!("Main server connection: {e}")),
+        }
+        Ok(crate::remote::RemoteSpec {
+            nerlnet: c.remote_nerlnet(),
+            settings: c.ssh.clone(),
+            target,
+            repo: self.repo.clone(),
+        })
+    }
+
+    /// Run folders of this workspace with a `remote.json` (detached remote runs), newest first.
+    pub fn local_remote_records(&self) -> Vec<(PathBuf, crate::run::controller::RemoteRecord)> {
+        let Some(ws) = &self.workspace else {
+            return Vec::new();
+        };
+        let mut out: Vec<(PathBuf, crate::run::controller::RemoteRecord)> =
+            std::fs::read_dir(ws.results_dir())
+                .into_iter()
+                .flatten()
+                .filter_map(Result::ok)
+                .filter_map(|e| {
+                    let dir = e.path();
+                    crate::run::controller::RemoteRecord::load(&dir).map(|r| (dir, r))
+                })
+                .collect();
+        out.sort_by(|a, b| b.0.cmp(&a.0));
+        out
+    }
+
+    /// Runs › Remote runs › Check the host: `nerlnet bridge runs --json`.
+    pub fn check_remote_runs(&mut self) {
+        if self.remote_runs_task.is_some() {
+            return;
+        }
+        let spec = match self.remote_spec() {
+            Ok(s) => s,
+            Err(e) => {
+                self.remote_runs = Some(Err(e));
+                return;
+            }
+        };
+        self.remote_runs_task = Some(Task::spawn(self.waker.clone(), move || {
+            crate::remote::admin(&spec, &["runs", "--json"], Duration::from_secs(60))
+        }));
+    }
+
+    pub fn remote_runs_checking(&self) -> bool {
+        self.remote_runs_task.is_some()
+    }
+
+    fn remote_entries(&self, v: &serde_json::Value) -> Vec<RemoteRunEntry> {
+        let local = self.local_remote_records();
+        let mut out: Vec<RemoteRunEntry> = v["runs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|r| {
+                let run_id = r["run_id"].as_str().unwrap_or("").to_string();
+                RemoteRunEntry {
+                    local: local
+                        .iter()
+                        .find(|(_, x)| x.run_id == run_id)
+                        .map(|(d, _)| d.clone()),
+                    run_id,
+                    state: r["state"].as_str().unwrap_or("").to_string(),
+                    alive: r["alive"].as_bool().unwrap_or(false),
+                    ok: r["ok"].as_bool(),
+                    cancelled: r["cancelled"].as_bool().unwrap_or(false),
+                    started_at: r["started_at"].as_str().unwrap_or("").to_string(),
+                    ui_host: r["ui_host"].as_str().unwrap_or("").to_string(),
+                    has_results: r["has_results"].as_bool().unwrap_or(false),
+                }
+            })
+            .collect();
+        out.sort_by(|a, b| b.started_at.cmp(&a.started_at));
+        out
+    }
+
+    /// Reattach to a detached run whose run folder is in this workspace.
+    pub fn reattach_remote(&mut self, run_id: &str) -> bool {
+        if self.runs.is_busy() {
+            self.toasts.warn("A run is already in progress");
+            return false;
+        }
+        let Some((dir, record)) = self
+            .local_remote_records()
+            .into_iter()
+            .find(|(_, r)| r.run_id == run_id)
+        else {
+            self.toasts.error(format!(
+                "No run folder of {run_id} in this workspace: use Fetch results"
+            ));
+            return false;
+        };
+        let prepared = match crate::run::prepare::PreparedRun::load(&dir) {
+            Ok(p) => p,
+            Err(e) => {
+                self.toasts
+                    .error(format!("Cannot read {}: {e}", crate::paths::display(&dir)));
+                return false;
+            }
+        };
+        let spec = match self.remote_spec() {
+            Ok(s) => s,
+            Err(e) => {
+                self.toasts.error(e);
+                return false;
+            }
+        };
+        let mut bridge = crate::bridge::BridgeSpec::local(self.python.clone(), self.repo.clone());
+        bridge.remote = Some(spec);
+        let options = self
+            .workspace
+            .as_ref()
+            .map(|w| w.file.run.clone())
+            .unwrap_or_default();
+        self.runs
+            .reattach(prepared, &record, bridge, options, self.waker.clone());
+        self.page = Page::Run;
+        true
+    }
+
+    /// Copy the results of a run of the host into this workspace (a new run folder when the run
+    /// was started elsewhere: its configs come too).
+    pub fn fetch_remote(&mut self, run_id: &str) {
+        if self.remote_action.is_some() {
+            return;
+        }
+        let Some(ws) = &self.workspace else { return };
+        let results_root = ws.results_dir();
+        let spec = match self.remote_spec() {
+            Ok(s) => s,
+            Err(e) => {
+                self.toasts.error(e);
+                return;
+            }
+        };
+        let local = self
+            .local_remote_records()
+            .into_iter()
+            .find(|(_, r)| r.run_id == run_id)
+            .map(|(d, _)| d);
+        let entry = self
+            .remote_runs
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .and_then(|v| v.iter().find(|e| e.run_id == run_id).cloned())
+            .unwrap_or_default();
+        let id = run_id.to_string();
+        self.remote_action = Some(Task::spawn(self.waker.clone(), move || {
+            let r = fetch_remote_into(&spec, &id, local, &results_root, &entry);
+            (id, r)
+        }));
+    }
+
+    /// Stop a run on the host (`nerlnet bridge kill`).
+    pub fn stop_remote(&mut self, run_id: &str) {
+        if self.remote_action.is_some() {
+            return;
+        }
+        let spec = match self.remote_spec() {
+            Ok(s) => s,
+            Err(e) => {
+                self.toasts.error(e);
+                return;
+            }
+        };
+        let id = run_id.to_string();
+        self.remote_action = Some(Task::spawn(self.waker.clone(), move || {
+            let r = crate::remote::admin(&spec, &["kill", &id, "--json"], Duration::from_secs(60))
+                .map(|v| {
+                    if v["killed"].as_bool().unwrap_or(false) {
+                        format!("run {id} stopped on the host")
+                    } else {
+                        format!("run {id} was not running")
+                    }
+                });
+            (id, r)
+        }));
+    }
+
+    pub fn remote_action_running(&self) -> bool {
+        self.remote_action.is_some()
+    }
+
+    /// This checkout's Nerlnet version (VERSION).
+    pub fn local_nerlnet_version(&self) -> String {
+        if !self.build.nerlnet_version.is_empty() {
+            return self.build.nerlnet_version.clone();
+        }
+        std::fs::read_to_string(self.repo.join("VERSION"))
+            .map(|v| v.trim().to_string())
+            .unwrap_or_default()
     }
 
     pub fn doctor_running(&self) -> bool {
@@ -728,6 +1152,18 @@ impl NerlWorldApp {
                 foreign.join(", ")
             ));
         }
+        // remote controller: validate the connection before preparing a run folder
+        let remote = if self.controller().is_remote() {
+            match self.remote_spec() {
+                Ok(spec) => Some(spec),
+                Err(e) => {
+                    self.toasts.error(e);
+                    return false;
+                }
+            }
+        } else {
+            None
+        };
         let Some(ws) = &self.workspace else {
             return false;
         };
@@ -762,10 +1198,11 @@ impl NerlWorldApp {
                     "run",
                     format!("prepared {}", crate::paths::display(&prepared.dir)),
                 );
-                let spec = crate::bridge::BridgeSpec {
-                    python: self.python.clone(),
-                    repo: self.repo.clone(),
-                };
+                let mut spec =
+                    crate::bridge::BridgeSpec::local(self.python.clone(), self.repo.clone());
+                if let Some(remote) = remote {
+                    spec.remote = Some(remote);
+                }
                 self.runs
                     .start(prepared, spec, options, preflight, self.waker.clone());
                 self.page = Page::Run;
@@ -776,6 +1213,138 @@ impl NerlWorldApp {
                 false
             }
         }
+    }
+
+    /// Is Nerlnet listening on this device (init port open, or a session running)?
+    fn device_up(d: &crate::cluster::DeviceRuntime) -> bool {
+        matches!(
+            d.status,
+            crate::cluster::DeviceStatus::Ready | crate::cluster::DeviceStatus::Busy
+        )
+    }
+
+    /// Devices NerlWorld starts itself (launch mode other than Manual) that do not listen yet.
+    pub fn managed_devices_down(&self) -> usize {
+        let Some(ws) = &self.workspace else { return 0 };
+        self.cluster
+            .devices
+            .iter()
+            .filter(|d| ws.device_ref(&d.name).mode != LaunchMode::Manual && !Self::device_up(d))
+            .count()
+    }
+
+    /// "Run experiment" from the window (button, sidebar, ⌘↩): when Nerlnet does not
+    /// listen on every managed device yet, start it there first and begin the run once
+    /// they are ready; otherwise run right away. With the remote controller the main
+    /// server's host checks the devices, so the run starts directly.
+    pub fn run_now(&mut self) -> bool {
+        if self.launching_for_run.is_some() {
+            self.toasts
+                .info("Nerlnet is starting – the run begins as soon as it listens");
+            return false;
+        }
+        let v = self.base_variant();
+        if self.runs.is_busy()
+            || self.workspace.is_none()
+            || self.controller().is_remote()
+            || self.managed_devices_down() == 0
+        {
+            return self.start_run(&v, "");
+        }
+        let n = self.launch_idle_managed_devices();
+        if n == 0 {
+            return self.start_run(&v, "");
+        }
+        self.launching_for_run = Some(Instant::now());
+        self.page = Page::Run;
+        self.toasts.info(format!(
+            "Starting Nerlnet on {} – the run begins when it listens",
+            nerl_theme::text::plural(n, "device")
+        ));
+        true
+    }
+
+    /// Start Nerlnet on the managed devices that do not listen yet (no run).
+    pub fn start_nerlnet(&mut self) -> usize {
+        let n = self.launch_idle_managed_devices();
+        if n > 0 {
+            self.toasts.info(format!(
+                "Starting Nerlnet on {}",
+                nerl_theme::text::plural(n, "device")
+            ));
+        }
+        n
+    }
+
+    /// Stop waiting for Nerlnet before a run (the devices keep starting).
+    pub fn cancel_launch_for_run(&mut self) {
+        if self.launching_for_run.take().is_some() {
+            self.toasts
+                .info("Run not started – Nerlnet keeps starting on the devices");
+        }
+    }
+
+    /// [`Self::run_now`] waiting for the devices: run once every managed device listens,
+    /// stop with the cause when one failed to start, run anyway after two minutes (the
+    /// run's device check then says which device does not answer).
+    fn launch_for_run_step(&mut self) {
+        let Some(since) = self.launching_for_run else {
+            return;
+        };
+        let Some(ws) = self.workspace.as_ref() else {
+            self.launching_for_run = None;
+            return;
+        };
+        let managed: Vec<&crate::cluster::DeviceRuntime> = self
+            .cluster
+            .devices
+            .iter()
+            .filter(|d| ws.device_ref(&d.name).mode != LaunchMode::Manual)
+            .collect();
+        let failed: Vec<String> = managed
+            .iter()
+            .filter(|d| matches!(d.status, crate::cluster::DeviceStatus::Failed(_)))
+            .map(|d| d.name.clone())
+            .collect();
+        if !failed.is_empty() {
+            self.launching_for_run = None;
+            self.toasts.error(format!(
+                "Nerlnet did not start on {} – the Cluster step's log says why",
+                failed.join(", ")
+            ));
+            self.page = Page::Cluster;
+        } else if managed.iter().all(|d| Self::device_up(d))
+            || since.elapsed() > Duration::from_secs(120)
+        {
+            self.launching_for_run = None;
+            let preflight_failed = self
+                .runs
+                .run
+                .as_ref()
+                .is_some_and(|r| matches!(r.state, RunState::PreflightFailed(_)));
+            if preflight_failed {
+                // the run waiting on its device check goes on now
+                self.runs.continue_anyway();
+            } else if !self.runs.is_busy() {
+                let v = self.base_variant();
+                self.start_run(&v, "");
+            }
+        }
+    }
+
+    /// The run's device check failed: start Nerlnet on the managed devices and
+    /// continue that run once they listen.
+    pub fn start_nerlnet_and_continue(&mut self) {
+        let n = self.launch_idle_managed_devices();
+        if n == 0 {
+            self.toasts.warn("These devices are started by you (launch mode Manual) – start Nerlnet there, then Run anyway");
+            return;
+        }
+        self.launching_for_run = Some(Instant::now());
+        self.toasts.info(format!(
+            "Starting Nerlnet on {} – the run goes on when it listens",
+            nerl_theme::text::plural(n, "device")
+        ));
     }
 
     /// `--run` / `--sweep`: start once the build info (recorded in the manifest) is known.
@@ -1041,8 +1610,26 @@ impl NerlWorldApp {
                 }
             }
         }
-        if let Some(c) = take_done(&mut self.doctor_task) {
+        if let Some(r) = take_done(&mut self.remote_runs_task) {
+            self.remote_runs = Some(r.map(|v| self.remote_entries(&v)));
+        }
+        if let Some((id, r)) = take_done(&mut self.remote_action) {
+            match r {
+                Ok(msg) => {
+                    self.toasts.ok(msg);
+                    self.refresh_history();
+                }
+                Err(e) => self.toasts.error(format!("{id}: {e}")),
+            }
+            self.remote_runs_task = None;
+            self.check_remote_runs();
+        }
+        if let Some((c, facts)) = take_done(&mut self.doctor_task) {
             self.doctor_checks = c;
+            if facts.is_some() {
+                self.remote_facts = facts;
+            }
+            self.findings_dirty = true;
             self.doctor_ran_at = Some(Instant::now());
         }
         if self.findings_dirty {
@@ -1118,6 +1705,7 @@ impl NerlWorldApp {
             }
             self.monitor.probe_now();
         }
+        self.launch_for_run_step();
         // Sweep: wait for restarted devices, then continue.
         let waiting = self.sweep.as_ref().and_then(|s| s.restarting_since);
         if let Some(since) = waiting {
@@ -1210,12 +1798,15 @@ impl NerlWorldApp {
             Some(
                 RunState::Preflight
                 | RunState::Starting
+                | RunState::Connecting
+                | RunState::Staging
                 | RunState::Initializing
                 | RunState::SendingJsons,
             ) => RunFact::Starting,
             Some(RunState::PreflightFailed(_)) => RunFact::Failed,
-            Some(RunState::Running | RunState::Finishing) => RunFact::Running,
-            Some(RunState::Paused) => RunFact::Paused,
+            Some(RunState::Running | RunState::Finishing | RunState::Fetching) => RunFact::Running,
+            Some(RunState::Paused | RunState::Detached) => RunFact::Paused,
+            Some(RunState::Disconnected) => RunFact::Starting,
             Some(RunState::Finished(Outcome::Completed)) => RunFact::Completed,
             Some(RunState::Finished(Outcome::Failed)) => RunFact::Failed,
             Some(RunState::Finished(Outcome::Cancelled)) => RunFact::Cancelled,

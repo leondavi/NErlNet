@@ -65,7 +65,10 @@ fn precision_card(app: &mut NerlWorldApp, ui: &mut Ui) -> bool {
         return false;
     };
     card(ui, Some("Precision"), |ui| {
-        ui.label(RichText::new("Sources can stream compact tensors (FP16 / BF16 / 8-bit) to cut bandwidth; libtorch and ONNX workers can compute in the matching dtype.").color(col.text_weak));
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Sources can stream compact tensors (FP16 / BF16 / 8-bit) to cut bandwidth; libtorch and ONNX workers can compute in the matching dtype.").color(col.text_weak));
+            nerl_theme::widgets::help(ui, "Wire precision is the number format of the data sent between entities. FP32 is exact; FP16 and BF16 halve the bytes; 8-bit cuts them to a quarter at a small cost in accuracy. Your files are not changed: the variant applies to the run's copy.", "Quantization-and-Wire-Precision");
+        });
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Wire type for all pieces").strong());
@@ -322,6 +325,11 @@ fn federated_card(app: &mut NerlWorldApp, ui: &mut Ui) -> bool {
         return false;
     };
     card(ui, Some("Federated learning & data partitioning"), |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Change how the clients' models are combined and how the dataset is split between them, for this run only.").color(col.text_weak));
+            nerl_theme::widgets::help(ui, "In federated learning every client trains on its own data and a server averages their models each round (FedAvg and its variants). Partitioning decides which rows each client sees: IID gives everyone a similar mix, Dirichlet with a small alpha gives each client a skewed mix of classes.", "Federated-Learning-Explained");
+        });
+        ui.add_space(4.0);
         if collabs.is_empty() {
             note(ui, palette::INFO, "This DC declares no collaborations (create a federated cluster in NerlDesigner). Partitioning still applies to how sources split the dataset.");
         } else {
@@ -528,7 +536,10 @@ fn sweep_card(app: &mut NerlWorldApp, ui: &mut Ui) -> bool {
     };
     let mut start = false;
     card(ui, Some("Sweep"), |ui| {
-        ui.label(RichText::new("Run the same experiment for several variants back-to-back, then compare them side by side.").color(col.text_weak));
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Run the same experiment for several variants back-to-back, then compare them side by side.").color(col.text_weak));
+            nerl_theme::widgets::help(ui, "A sweep is a list of runs that differ in one or two settings (wire type, strategy, alpha, seed). NerlWorld runs them one after the other and opens Compare when they are done.", "NerlWorld#prepare-variants-and-sweeps");
+        });
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Wire types").strong());

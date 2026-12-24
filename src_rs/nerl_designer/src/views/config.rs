@@ -867,9 +867,12 @@ fn models(ui: &mut Ui, st: &mut State) {
     }
     if !dc.unreferenced_models.is_empty() {
         ui.label(
-            RichText::new(format!("{} model(s) are not used by any worker; they are kept on save.", dc.unreferenced_models.len()))
-                .small()
-                .color(palette::WARNING),
+            RichText::new(match dc.unreferenced_models.len() {
+                1 => "1 model is not used by any worker; it is kept on save.".to_string(),
+                n => format!("{n} models are not used by any worker; they are kept on save."),
+            })
+            .small()
+            .color(palette::ink(nerl_theme::ThemeMode::of_ui(ui), palette::WARNING)),
         );
     }
     if let Some(w) = open {

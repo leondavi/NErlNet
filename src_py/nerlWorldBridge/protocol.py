@@ -12,6 +12,10 @@ Every line written to stdout is exactly one JSON object. Two kinds exist:
 * events     - ``{"event": "<kind>", ...}`` emitted asynchronously
                (log, step, progress, phase, phase_results, fl_round, error, finished, ready).
 
+Protocol 2 adds the remote-controller commands (hello, preflight, stage_query, stage_put,
+workdir_create, results_list, file_read, cleanup; see staging.py and docs/RemoteController.md)
+and the ``capabilities`` list of ``ready``. Unknown fields must be ignored by both sides.
+
 Commands read from stdin look like ``{"id": <n>, "cmd": "<name>", "args": {...}}``.
 The Rust side (src_rs/nerl_world/src/bridge/protocol.rs) mirrors these shapes;
 keep both files in sync and bump PROTOCOL_VERSION on breaking changes.
@@ -22,15 +26,31 @@ import math
 import threading
 import traceback
 
-PROTOCOL_VERSION = 1
-BRIDGE_VERSION = "1.1.0"  # 1.1: discover, device_sessions, end_session, run option end_session_after_run
+# Protocol 2 (Nerlnet 1.7.3) adds the remote-controller commands below; every
+# protocol 1 command and event is unchanged, so a protocol 1 client keeps working.
+PROTOCOL_VERSION = 2
+# 1.1: discover, device_sessions, end_session, run option end_session_after_run
+# 1.2: protocol 2 - hello, preflight, stage_query/stage_put, workdir_create, results_list,
+#      file_read, cleanup; init accepts base_dir; `bridge.py probe`
+# 1.3: detached runs - run_spawn, runs_list, kill_run, detach; the run host (runhost.py),
+#      `bridge.py --attach`, `runs`, `kill`, `gc`; event lines carry "seq" from a run host
+BRIDGE_VERSION = "1.3.0"
+
+# Features a protocol 2 bridge announces in `ready` and `hello` (clients test these, never the
+# version numbers). "detach": run hosts that outlive the connection (run_spawn, --attach with
+# replay by sequence number, runs/kill/gc).
+CAPABILITIES = ("hello", "preflight", "stage", "workdir", "fetch", "cleanup", "base_dir", "session_end",
+                "detach", "runs")
 
 # Commands handled synchronously by the stdin loop (never queued behind a run).
-IMMEDIATE_COMMANDS = ("ping", "env", "cancel", "shutdown")
+# The remote-controller transfer commands are short (one chunk each) and must not wait for a phase.
+IMMEDIATE_COMMANDS = ("ping", "env", "cancel", "shutdown", "detach",
+                      "hello", "stage_query", "stage_put", "workdir_create", "results_list", "file_read",
+                      "runs_list")
 # Commands executed sequentially by the session worker thread.
 SESSION_COMMANDS = ("init", "send_jsons", "run_phase", "run_all", "export", "statistics", "end_session")
 # Commands answered from a thread of their own (network queries that may run during a run).
-BACKGROUND_COMMANDS = ("discover", "device_sessions")
+BACKGROUND_COMMANDS = ("discover", "device_sessions", "preflight", "cleanup", "run_spawn", "kill_run")
 ALL_COMMANDS = IMMEDIATE_COMMANDS + SESSION_COMMANDS + BACKGROUND_COMMANDS
 
 # Ordered steps of a single experiment phase (mirrors ApiServer.run_current_experiment_phase).
@@ -105,16 +125,34 @@ def _key_to_str(key) -> str:
 
 
 class Emitter():
-    """Thread-safe writer of protocol lines to the (private) protocol stream."""
+    """
+    Thread-safe writer of protocol lines to the (private) protocol stream.
 
-    def __init__(self, stream):
+    Envelope: with ``sequence=True`` every line carries ``"seq": n`` (1, 2, ...), a number the
+    client may use to resume a stream (M2 run host: attach from a sequence number, events
+    re-sent during a replay carry ``"replay": true``). Clients ignore fields they do not know,
+    so adding the envelope never breaks a protocol 1 or 2 client.
+    """
+
+    def __init__(self, stream, sequence: bool = False):
         self.stream = stream
         self.lock = threading.Lock()
+        self.sequence = sequence
+        self.seq = 0
 
     def emit(self, event: str, **fields):
         obj = {"event": event}
         obj.update(fields)
         self._write(obj)
+
+    def write_raw(self, line: str):
+        """Write an already serialized protocol line (a relay passing lines through)."""
+        with self.lock:
+            try:
+                self.stream.write(line + "\n")
+                self.stream.flush()
+            except (BrokenPipeError, ValueError):
+                pass
 
     def respond_ok(self, cmd_id, data=None):
         self._write({"event": "response", "id": cmd_id, "ok": True, "data": data if data is not None else {}})
@@ -123,8 +161,11 @@ class Emitter():
         self._write({"event": "response", "id": cmd_id, "ok": False, "error": error})
 
     def _write(self, obj: dict):
-        line = json.dumps(to_jsonable(obj), separators=(",", ":"))
         with self.lock:
+            if self.sequence:
+                self.seq += 1
+                obj["seq"] = self.seq
+            line = json.dumps(to_jsonable(obj), separators=(",", ":"))
             try:
                 self.stream.write(line + "\n")
                 self.stream.flush()

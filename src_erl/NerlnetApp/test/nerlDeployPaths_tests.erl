@@ -9,8 +9,9 @@
 %%%      legacy "/tmp/nerlnet/..." field), and a dc.json whose pt_path,
 %%%      onnx_path, onnx_fp16_path and onnx_training_artifacts (directory
 %%%      "onnx/models/<sha>" and object form) use the same logical strings
-%%%   2. the files land in the runtime root, the initiator gets the local
-%%%      dc/conn paths, nerlnetDeploy reads them from there
+%%%   2. the upload is staged, the initiator installs it (here: the test, as
+%%%      nerlnetInitiator does, jsonHandler:install_upload/1) into the runtime
+%%%      root and nerlnetDeploy reads the dc/conn JSONs from there
 %%%   3. the model paths of the dc.json resolve (jsonParser ->
 %%%      clientWorkersFunctions) to the staged files
 %%%   4. the main server replicates the staged Torch models with logical
@@ -89,8 +90,8 @@ deploy_paths(Env, Port) ->
     ?assertEqual({200, <<"nerlnet starting">>}, post(Port, Files)),
     DCFile = Root ++ "/jsons/dc.json",
     ConnFile = Root ++ "/jsons/conn.json",
-    receive {jsonAddress, Paths} -> ?assertEqual({DCFile, ConnFile}, Paths)
-    after 5000 -> erlang:error(no_json_address)
+    receive {jsonUpload, Stage, _Meta} -> ?assertEqual(ok, jsonHandler:install_upload(Stage))
+    after 5000 -> erlang:error(no_upload)
     end,
     ?assertEqual({DCFile, ConnFile}, nerlnetDeploy:local_json_files()),
     ?assertEqual({ok, DCBytes}, file:read_file(DCFile)),
@@ -138,9 +139,10 @@ deploy_paths(Env, Port) ->
       ?assertEqual({200, <<"nerlnet starting">>},
                    post(Port, [{"jsons/dc.json", "dc.json", DCBytes}, {"jsons/conn.json", "conn.json", ConnBytes}
                                | Payloads])),
-      receive {jsonAddress, Paths2} -> ?assertEqual({OtherRoot ++ "/jsons/dc.json", OtherRoot ++ "/jsons/conn.json"}, Paths2)
-      after 5000 -> erlang:error(no_json_address)
+      receive {jsonUpload, Stage2, _} -> ?assertEqual(ok, jsonHandler:install_upload(Stage2))
+      after 5000 -> erlang:error(no_upload)
       end,
+      ?assertEqual({OtherRoot ++ "/jsons/dc.json", OtherRoot ++ "/jsons/conn.json"}, nerlnetDeploy:local_json_files()),
       ?assertEqual({ok, <<"pt-1">>}, file:read_file(OtherRoot ++ "/torch/models/pt/torchsha1/model.pt")),
       ?assertEqual({ok, <<"pt-5">>}, file:read_file(OtherRoot ++ "/torch/models/pt/torchsha5/legacy.pt"))
     after

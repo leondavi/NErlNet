@@ -77,8 +77,17 @@ idle/stopped, pulsing blue = starting/deploying, pulsing green = running, red =
 failed, teal = finished. Results: green = results ready, amber = partial, grey
 = not ready. Pulsing respects “reduce motion”.
 
-**Keyboard.** ⌘1 / ⌘2 / ⌘3 jump to a section, ⌘[ / ⌘] previous / next step,
-⌘↩ runs the experiment, F5 probes the machines (Machines & network).
+**Keyboard.** ⌘K opens the command palette (every step and the common actions,
+filtered as you type), ⌘/ lists the shortcuts, ⌘1 / ⌘2 / ⌘3 jump to a section,
+⌘[ / ⌘] previous / next step, ⌘↩ runs the experiment, F5 probes the machines
+(Machines & network). The header has buttons for the palette and the shortcuts.
+
+**First run.** The Workspace step shows a four-step checklist (Nerlnet installed,
+the single-machine example open, a run, its results) with the action of each
+step; Hide puts it away, ⌘K › “Show the first-experiment checklist” brings it
+back. **Run experiment** starts Nerlnet on the managed devices first when it
+does not listen yet (local main server), then runs; if the run's device check
+fails, “Start Nerlnet and continue” does the same for that run.
 
 **Deep links.** `--page` accepts the step names (`workspace`, `setup`,
 `variants`, `doctor`, `cluster`, `machines`, `network`, `hosts` (Discover &
@@ -86,8 +95,8 @@ map, starts a discovery), `run`, `monitor`,
 `runs`, `results`, `compare`, `export`) and the older names (`home`, `plan`);
 `--tab` picks the Results tab (`overview`, `training`, `prediction`,
 `communication`, `federated`, `reproducibility`). For screenshots, `--theme dark|light`
-sets the theme for that session only (not saved), `--dialog about` opens the
-About window and `--card prepare|execution|results` a section's status card.
+sets the theme for that session only (not saved), `--dialog about|shortcuts|palette|stop-on-host` opens
+that window and `--card prepare|execution|results` a section's status card.
 
 **Sessions between runs.** With a bridge 1.1 (`ready.commands` lists
 `end_session`) and Nerlnet 1.7.2 devices, every run asks the bridge to end the
@@ -111,6 +120,26 @@ nerlworld --sweep --quit-when-done examples/local_single_machine/fedavg
 nerlworld --sweep --page monitor --screenshot monitor.png --screenshot-after 12 my_workspace
 ```
 
+**Main server on another host.** In Doctor › *Main server connection*,
+*SSH host* moves the bridge and the main server's API endpoint to a host
+reached over SSH (`"controller"` in `nerlworld.json`; `--controller
+ssh://user@host:port` for one session). Each run then connects to the host
+(*Connecting to the main server host*), checks the devices from there,
+uploads the model files and the dataset into a cache on the host keyed by
+sha256 (*Uploading inputs*, with progress; a sweep uploads them once), runs
+in a work directory there and fetches the result files into the local run
+folder (*Fetching results*). What was sent is kept in the run folder's
+`remote/` (rewritten configs and `bundle.json`), and `manifest.json` gains a
+`controller` section. The Doctor adds *Remote controller* checks and *Test
+connection*; in this mode the main server device's IP must be an address of
+the host, not of this computer. Logins use SSH keys only (`BatchMode=yes`).
+On the host a run host owns the run, so the run goes on when the connection
+drops: NerlWorld reconnects and replays what it missed; **Detach** /
+**Reattach** / **Stop on host** are on the Run page, and **Runs › Remote runs**
+reattaches to or fetches the results of the host's runs after NerlWorld
+restarted (`remote.json` in the run folder). Setup, settings, security model
+and troubleshooting: [docs/RemoteController.md](../../docs/RemoteController.md).
+
 ## A run folder
 
 ```
@@ -125,6 +154,8 @@ nerlworld --sweep --page monitor --screenshot monitor.png --screenshot-after 12 
 ├── fl_rounds_tidy.csv       run,collaboration,round,client,metric,value
 ├── figures/*.svg            loss curves, confusion matrices, FL accuracy when reported (+ “Save PNG” screenshots)
 ├── monitor/                 monitoring recordings made during the run
+├── remote/                  remote runs: configs as sent to the host + bundle.json (files, sha256, sources)
+├── remote.json              remote runs: run id, host, work directory, last event (reattach)
 └── nerlworld_console.log
 ```
 

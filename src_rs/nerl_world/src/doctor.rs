@@ -49,6 +49,33 @@ pub struct DoctorInput {
     pub repo: PathBuf,
     pub python: PathBuf,
     pub local_ips: Vec<String>,
+    /// The main server connection is SSH: check the host too (local Erlang,
+    /// build and Python checks become informational).
+    pub remote: Option<RemoteDoctor>,
+}
+
+/// What the "Remote controller" checks need.
+#[derive(Clone, Debug)]
+pub struct RemoteDoctor {
+    /// The resolved target, or why the settings cannot be used.
+    pub target: Result<crate::remote::ssh::SshTarget, String>,
+    pub settings: crate::remote::ControllerSettings,
+    /// The API endpoint of the DC (device IP, port): must be an address of the host and bindable there.
+    pub api: Option<(String, String)>,
+    /// Nerlnet version of this computer's checkout.
+    pub local_version: String,
+}
+
+/// Facts the remote checks learned (the run checks use the host's addresses).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RemoteFacts {
+    pub label: String,
+    pub hostname: String,
+    pub ips: Vec<String>,
+    pub nerlnet_version: String,
+    pub rtt_ms: Option<u128>,
+    /// The bridge started and answered.
+    pub ok: bool,
 }
 
 fn version_of(program: &str, args: &[&str]) -> Option<String> {
@@ -134,6 +161,429 @@ fn install_check() -> Check {
 }
 
 /// Run every check (blocking: spawns erl, rebar3, python…). Call from a thread.
+/// Every check plus, in remote mode, the remote controller checks and their facts.
+pub fn run_with_remote(input: &DoctorInput) -> (Vec<Check>, Option<RemoteFacts>) {
+    let mut checks = run_all(input);
+    let Some(remote) = &input.remote else {
+        return (checks, None);
+    };
+    // this computer runs no Nerlnet entity and no ApiServer in remote mode
+    for c in checks.iter_mut() {
+        if matches!(c.category, "Erlang" | "Build" | "Python") || c.title == "subnets.nerlconfig" {
+            if c.status >= CheckStatus::Warn {
+                c.detail = format!(
+                    "{} (not needed on this computer: the main server runs on the SSH host)",
+                    c.detail
+                );
+                c.fix.clear();
+            }
+            if c.status != CheckStatus::Ok {
+                c.status = CheckStatus::Info;
+            }
+        }
+    }
+    let (remote_checks, facts) = remote_checks(remote);
+    checks.splice(0..0, remote_checks);
+    (checks, facts)
+}
+
+const REMOTE: &str = "Remote controller";
+
+/// The "Remote controller" category: ssh client, settings, TCP, login,
+/// `nerlnet bridge probe` on the host, and a bridge start (ready, hello, ping).
+pub fn remote_checks(input: &RemoteDoctor) -> (Vec<Check>, Option<RemoteFacts>) {
+    use CheckStatus::*;
+    let mut out = Vec::new();
+    let target = match &input.target {
+        std::result::Result::Ok(t) => t.clone(),
+        Err(e) => {
+            out.push(Check::new(
+                REMOTE,
+                "Settings",
+                Fail,
+                e.clone(),
+                "Set the main server connection (Doctor › Main server connection)",
+            ));
+            return (out, None);
+        }
+    };
+    let program = target.program.to_string_lossy().to_string();
+    match paths::which(&program)
+        .or_else(|| target.program.is_file().then(|| target.program.clone()))
+    {
+        Some(p) => out.push(Check::new(REMOTE, "ssh client", Ok, paths::display(&p), "")),
+        None => {
+            out.push(Check::new(
+                REMOTE,
+                "ssh client",
+                Fail,
+                "ssh not found on this computer",
+                FIX_SSH,
+            ));
+            return (out, None);
+        }
+    }
+    match input.settings.validate(&target) {
+        std::result::Result::Ok(w) if w.is_empty() => {
+            out.push(Check::new(REMOTE, "Settings", Ok, target.label(), ""))
+        }
+        std::result::Result::Ok(w) => {
+            out.push(Check::new(REMOTE, "Settings", Warn, w.join("; "), ""))
+        }
+        Err(e) => {
+            out.push(Check::new(
+                REMOTE,
+                "Settings",
+                Fail,
+                e,
+                "Fix the main server connection (Doctor › Main server connection)",
+            ));
+            return (out, None);
+        }
+    }
+    let mut facts = RemoteFacts {
+        label: target.label(),
+        ..Default::default()
+    };
+    if target.jump.trim().is_empty() {
+        let open =
+            crate::cluster::reach::tcp_open(&target.host, target.port, Duration::from_secs(3));
+        out.push(Check::new(
+            REMOTE,
+            "SSH port",
+            if open { Ok } else { Fail },
+            if open {
+                format!("{}:{} answers", target.host, target.port)
+            } else {
+                format!("{}:{} does not answer", target.host, target.port)
+            },
+            if open {
+                ""
+            } else {
+                "Check the host address and that its SSH server runs (or set a jump host)"
+            },
+        ));
+        if !open {
+            return (out, Some(facts));
+        }
+    }
+    let timeout = Duration::from_secs(u64::from(target.connect_timeout_s) + 20);
+    let ssh = |remote: &str| {
+        let args = target.controller_args(remote);
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        run_capture(&program, &refs, None, timeout)
+    };
+    match ssh("true") {
+        Some((0, _, _)) => out.push(Check::new(
+            REMOTE,
+            "Login",
+            Ok,
+            format!("{} (key, no password)", target.destination()),
+            "",
+        )),
+        Some((code, _, err)) => {
+            let e = crate::remote::ssh_errors::error_for(Some(code), &err, &target);
+            out.push(Check::new(REMOTE, "Login", Fail, e.message, e.hint));
+            return (out, Some(facts));
+        }
+        None => {
+            out.push(Check::new(
+                REMOTE,
+                "Login",
+                Fail,
+                format!("cannot run {program}"),
+                FIX_SSH,
+            ));
+            return (out, Some(facts));
+        }
+    }
+    let nerlnet = input.settings.remote_nerlnet();
+    let mut probe_args = vec!["probe".to_string(), "--json".to_string()];
+    if let Some((ip, port)) = &input.api {
+        if !ip.is_empty() && port.parse::<u16>().is_ok() {
+            probe_args.push("--bind".into());
+            probe_args.push(format!("{ip}:{port}"));
+        }
+    }
+    let refs: Vec<&str> = probe_args.iter().map(String::as_str).collect();
+    let report: serde_json::Value = match ssh(&nerlnet.remote_command(&refs)) {
+        Some((0, out_text, _)) => match out_text
+            .lines()
+            .rev()
+            .find_map(|l| serde_json::from_str::<serde_json::Value>(l.trim()).ok())
+        {
+            Some(v) => v,
+            None => {
+                out.push(Check::new(
+                    REMOTE,
+                    "Remote Nerlnet",
+                    Fail,
+                    "`nerlnet bridge probe` printed no report",
+                    "Run `nerlnet upgrade` on the host",
+                ));
+                return (out, Some(facts));
+            }
+        },
+        Some((code, _, err)) => {
+            let e = crate::remote::ssh_errors::error_for(Some(code), &err, &target);
+            out.push(Check::new(
+                REMOTE,
+                "Remote Nerlnet",
+                Fail,
+                e.message,
+                e.hint,
+            ));
+            return (out, Some(facts));
+        }
+        None => return (out, Some(facts)),
+    };
+    let s = |k: &str| report[k].as_str().unwrap_or("").to_string();
+    facts.hostname = s("hostname");
+    facts.nerlnet_version = s("nerlnet_version");
+    facts.ips = report["ips"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    let protocol = report["protocol"].as_u64().unwrap_or(0) as u32;
+    if protocol < crate::bridge::protocol::REMOTE_PROTOCOL_MIN {
+        out.push(Check::new(
+            REMOTE,
+            "Remote Nerlnet",
+            Fail,
+            format!("bridge protocol {protocol} on {}", facts.hostname),
+            "nerlnet upgrade     # on the host",
+        ));
+        return (out, Some(facts));
+    }
+    let (status, detail) = version_match(&input.local_version, &facts.nerlnet_version);
+    out.push(Check::new(
+        REMOTE,
+        "Remote Nerlnet",
+        status,
+        format!(
+            "{} on {} ({} {}) – {detail}",
+            facts.nerlnet_version,
+            facts.hostname,
+            s("os"),
+            s("arch")
+        ),
+        if status == Ok {
+            ""
+        } else {
+            "nerlnet upgrade     # on the older side"
+        },
+    ));
+    let env = &report["env"];
+    let missing: Vec<String> = env["missing"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    out.push(if missing.is_empty() {
+        Check::new(
+            REMOTE,
+            "Remote Python",
+            Ok,
+            format!("{} (Python {})", s("python"), s("python_version")),
+            "",
+        )
+    } else {
+        Check::new(
+            REMOTE,
+            "Remote Python",
+            Fail,
+            format!("{}: missing {}", s("python"), missing.join(", ")),
+            "nerlnet jupyter --env-only     # on the host: creates the Nerlnet venv",
+        )
+    });
+    let writable = report["workroot_writable"].as_bool().unwrap_or(false);
+    let free = report["disk_free_bytes"].as_u64().unwrap_or(0);
+    out.push(Check::new(
+        REMOTE,
+        "Remote work directory",
+        if !writable {
+            Fail
+        } else if free < (1 << 30) {
+            Warn
+        } else {
+            Ok
+        },
+        if writable {
+            format!("{} ({:.1} GB free)", s("workroot"), free as f64 / 1e9)
+        } else {
+            format!("{} is not writable: {}", s("workroot"), s("workroot_error"))
+        },
+        if writable {
+            ""
+        } else {
+            "Set NERLNET_RUNTIME_DIR on the host to a directory you own"
+        },
+    ));
+    if let Some((ip, port)) = &input.api {
+        let ip = ip.trim();
+        if ip == "127.0.0.1" || facts.ips.iter().any(|x| x == ip) {
+            out.push(Check::new(
+                REMOTE,
+                "Main server address",
+                Ok,
+                format!("{ip} is an address of {}", facts.hostname),
+                "",
+            ));
+        } else {
+            out.push(Check::new(
+                REMOTE,
+                "Main server address",
+                Fail,
+                format!(
+                    "the API endpoint's device IP {ip} is not an address of {} ({})",
+                    facts.hostname,
+                    facts.ips.join(", ")
+                ),
+                "Set the main server device's IPv4 to the host's address (Setup › Devices)",
+            ));
+        }
+        if let Some(b) = report["binds"].as_array().and_then(|a| a.first()) {
+            let ok = b["ok"].as_bool().unwrap_or(false);
+            out.push(Check::new(
+                REMOTE,
+                "API receiver port",
+                if ok { Ok } else { Warn },
+                if ok {
+                    format!("{ip}:{port} can be bound on the host")
+                } else {
+                    format!("{ip}:{port} cannot be bound on the host: {}", b["error"].as_str().unwrap_or(""))
+                },
+                if ok { "" } else { "Stop the other ApiServer on the host (a notebook kernel?) or change the apiServer port" },
+            ));
+        }
+    }
+    if let Some(false) = report["linger"]["linger"].as_bool() {
+        out.push(Check::new(
+            REMOTE,
+            "Session linger",
+            Info,
+            "processes end with the SSH login on this host (attached runs need nothing more)",
+            "",
+        ));
+    }
+    // the bridge itself: ready, hello, ping
+    let spec = crate::bridge::BridgeSpec {
+        python: PathBuf::new(),
+        repo: PathBuf::new(),
+        remote: Some(crate::remote::RemoteSpec {
+            target: target.clone(),
+            nerlnet: nerlnet.clone(),
+            settings: input.settings.ssh.clone(),
+            repo: PathBuf::new(),
+        }),
+        remote_args: Vec::new(),
+    };
+    match bridge_round_trip(&spec) {
+        std::result::Result::Ok(rtt) => {
+            facts.rtt_ms = Some(rtt.as_millis());
+            facts.ok = true;
+            out.push(Check::new(
+                REMOTE,
+                "Bridge",
+                Ok,
+                format!("starts and answers ({} ms round trip)", rtt.as_millis()),
+                "",
+            ));
+        }
+        Err(e) => out.push(Check::new(
+            REMOTE,
+            "Bridge",
+            Fail,
+            e,
+            "Run `nerlnet bridge probe --json` on the host to see the error",
+        )),
+    }
+    (out, Some(facts))
+}
+
+/// Equal versions Ok; a different patch Warn; a different minor or major Fail.
+pub fn version_match(local: &str, remote: &str) -> (CheckStatus, String) {
+    use crate::bridge::protocol::parse_version;
+    match (parse_version(local), parse_version(remote)) {
+        (Some(a), Some(b)) if a == b => (CheckStatus::Ok, "same as this computer".into()),
+        (Some(a), Some(b)) if (a.0, a.1) == (b.0, b.1) => {
+            (CheckStatus::Warn, format!("this computer has {local}"))
+        }
+        (Some(_), Some(_)) => (
+            CheckStatus::Fail,
+            format!("this computer has {local}: use the same minor version on both"),
+        ),
+        _ => (CheckStatus::Warn, format!("cannot compare with {local}")),
+    }
+}
+
+/// Start the bridge over SSH, wait for `ready`, then time `hello` and `ping`.
+fn bridge_round_trip(spec: &crate::bridge::BridgeSpec) -> std::result::Result<Duration, String> {
+    use crate::bridge::{BridgeClient, BridgeEvent, BridgeMsg};
+    let mut client = BridgeClient::spawn(spec, std::sync::Arc::new(|| {}))?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(45);
+    let mut stderr = Vec::new();
+    let result = loop {
+        if std::time::Instant::now() > deadline {
+            break Err("the bridge did not start within 45 s".to_string());
+        }
+        let mut ready = None;
+        let mut exited = None;
+        for m in client.poll() {
+            match m {
+                BridgeMsg::Event(ev, _) => {
+                    if let BridgeEvent::Ready {
+                        protocol,
+                        capabilities,
+                        ..
+                    } = *ev
+                    {
+                        ready = Some((protocol, capabilities));
+                    }
+                }
+                BridgeMsg::Stderr(l) => stderr.push(l),
+                BridgeMsg::Exited(c) => exited = Some(c),
+                BridgeMsg::BadLine { .. } => {}
+            }
+        }
+        if let Some((protocol, caps)) = ready {
+            if let Some(p) = crate::bridge::protocol::remote_support_problem(protocol, &caps) {
+                break Err(p);
+            }
+            let req = client.requester();
+            if let Err(e) = req.request("hello", serde_json::json!({"client": "nerlworld-doctor", "protocol": crate::bridge::protocol::PROTOCOL_VERSION}), Duration::from_secs(30)) {
+                break Err(format!("hello failed: {}", e.message));
+            }
+            let t1 = std::time::Instant::now();
+            break match req.request("ping", serde_json::Value::Null, Duration::from_secs(30)) {
+                std::result::Result::Ok(_) => std::result::Result::Ok(t1.elapsed()),
+                Err(e) => Err(format!("ping failed: {}", e.message)),
+            };
+        }
+        if let Some(code) = exited {
+            let tail = stderr
+                .iter()
+                .rev()
+                .take(3)
+                .rev()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(" | ");
+            break Err(format!("the bridge exited (code {code:?}) {tail}"));
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    };
+    client.shutdown(Duration::from_secs(2));
+    result
+}
+
 pub fn run_all(input: &DoctorInput) -> Vec<Check> {
     use CheckStatus::*;
     let repo = &input.repo;
@@ -498,6 +948,7 @@ mod tests {
             repo,
             python: PathBuf::from("/definitely/not/python3"),
             local_ips: vec!["127.0.0.1".into()],
+            remote: None,
         });
         // only the ssh client (a system package outside Nerlnet) may need root
         for c in checks.iter().filter(|c| c.title != "ssh client") {
@@ -516,6 +967,7 @@ mod tests {
             repo,
             python,
             local_ips: vec!["127.0.0.1".into()],
+            remote: None,
         });
         assert!(checks
             .iter()

@@ -79,6 +79,17 @@ atomizable_strings_test() ->
   %% k, "a,b", a, b, " c" and its trimmed form c
   ?assertEqual(6, nerlDcValidate:atomizable_strings(#{<<"k">> => [<<"a,b">>, <<" c">>]})).
 
+%% atoms are limited to 255 characters, not bytes: a 128 character UTF-8
+%% string of 256 bytes becomes an atom (binary_to_atom/1) and must be counted
+%% (a source "type" of that kind was not); a 300 character one cannot be an atom
+atomizable_multibyte_test() ->
+  E128 = unicode:characters_to_binary(lists:duplicate(128, 16#e9)),
+  E300 = unicode:characters_to_binary(lists:duplicate(300, 16#e9)),
+  ?assertEqual(256, byte_size(E128)),
+  _ = binary_to_atom(E128), % an atom indeed
+  ?assertEqual(2, nerlDcValidate:atomizable_strings(#{<<"type">> => E128})),
+  ?assertEqual(1, nerlDcValidate:atomizable_strings(#{<<"type">> => E300})).
+
 format_error_test_() ->
   [?_assertEqual(<<"port 8083 of entity c1 is in use on this device (another program, or a second Nerlnet node); "
                    "free it or change the port in the DC file">>, nerlDcValidate:format_error({port_in_use, c1, 8083})),
@@ -89,3 +100,19 @@ format_error_test_() ->
    %% an internal error names the function, not the file system
    ?_assertMatch(<<"internal error error:{badkey,x} in jsonParser:json_to_ets/2 line 355", _/binary>>,
                  nerlDcValidate:format_error({error, {badkey, x}, [{jsonParser, json_to_ets, 2, [{file, "/home/u/src/jsonParser.erl"}, {line, 355}]}]}))].
+
+%% the frequency of a source is the divisor of its send interval (1000 /
+%% frequency in sourceStatem): 0 crashed the source when it started; it must
+%% be a positive integer, reported with the JSON location
+source_frequency_test_() ->
+  SetS = fun(V) -> DC = dc(), [S] = maps:get(<<"sources">>, DC), DC#{<<"sources">> => [S#{<<"frequency">> => V}]} end,
+  NoFreq = fun() -> DC = dc(), [S] = maps:get(<<"sources">>, DC), DC#{<<"sources">> => [maps:remove(<<"frequency">>, S)]} end,
+  Msg = fun(Got) -> [<<"dc.json: sources[0] (s1): \"frequency\" must be a positive integer (batches per second), got ", Got/binary>>] end,
+  [?_assertEqual(Msg(<<"0">>), errors(SetS(<<"0">>))),
+   ?_assertEqual(Msg(<<"0">>), errors(SetS(0))),
+   ?_assertEqual(Msg(<<"-5">>), errors(SetS(<<"-5">>))),
+   ?_assertEqual(Msg(<<"fast">>), errors(SetS(<<"fast">>))),
+   ?_assertEqual(Msg(<<"2.5">>), errors(SetS(2.5))),
+   ?_assertEqual([<<"dc.json: sources[0] (s1): missing \"frequency\"">>], errors(NoFreq())),
+   ?_assertEqual([], errors(SetS(<<" 100 ">>))),
+   ?_assertEqual([], errors(SetS(100)))].

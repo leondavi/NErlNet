@@ -96,6 +96,13 @@ public:
     TorchTensor get_weights();
     /// Inverse of get_weights (any floating dtype). Throws TorchBridgeError on a size mismatch / non finite values.
     void set_weights(const TorchTensor &flat);
+    /// FedProx anchor (w_global of the proximal term) from a flat weights vector (get_weights
+    /// layout), without changing the model: a federated client that keeps local work on top
+    /// of the received global model (w = global + progress) anchors at the global model.
+    /// No-op without fedprox_mu. Throws TorchBridgeError on a size mismatch / non finite values.
+    void set_fedprox_anchor(const TorchTensor &flat);
+    /// Current value of the proximal term mu/2 ||w - w_global||^2 (0 without an anchor).
+    double proximal_term();
     /// Number of trainable parameter elements.
     int64_t param_count();
     /// Length of get_weights().
@@ -141,6 +148,7 @@ private:
     void record_label_counts(const TorchTensor &labels);
     void snapshot_global();
     double add_proximal_gradient(bool with_value = false);
+    TorchTensor checked_flat_weights(const TorchTensor &flat_in, const char *what) const;
     static std::vector<int64_t> with_batch(const std::vector<int64_t> &shape, int64_t batch);
 
     std::mutex _mutex;

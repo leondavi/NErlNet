@@ -55,3 +55,19 @@ save() -> [{V, os:getenv(V)} || V <- ?VARS].
 restore(Saved) ->
   [case Value of false -> os:unsetenv(V); _ -> os:putenv(V, Value) end || {V, Value} <- Saved],
   ok.
+
+%% one log message is cut at ?LOG_MAX_MESSAGE_CHARS (65536) characters: a ~p of a
+%% remote payload (a csv piece) used to be formatted and written whole
+message_size_test() ->
+  {ok, Handler} = logger:get_handler_config(default),
+  try
+    ok = nerl_tools:setup_logger(nerlLoggingTestsModule),
+    {ok, #{formatter := {logger_formatter, FConfig}}} = logger:get_handler_config(default),
+    ?assertEqual(65536, maps:get(max_size, FConfig)),
+    Event = #{level => error, msg => {"payload ~p", [binary:copy(<<"0123456789">>, 400000)]},
+              meta => #{time => logger:timestamp()}},
+    ?assert(iolist_size(logger_formatter:format(Event, FConfig)) < 70000)
+  after
+    logger:unset_module_level(nerlLoggingTestsModule),
+    ok = logger:set_handler_config(default, formatter, maps:get(formatter, Handler))
+  end.

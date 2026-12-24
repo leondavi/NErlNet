@@ -6,7 +6,7 @@
 -export([setup_logger/1, string_format/2, configure_logging/0, log_level/0]).
 -export([http_request/4, sendHTTP/4, get_client_worker_pairs/3, getShortPath/3]).
 -export([string_to_list_int/1, deleteOldJson/1]).
--export([multipart/2, read_all_data/2, read_full_body/1, safe_upload_path/1, upload_destination/1, symlink_free/1]).
+-export([multipart/2, multipart/3, upload_caps/0, read_all_data/2, read_full_body/1, safe_upload_path/1, upload_destination/1, symlink_free/1]).
 -export([bounded_inflate/2]).
 -export([device_ip/0, resolve_device_ip/4, getNerlSubnets/0, subnets_file/0]).
 -export([calculate_size/1]).
@@ -16,7 +16,7 @@
 %% Entities log their progress at info (the primary level is notice): kept
 %% unless NERLNET_LOG_LEVEL sets one level for every module.
 setup_logger(Module) ->
-  logger:set_handler_config(default, formatter, {logger_formatter, #{}}),
+  logger:set_handler_config(default, formatter, log_formatter()),
   case log_level() of
     undefined -> logger:set_module_level(Module, info);
     _Level -> ok
@@ -61,7 +61,7 @@ log_to_file(File) ->
   HandlerConfig = #{type => file, file => File,
                     max_no_bytes => env_pos_int("NERLNET_LOG_MAX_MB", 10) * 1024 * 1024,
                     max_no_files => env_pos_int("NERLNET_LOG_FILES", 5)},
-  Config = #{config => HandlerConfig, level => all, formatter => {logger_formatter, #{}}},
+  Config = #{config => HandlerConfig, level => all, formatter => log_formatter()},
   case logger:get_handler_config(default) of
     {ok, #{module := logger_std_h, config := #{type := file, file := File}}} -> ok; % already (application restart)
     _ ->
@@ -74,6 +74,13 @@ log_to_file(File) ->
       end
   end,
   ok.
+
+%% One log message is at most ?LOG_MAX_MESSAGE_CHARS characters: the formatter
+%% stops formatting there (io_lib chars_limit), so a ~p of a remote payload
+%% (a csv piece, a model) neither costs the logging process the formatting of
+%% megabytes nor writes a line larger than a rotated log file.
+log_formatter() ->
+  {logger_formatter, #{max_size => ?LOG_MAX_MESSAGE_CHARS}}.
 
 env_pos_int(Var, Default) ->
   case os:getenv(Var) of
@@ -172,13 +179,41 @@ string_to_list_int(Binary) ->
 % part names a destination that safe_upload_path/1 rejects or cannot be written
 % (the parts after it are not read; the caller answers 400)
 multipart(Req0, Data) ->
+  multipart(Req0, Data, #{}).
+
+%% @doc multipart/2 with options: stage => Dir (a directory inside the runtime
+%% root) writes every file to Dir/<its path below the runtime root> instead of
+%% its destination (the caller installs the files once the upload is
+%% complete). Always capped (upload_caps/0): at most max_parts parts and
+%% max_total_bytes bytes in all ({error, {too_many_parts, Max} |
+%% {upload_too_large, Max}, Req}).
+multipart(Req0, Data, Opts) ->
+  Caps = maps:merge(upload_caps(), maps:with([max_parts, max_total_bytes], Opts)),
+  multipart_loop(Req0, Data, Opts, Caps#{parts => 0, bytes => 0}).
+
+%% @doc The caps of one upload: NERLNET_UPLOAD_MAX_PARTS (form fields and
+%% files, default ?UPLOAD_MAX_PARTS_DEFAULT) and NERLNET_UPLOAD_MAX_TOTAL_MB
+%% (default ?UPLOAD_MAX_TOTAL_MB_DEFAULT).
+-spec upload_caps() -> #{max_parts := pos_integer(), max_total_bytes := pos_integer()}.
+upload_caps() ->
+  #{max_parts => env_pos_int(?UPLOAD_MAX_PARTS_ENV, ?UPLOAD_MAX_PARTS_DEFAULT),
+    max_total_bytes => env_pos_int(?UPLOAD_MAX_TOTAL_MB_ENV, ?UPLOAD_MAX_TOTAL_MB_DEFAULT) * 1024 * 1024}.
+
+multipart_loop(Req0, Data, Opts, Caps = #{parts := Parts, max_parts := MaxParts, bytes := Bytes, max_total_bytes := MaxTotal}) ->
   case cowboy_req:read_part(Req0) of
+      {ok, _Headers, Req1} when Parts >= MaxParts ->
+          ?LOG_ERROR("Upload rejected: more than ~p parts", [MaxParts]),
+          {error, {too_many_parts, MaxParts}, Req1};
       {ok, Headers, Req1} ->
           case cow_multipart:form_data(Headers) of
               %% The multipart message contains normal/basic data
               {data, FieldName} ->
                 case read_all_parts(Req1, [], 0) of
-                  {Req, BodyData} -> multipart(Req, Data ++ BodyData);
+                  {Req, [Value]} when Bytes + byte_size(Value) > MaxTotal ->
+                    ?LOG_ERROR("Upload rejected: larger than ~p bytes in all", [MaxTotal]),
+                    {error, {upload_too_large, MaxTotal}, Req};
+                  {Req, [Value] = BodyData} ->
+                    multipart_loop(Req, Data ++ BodyData, Opts, Caps#{parts := Parts + 1, bytes := Bytes + byte_size(Value)});
                   {error, Reason, Req} ->
                     ?LOG_ERROR("Upload rejected: form field ~p is larger than ~p bytes", [FieldName, ?UPLOAD_MAX_FIELD_BYTES]),
                     {error, Reason, Req}
@@ -189,8 +224,16 @@ multipart(Req0, Data) ->
                 %% only the deployment files and the model staging dirs are accepted
                 case safe_upload_path(FieldName) of
                   {ok, Path} ->
-                    case stream_to_file(Req1, Path) of
-                      {ok, Req2} -> multipart(Req2, Data ++ [Path]);
+                    Target = staged_path(Path, Opts),
+                    FileLimit = upload_limit(Path),
+                    Limit = min(FileLimit, MaxTotal - Bytes),
+                    case stream_to_file(Req1, Target, Limit) of
+                      {ok, Req2} ->
+                        Written = max(0, filelib:file_size(Target)),
+                        multipart_loop(Req2, Data ++ [Target], Opts, Caps#{parts := Parts + 1, bytes := Bytes + Written});
+                      {error, {upload_write_failed, _, {error, {too_large, Limit}}}, Req2} when Limit < FileLimit ->
+                        ?LOG_ERROR("Upload rejected: larger than ~p bytes in all", [MaxTotal]),
+                        {error, {upload_too_large, MaxTotal}, Req2};
                       {error, Reason, Req2} -> {error, Reason, Req2}
                     end;
                   {error, Reason} ->
@@ -201,11 +244,19 @@ multipart(Req0, Data) ->
       {done, Req} -> {Req, Data}
   end.
 
+%% the destination of an upload, or its place in the staging directory
+staged_path(Path, #{stage := StageDir}) ->
+  Root = runtime_dir_of(),
+  filename:join(StageDir, lists:nthtail(length(Root) + 1, Path));
+staged_path(Path, _Opts) -> Path.
+
+runtime_dir_of() -> nerl_paths:runtime_dir().
+
 %% Writes a file part to Path through a temp file in the same directory
 %% (created exclusively, so a planted file or link is never opened) renamed
 %% over Path once complete. The directories are created private to this user
 %% (nerl_paths:ensure_private_dir/1) and checked for symlinks again.
-stream_to_file(Req0, Path) ->
+stream_to_file(Req0, Path, Limit) ->
   Tmp = Path ++ ".part-" ++ integer_to_list(erlang:unique_integer([positive])),
   Open = case nerl_paths:ensure_private_dir(filename:dirname(Path)) of
            ok ->
@@ -217,7 +268,7 @@ stream_to_file(Req0, Path) ->
          end,
   case Open of
     {ok, File} ->
-      {Result, Req} = stream_file(Req0, File, {ok, 0, upload_limit(Path)}),
+      {Result, Req} = stream_file(Req0, File, {ok, 0, Limit}),
       _ = file:close(File),
       case Result =:= ok andalso file:rename(Tmp, Path) of
         ok -> {ok, Req};

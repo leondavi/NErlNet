@@ -21,6 +21,7 @@
   <meta property="og:image:alt" content="The Nerlnet logo next to the words: Distributed machine learning, on real devices.">
   <link rel="preload" href="assets/fonts/Inter-Regular.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="assets/fonts/Inter-SemiBold.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/fonts/JetBrainsMono-Regular.woff2" as="font" type="font/woff2" crossorigin>
   <script src="js/boot.js"></script>
   <link rel="stylesheet" href="css/styles.css">
   <script type="module" src="js/site.js"></script>
@@ -83,6 +84,12 @@
               <span class="page__text"><b>NerlWorld</b><small>Run, monitor &amp; compare</small></span>
             </a>
           </li>
+          <li class="page" data-page="state-machines">
+            <a class="page__link" href="state-machines.html">
+              <span class="page__icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="1.8" y="7" width="7" height="6" rx="3"/><rect x="11.2" y="7" width="7" height="6" rx="3"/><path d="M5.3 7V5.2c0-1 .8-1.7 1.7-1.7h6c1 0 1.7.8 1.7 1.7V7M14.7 13v1.8c0 1-.8 1.7-1.7 1.7H7c-1 0-1.7-.8-1.7-1.7V13" stroke-linecap="round"/></svg></span>
+              <span class="page__text"><b>State machines</b><small>What each entity is doing</small></span>
+            </a>
+          </li>
         </ol>
       </nav>
       <p class="rail__label" id="rail-res">Resources</p>
@@ -126,7 +133,7 @@
         <div class="page-hero__grid">
           <nav class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">Nerlnet</a><span aria-hidden="true">/</span><span>Guides</span><span aria-hidden="true">/</span><span>NerlWorld</span></nav>
           <h1>NerlWorld, <span class="grad">step by step.</span></h1>
-          <p class="lede">NerlWorld is where an experiment comes to life. It checks your setup, starts Nerlnet on each machine (this one or others over SSH), runs the experiment while you watch, and keeps every run with its settings and results, so you can compare and reproduce it later.</p>
+          <p class="lede">You have an experiment folder and want to see it run. NerlWorld checks your setup, starts Nerlnet on each machine (this one or others over SSH), runs the experiment while you watch, and keeps every run with its settings and results, so you can compare and reproduce it later. New in 1.7.3, it can also <a href="#remote">drive a main server on another computer</a>.</p>
           <div class="hero-note"><span class="hero-note__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5a2 2 0 012-2h12v16H6a2 2 0 00-2 2zM4 5v16M8 7h6"/></svg></span><p><b>Think of NerlWorld as the control room.</b> It checks that everything is in place, brings your devices up, runs the experiment while you watch, and keeps every run so you can come back and compare. Curious what is happening underneath? <a href="https://github.com/leondavi/NErlNet/wiki/Transport-Layer-Explained" rel="noopener">The transport layer, explained</a> and <a href="https://github.com/leondavi/NErlNet/wiki/Statistics-and-Results" rel="noopener">Statistics and results</a> on the wiki walk through it.</p></div>
           <div class="page-hero__meta"><span class="tag tag--teal">Rust · egui</span><span class="tag">Linux · macOS</span><span class="tag">src_rs/nerl_world</span><span class="tag">drives the Python ApiServer</span></div>
         </div>
@@ -328,10 +335,83 @@ nerlworld --sweep --quit-when-done my_experiment   # run the saved sweep unatten
         </div>
       </section>
 
+      <!-- ===================================================== Remote main server (SSH) -->
+      <section class="gsec" id="remote" data-toc="Main server over SSH">
+        <div class="gsec__head">
+          <span class="gsec__num" aria-hidden="true">08</span>
+          <h2>Execution · The main server on another computer <span class="tag tag--new">new in 1.7.3</span></h2>
+          <p>Your laptop is fine for designing and watching, but the experiment should run on a lab server or a cloud machine. Keep NerlWorld here and let the main server run there.</p>
+        </div>
+        <div class="prose">
+          <div class="remote-hero">
+            <div class="remote-hero__copy">
+              <p>NerlWorld can stay on your computer while the main server, with its API endpoint, runs on a host you reach over SSH. For each run it starts <code class="inline">nerlnet bridge</code> on that host, uploads the run’s inputs, streams the run’s events back as if the run were local, and copies the results into your workspace. Results, Compare and Export then work as for any other run.</p>
+              <p><strong>The run does not depend on your connection.</strong> On the host, a <em>run host</em> owns the run, apart from the SSH login. If the Wi-Fi drops or you close the laptop, the run goes on; NerlWorld reconnects by itself and replays what it missed.</p>
+              <p><a class="link" href="index.html#remote">Watch it in the architecture explorer →</a></p>
+            </div>
+            <figure class="shot">
+              <button class="shot__frame" type="button"><img class="only-dark" src="assets/shots/nw-remote-controller.webp" width="1140" height="374" loading="lazy" decoding="async" alt="NerlWorld Doctor, Main server connection card set to SSH host: host gpu-box, port 22, user lab, the installed nerlnet command, host key accept new, the dataset uploaded from this computer, keep the run going when the connection drops (end an idle run host after 30 minutes), and keep 10 runs, 14 days and a 10 GiB cache on the host."><img class="only-light" src="assets/shots/nw-remote-controller-light.webp" width="1140" height="374" loading="lazy" decoding="async" alt="NerlWorld Doctor, Main server connection card set to SSH host: host gpu-box, port 22, user lab, the installed nerlnet command, host key accept new, the dataset uploaded from this computer, keep the run going when the connection drops (end an idle run host after 30 minutes), and keep 10 runs, 14 days and a 10 GiB cache on the host."><span class="visually-hidden"> (enlarge)</span></button>
+              <figcaption>Doctor › Main server connection, set to an SSH host (demonstration host name)</figcaption>
+            </figure>
+          </div>
+
+          <h3>Set it up in five steps</h3>
+          <ol class="substeps">
+            <li><div><b>Install Nerlnet on the host</b>, per user, no root: <code class="inline">curl -fsSL https://leondavi.github.io/NErlNet/install.sh | bash</code>. Then <code class="inline">nerlnet bridge probe --json</code> prints the facts NerlWorld checks. Use the same minor version on both computers.
+              <p class="see"><b>What you’ll see:</b> a short JSON with the host’s Nerlnet and Python versions, addresses and free disk space.</p></div></li>
+            <li><div><b>Log in with a key, without a password.</b> <code class="inline">ssh-copy-id user@host</code> (or <code class="inline">ssh-add</code> your key), then check that <code class="inline">ssh user@host true</code> returns without a prompt. NerlWorld never asks for or stores a password.</div></li>
+            <li><div><b>Place the main server on the host.</b> In <em>Setup › Devices</em>, give the device that hosts the main server (its API endpoint moves with it) the host’s IPv4 address.</div></li>
+            <li><div><b>Choose the connection.</b> In <em>Doctor › Main server connection</em> pick <em>SSH host</em> and fill in the host, or leave it empty to use the main server device’s SSH settings. Press <em>Test connection</em>.
+              <p class="see"><b>What you’ll see:</b> the <em>Remote controller</em> checks: the ssh client, the login, Nerlnet and Python on the host, the work directory, the main server address, the API port and a bridge round trip. A failing check tells you the fix, for example <code class="inline">ssh-copy-id</code> or <code class="inline">nerlnet upgrade</code>.</p></div></li>
+            <li><div><b>Run as usual.</b>
+              <p class="see"><b>What you’ll see:</b> <em>Connecting to the main server host</em>, <em>Uploading inputs</em> with a progress bar, the run itself, then <em>Fetching results</em>. While the run is on the host, the Run page offers <b>Detach</b> (let go, the run continues), <b>Reattach</b> and <b>Stop on host</b>.</p></div></li>
+          </ol>
+
+          <div class="split">
+            <div class="callout callout--tip">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M10 9v5M10 6.2v.1" stroke-linecap="round"/></svg>
+              <p><b>When the connection drops.</b> The Run page shows <em>Connection lost – reconnecting</em> and NerlWorld tries again after 2, 4, 8 … 60 seconds, for 30 minutes. It attaches from the last event it has; the host replays what was missed, and commands that did not arrive are resent without ever running twice.</p>
+            </div>
+            <div class="callout callout--tip">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M10 9v5M10 6.2v.1" stroke-linecap="round"/></svg>
+              <p><b>Closed NerlWorld on purpose?</b> After it restarts, a notice points to <em>Runs › Remote runs</em>: list the host’s runs, <em>Reattach</em> to one, <em>Fetch results</em> of a finished run (also one started from another computer) or <em>Stop on host</em>.</p>
+            </div>
+          </div>
+
+          <div class="code"><div class="code__head"><span class="file">For one session, or automation</span>
+            <button class="copy-btn" type="button"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="2"/><path d="M11 5V3.5A1.5 1.5 0 009.5 2h-6A1.5 1.5 0 002 3.5v6A1.5 1.5 0 003.5 11H5"/></svg><span>Copy</span></button></div>
+<pre class="hl" data-lang="bash" tabindex="0"><code>nerlworld --controller ssh://pi@gpu-box:2222 --run --quit-when-done my_workspace</code></pre></div>
+
+          <h3>Questions people ask</h3>
+          <div class="faq">
+            <details class="acc">
+              <summary>Do I need to open a port or set up a tunnel?</summary>
+              <div class="acc__body"><p>No. Nothing new listens on either computer: the bridge talks over the SSH channel only, and only protocol lines (events of a few hundred bytes) and the inputs (once, cached by content) cross it. The data stream of the run stays between the host and the devices.</p></div>
+            </details>
+            <details class="acc">
+              <summary>Is anything secret put on a command line?</summary>
+              <div class="acc__body"><p>No. The ssh command line holds only validated values (host, user, port, key path, jump host). A cluster token travels over stdin. NerlWorld uses your own ssh client, config, agent and <code class="inline">known_hosts</code>, with agent forwarding and port forwarding off.</p></div>
+            </details>
+            <details class="acc">
+              <summary>Will a sweep of ten variants upload the dataset ten times?</summary>
+              <div class="acc__body"><p>No. Inputs are uploaded in resumable chunks into a cache on the host, named by their sha256 and verified there; each run’s work directory links to the cache. A sweep uploads its dataset and models once.</p></div>
+            </details>
+            <details class="acc">
+              <summary>Can two people run on the same host at once?</summary>
+              <div class="acc__body"><p>One run per host at a time. A second run is refused with <em>busy: run X started at T from H</em>: wait, reattach to that run from <em>Runs › Remote runs</em>, or stop it.</p></div>
+            </details>
+            <details class="acc">
+              <summary>Where can I read every detail?</summary>
+              <div class="acc__body"><p>In <a href="https://github.com/leondavi/NErlNet/blob/master/docs/RemoteController.md" rel="noopener">docs/RemoteController.md</a>: what happens during a run, the files on the host, every setting and a troubleshooting table that turns each ssh message into a fix.</p></div>
+            </details>
+          </div>
+        </div>
+      </section>
+
       <!-- ===================================================== 08 Machines & network -->
       <section class="gsec" id="machines" data-toc="Machines &amp; network">
         <div class="gsec__head">
-          <span class="gsec__num" aria-hidden="true">08</span>
+          <span class="gsec__num" aria-hidden="true">09</span>
           <h2>Execution · Machines &amp; network</h2>
           <p>Machine reachability and the connection map, probed continuously.</p>
         </div>
@@ -361,7 +441,7 @@ nerlworld --sweep --quit-when-done my_experiment   # run the saved sweep unatten
       <!-- ===================================================== 09 Run & monitor -->
       <section class="gsec" id="run" data-toc="Run &amp; monitor">
         <div class="gsec__head">
-          <span class="gsec__num" aria-hidden="true">09</span>
+          <span class="gsec__num" aria-hidden="true">10</span>
           <h2>Execution · Run and Monitor</h2>
           <p>Run the experiment with live progress; watch health, events, alerts and logs.</p>
         </div>
@@ -388,7 +468,7 @@ nerlworld --sweep --quit-when-done my_experiment   # run the saved sweep unatten
       <!-- ===================================================== 10 Results -->
       <section class="gsec" id="results" data-toc="Runs, results &amp; export">
         <div class="gsec__head">
-          <span class="gsec__num" aria-hidden="true">10</span>
+          <span class="gsec__num" aria-hidden="true">11</span>
           <h2>Results · Runs, Results, Compare, Export</h2>
           <p>Every run of the workspace, its charts, side-by-side comparisons and files to share.</p>
         </div>
@@ -476,7 +556,7 @@ nerlworld --sweep --quit-when-done my_experiment   # run the saved sweep unatten
       <!-- ===================================================== 11 LEDs -->
       <section class="gsec" id="leds" data-toc="Status LEDs &amp; cards">
         <div class="gsec__head">
-          <span class="gsec__num" aria-hidden="true">11</span>
+          <span class="gsec__num" aria-hidden="true">12</span>
           <h2>Status LEDs and hover cards</h2>
           <p>Every section and step carries an LED; hover it for details, click to pin the card.</p>
         </div>
@@ -508,7 +588,7 @@ nerlworld --sweep --quit-when-done my_experiment   # run the saved sweep unatten
       <!-- ===================================================== 12 Shortcuts -->
       <section class="gsec" id="shortcuts" data-toc="Keyboard shortcuts">
         <div class="gsec__head">
-          <span class="gsec__num" aria-hidden="true">12</span>
+          <span class="gsec__num" aria-hidden="true">13</span>
           <h2>Keyboard shortcuts</h2>
           <p>⌘ is Ctrl on Linux.</p>
         </div>
@@ -559,6 +639,7 @@ nerlworld --sweep --quit-when-done my_experiment   # run the saved sweep unatten
               <li><a href="examples.html">Examples</a></li>
               <li><a href="nerldesigner.html">NerlDesigner guide</a></li>
               <li><a href="nerlworld.html">NerlWorld guide</a></li>
+              <li><a href="state-machines.html">State machines</a></li>
             </ul>
           </div>
           <div>

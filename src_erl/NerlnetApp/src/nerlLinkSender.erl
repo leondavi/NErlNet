@@ -240,7 +240,8 @@ enqueue_many(L = #link_ref{pid = Pid}, Items, Mode) ->
               end, ok, Rest).
 
 %% @doc enqueue_many/3 that returns the items queued (in order), the others
-%% were refused (full data/bulk queue, dead link).
+%% were refused (full data/bulk queue, dead link). With {wait, Ms} the items
+%% that find no room share one deadline: Ms in all, not Ms each.
 -spec enqueue_all(#link_ref{}, [#link_item{}], nowait | force | {wait, non_neg_integer()}) -> [#link_item{}].
 enqueue_all(_L, [], _Mode) -> [];
 enqueue_all(L = #link_ref{pid = Pid}, Items, Mode) ->
@@ -249,7 +250,21 @@ enqueue_all(L = #link_ref{pid = Pid}, Items, Mode) ->
     [] -> ok;
     _ -> gen_server:cast(Pid, {enq_many, Fit})
   end,
-  Fit ++ [Item || Item <- Rest, enqueue(L, Item, Mode) =:= ok].
+  Shared = case Mode of
+             {wait, Ms} -> {until, now_ms() + Ms};
+             _ -> Mode
+           end,
+  Fit ++ [Item || Item <- Rest, enqueue(L, Item, remaining(Shared)) =:= ok].
+
+%% the mode of one item under a shared deadline: wait for what is left of
+%% it; once it passed, a full data/bulk queue drops at once (as a wait that
+%% expires does) and fl is accepted over the limit
+remaining({until, Deadline}) ->
+  case Deadline - now_ms() of
+    Left when Left > 0 -> {wait, Left};
+    _ -> nowait
+  end;
+remaining(Mode) -> Mode.
 
 %% @doc Waits (up to Ms) until the queue of Class has room, without queuing
 %% anything (used by the legacy router handler for back-pressure).
@@ -1071,10 +1086,14 @@ stale(TEnq, C, #st{ext = #ext{qos = #qos{max_delay = MaxDelay}}}) ->
 %% A failed request waiting for its retry already crossed the emulated link:
 %% it goes back to the connection ahead of everything (issue_released/1), never
 %% through the bucket and the delay line again behind later messages.
+%% A request that fails while pumping may take the link down (failover): the
+%% shim then drains, and nothing more is issued or admitted into the
+%% emulation - maybe_send/1 hands the rest to the alternates.
 emu_pump(St0) ->
   St = issue_released(St0),
   Backlog = queue:len(St#st.delayline) + queue:len(St#st.released),
   case St#st.emu of
+    _ when (St#st.ext)#ext.shim =:= draining -> maybe_send(St);
     #{hold := undefined} when Backlog < ?LINK_EMU_MAX_BACKLOG, St#st.retry =:= [] ->
       case next_post(St) of
         {none, St2} -> St2;
@@ -1083,6 +1102,7 @@ emu_pump(St0) ->
     _ -> St % waiting for tokens, or the connection is behind the emulated link
   end.
 
+issue_released(St = #st{ext = #ext{shim = draining}}) -> St; % the link went down: hand back, do not issue
 issue_released(St = #st{retry = [_ | _], retry_at = At, inflight = Inflight}) ->
   case now_ms() >= At of
     false -> arm_retry(St); % nothing overtakes a retry waiting for its backoff

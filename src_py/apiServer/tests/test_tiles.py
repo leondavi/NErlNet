@@ -63,6 +63,15 @@ def test_parse_errors(section, members, message):
     assert message in str(error.value)
 
 
+@pytest.mark.parametrize("overlap", ["+1", "-0", "", "\u00b2", "\u0661"])
+def test_text_numbers_are_ascii_digits(overlap):
+    """numbers given as text are plain ASCII digits, like nerlTiles (no sign, no other digit characters)"""
+    with pytest.raises(tiles.TilesConfigError) as error:
+        tiles.parse({"image": "1x8x8", "grid": "2x2", "overlap": overlap}, ["a", "b", "c", "d"], "tl")
+    assert "tiles.overlap must be a non negative integer" in str(error.value)
+    assert tiles.parse({"image": "1x8x8", "grid": "2x2", "overlap": " 1 "}, ["a", "b", "c", "d"], "tl").overlap == 1
+
+
 def test_crop_rows_chw_with_labels():
     # 2 samples of a 2x4x6 CHW image followed by 3 labels
     images = np.arange(2 * 2 * 4 * 6, dtype=np.float32).reshape(2, 2, 4, 6)

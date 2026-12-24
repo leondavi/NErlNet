@@ -68,20 +68,25 @@ prepare_and_send_multi(TransmitterEts, TimeInterval_ms, Batch, BatchIdx, Pairs) 
   end,
   {RouterHost,RouterPort} = ets:lookup_element(TransmitterEts, my_router, ?DATA_IDX),
   MyName = ets:lookup_element(TransmitterEts, my_name, ?DATA_IDX),
-  Granted = [Pair || Pair = {ClientName, _W} <- Pairs, take_credit(TransmitterEts, ClientName)],
-  Dropped = length(Pairs) - length(Granted),
-  Dropped > 0 andalso ets:update_counter(TransmitterEts, batches_skipped, Dropped),
-  %% workers that receive the same tensor share one message (tile members get their own crop)
-  lists:foreach(fun({_Tile, []}) -> ok;
-                   ({Tile, Group}) ->
+  %% workers that receive the same tensor share one message (tile members get
+  %% their own crop); a tile that cannot be cut is not sent and takes no credit
+  %% (no worker would ever return it)
+  lists:foreach(fun({Tile, Group}) ->
                      case crop_for_tile(Batch, Tile) of
                        {ok, GroupBatch} ->
-                         Clients = lists:usort([C || {C, _} <- Group]),
-                         ToSend = {MyName, Group, BatchIdx, GroupBatch},
-                         count_sent(TransmitterEts, nerl_tools:http_router_request(RouterHost, RouterPort, Clients, atom_to_list(batchMulti), ToSend), ToSend);
+                         Granted = [Pair || Pair = {ClientName, _W} <- Group, take_credit(TransmitterEts, ClientName)],
+                         Dropped = length(Group) - length(Granted),
+                         Dropped > 0 andalso ets:update_counter(TransmitterEts, batches_skipped, Dropped),
+                         case Granted of
+                           [] -> ok;
+                           _ ->
+                             Clients = lists:usort([C || {C, _} <- Granted]),
+                             ToSend = {MyName, Granted, BatchIdx, GroupBatch},
+                             count_sent(TransmitterEts, nerl_tools:http_router_request(RouterHost, RouterPort, Clients, atom_to_list(batchMulti), ToSend), ToSend)
+                         end;
                        {error, _} -> ets:update_counter(TransmitterEts, batches_issue, length(Group))
                      end
-                end, group_by_tile(Granted)),
+                end, group_by_tile(Pairs)),
   pace(TimeInterval_ms * length(Pairs)).
 
 prepare_and_send_each(_TransmitterEts, _TimeInterval_ms, _Batch, _BatchIdx, []) -> ok;
@@ -97,13 +102,14 @@ prepare_and_send_each(TransmitterEts, TimeInterval_ms, Batch, BatchIdx, [ClientW
   {NerlTensor, Type} ->
     {ClientName,WorkerName} = ClientWorkerPair,
     MyName = ets:lookup_element(TransmitterEts, my_name, ?DATA_IDX),
-    case take_credit(TransmitterEts, ClientName) of
-      true ->
-        case tile_batch({NerlTensor, Type}, WorkerName) of
-          {ok, WorkerBatch} -> sendBatch(TransmitterEts, MyName, WorkerBatch, BatchIdx, ClientName,WorkerName,RouterHost,RouterPort);
-          {error, _} -> ets:update_counter(TransmitterEts, batches_issue, 1)
+    %% cut first: a tile that cannot be cut is not sent and takes no credit
+    case tile_batch({NerlTensor, Type}, WorkerName) of
+      {ok, WorkerBatch} ->
+        case take_credit(TransmitterEts, ClientName) of
+          true -> sendBatch(TransmitterEts, MyName, WorkerBatch, BatchIdx, ClientName,WorkerName,RouterHost,RouterPort);
+          false -> ets:update_counter(TransmitterEts, batches_skipped, 1) % stream without credit
         end;
-      false -> ets:update_counter(TransmitterEts, batches_skipped, 1) % stream without credit
+      {error, _} -> ets:update_counter(TransmitterEts, batches_issue, 1)
     end,
     pace(TimeInterval_ms); % frequency relates to each send
   _ISSUE ->

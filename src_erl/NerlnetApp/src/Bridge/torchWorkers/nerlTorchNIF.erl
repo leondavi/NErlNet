@@ -19,7 +19,7 @@
 
 -export([init/0, nif_preload/0, get_active_models_ids_list/0]).
 -export([train_nif/3, predict_nif/3, update_nerlworker_train_params_nif/6, call_to_train/4, call_to_predict/4]).
--export([get_weights_nif/1, set_weights_nif/3, get_param_count_nif/1, call_to_get_weights/1, call_to_set_weights/2]).
+-export([get_weights_nif/1, set_weights_nif/3, set_fedprox_anchor_nif/3, get_param_count_nif/1, call_to_get_weights/1, call_to_set_weights/2]).
 -export([save_model_nif/2, load_model_nif/2, get_model_info_nif/1, get_torch_info_nif/0, printTensor/2]).
 -export([decode_nif/2, nerltensor_binary_decode/2]).
 -export([encode_nif/2, nerltensor_encode/5, nerltensor_conversion/2, get_all_binary_types/0, get_all_nerltensor_list_types/0]).
@@ -109,6 +109,11 @@ get_weights_nif(_ModelID) ->
 
 %% Inverse of get_weights_nif/1, any float NerlTensor type -> ok | {error, Reason}
 set_weights_nif(_ModelID, _Weights, _Type) ->
+      exit(nif_library_not_loaded).
+
+%% FedProx anchor (the global model of the proximal term) from a get_weights_nif/1
+%% layout NerlTensor; the model is unchanged (set_weights_nif/3 anchors too) -> ok | {error, Reason}
+set_fedprox_anchor_nif(_ModelID, _Weights, _Type) ->
       exit(nif_library_not_loaded).
 
 %% Number of trainable parameters -> integer() | {error, Reason}

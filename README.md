@@ -149,8 +149,9 @@ bandwidth, loss and outages; live link statistics.
 
 **Desktop apps, Python and Jupyter**<br>
 **NerlDesigner** designs and validates clusters; **NerlWorld** finds Nerlnet hosts on the LAN,
-brings clusters up locally or over SSH, runs sweeps, monitors them live and compares results; the
-Python `ApiServer` and Jupyter notebooks give full programmatic control.
+brings clusters up locally or over SSH, runs sweeps, monitors them live and compares results. It
+can also keep the main server on another computer over SSH, and a run keeps going if the
+connection drops. The Python `ApiServer` and Jupyter notebooks give full programmatic control.
 
 </td>
 </tr>
@@ -268,7 +269,10 @@ Full reference: [docs/DistributedLearning.md](docs/DistributedLearning.md).
 | Installation, layout, upgrade, uninstall, troubleshooting | [docs/Install.md](docs/Install.md) |
 | Federated and collaborative learning | [docs/DistributedLearning.md](docs/DistributedLearning.md) |
 | Router policies and routing options | [docs/Routing.md](docs/Routing.md) |
-| LAN discovery and sessions | [docs/Discovery.md](docs/Discovery.md) |
+| LAN discovery, sessions and securing a cluster | [docs/Discovery.md](docs/Discovery.md) |
+| Main server on another computer (NerlWorld over SSH) | [docs/RemoteController.md](docs/RemoteController.md) |
+| Data path: pacing, flow control, shuffle, model checkpoints | [docs/DataPath.md](docs/DataPath.md) |
+| Interactive state machines of the entities | [State machines](https://leondavi.github.io/NErlNet/state-machines.html) |
 | libtorch workers: layer DSL, training parameters, devices | [src_cpp/torchBridge/Readme.md](src_cpp/torchBridge/Readme.md) |
 | ONNX Runtime workers | [src_cpp/onnxBridge/README.md](src_cpp/onnxBridge/README.md) |
 | Sources and live sensors | [src_cpp/source/README.md](src_cpp/source/README.md) |
@@ -290,8 +294,9 @@ Full reference: [docs/DistributedLearning.md](docs/DistributedLearning.md).
    or the Discover & map step in NerlWorld.
 4. Design the cluster in NerlDesigner: one device entry per machine (its IPv4 address) and the
    entities it hosts. Ports must be free on their device.
-5. Run the experiment from NerlWorld (which can also start the devices over SSH) or from the Python
-   API on the machine that hosts the main server and its API endpoint.
+5. Run the experiment from NerlWorld (which can also start the devices over SSH, and keep the main
+   server on another computer, see [docs/RemoteController.md](docs/RemoteController.md)) or from the
+   Python API on the machine that hosts the main server and its API endpoint.
 
 All devices of a cluster must run Nerlnet 1.7; mixed 1.6 and 1.7 clusters are not supported.
 
@@ -330,7 +335,7 @@ Academic researchers can use Nerlnet for free, provided they cite this repositor
 @software{Leon_NErlNet,
   author  = {Leon, David and Ben-Shimol, Yehuda},
   title   = {{NErlNet}},
-  version = {1.7.2},
+  version = {1.7.3},
   year    = {2026},
   url     = {https://github.com/leondavi/NErlNet}
 }

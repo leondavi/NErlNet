@@ -56,23 +56,275 @@ pub fn strategy_help(s: &str) -> &'static str {
     }
 }
 
-/// `(param, default, help)` of each strategy.
+/// `(param, default, help)` of each strategy. The names are the keys the runtime reads
+/// (`nerlFedConfig:strategy_params/3`, `src_py/apiServer/collaboration_params.py`).
 pub fn strategy_params(s: &str) -> &'static [(&'static str, &'static str, &'static str)] {
     match s {
-        "fedavgm" => &[("server_lr", "1.0", "server learning rate"), ("server_momentum", "0.9", "server momentum β")],
+        "fedavgm" => &[("server_lr", "1.0", "server learning rate"), ("momentum", "0.9", "server momentum β")],
         "fedprox" => &[("mu", "0.01", "proximal term weight μ (torch workers only)")],
-        "fedadam" | "fedyogi" => &[
+        "fedadam" | "fedyogi" | "fedadagrad" => &[
             ("server_lr", "0.01", "server learning rate η"),
             ("beta1", "0.9", "first-moment decay β₁"),
             ("beta2", "0.99", "second-moment decay β₂"),
             ("tau", "0.001", "adaptivity τ"),
         ],
-        "fedadagrad" => &[("server_lr", "0.01", "server learning rate η"), ("tau", "0.001", "adaptivity τ")],
-        "trimmed_mean" => &[("trim_ratio", "0.1", "fraction trimmed at each end")],
+        "trimmed_mean" => &[("beta", "0.1", "fraction trimmed at each end")],
         "krum" => &[("f", "1", "number of Byzantine clients tolerated")],
-        "multi_krum" => &[("f", "1", "number of Byzantine clients tolerated"), ("multi_k", "2", "number of selected updates averaged")],
+        "multi_krum" => &[("f", "1", "number of Byzantine clients tolerated"), ("m", "2", "number of selected updates averaged")],
         _ => &[],
     }
+}
+
+/// Parameter names written by NerlDesigner before 1.7.3 that the runtime never read:
+/// `(strategy, old name, runtime name)`. They are renamed when a DC is loaded.
+pub const LEGACY_PARAM_NAMES: &[(&str, &str, &str)] =
+    &[("fedavgm", "server_momentum", "momentum"), ("trimmed_mean", "trim_ratio", "beta"), ("multi_krum", "multi_k", "m")];
+
+/// Rename the legacy parameter names of `s` to the runtime's; one note per rename.
+/// An old name next to its new name is dropped (the runtime name wins).
+pub fn migrate_strategy_params(collab: &str, s: &mut Strategy) -> Vec<String> {
+    let mut notes = Vec::new();
+    for (strategy, old, new) in LEGACY_PARAM_NAMES {
+        if s.name != *strategy {
+            continue;
+        }
+        let Some(i) = s.params.get_index_of(*old) else { continue };
+        let (_, v) = s.params.shift_remove_index(i).expect("index from get_index_of");
+        if s.params.contains_key(*new) {
+            notes.push(format!("collaboration {collab}: strategy.params.{old} dropped, {new} (the name the runtime reads) is set"));
+        } else {
+            s.params.shift_insert(i.min(s.params.len()), new.to_string(), v);
+            notes.push(format!(
+                "collaboration {collab}: strategy.params.{old} renamed to {new} (the name the runtime reads); save to keep it"
+            ));
+        }
+    }
+    notes
+}
+
+/// A JSON value in a message, like nerlFedConfig and collaboration_params.py: numbers as they
+/// are (floats with a decimal point), strings in double quotes.
+pub fn show_value(v: &Value) -> String {
+    match v {
+        Value::Null => "null".into(),
+        Value::Bool(b) => b.to_string(),
+        Value::Number(n) => match (n.as_i64(), n.as_f64()) {
+            (Some(i), _) if !n.is_f64() => i.to_string(),
+            (_, Some(f)) => show_f64(f),
+            _ => n.to_string(),
+        },
+        Value::String(s) => format!("\"{s}\""),
+        other => other.to_string(),
+    }
+}
+
+fn show_f64(f: f64) -> String {
+    // Rust's Debug of f64 matches Python's repr for the values configurations use
+    format!("{f:?}")
+}
+
+/// A number of the configuration: JSON number or numeric text ("0.5", "1e-3"; not ".5").
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Num {
+    Int(i64),
+    Float(f64),
+}
+
+impl Num {
+    fn f(self) -> f64 {
+        match self {
+            Num::Int(i) => i as f64,
+            Num::Float(f) => f,
+        }
+    }
+    fn show(self) -> String {
+        match self {
+            Num::Int(i) => i.to_string(),
+            Num::Float(f) => show_f64(f),
+        }
+    }
+    pub fn to_value(self) -> Value {
+        match self {
+            Num::Int(i) => Value::from(i),
+            Num::Float(f) => Value::from(f),
+        }
+    }
+}
+
+fn is_int_text(t: &str) -> bool {
+    let d = t.strip_prefix(['+', '-']).unwrap_or(t);
+    !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_float_text(t: &str) -> bool {
+    // [+-]?digits.digits([eE][+-]?digits)?
+    let (mant, exp) = match t.find(['e', 'E']) {
+        Some(i) => (&t[..i], Some(&t[i + 1..])),
+        None => (t, None),
+    };
+    let Some((a, b)) = mant.split_once('.') else { return false };
+    is_int_text(a) && !b.is_empty() && b.bytes().all(|c| c.is_ascii_digit()) && exp.is_none_or(is_int_text)
+}
+
+/// `nerlFedConfig:to_number/1`.
+pub fn to_number(v: &Value) -> Option<Num> {
+    match v {
+        Value::Number(n) if !n.is_f64() => n.as_i64().map(Num::Int).or_else(|| n.as_f64().map(Num::Float)),
+        Value::Number(n) => n.as_f64().filter(|f| f.is_finite()).map(Num::Float),
+        Value::String(s) => {
+            let t = s.trim();
+            if is_int_text(t) {
+                t.parse::<i64>().ok().map(Num::Int)
+            } else if is_float_text(t) {
+                t.parse::<f64>().ok().map(Num::Float)
+            } else {
+                let (m, e) = t.to_ascii_lowercase().split_once('e').map(|(m, e)| (m.to_string(), e.to_string()))?;
+                if !is_int_text(&e) {
+                    return None;
+                }
+                let m = to_number(&Value::String(m))?;
+                Some(Num::Float(m.f() * 10f64.powi(e.parse::<i32>().ok()?)))
+            }
+        }
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Number,
+    Integer,
+}
+
+#[derive(Clone, Copy)]
+enum Bound {
+    Ge(f64),
+    Gt(f64),
+    /// `[lo, hi)`
+    Range(f64, f64),
+    /// `(0, 1]`
+    Fraction,
+}
+
+fn bound_text(b: f64) -> String {
+    if b.fract() == 0.0 {
+        format!("{}", b as i64)
+    } else {
+        show_f64(b)
+    }
+}
+
+/// Check one value; `Err` is the message after "collaboration <name>: ".
+fn checked(v: &Value, kind: Kind, bound: Bound, field: &str) -> Result<Num, String> {
+    let n = to_number(v);
+    let n = match kind {
+        Kind::Integer => match n {
+            Some(Num::Int(i)) => Num::Int(i),
+            Some(Num::Float(f)) if f.fract() == 0.0 && f.abs() < 9.0e15 => Num::Int(f as i64),
+            _ => return Err(format!("{field} must be an integer, got {}", show_value(v))),
+        },
+        Kind::Number => n.ok_or_else(|| format!("{field} must be a number, got {}", show_value(v)))?,
+    };
+    let x = n.f();
+    let ok = match bound {
+        Bound::Ge(b) => x >= b,
+        Bound::Gt(b) => x > b,
+        Bound::Range(lo, hi) => lo <= x && x < hi,
+        Bound::Fraction => 0.0 < x && x <= 1.0,
+    };
+    if ok {
+        return Ok(n);
+    }
+    Err(match bound {
+        Bound::Ge(b) => format!("{field} must be >= {}, got {}", bound_text(b), n.show()),
+        Bound::Gt(b) => format!("{field} must be > {}, got {}", bound_text(b), n.show()),
+        Bound::Range(lo, hi) => format!("{field} must be in [{}, {}), got {}", bound_text(lo), bound_text(hi), n.show()),
+        Bound::Fraction => format!("{field} must be in (0, 1], got {}", n.show()),
+    })
+}
+
+fn param_spec(strategy: &str, key: &str) -> Option<(Kind, Bound)> {
+    use Bound::*;
+    use Kind::*;
+    Some(match (strategy, key) {
+        ("fedprox", "mu") => (Number, Ge(0.0)),
+        ("fedavgm", "server_lr") => (Number, Gt(0.0)),
+        ("fedavgm", "momentum") => (Number, Range(0.0, 1.0)),
+        ("fedadam" | "fedyogi" | "fedadagrad", "server_lr" | "tau") => (Number, Gt(0.0)),
+        ("fedadam" | "fedyogi" | "fedadagrad", "beta1" | "beta2") => (Number, Range(0.0, 1.0)),
+        ("trimmed_mean", "beta") => (Number, Range(0.0, 0.5)),
+        ("krum" | "multi_krum", "f") => (Integer, Ge(0.0)),
+        ("multi_krum", "m") => (Integer, Ge(1.0)),
+        _ => return None,
+    })
+}
+
+/// Participation fields in the order the runtime checks them (a missing field takes a
+/// valid default there).
+const PARTICIPATION_SPECS: &[(&str, Kind, Bound)] = &[
+    ("fraction", Kind::Number, Bound::Fraction),
+    ("min_clients", Kind::Integer, Bound::Ge(1.0)),
+    ("deadline_ms", Kind::Integer, Bound::Ge(0.0)),
+    ("seed", Kind::Integer, Bound::Ge(0.0)),
+];
+
+/// Outcome of checking strategy and participation parameters like the runtime.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ParamCheck {
+    /// The first error, as the main server reports it (without "collaboration <name>: ").
+    pub error: Option<String>,
+    /// The checked values after parsing (integers as integers, numeric text as numbers).
+    pub normalized: IndexMap<String, Value>,
+    /// Parameters the strategy does not use (kept, as the runtime does).
+    pub warnings: Vec<String>,
+}
+
+/// `strategy.params` of `strategy`, checked like `nerlFedConfig:strategy_params/3`.
+pub fn check_strategy_params(strategy: &str, params: &IndexMap<String, Value>) -> ParamCheck {
+    let mut out = ParamCheck::default();
+    let known = STRATEGIES.contains(&strategy);
+    for (key, v) in params {
+        let key = key.trim();
+        match param_spec(strategy, key) {
+            Some((kind, bound)) => match checked(v, kind, bound, &format!("strategy.params.{key}")) {
+                Ok(n) => {
+                    out.normalized.insert(key.to_string(), n.to_value());
+                }
+                Err(e) => {
+                    out.error = Some(e);
+                    return out;
+                }
+            },
+            None => {
+                // kept as written, like the runtime
+                out.normalized.insert(key.to_string(), v.clone());
+                if known {
+                    out.warnings.push(format!("strategy.params {key} is not used by {strategy}"));
+                }
+            }
+        }
+    }
+    out.warnings.sort();
+    out
+}
+
+/// The `participation` section, checked like the runtime (missing fields take their defaults).
+pub fn check_participation(p: &IndexMap<String, Value>) -> ParamCheck {
+    let mut out = ParamCheck::default();
+    for (key, kind, bound) in PARTICIPATION_SPECS {
+        let Some(v) = p.get(*key) else { continue };
+        match checked(v, *kind, *bound, &format!("participation.{key}")) {
+            Ok(n) => {
+                let n = if *key == "fraction" { Num::Float(n.f()) } else { n };
+                out.normalized.insert(key.to_string(), n.to_value());
+            }
+            Err(e) => {
+                out.error = Some(e);
+                return out;
+            }
+        }
+    }
+    out
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -710,6 +962,71 @@ pub fn connected(nodes: &[String], edges: &[(String, String)]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// The shared golden vectors of the runtime (nerlFedConfig_tests, test_collaboration_params.py).
+    #[test]
+    fn strategy_and_participation_params_match_the_runtime_golden_file() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src_erl/NerlnetApp/test/data/collab/params_golden.json");
+        let text = std::fs::read_to_string(&path).expect("params_golden.json");
+        let golden: Value = serde_json::from_str(&text).unwrap();
+        let cases = golden["cases"].as_array().unwrap();
+        assert!(cases.len() >= 20);
+        for case in cases {
+            let to_map =
+                |v: &Value| -> IndexMap<String, Value> { v.as_object().unwrap().iter().map(|(k, v)| (k.clone(), v.clone())).collect() };
+            let chk = if let Some(strategy) = case.get("strategy").and_then(Value::as_str) {
+                check_strategy_params(strategy, &to_map(&case["params"]))
+            } else {
+                check_participation(&to_map(&case["participation"]))
+            };
+            assert_eq!(chk.error.as_deref(), case["error"].as_str(), "{case}");
+            if let Some(norm) = case.get("normalized").and_then(Value::as_object) {
+                for (k, want) in norm {
+                    let got = chk.normalized.get(k).unwrap_or_else(|| panic!("{k} missing: {case}"));
+                    assert_eq!(got.is_i64(), want.is_i64(), "{k} integer-ness: {case}");
+                    let (g, w) = (got.as_f64().unwrap(), want.as_f64().unwrap());
+                    assert!((g - w).abs() < 1e-12, "{k}: {g} != {w}: {case}");
+                }
+            }
+            if let Some(w) = case.get("warning").and_then(Value::as_str) {
+                assert!(chk.warnings.iter().any(|x| x == w), "{case}: {:?}", chk.warnings);
+            }
+        }
+    }
+
+    #[test]
+    fn offered_parameter_names_are_the_ones_the_runtime_reads() {
+        let all: Vec<&str> = STRATEGIES.iter().flat_map(|s| strategy_params(s).iter().map(|p| p.0)).collect();
+        for old in ["server_momentum", "trim_ratio", "multi_k"] {
+            assert!(!all.contains(&old), "{old}");
+        }
+        assert!(strategy_params("fedadagrad").iter().any(|p| p.0 == "beta1"));
+        // every offered default passes the runtime's rules
+        for s in STRATEGIES {
+            let params = strategy_params(s).iter().map(|(k, d, _)| (k.to_string(), Value::from(*d))).collect();
+            let chk = check_strategy_params(s, &params);
+            assert_eq!(chk.error, None, "{s}");
+            assert!(chk.warnings.is_empty(), "{s}: {:?}", chk.warnings);
+        }
+    }
+
+    #[test]
+    fn legacy_parameter_names_are_renamed_on_load() {
+        let text = r#"{"devices": [], "collaborations": [
+            {"name": "fl", "paradigm": "federated", "strategy": {"name": "fedavgm", "params": {"server_lr": 1.0, "server_momentum": 0.8}}},
+            {"name": "tm", "paradigm": "federated", "strategy": {"name": "trimmed_mean", "params": {"trim_ratio": 0.2}}},
+            {"name": "mk", "paradigm": "federated", "strategy": {"name": "multi_krum", "params": {"multi_k": 3, "m": 4}}}
+        ]}"#;
+        let (dc, warnings) = crate::DistributedConfig::from_json_str(text).unwrap();
+        let p = |i: usize| dc.collaborations[i].strategy.as_ref().unwrap().params.clone();
+        assert_eq!(p(0).keys().collect::<Vec<_>>(), ["server_lr", "momentum"]);
+        assert_eq!(p(0)["momentum"], Value::from(0.8));
+        assert_eq!(p(1)["beta"], Value::from(0.2));
+        assert_eq!(p(2)["m"], Value::from(4));
+        assert!(!p(2).contains_key("multi_k"));
+        assert!(warnings.iter().any(|w| w.contains("server_momentum renamed to momentum")), "{warnings:?}");
+        assert!(warnings.iter().any(|w| w.contains("multi_k dropped")), "{warnings:?}");
+    }
+
     use super::*;
 
     /// Legacy type-7 tile groups become voting fusion collaborations with a fuser.

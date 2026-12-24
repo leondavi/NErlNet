@@ -276,6 +276,7 @@ nerlnet migrate                 clean up the Nerlnet <= 1.6 system link (never u
 nerlnet run ...                 ./NerlnetRun.sh       (e.g. nerlnet run daemon start)
 nerlnet test ...                ./tests/NerlnetAllTests.sh
 nerlnet designer | world | jupyter    NerlDesigner, NerlWorld, Jupyter (NerlnetJupyterLaunch.sh)
+nerlnet bridge [probe --json]   the NerlWorld bridge on this host (NerlWorld starts it over SSH: docs/RemoteController.md)
 nerlnet planner                 legacy NerlPlanner (deprecated: opens NerlDesigner)
 ```
 

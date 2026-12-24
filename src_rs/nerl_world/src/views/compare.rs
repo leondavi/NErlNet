@@ -146,13 +146,34 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
     });
     ui.add_space(6.0);
     if app.compare.rows.is_empty() {
-        empty_state(
+        let latest: Vec<std::path::PathBuf> = app
+            .history
+            .iter()
+            .filter(|e| e.has_results)
+            .take(4)
+            .map(|e| e.dir.clone())
+            .collect();
+        let (body, action) = if latest.len() >= 2 {
+            (
+                "Pick runs above, run a sweep (Variants step) – or start with your latest runs.",
+                Some(format!("Compare the latest {} runs", latest.len())),
+            )
+        } else {
+            (
+                "Comparing needs two runs with results: run the experiment again with another variant, or run a sweep (Variants step).",
+                None,
+            )
+        };
+        if empty_state(
             ui,
             nerl_theme::icons::ARROWS_LEFT_RIGHT,
             "Nothing to compare yet",
-            "Run a sweep (Variants page) or add runs above / from the Results history.",
-            None,
-        );
+            body,
+            action.as_deref(),
+        ) {
+            app.compare.selected = latest;
+            app.compare.dirty = true;
+        }
         return;
     }
     let dark = ui.visuals().dark_mode;

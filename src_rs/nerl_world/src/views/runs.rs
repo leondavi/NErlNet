@@ -19,6 +19,26 @@ fn status_led(status: &str) -> Led {
     }
 }
 
+/// What the Runs table shows for a run's manifest status: a run folder still
+/// "prepared" or "running" that is not the current run never finished (NerlWorld
+/// closed, or a remote run whose results were not fetched yet).
+fn shown_status(status: &str, active: bool, remote_pending: bool) -> (&str, Led, &'static str) {
+    match status {
+        "prepared" | "running" if active => ("running", Led::Blue, "This run is in progress"),
+        "prepared" | "running" if remote_pending => (
+            "on the host",
+            Led::Amber,
+            "A remote run whose results are not here yet: Runs › Remote runs reattaches to it or fetches them",
+        ),
+        "prepared" | "running" => (
+            "not finished",
+            Led::Off,
+            "NerlWorld closed before this run ended; its folder keeps the configs and whatever was saved",
+        ),
+        other => (other, status_led(other), ""),
+    }
+}
+
 pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
     let col = c(ui);
     egui::Sides::new().shrink_left().show(
@@ -45,6 +65,10 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
             }
         },
     );
+    if app.controller().is_remote() {
+        remote_card(app, ui);
+        ui.add_space(8.0);
+    }
     if app.history.is_empty() {
         if empty_state(
             ui,
@@ -101,8 +125,23 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
                             ui.label(RichText::new(h).strong().size(12.0));
                         }
                         ui.end_row();
+                        let active_dir = app
+                            .runs
+                            .run
+                            .as_ref()
+                            .filter(|_| app.runs.is_busy())
+                            .map(|r| r.prepared.dir.clone());
                         for e in &entries {
-                            let led = status_led(&e.manifest.status);
+                            // read only for the rare unfinished folders
+                            let remote_pending =
+                                matches!(e.manifest.status.as_str(), "prepared" | "running")
+                                    && crate::run::controller::RemoteRecord::load(&e.dir)
+                                        .is_some_and(|r| r.pending());
+                            let (status_text, led, status_tip) = shown_status(
+                                &e.manifest.status,
+                                active_dir.as_ref() == Some(&e.dir),
+                                remote_pending,
+                            );
                             // room for the whole glow: the table starts at the scroll area's clip edge
                             super::led::led_slot(ui, 4.0, led);
                             ui.label(RichText::new(e.when()).monospace().size(12.0));
@@ -142,7 +181,10 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
                                 (name_w * 0.7).max(120.0),
                             );
                             ui.horizontal(|ui| {
-                                pill(ui, &e.manifest.status, led_color(led, dark));
+                                let r = pill(ui, status_text, led_color(led, dark));
+                                if !status_tip.is_empty() {
+                                    r.on_hover_text(status_tip);
+                                }
                                 super::results::partial_badge(ui, &e.manifest.partial_results);
                             });
                             ui.label(format!("{:.1}s", e.manifest.duration_s));
@@ -195,5 +237,179 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
             "{} selected for comparison",
             nerl_theme::text::plural(app.compare.selected.len(), "run")
         ));
+    }
+}
+
+/// Runs of the main server host (remote controller): reattach, fetch results, stop.
+fn remote_card(app: &mut NerlWorldApp, ui: &mut Ui) {
+    let col = c(ui);
+    let label = app
+        .remote_target()
+        .map(|(_, t)| t.label())
+        .unwrap_or_default();
+    let busy = app.runs.is_busy();
+    let checking = app.remote_runs_checking();
+    let acting = app.remote_action_running();
+    let pending: Vec<(String, String)> = app
+        .local_remote_records()
+        .into_iter()
+        .filter(|(_, r)| r.pending())
+        .map(|(_, r)| (r.run_id, r.state))
+        .collect();
+    let mut action: Option<(&'static str, String)> = None;
+    // runs of this workspace may be waiting on the host: look once without a click
+    if !pending.is_empty()
+        && app.remote_runs.is_none()
+        && !checking
+        && !app.ui.remote_runs_auto_checked
+    {
+        app.ui.remote_runs_auto_checked = true;
+        action = Some(("check", String::new()));
+    }
+    card(ui, Some(&format!("Remote runs on {label}")), |ui| {
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(!checking, |ui| {
+                if ui
+                    .button(format!(
+                        "{} Check the host",
+                        nerl_theme::icons::ARROWS_CLOCKWISE
+                    ))
+                    .clicked()
+                {
+                    action = Some(("check", String::new()));
+                }
+            });
+            if checking || acting {
+                ui.add(egui::Spinner::new());
+            }
+            if !pending.is_empty() {
+                let text = if pending.len() == 1 {
+                    "1 run of this workspace may still be on the host".to_string()
+                } else {
+                    format!(
+                        "{} runs of this workspace may still be on the host",
+                        pending.len()
+                    )
+                };
+                ui.label(
+                    RichText::new(text)
+                        .color(super::widgets::ink(ui, nerl_theme::palette::WARNING)),
+                );
+            }
+        });
+        match &app.remote_runs {
+            None => {
+                ui.label(
+                    RichText::new("Runs keep going on the host when the connection drops or NerlWorld closes: check the host to reattach to them or fetch their results.")
+                        .size(11.5)
+                        .color(col.text_faint),
+                );
+            }
+            Some(Err(e)) => {
+                ui.label(
+                    RichText::new(e).color(super::widgets::ink(ui, nerl_theme::palette::ERROR)),
+                );
+            }
+            Some(Ok(entries)) if entries.is_empty() => {
+                ui.label(RichText::new("No runs on the host.").color(col.text_faint));
+            }
+            Some(Ok(entries)) => {
+                egui::Grid::new("remote_runs_grid")
+                    .num_columns(5)
+                    .spacing([14.0, 6.0])
+                    .striped(true)
+                    .show(ui, |ui| {
+                        for e in entries {
+                            ui.label(RichText::new(&e.run_id).monospace().size(11.5));
+                            let (text, color) = match (e.alive, e.state.as_str()) {
+                                (true, "finished") => {
+                                    ("finished, host waiting", nerl_theme::palette::SUCCESS)
+                                }
+                                (true, _) => ("running", nerl_theme::palette::INFO),
+                                (false, _) if e.cancelled => {
+                                    ("cancelled", nerl_theme::palette::WARNING)
+                                }
+                                (false, _) if e.ok == Some(false) => {
+                                    ("failed", nerl_theme::palette::ERROR)
+                                }
+                                (false, "exited") => ("ended", col.text_weak),
+                                _ => ("not started", col.text_weak),
+                            };
+                            pill(ui, text, color);
+                            ui.label(
+                                RichText::new(if e.ui_host.is_empty() {
+                                    e.started_at.clone()
+                                } else {
+                                    format!("{} · from {}", e.started_at, e.ui_host)
+                                })
+                                .size(11.5)
+                                .color(col.text_weak),
+                            );
+                            ui.label(
+                                RichText::new(if e.local.is_some() {
+                                    "in this workspace"
+                                } else {
+                                    "started elsewhere"
+                                })
+                                .size(11.5)
+                                .color(col.text_faint),
+                            );
+                            ui.horizontal(|ui| {
+                                if e.alive
+                                    && e.local.is_some()
+                                    && ui
+                                        .add_enabled(!busy, egui::Button::new("Reattach"))
+                                        .clicked()
+                                {
+                                    action = Some(("reattach", e.run_id.clone()));
+                                }
+                                if e.has_results
+                                    && ui
+                                        .add_enabled(!acting, egui::Button::new("Fetch results"))
+                                        .on_hover_text("Copy the run's results into this workspace")
+                                        .clicked()
+                                {
+                                    action = Some(("fetch", e.run_id.clone()));
+                                }
+                                if e.alive
+                                    && ui
+                                        .add_enabled(!acting, egui::Button::new("Stop on host"))
+                                        .on_hover_text(
+                                            "Cancel the run and end its run host (asks first)",
+                                        )
+                                        .clicked()
+                                {
+                                    action = Some(("stop", e.run_id.clone()));
+                                }
+                            });
+                            ui.end_row();
+                        }
+                    });
+            }
+        }
+    });
+    match action {
+        Some(("check", _)) => app.check_remote_runs(),
+        Some(("reattach", id)) => {
+            app.reattach_remote(&id);
+        }
+        Some(("fetch", id)) => app.fetch_remote(&id),
+        Some(("stop", id)) => app.ui.confirm_stop_on_host = Some(id),
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unfinished_run_folders_say_what_happened() {
+        assert_eq!(shown_status("prepared", true, false).0, "running");
+        assert_eq!(shown_status("running", false, true).0, "on the host");
+        assert_eq!(shown_status("prepared", false, false).0, "not finished");
+        assert_eq!(shown_status("completed", false, false).0, "completed");
+        assert_eq!(shown_status("completed", false, false).1, Led::Teal);
+        assert!(!shown_status("prepared", false, false).2.is_empty());
     }
 }

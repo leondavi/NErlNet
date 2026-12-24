@@ -258,7 +258,7 @@ function initLightbox() {
   dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
   frames.forEach((f) => {
     f.addEventListener('click', () => {
-      const src = f.querySelector('img');
+      const src = [...f.querySelectorAll('img')].find((i) => i.getClientRects().length) || f.querySelector('img');
       img.src = src.currentSrc || src.src;
       img.alt = src.alt;
       cap.textContent = f.closest('figure')?.querySelector('figcaption')?.textContent || '';

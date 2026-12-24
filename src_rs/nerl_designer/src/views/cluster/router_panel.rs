@@ -83,7 +83,10 @@ impl RouterPanel {
         let Some(r) = st.routing() else { return };
         let Some(router) = st.project.dc.as_ref().and_then(|d| d.routers.iter().find(|x| x.name == name).cloned()) else { return };
         ui.add_space(6.0);
-        tw::caption(ui, "Routing");
+        ui.horizontal(|ui| {
+            tw::caption(ui, "Routing");
+            tw::help(ui, "A router forwards every message towards its destination. Shortest path picks one best route; ECMP spreads traffic over equal-cost routes; failover keeps a backup next hop for when a link goes down.", "Router-Policies");
+        });
         // ---- failover
         let mut failover = routing::router_failover(&router);
         ui.horizontal(|ui| {

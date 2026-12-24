@@ -155,6 +155,7 @@ class ExperimentSession():
         """Create the ApiServer, parse the JSON files and start the receiver."""
         if self.api is not None:
             raise SessionError("session already initialised", "Restart the bridge to run another experiment.")
+        args = self._with_base_dir(args)
         dc, conn, exp = (self._require_file(args, key) for key in ("dc", "conn", "exp"))
         csv_path = args.get("csv_path") or ""
         if csv_path and not os.path.isfile(csv_path):
@@ -455,6 +456,30 @@ class ExperimentSession():
         if self.cancel_event.is_set():
             raise SessionError("run cancelled by the user",
                                "Restart Nerlnet on the devices before running again (Cluster tab -> Restart).")
+
+    @staticmethod
+    def _with_base_dir(args: dict) -> dict:
+        """
+        init option base_dir (protocol 2, remote controller): relative dc/conn/exp/csv_path/results_dir
+        are relative to it (the run's work directory on this host) and results_dir defaults to
+        <base_dir>/results. Without base_dir the paths are used as given (relative to the checkout).
+        """
+        base_dir = args.get("base_dir") or ""
+        if not base_dir:
+            return args
+        base_dir = os.path.abspath(os.path.expanduser(str(base_dir)))
+        if not os.path.isdir(base_dir):
+            raise SessionError(f"work directory not found: {base_dir}",
+                               "Upload the inputs again (start the run again from NerlWorld).")
+        resolved = dict(args)
+        resolved["base_dir"] = base_dir
+        for key in ("dc", "conn", "exp", "csv_path", "results_dir"):
+            value = resolved.get(key)
+            if value and not os.path.isabs(str(value)):
+                resolved[key] = os.path.join(base_dir, str(value))
+        if not resolved.get("results_dir"):
+            resolved["results_dir"] = os.path.join(base_dir, "results")
+        return resolved
 
     @staticmethod
     def _require_file(args: dict, key: str) -> str:

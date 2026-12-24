@@ -140,7 +140,10 @@ impl Wizard {
     }
 
     fn step_paradigm(&mut self, ui: &mut Ui) {
-        tw::caption(ui, "Start from a recipe");
+        ui.horizontal(|ui| {
+            tw::caption(ui, "Start from a recipe");
+            tw::help(ui, "A recipe fills every step with a working setup: pick the one closest to what you want and adjust it. Federated: clients train locally and a server averages their models. Fusion and tiles: members learn parts of the input and a fuser combines their predictions.", "Federated-Learning-Explained");
+        });
         let mut chosen = None;
         egui::Grid::new("recipes").num_columns(3).spacing([10.0, 10.0]).show(ui, |ui| {
             for (i, p) in COLLAB_PRESETS.iter().enumerate() {

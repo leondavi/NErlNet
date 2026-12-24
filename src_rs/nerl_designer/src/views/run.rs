@@ -97,6 +97,33 @@ impl RunView {
     pub fn ui(&mut self, ui: &mut Ui, st: &mut State) {
         super::page(ui, "run", |ui| {
             tw::page_header(ui, "Run", "Build Nerlnet, run it with this project's files, and open JupyterLab");
+            // the recommended way first: NerlWorld runs the whole experiment
+            tw::card_full(ui, None, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(nerl_theme::icons::GLOBE_HEMISPHERE_WEST).size(26.0).color(nerl_theme::colors(nerl_theme::ThemeMode::of_ui(ui)).accent_ink));
+                    let text_w = (ui.available_width() - 200.0).max(240.0);
+                    ui.allocate_ui_with_layout(egui::vec2(text_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                        ui.set_width(text_w);
+                        ui.label(RichText::new("Run the experiment in NerlWorld").size(16.0).strong());
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new("Recommended: NerlWorld never changes your files, starts Nerlnet on every device, runs each phase with live progress and keeps the results to read and compare.")
+                                    .weak(),
+                            )
+                            .wrap(),
+                        );
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if tw::primary_button(ui, &format!("{}  Run in NerlWorld", nerl_theme::icons::GLOBE_HEMISPHERE_WEST))
+                            .on_hover_text("Save the project and open it in NerlWorld")
+                            .clicked()
+                        {
+                            st.request_command = Some(crate::palette_cmd::Command::RunInWorld);
+                        }
+                    });
+                });
+            });
+            ui.add_space(10.0);
             tw::card_full(ui, Some(format!("\u{E24A} {NERLNET_FOLDER_CARD}").as_str()), |ui| {
                 ui.horizontal(|ui| {
                     let ok = Self::root(st).is_some();
@@ -118,13 +145,16 @@ impl RunView {
                 );
             });
             ui.add_space(10.0);
-            tw::card_full(ui, Some("\u{E3D0} Actions"), |ui| {
+            tw::card_full(ui, Some("\u{E3D0} Run by hand (notebooks and scripts)"), |ui| {
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("\u{E80E} Build Nerlnet").on_hover_text("Runs ./NerlnetInstall.sh build in the Nerlnet folder").clicked() {
                         self.launch(st, "Build", "NerlnetInstall.sh", &["build"]);
                     }
-                    if tw::primary_button(ui, "\u{E3D0} Start Nerlnet")
-                        .on_hover_text("Runs ./NerlnetRun.sh with this project's files")
+                    if ui
+                        .button("\u{E3D0} Start Nerlnet")
+                        .on_hover_text(
+                            "Runs ./NerlnetRun.sh with this project's files (for notebooks and scripts; NerlWorld starts it by itself)",
+                        )
                         .clicked()
                     {
                         self.launch(st, "Nerlnet", "NerlnetRun.sh", &[]);

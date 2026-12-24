@@ -21,6 +21,7 @@
   <meta property="og:image:alt" content="The Nerlnet logo next to the words: Distributed machine learning, on real devices.">
   <link rel="preload" href="assets/fonts/Inter-Regular.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="assets/fonts/Inter-SemiBold.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/fonts/JetBrainsMono-Regular.woff2" as="font" type="font/woff2" crossorigin>
   <script src="js/boot.js"></script>
   <link rel="stylesheet" href="css/styles.css">
   <script type="module" src="js/site.js"></script>
@@ -83,6 +84,12 @@
               <span class="page__text"><b>NerlWorld</b><small>Run, monitor &amp; compare</small></span>
             </a>
           </li>
+          <li class="page" data-page="state-machines">
+            <a class="page__link" href="state-machines.html">
+              <span class="page__icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="1.8" y="7" width="7" height="6" rx="3"/><rect x="11.2" y="7" width="7" height="6" rx="3"/><path d="M5.3 7V5.2c0-1 .8-1.7 1.7-1.7h6c1 0 1.7.8 1.7 1.7V7M14.7 13v1.8c0 1-.8 1.7-1.7 1.7H7c-1 0-1.7-.8-1.7-1.7V13" stroke-linecap="round"/></svg></span>
+              <span class="page__text"><b>State machines</b><small>What each entity is doing</small></span>
+            </a>
+          </li>
         </ol>
       </nav>
       <p class="rail__label" id="rail-res">Resources</p>
@@ -126,7 +133,7 @@
         <div class="page-hero__grid">
           <nav class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">Nerlnet</a><span aria-hidden="true">/</span><span>Guides</span><span aria-hidden="true">/</span><span>NerlDesigner</span></nav>
           <h1>NerlDesigner, <span class="grad">step by step.</span></h1>
-          <p class="lede">NerlDesigner is where you sketch an experiment: the machines, the parts that run on them, the model each worker learns and the data each one sees. It checks your work as you go, writes the same <code class="inline">dc_</code>, <code class="inline">conn_</code>, <code class="inline">exp_</code> and <code class="inline">worker_</code> files the rest of Nerlnet uses, and hands the project to NerlWorld with one click.</p>
+          <p class="lede">You have an idea for an experiment and want to see it as a picture before anything runs. NerlDesigner is where you sketch it: the machines, the parts that run on them, the model each worker learns and the data each one sees. It checks your work as you go, writes the same <code class="inline">dc_</code>, <code class="inline">conn_</code>, <code class="inline">exp_</code> and <code class="inline">worker_</code> files the rest of Nerlnet uses, and hands the project to NerlWorld with one click.</p>
           <div class="hero-note"><span class="hero-note__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5a2 2 0 012-2h12v16H6a2 2 0 00-2 2zM4 5v16M8 7h6"/></svg></span><p><b>Think of NerlDesigner as the drawing board.</b> You lay out devices and the entities they host, pick a model for every worker and plan what data goes where; it checks everything as you go and tells you how to fix what is wrong. When it looks right, one click takes the project to NerlWorld. New to the vocabulary? See the <a href="https://github.com/leondavi/NErlNet/wiki/Glossary" rel="noopener">glossary</a> and the <a href="https://github.com/leondavi/NErlNet/wiki/NerlDesigner" rel="noopener">NerlDesigner wiki page</a>.</p></div>
           <div class="page-hero__meta"><span class="tag tag--crimson">Rust · egui</span><span class="tag">Linux · macOS</span><span class="tag">src_rs/nerl_designer</span><span class="tag">replaces NerlPlanner</span></div>
         </div>
@@ -568,6 +575,7 @@ nerldesigner exp_my.json --focus exp_my.json     # start on the page that matche
               <li><a href="examples.html">Examples</a></li>
               <li><a href="nerldesigner.html">NerlDesigner guide</a></li>
               <li><a href="nerlworld.html">NerlWorld guide</a></li>
+              <li><a href="state-machines.html">State machines</a></li>
             </ul>
           </div>
           <div>

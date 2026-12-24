@@ -8,7 +8,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Protocol version this build understands (see `PROTOCOL_VERSION` in protocol.py).
-pub const PROTOCOL_VERSION: u32 = 1;
+/// Protocol 2 (Nerlnet 1.7.3) adds the remote-controller commands; a local
+/// protocol 1 bridge still works (its commands and events are unchanged).
+pub const PROTOCOL_VERSION: u32 = 2;
+
+/// The oldest bridge protocol the remote controller can drive.
+pub const REMOTE_PROTOCOL_MIN: u32 = 2;
+
+/// Capabilities a remote bridge must announce (`ready.capabilities`).
+pub const REMOTE_CAPABILITIES: [&str; 4] = ["hello", "stage", "fetch", "base_dir"];
 
 /// A command sent to the bridge.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -77,6 +85,9 @@ pub enum BridgeEvent {
         /// Bridge 1.1+: every command it understands.
         #[serde(default)]
         commands: Vec<String>,
+        /// Protocol 2: the features it offers (`stage`, `fetch`, `preflight`, ...).
+        #[serde(default)]
+        capabilities: Vec<String>,
     },
     /// Answer to the command with the same id.
     Response {
@@ -152,6 +163,43 @@ pub enum BridgeEvent {
         #[serde(default)]
         files: Vec<String>,
     },
+    /// Relay (detached runs): this connection is attached to a run host; replayed lines follow.
+    Attached {
+        #[serde(default)]
+        run_id: String,
+        #[serde(default)]
+        last_seq: u64,
+        #[serde(default)]
+        host_state: String,
+        /// The highest command id the host has received.
+        #[serde(default)]
+        last_cmd_id: u64,
+        #[serde(default)]
+        host_alive: bool,
+    },
+    /// Relay: the replay is complete; live lines follow.
+    ReplayDone {
+        #[serde(default)]
+        last_seq: u64,
+        #[serde(default)]
+        last_cmd_id: u64,
+        /// The host's experiment session: new | initializing | initialized | running | finished | exited.
+        #[serde(default)]
+        session: String,
+        /// Session commands the host is executing: (id, name).
+        #[serde(default)]
+        inflight: Vec<(u64, String)>,
+    },
+    /// Relay: the host closed this connection (a detach, or another NerlWorld attached).
+    Detached {
+        #[serde(default)]
+        reason: String,
+    },
+    /// Relay: the run host has ended (exit code); transfer commands are still answered.
+    HostExited {
+        #[serde(default)]
+        code: Option<i32>,
+    },
     /// Forward compatibility: unknown event kinds are ignored.
     #[serde(other)]
     Unknown,
@@ -179,9 +227,49 @@ pub fn supports_sessions(bridge_version: &str, commands: &[String]) -> bool {
     parse_version(bridge_version).is_some_and(|v| v >= SESSIONS_BRIDGE_VERSION)
 }
 
-/// Parse one stdout line of the bridge.
+/// Parse one stdout line of the bridge (the client parses with [`parse_envelope`]).
+#[cfg(test)]
 pub fn parse_event(line: &str) -> Result<BridgeEvent, String> {
     serde_json::from_str(line.trim()).map_err(|e| format!("{e}"))
+}
+
+/// The envelope fields a line may carry next to its event: `seq` (the event's
+/// number in a run host's stream) and `replay` (re-sent while resuming). Lines
+/// of a bridge without the envelope have neither. Used by milestone 2
+/// (detach / reattach); the event itself parses the same with or without them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Envelope {
+    pub seq: Option<u64>,
+    pub replay: bool,
+}
+
+/// Parse a line into its envelope and event.
+pub fn parse_envelope(line: &str) -> Result<(Envelope, BridgeEvent), String> {
+    let value: Value = serde_json::from_str(line.trim()).map_err(|e| format!("{e}"))?;
+    let env = Envelope {
+        seq: value.get("seq").and_then(Value::as_u64),
+        replay: value
+            .get("replay")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    };
+    let ev = serde_json::from_value(value).map_err(|e| format!("{e}"))?;
+    Ok((env, ev))
+}
+
+/// Why a bridge cannot be driven as a remote controller (`None`: it can).
+pub fn remote_support_problem(protocol: u32, capabilities: &[String]) -> Option<String> {
+    if protocol < REMOTE_PROTOCOL_MIN {
+        return Some(format!(
+            "its bridge speaks protocol {protocol}, the remote controller needs {REMOTE_PROTOCOL_MIN}"
+        ));
+    }
+    let missing: Vec<&str> = REMOTE_CAPABILITIES
+        .iter()
+        .copied()
+        .filter(|c| !capabilities.iter().any(|x| x == c))
+        .collect();
+    (!missing.is_empty()).then(|| format!("its bridge lacks {}", missing.join(", ")))
 }
 
 #[cfg(test)]
@@ -301,6 +389,24 @@ mod tests {
         assert!(
             matches!(&events[12], BridgeEvent::FlRound { phase: Some(0), round } if round["round"] == 3)
         );
+        let relay = [
+            r#"{"event":"attached","run_id":"r1","last_seq":40,"host_state":"running","last_cmd_id":3,"host_alive":true}"#,
+            r#"{"event":"replay_done","last_seq":42,"last_cmd_id":3}"#,
+            r#"{"event":"detached","reason":"another NerlWorld attached"}"#,
+            r#"{"event":"host_exited","code":0}"#,
+        ];
+        let r: Vec<BridgeEvent> = relay.iter().map(|l| parse_event(l).unwrap()).collect();
+        assert!(matches!(
+            r[0],
+            BridgeEvent::Attached {
+                last_cmd_id: 3,
+                host_alive: true,
+                ..
+            }
+        ));
+        assert!(matches!(r[1], BridgeEvent::ReplayDone { last_seq: 42, .. }));
+        assert!(matches!(r[2], BridgeEvent::Detached { .. }));
+        assert_eq!(r[3], BridgeEvent::HostExited { code: Some(0) });
     }
 
     #[test]
@@ -323,6 +429,44 @@ mod tests {
         assert!(!supports_sessions("1.4.0", &["ping".to_string()]));
         assert!(!supports_sessions("dev", &[]));
         assert_eq!(parse_version("2"), Some((2, 0, 0)));
+    }
+
+    #[test]
+    fn envelope_fields_do_not_change_the_event() {
+        let plain = r#"{"event":"step","step":"casting","state":"started","phase":0}"#;
+        let wrapped = r#"{"event":"step","step":"casting","state":"started","phase":0,"seq":17,"replay":true}"#;
+        let (e1, ev1) = parse_envelope(plain).unwrap();
+        let (e2, ev2) = parse_envelope(wrapped).unwrap();
+        assert_eq!(e1, Envelope::default());
+        assert_eq!(
+            e2,
+            Envelope {
+                seq: Some(17),
+                replay: true
+            }
+        );
+        assert_eq!(ev1, ev2);
+        assert_eq!(parse_event(wrapped).unwrap(), ev1);
+    }
+
+    #[test]
+    fn remote_support_needs_protocol_2_and_capabilities() {
+        let caps: Vec<String> = ["hello", "stage", "fetch", "base_dir", "preflight"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(remote_support_problem(2, &caps), None);
+        assert!(remote_support_problem(1, &caps)
+            .unwrap()
+            .contains("protocol 1"));
+        assert!(remote_support_problem(2, &caps[..2])
+            .unwrap()
+            .contains("fetch"));
+        let ready =
+            parse_event(r#"{"event":"ready","protocol":2,"capabilities":["stage"]}"#).unwrap();
+        assert!(
+            matches!(ready, BridgeEvent::Ready { ref capabilities, .. } if capabilities == &vec!["stage".to_string()])
+        );
     }
 
     #[test]

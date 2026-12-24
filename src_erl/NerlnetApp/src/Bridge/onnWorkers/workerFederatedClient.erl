@@ -25,6 +25,7 @@
 
 -define(FL_CLIENT_KEY, nerl_fed_client).
 -define(TIMER_KEY(Kind), {nerl_fed_client_timer, Kind}).
+-define(FEDPROX_KEY, nerl_fed_client_fedprox). % true: FedProx collaboration (proximal anchor)
 
 controller(FuncName, {GenWorkerEts, WorkerData}) ->
   case FuncName of
@@ -50,6 +51,7 @@ controller(FuncName, {GenWorkerEts, WorkerData}) ->
 init({GenWorkerEts, {client, Info, Collab, WorkerName}}) ->
   C = nerlFedClient:new(WorkerName, Collab, maps:get(server, Info), Info),
   put(?FL_CLIENT_KEY, C),
+  put(?FEDPROX_KEY, is_fedprox(Collab)),
   set_wait_policy(GenWorkerEts, C),
   ?LOG_INFO("~p is a federated client of ~p (collaboration ~s, token ~p)",
             [WorkerName, maps:get(server, Info), maps:get(name, Collab), maps:get(token, Collab)]),
@@ -111,8 +113,10 @@ end_stream({_GenWorkerEts, _Data}) -> ok.
 %% model of another shape) is logged and ignored; raised here it would end
 %% the worker and its client (linked)
 fl({GenWorkerEts, Msg}) ->
-  try nerlFedClient:on_message(Msg, client(), env(GenWorkerEts)) of
+  C0 = client(),
+  try nerlFedClient:on_message(Msg, C0, env(GenWorkerEts)) of
     {C1, Directive} ->
+      fedprox_anchor(GenWorkerEts, C0, C1),
       case catch ?FL_MSG_TAG(Msg) of
         ?FL_JOIN_ACK -> cancel_timer(join_retry);
         _ -> ok
@@ -149,6 +153,33 @@ fl_timeout({GenWorkerEts, {fl_timer, Kind, Ref}}) ->
 %%%===================================================================
 %%% Internal
 %%%===================================================================
+
+%% FedProx: the proximal term pulls towards the global model the client
+%% received. The backend anchors at its last set_weights, which is that global
+%% model - except after a rebase (on_wait continue, participation.unselected
+%% rebase: w = global + local progress, the kept batches still count in
+%% steps), where the anchor is set to the received global model (the new base).
+fedprox_anchor(GenWorkerEts, #fl_client{base = OldBase}, #fl_client{base = Base = {Bin, Type}, steps = Steps})
+  when Base =/= OldBase, Steps > 0, is_binary(Bin) ->
+  case get(?FEDPROX_KEY) of
+    true ->
+      Module = ets:lookup_element(GenWorkerEts, nif_module, ?ETS_KEYVAL_VAL_IDX),
+      ModelId = ets:lookup_element(GenWorkerEts, model_id, ?ETS_KEYVAL_VAL_IDX),
+      case erlang:function_exported(Module, set_fedprox_anchor_nif, 3) of
+        true ->
+          %% a native library built before the anchor NIF raises nif_library_not_loaded
+          case catch Module:set_fedprox_anchor_nif(ModelId, Bin, Type) of
+            ok -> ok;
+            Error -> ?LOG_WARNING("[nerlFedClient] FedProx anchor not set (the proximal term keeps the set weights): ~P", [Error, 8])
+          end;
+        false -> ok % backend without FedProx
+      end;
+    _ -> ok
+  end;
+fedprox_anchor(_GenWorkerEts, _C0, _C1) -> ok.
+
+is_fedprox(#{strategy := #{name := fedprox}}) -> true;
+is_fedprox(_Collab) -> false.
 
 client() -> get(?FL_CLIENT_KEY).
 

@@ -33,7 +33,7 @@
 -export([start_listener/3]).
 -export([local_json_files/0, torch_payloads/1]). % unit tests: test/nerlDeployPaths_tests.erl
 -export([compute_routing/3]).
--export([watch_device/3]). % unit tests: test/nerlDeployWatch_tests.erl
+-export([watch_device/3, send_jsons_to_device/4, post_json_received/4]). % unit tests: test/nerlDeployWatch_tests.erl
 
 %%% ------------------------------------------------------------------
 %%% API
@@ -388,24 +388,37 @@ send_jsons_to_other_devices(DCJsonFileBytes, CommunicationMapFileBytes, Devices)
   nerlnetApp_app:start_log(deploy_send_jsons, {length(Devices), byte_size(Body)}),
   %% the session id every device takes from the DC file ("nerlnetSession", set by the apiServer)
   SessionId = maps:get(id, nerlnetInitiator:dc_session_meta(element(1, local_json_files())), undefined),
-  SendFun = fun({DeviceNameAtom, {IPv4, _Entities}}) ->
-      URL = "http://" ++ IPv4 ++ ":" ++ integer_to_list(remote_init_port()) ++ "/sendJsons",
-      ?LOG_INFO("Sending jsons to ~p (~s)", [DeviceNameAtom, URL]),
-      Result = httpc:request(post, {URL, nerlAccess:token_headers(), ContentType, Body},
-                             [{timeout, ?DEPLOY_SEND_JSONS_TIMEOUT_MS}, {connect_timeout, ?DEPLOY_CONNECT_TIMEOUT_MS}],
-                             [{body_format, binary}]),
-      case Result of
-        {ok, {{_, Code, _}, _, _}} when Code >= 200, Code < 300 ->
-          nerlnetApp_app:start_log({deploy_send_jsons_done, DeviceNameAtom}, Code),
-          watch_device(DeviceNameAtom, IPv4, SessionId);
-        Other ->
-          nerlnetApp_app:start_log({deploy_send_jsons_failed, DeviceNameAtom}, Other),
-          ?LOG_ERROR("Sending jsons to ~p (~s) failed: ~p", [DeviceNameAtom, URL, Other]),
-          report_device_failure(DeviceNameAtom, IPv4, ["the configuration could not be sent: ", send_failure(Other)])
-      end
-    end,
   %% One process per device: a slow or dead device does not delay the others
-  lists:foreach(fun(Device) -> spawn(fun() -> SendFun(Device) end) end, Devices).
+  lists:foreach(fun(Device) -> spawn(fun() -> send_jsons_to_device(Device, ContentType, Body, SessionId) end) end, Devices).
+
+%% @doc POST /sendJsons to one device, then watch its deployment. A failure
+%% is reported only while this device still runs the session SessionId: the
+%% request may take up to ?DEPLOY_SEND_JSONS_TIMEOUT_MS, and a session that
+%% ended meanwhile must not fail the apiServer wait of the next one.
+-spec send_jsons_to_device({atom(), {string(), term()}}, string(), binary(), binary() | undefined) -> ok.
+send_jsons_to_device({DeviceNameAtom, {IPv4, _Entities}}, ContentType, Body, SessionId) ->
+  URL = "http://" ++ IPv4 ++ ":" ++ integer_to_list(remote_init_port()) ++ "/sendJsons",
+  ?LOG_INFO("Sending jsons to ~p (~s)", [DeviceNameAtom, URL]),
+  Result = httpc:request(post, {URL, nerlAccess:token_headers(), ContentType, Body},
+                         [{timeout, ?DEPLOY_SEND_JSONS_TIMEOUT_MS}, {connect_timeout, ?DEPLOY_CONNECT_TIMEOUT_MS}],
+                         [{body_format, binary}]),
+  case Result of
+    {ok, {{_, Code, _}, _, _}} when Code >= 200, Code < 300 ->
+      nerlnetApp_app:start_log({deploy_send_jsons_done, DeviceNameAtom}, Code),
+      watch_device(DeviceNameAtom, IPv4, SessionId);
+    Other ->
+      nerlnetApp_app:start_log({deploy_send_jsons_failed, DeviceNameAtom}, Other),
+      ?LOG_ERROR("Sending jsons to ~p (~s) failed: ~P", [DeviceNameAtom, URL, Other, 12]),
+      case same_session(SessionId) of
+        true -> report_device_failure(DeviceNameAtom, IPv4, ["the configuration could not be sent: ", send_failure(Other)]);
+        false -> ?LOG_NOTICE("Session ~s ended: the failure of ~p is not reported", [SessionId, DeviceNameAtom])
+      end
+  end,
+  ok.
+
+%% the session of this device is still SessionId (undefined: an older apiServer, cannot tell)
+same_session(undefined) -> true;
+same_session(SessionId) -> maps:get(id, nerlnetInitiator:session_info(), undefined) =:= SessionId.
 
 %% A device that got the JSONs deploys on its own: its failure (port in use,
 %% a configuration error, a missing backend) is visible only in its GET
@@ -518,10 +531,15 @@ notify_json_received(ThisDeviceName, NumOfOtherDevices) ->
   {?MAIN_SERVER_ATOM, {MainServerIP, MainServerPort, _MainServerDeviceName}} = digraph:vertex(NerlnetGraph, ?MAIN_SERVER_ATOM),
   URL = "http://" ++ MainServerIP ++ ":" ++ integer_to_list(MainServerPort) ++ "/jsonReceived",
   Body = term_to_binary({ThisDeviceName, NumOfOtherDevices}),
-  spawn(fun() -> post_json_received(URL, Body, 1) end),
+  SessionId = maps:get(id, nerlnetInitiator:session_info(), undefined),
+  spawn(fun() -> post_json_received(URL, Body, 1, SessionId) end),
   ok.
 
-post_json_received(URL, Body, Attempt) ->
+%% @doc /jsonReceived to the main server, retried while this device runs the
+%% session SessionId: the body names no session, so a retry of an ended one
+%% would count this device as deployed in the next session of the main server.
+-spec post_json_received(string(), binary(), pos_integer(), binary() | undefined) -> ok.
+post_json_received(URL, Body, Attempt, SessionId) ->
   Result = httpc:request(post, {URL, [], ?HTTP_CONTENT_TYPE_FORM_URLENCODED, Body},
                          [{timeout, ?DEPLOY_JSON_RECEIVED_TIMEOUT_MS}, {connect_timeout, ?DEPLOY_CONNECT_TIMEOUT_MS}],
                          [{body_format, binary}]),
@@ -529,13 +547,17 @@ post_json_received(URL, Body, Attempt) ->
     {ok, {{_, Code, _}, _, _}} when Code >= 200, Code < 300 ->
       nerlnetApp_app:start_log(deploy_json_received, {Attempt, Code});
     Other when Attempt < ?DEPLOY_JSON_RECEIVED_ATTEMPTS ->
-      ?LOG_WARNING("jsonReceived to ~s failed (attempt ~p): ~p - retrying", [URL, Attempt, Other]),
+      ?LOG_WARNING("jsonReceived to ~s failed (attempt ~p): ~P - retrying", [URL, Attempt, Other, 12]),
       timer:sleep(?DEPLOY_JSON_RECEIVED_BACKOFF_MS * Attempt),
-      post_json_received(URL, Body, Attempt + 1);
+      case same_session(SessionId) of
+        true -> post_json_received(URL, Body, Attempt + 1, SessionId);
+        false -> ?LOG_NOTICE("Session ~s ended: jsonReceived is not sent again", [SessionId])
+      end;
     Other ->
       nerlnetApp_app:start_log(deploy_json_received_failed, Other),
-      ?LOG_ERROR("jsonReceived to ~s failed after ~p attempts: ~p", [URL, Attempt, Other])
-  end.
+      ?LOG_ERROR("jsonReceived to ~s failed after ~p attempts: ~P", [URL, Attempt, Other, 12])
+  end,
+  ok.
 
 lookup(Key, Default) ->
   case ets:lookup(?NERLNET_DATA_ETS, Key) of

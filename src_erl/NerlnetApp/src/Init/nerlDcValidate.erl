@@ -23,7 +23,7 @@
 -module(nerlDcValidate).
 -author("David Leon").
 
--export([validate/3, format_error/1, max_names/0, atomizable_strings/1]).
+-export([validate/3, format_error/1, max_names/0, atomizable_strings/1, without_paths/1]).
 
 -define(DEFAULT_MAX_NAMES, 16384).
 -define(MAX_NAMES_ENV, "NERLNET_DC_MAX_NAMES").
@@ -76,8 +76,25 @@ atomizable_strings(Term) ->
 -spec format_error(term()) -> binary().
 format_error(Reason) ->
   try iolist_to_binary(fmt(Reason))
-  catch _:_ -> iolist_to_binary(io_lib:format("~0P", [Reason, 12]))
+  catch _:_ -> iolist_to_binary(io_lib:format("~0P", [without_paths(Reason), 12]))
   end.
+
+%% @doc Term with every string or binary that holds a '/' replaced by
+%% "<path>": the reasons of failures shown by GET /status (lastError,
+%% entityFailures) are public and must not tell the file system of the device
+%% (user names, home directories), e.g. {enoent, "/Users/u/m.onnx"} or the
+%% file of a stack frame.
+-spec without_paths(term()) -> term().
+without_paths(L) when is_list(L) ->
+  case io_lib:printable_unicode_list(L) of
+    true -> case lists:member($/, L) of true -> "<path>"; false -> L end;
+    false -> try [without_paths(E) || E <- L] catch error:_ -> L end % an improper list is kept
+  end;
+without_paths(B) when is_binary(B) ->
+  case binary:match(B, <<"/">>) of nomatch -> B; _ -> <<"<path>">> end;
+without_paths(T) when is_tuple(T) -> list_to_tuple([without_paths(E) || E <- tuple_to_list(T)]);
+without_paths(M) when is_map(M) -> maps:from_list([{without_paths(K), without_paths(V)} || {K, V} <- maps:to_list(M)]);
+without_paths(Other) -> Other.
 
 %%% ------------------------------------------------------------------
 %%% Atom table
@@ -108,7 +125,14 @@ add_string(B, Acc) when is_binary(B) -> % comma separated lists of names are ato
   lists:foldl(fun(P, A) -> add_one(string:trim(P), add_one(P, A)) end, add_one(B, Acc), Pieces);
 add_string(_, Acc) -> Acc.
 
+%% an atom holds at most 255 characters: 255 bytes (list_to_atom of the bytes)
+%% or 255 UTF-8 characters, up to 1020 bytes (binary_to_atom/1)
 add_one(B, Acc) when is_binary(B), byte_size(B) =< 255 -> Acc#{B => true};
+add_one(B, Acc) when is_binary(B), byte_size(B) =< 1020 ->
+  case unicode:characters_to_list(B) of
+    L when is_list(L), length(L) =< 255 -> Acc#{B => true};
+    _ -> Acc
+  end;
 add_one(_, Acc) -> Acc.
 
 %%% ------------------------------------------------------------------
@@ -120,7 +144,7 @@ check(DC, Conn, ThisDeviceIP) ->
   case maps:get(errors, S1) of
     [] ->
       {Declared, S2} = entities(DC, S1),
-      S3 = workers(DC, S2),
+      S3 = sources(DC, workers(DC, S2)),
       S4 = devices(DC, Declared, ThisDeviceIP, S3),
       S5 = conn(Conn, Declared, S4),
       {lists:reverse(maps:get(errors, S5)), lists:reverse(maps:get(warnings, S5))};
@@ -226,6 +250,28 @@ workers(DC, S) ->
                     end
                 end, {#{}, S1}, indexed(maps:get(<<"clients">>, DC))),
   S2.
+
+%% the frequency of a source divides its send interval (1000 / frequency)
+sources(DC, S) ->
+  lists:foldl(fun({I, Src}, A) when is_map(Src) ->
+                  Path = path(<<"sources">>, I),
+                  case maps:find(<<"frequency">>, Src) of
+                    {ok, F} ->
+                      case positive_int(F) of
+                        true -> A;
+                        false -> err(A, "dc.json: ~s~s: \"frequency\" must be a positive integer (batches per second), got ~s",
+                                     [Path, label(Src), show(F)])
+                      end;
+                    error -> err(A, "dc.json: ~s~s: missing \"frequency\"", [Path, label(Src)])
+                  end;
+                 (_, A) -> A % reported by entities/2
+              end, S, indexed(maps:get(<<"sources">>, DC))).
+
+positive_int(V) when is_integer(V) -> V > 0;
+positive_int(V) when is_float(V) -> V == trunc(V) andalso V > 0;
+positive_int(V) when is_binary(V) ->
+  try binary_to_integer(string:trim(V)) > 0 catch error:badarg -> false end;
+positive_int(_) -> false.
 
 devices(DC, Declared, ThisDeviceIP, S) ->
   Devices = indexed(maps:get(<<"devices">>, DC)),
@@ -388,22 +434,22 @@ fmt({json_read_failed, _Path, Why}) -> io_lib:format("the uploaded JSON files co
 fmt({port_in_use, Entity, Port}) ->
   io_lib:format("port ~b of entity ~s is in use on this device (another program, or a second Nerlnet node); "
                 "free it or change the port in the DC file", [Port, Entity]);
-fmt({listener_failed, Entity, Port, Why}) -> io_lib:format("entity ~s could not listen on port ~b (~0P)", [Entity, Port, Why, 6]);
+fmt({listener_failed, Entity, Port, Why}) -> io_lib:format("entity ~s could not listen on port ~b (~0P)", [Entity, Port, without_paths(Why), 6]);
 fmt({entity_start_failed, Entity, Why}) -> io_lib:format("entity ~s did not start: ~s", [Entity, short(Why)]);
 fmt({graph_not_connected, Names}) ->
   io_lib:format("conn.json: connectionsMap leaves ~s unreachable from the rest of the network", [lists:join(", ", [atom_to_list(N) || N <- Names])]);
 fmt({Class, Reason, [{M, F, A, Loc} | _]}) when Class =:= error; Class =:= exit; Class =:= throw ->
   Arity = case A of N when is_integer(N) -> N; L -> length(L) end,
   io_lib:format("internal error ~p:~0P in ~s:~s/~b line ~p (details in the Nerlnet log)",
-                [Class, Reason, 8, M, F, Arity, proplists:get_value(line, Loc, '?')]);
-fmt(Other) -> io_lib:format("~0P", [Other, 12]).
+                [Class, without_paths(Reason), 8, M, F, Arity, proplists:get_value(line, Loc, '?')]);
+fmt(Other) -> io_lib:format("~0P", [without_paths(Other), 12]).
 
 %% the innermost reason of a supervisor child start error, without child specs or pids
 short({{entity_start_failed, _Mod, Why}, {child, _, _, _, _, _, _, _, _}}) -> short(Why);
 short({{entity_start_failed, _Mod, Why}, _Child}) -> short(Why);
 short({error, Why}) -> short(Why);
 short({badmatch, Why}) -> short(Why);
-short(Why) -> io_lib:format("~0P", [Why, 8]).
+short(Why) -> io_lib:format("~0P", [without_paths(Why), 8]).
 
 key_path(K) when is_atom(K) -> atom_to_list(K);
 key_path(L) when is_list(L) -> lists:join(".", [key_path(K) || K <- L]);

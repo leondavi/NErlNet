@@ -8,6 +8,7 @@
 #   nerlnet designer ... -> NerlDesigner.sh           nerlnet world ...   -> NerlWorld.sh
 #   nerlnet planner ...  -> NerlnetPlanner.sh         nerlnet --version
 #   nerlnet discover ... -> src_py/apiServer/nerl_discovery.py (system python3, stdlib only)
+#   nerlnet bridge ...   -> scripts/nerlnet_bridge.sh (NerlWorld bridge over SSH; stdout = protocol)
 #
 # The checkout (NERLNET_HOME) is the directory this file lives in (bin/..),
 # found through any chain of symlinks. The P/bin/nerlnet wrapper written by the
@@ -63,6 +64,7 @@ Daily use:
   test         Run the test suite (tests/NerlnetAllTests.sh)
   jupyter      Launch JupyterLab with the Nerlnet API (NerlnetJupyterLaunch.sh)
   designer     Open NerlDesigner          world      Open NerlWorld
+  bridge       The NerlWorld bridge on this host (NerlWorld starts it over SSH; 'bridge probe --json')
   planner      Open the legacy NerlPlanner
 
   --version    Print the Nerlnet version     -h, --help   Show this help
@@ -104,6 +106,7 @@ case "$cmd" in
     jupyter)          run_script NerlnetJupyterLaunch.sh "$@" ;;
     planner)          run_script NerlnetPlanner.sh "$@" ;;
     discover)         run_discover "$@" ;;
+    bridge)           run_script scripts/nerlnet_bridge.sh "$@" ;;
     --version|-V|version)
         NERLNET_RN="$(nerlnet_release_name)"; echo "nerlnet $(nerlnet_version)${NERLNET_RN:+ ($NERLNET_RN)}" ;;
     ""|-h|--help|help)

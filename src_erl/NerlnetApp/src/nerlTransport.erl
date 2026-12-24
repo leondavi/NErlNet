@@ -139,12 +139,21 @@ enqueue(Key, Item, Mode) ->
 %% affecting the frames queued for the other next hops.
 -spec forward_frames(atom(), [#nerl_frame{}], nowait | force | {wait, non_neg_integer()}) ->
         {ok, non_neg_integer(), non_neg_integer()}.
-forward_frames(Self, Frames, Mode) ->
+forward_frames(Self, Frames, Mode0) ->
   Cfg = config(),
+  %% {wait, Ms}: Ms in all for the links of this body, not Ms per link
+  Deadline = case Mode0 of
+               {wait, Ms0} -> erlang:monotonic_time(millisecond) + Ms0;
+               _ -> undefined
+             end,
   PerLink = lists:foldl(fun(F, Acc) -> forward_frame(Self, F, Cfg, Acc) end, #{}, Frames),
   maps:fold(fun(Key = {_, _, _, Hop}, Items, {ok, N, B}) ->
                 LinkKey = erlang:delete_element(4, Key),
                 Ordered = lists:reverse(Items),
+                Mode = case Deadline of
+                         undefined -> Mode0;
+                         _ -> {wait, max(0, Deadline - erlang:monotonic_time(millisecond))}
+                       end,
                 Queued = case link_for(LinkKey, Cfg) of
                            {ok, Link} -> nerlLinkSender:enqueue_all(Link, Ordered, Mode);
                            {error, Reason} ->
@@ -159,10 +168,14 @@ forward_frames(Self, Frames, Mode) ->
                 {ok, N + length(Firsts), lists:foldl(fun(#link_item{bytes = IB}, Acc) -> Acc + IB end, B, Queued)}
             end, {ok, 0, 0}, PerLink).
 
-forward_frame(Self, #nerl_frame{ttl = Ttl, src = Src, msg_id = Id}, _Cfg, PerLink) when Ttl =< 1 ->
-  ?LOG_WARNING("~p: TTL expired for message ~p of ~s - dropped", [Self, Id, Src]),
-  count(?STAT_TTL_EXPIRED),
-  count_entity(Self, ?STAT_TTL_EXPIRED, 1),
+%% a message counts once (its whole frame or first chunk), like messages_dropped
+forward_frame(Self, #nerl_frame{ttl = Ttl, src = Src, msg_id = Id, chunk_idx = Idx}, _Cfg, PerLink) when Ttl =< 1 ->
+  Idx =:= 0 andalso
+    begin
+      ?LOG_WARNING("~p: TTL expired for message ~p of ~s - dropped", [Self, Id, Src]),
+      count(?STAT_TTL_EXPIRED),
+      count_entity(Self, ?STAT_TTL_EXPIRED, 1)
+    end,
   PerLink;
 forward_frame(Self, F = #nerl_frame{dsts = Dsts, ttl = Ttl, action = Action, class = Class}, Cfg, PerLink) ->
   Remote = case maps:get(local_fast_path, Cfg) of
@@ -923,9 +936,40 @@ fast_path(Origin, Dests, Action, Body, Cfg) ->
   PayloadFun = fun() -> term_to_binary(Body) end,
   [D || D <- Dests, not (fast_path_ok(Origin, D, Cfg) andalso local_deliver(D, Action, PayloadFun))].
 
+%% A chunk for a local destination is reassembled here and the message
+%% handed over when complete: sent over HTTP to the destination, its chunks
+%% would be overtaken by the smaller messages after it, which this
+%% forwarder hands over at once.
 fast_path_frame(Self, Dest, F = #nerl_frame{action = Action}, Cfg) ->
-  not nerlFrame:is_chunk(F) andalso fast_path_ok(Self, Dest, Cfg) andalso
-    local_deliver(Dest, Action, fun() -> nerlFrame:maybe_inflate(F#nerl_frame.flags, nerlFrame:payload_bin(F)) end).
+  fast_path_ok(Self, Dest, Cfg) andalso
+    case nerlFrame:is_chunk(F) of
+      false -> local_deliver(Dest, Action, fun() -> nerlFrame:maybe_inflate(F#nerl_frame.flags, nerlFrame:payload_bin(F)) end);
+      true -> fast_path_chunk(Self, Dest, F)
+    end.
+
+fast_path_chunk(Self, Dest, F = #nerl_frame{action = Action, src = Src, msg_id = Id}) ->
+  case local_action(Dest, Action) of
+    false -> false;
+    true ->
+      case nerlFrameReassembler:add({fast, Dest, Src, Id}, F, Self) of
+        {complete, Payload} -> _ = local_deliver(Dest, Action, fun() -> Payload end), true; % the chunks were taken here
+        incomplete -> true;
+        {error, Reason} ->
+          ?LOG_ERROR("~p: chunk of ~s/~p for ~s dropped: ~p", [Self, Src, Id, to_bin(Dest), Reason]),
+          case Reason of
+            {inflate_failed, _} -> count(?STAT_FRAMES_INFLATE_FAILED);
+            _ -> ok
+          end,
+          true
+      end
+  end.
+
+%% Dest is an entity of this BEAM with a handler for Action
+local_action(Dest, Action) ->
+  case nerlLocalRegistry:lookup(Dest) of
+    {ok, Actions} -> maps:is_key(to_bin(Action), Actions);
+    error -> false
+  end.
 
 %% payload of a fast path delivery: a binary, or {ok, Bin} | {error, Reason}
 %% from nerlFrame:maybe_inflate/2 (a payload that cannot be inflated is dropped

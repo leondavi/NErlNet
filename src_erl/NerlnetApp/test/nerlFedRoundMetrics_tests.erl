@@ -55,7 +55,7 @@ metrics_test_() ->
   {setup, fun() -> nerlFedTensor:set_backend(erlang) end, fun(_) -> nerlFedTensor:set_backend(auto) end,
    [fun client_reports_global_loss/0, fun global_loss_once_per_global/0,
     fun continue_keeps_progress/0, fun continue_without_progress/0, fun buffer_applies_global/0,
-    fun round_record_metrics/0, fun krum_fallback_reported/0]}.
+    fun round_record_metrics/0, fun krum_fallback_reported/0, fun hierarchical_round_records/0]}.
 
 %% the loss of the first batch after the global model is the global model's loss
 client_reports_global_loss() ->
@@ -167,3 +167,52 @@ krum_fallback_reported() ->
   ?assertEqual(null, maps:get(global_loss, R)),
   _ = jsx:encode(R),
   nerlFedServer:stop(Pid).
+
+%% Hierarchical: the root server and every aggregator report rounds under the
+%% collaboration's name with their own round numbers, the aggregators after the
+%% root (they adopt its model). The records say who reported them (role server |
+%% aggregator) so the apiServer keeps the root's record of a round instead of
+%% replacing it by an aggregator's.
+hierarchical_round_records() ->
+  _ = sent(),   % messages of the earlier tests
+  nerlFedMockNif:start(),
+  [nerlFedMockNif:new_model(W, [0.0, 0.0]) || W <- [a1, b1, wg, aggA, aggB]],
+  [Collab] = nerlFedConfig:parse_collaborations(
+               [#{<<"name">> => <<"hier">>, <<"paradigm">> => <<"hierarchical">>,
+                  <<"roles">> => #{<<"server">> => [<<"wg">>],
+                                   <<"aggregators">> => #{<<"aggA">> => [<<"a1">>], <<"aggB">> => [<<"b1">>]}},
+                  <<"round">> => #{<<"local_steps">> => 1},
+                  <<"participation">> => #{<<"deadline_ms">> => 0}}], #{}),
+  Me = self(),
+  Env = #{send => fun(To, Msg) -> Me ! {to, To, Msg}, ok end,
+          multicast => fun(Tos, Msg) -> [Me ! {to, T, Msg} || T <- Tos], ok end,
+          report => fun(R) -> Me ! {report, R}, ok end},
+  Start = fun(Name, Children, Parent) ->
+            {ok, P} = nerlFedServer:start_link(#{name => Name, collab => Collab, clients => Children, parent => Parent,
+                                                 initial_global => nerlFedMockNif:get_weights_nif(Name), env => Env}),
+            P
+          end,
+  Servers = #{wg => Start(wg, [aggA, aggB], undefined), aggA => Start(aggA, [a1], wg), aggB => Start(aggB, [b1], wg)},
+  CEnv = fun(Name) -> #{send => fun(To, Msg) -> Me ! {to, To, Msg}, ok end,
+                        get => fun() -> nerlFedMockNif:get_weights_nif(Name) end,
+                        set => fun({B, T}) -> ok = nerlFedMockNif:set_weights_nif(Name, B, T) end} end,
+  Pump = fun Pump(Cs, Rs) ->
+           receive
+             {to, To, Msg} ->
+               case maps:find(To, Servers) of
+                 {ok, Pid} -> nerlFedServer:deliver(Pid, Msg), Pump(Cs, Rs);
+                 error -> {C1, _} = nerlFedClient:on_message(Msg, maps:get(To, Cs), CEnv(To)), Pump(Cs#{To => C1}, Rs)
+               end;
+             {report, R} -> Pump(Cs, Rs ++ [R])
+           after 50 -> {Cs, Rs}
+           end
+         end,
+  Train = fun(Cs) -> maps:map(fun(N, C) -> {C1, _} = nerlFedClient:on_batch(C, #{n => 1, loss => 0.5}, CEnv(N)), C1 end, Cs) end,
+  Leaves = #{a1 => aggA, b1 => aggB},
+  {C1, []} = Pump(maps:map(fun(C, Agg) -> nerlFedClient:join(nerlFedClient:new(C, Collab, Agg, #{}), CEnv(C)) end, Leaves), []),
+  {C2, R1} = Pump(Train(C1), []),
+  {_C3, R2} = Pump(Train(C2), []),
+  Records = [{maps:get(round, R), maps:get(server, R), maps:get(role, R)} || R <- R1 ++ R2],
+  ?assertEqual([{0, aggA, aggregator}, {0, aggB, aggregator}, {0, wg, server},
+                {1, aggA, aggregator}, {1, aggB, aggregator}, {1, wg, server}], lists:sort(Records)),
+  [nerlFedServer:stop(P) || P <- maps:values(Servers)].
