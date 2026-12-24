@@ -2,9 +2,9 @@
 
 All notable changes to Nerlnet. Versions follow `VERSION` in the repository root.
 
-## 1.7.3 — Serotonin (unreleased)
+## 1.7.3 — Serotonin — 2026-12-24
 
-Development continues on the 1.7.x line.
+NerlWorld can run with the main server on another computer, plus a round of reliability fixes.
 
 - **NerlWorld with the main server on another host** (docs/RemoteController.md). NerlWorld can
   run on one computer while the main server and its API endpoint run on a host reached over SSH:

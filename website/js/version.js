@@ -14,4 +14,4 @@
 export const NERLNET_VERSION = '1.7.3';
 export const NERLNET_CODENAME = 'Serotonin';   // release name of the 1.7 line (RELEASE_NAME)
 export const NERLNET_RELEASED = '2026-12-24';
-export const NERLNET_LATEST = '1.7.2';
+export const NERLNET_LATEST = '1.7.3';
