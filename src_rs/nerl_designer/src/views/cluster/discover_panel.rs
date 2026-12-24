@@ -380,14 +380,15 @@ fn hosts_table(ui: &mut Ui, st: &mut State, d: &mut Discovery) {
                 }
                 None => {
                     ui.horizontal(|ui| {
+                        // both actions in one size
                         if ui
-                            .small_button(format!("{} Add as device", icons::PLUS))
+                            .button(format!("{} Add as device", icons::PLUS))
                             .on_hover_text("New DC device named after the host, at the chosen address")
                             .clicked()
                         {
                             add = Some((h.clone(), chosen.clone()));
                         }
-                        ui.menu_button(RichText::new("Assign to").small(), |ui| {
+                        ui.menu_button("Assign to…", |ui| {
                             for (i, (name, ip)) in devices.iter().enumerate() {
                                 if ui.button(format!("{name} ({ip})")).on_hover_text(format!("Set {name}'s address to {chosen}")).clicked()
                                 {

@@ -55,6 +55,9 @@ impl Wizard {
         let mut close = false;
         egui::Window::new("\u{E582} Federated / collaborative cluster wizard")
             .open(&mut open)
+            // centred in the window, not over the app's header
+            .default_pos(ctx.content_rect().center())
+            .pivot(egui::Align2::CENTER_CENTER)
             .default_size([820.0, 620.0])
             .max_width(900.0)
             .max_height(ctx.content_rect().height() - 64.0)
@@ -146,7 +149,12 @@ impl Wizard {
                     // equal-height cards (three description lines fit)
                     ui.set_min_height(108.0);
                     ui.label(RichText::new(p.name).strong());
-                    ui.label(RichText::new(p.description).small().weak());
+                    // a fixed description block: the buttons line up across the cards
+                    let line = ui.text_style_height(&egui::TextStyle::Small);
+                    ui.allocate_ui_with_layout(egui::vec2(232.0, line * 3.0 + 6.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                        ui.set_min_height(line * 3.0 + 6.0);
+                        ui.label(RichText::new(p.description).small().weak());
+                    });
                     ui.button("Use recipe").clicked()
                 });
                 if use_it {

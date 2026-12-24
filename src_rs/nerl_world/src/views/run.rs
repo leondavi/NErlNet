@@ -253,17 +253,15 @@ pub fn readiness(app: &mut NerlWorldApp, ui: &mut Ui, in_doctor: bool) {
                     app.page = next;
                 }
             }
-            ui.add_enabled_ui(app.configs.is_complete(), |ui| {
-                let label = format!("{}  Run experiment", nerl_theme::icons::PLAY);
-                let clicked = if in_doctor {
-                    ui.button(label).clicked()
-                } else {
-                    primary_button(ui, &label).clicked()
-                };
-                if clicked {
-                    app.start_run(&v, "");
-                }
-            });
+            // on the Run step the page header already has the Run button
+            if in_doctor {
+                ui.add_enabled_ui(app.configs.is_complete(), |ui| {
+                    let label = format!("{}  Run experiment", nerl_theme::icons::PLAY);
+                    if ui.button(label).clicked() {
+                        app.start_run(&v, "");
+                    }
+                });
+            }
         });
     });
     if in_doctor {
