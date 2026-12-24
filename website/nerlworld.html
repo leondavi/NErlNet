@@ -398,7 +398,7 @@ nerlworld --sweep --quit-when-done my_experiment   # run the saved sweep unatten
             </details>
             <details class="acc">
               <summary>Can two people run on the same host at once?</summary>
-              <div class="acc__body"><p>One run per host at a time. A second run is refused with <em>busy: run X started at T from H</em>: wait, reattach to that run from <em>Runs › Remote runs</em>, or stop it.</p></div>
+              <div class="acc__body"><p>One run per host at a time. When someone else's run is already going, NerlWorld tells you who started it and when, in a <em>The main server host is busy</em> dialog, and gives you the ways forward as buttons <span class="tag tag--new">new in 1.7.4</span>: <b>Reattach to the running experiment</b> (when it was started from this workspace), <b>Stop the run on the host…</b> (it asks first), <b>Retry</b> once the other run is done, and <b>Details</b> with the exact message. The same buttons stay on the failed run's card on the Run page after you close the dialog.</p></div>
             </details>
             <details class="acc">
               <summary>Where can I read every detail?</summary>
@@ -422,8 +422,8 @@ nerlworld --sweep --quit-when-done my_experiment   # run the saved sweep unatten
               <figcaption>Machines — the local node between two runs</figcaption>
             </figure>
             <figure class="shot">
-              <button class="shot__frame" type="button"><img src="assets/shots/nw-network.webp" width="1440" height="854" loading="lazy" decoding="async" alt="NerlWorld Network map during a real run of the routing_ring example: the main server and API endpoint, router_1 to router_4 on a ring, source_1, client_1 and client_2 with their workers, live traffic dots on the links and per-link message and byte counters."><span class="visually-hidden"> (enlarge)</span></button>
-              <figcaption>Network map during a real run of the routing ring — live traffic and per-link counters</figcaption>
+              <button class="shot__frame" type="button"><img src="assets/shots/nw-network.webp" width="1440" height="854" loading="lazy" decoding="async" alt="NerlWorld Network map right after a real run of the routing_ring example: the main server and API endpoint, router_1 to router_4 on a ring, source_1, client_1 and client_2 with their workers, each sphere with its name inside, and the per-link message and byte counters of the run."><span class="visually-hidden"> (enlarge)</span></button>
+              <figcaption>Network map right after a real run of the routing ring — per-link counters</figcaption>
             </figure>
           </div>
           <ul>

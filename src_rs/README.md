@@ -51,9 +51,23 @@ NERLDESIGNER_SNAPSHOT=/tmp/shots NERLDESIGNER_SIZE=1100x700 NERLDESIGNER_SNAPSHO
 Pages (⌘1 … ⌘7, ⌘K opens the command palette):
 
 * **Overview** — project files, HUD counters, issues, bundled examples, recent projects.
-* **Cluster** — the visual cluster designer: glass device containers holding elliptical
-  entity capsules (the main server with its docked API endpoint, routers, sources, clients)
-  and worker pills;
+  Bundled examples (the `examples/` tree, `inputJsonsFiles/debug` and `inputJsonsFiles/vision`
+  of the checkout) open read-only: the top bar shows "Example (read-only)", and the first edit
+  or Save offers **Save a copy** into `~/.nerlnet/json` (`<example>_copy`; a relative
+  `csvFilePath` becomes absolute so the copy keeps the dataset). `State::save_to` refuses the
+  bundled folders.
+* **New cluster wizard** (Overview, File › New cluster…, ⇧⌘N, the command palette) — four
+  steps: name, devices and the first IPv4; workers per device and one model (the new-project
+  MLP or a libtorch template); sources, clients, routers and an optional CSV; review with
+  live validation. The result (`device_N`, `router_N`, `source_N`, `client_N`, `worker_N`,
+  ports from 8083) passes validation as created.
+* **Cluster** — the visual cluster designer: glass device containers holding entity
+  spheres (the main server with its docked API endpoint, routers, sources, clients and
+  workers). Each sphere shows its name inside and grows to fit it (one radius per role,
+  `nerl_theme::sphere::group_fit`, text widths from the bundled Inter font with
+  `nerl_theme::text::text_width`); a name too long for the role's largest sphere keeps the
+  role icon inside and goes beside the sphere in a glass side label placed clear of spheres,
+  tubes, combs and other labels (`place_side_label`). The SVG export draws the same;
   drag entities between devices, drag workers between clients, Shift-drag (or `L`) to
   draw router links (the connection map), collaboration hulls and dotted sync edges,
   legend, minimap, auto-layout (by device / by topology), DOT and SVG export, and an

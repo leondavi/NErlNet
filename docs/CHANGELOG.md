@@ -2,6 +2,101 @@
 
 All notable changes to Nerlnet. Versions follow `VERSION` in the repository root.
 
+## 1.7.4 — Unreleased
+
+The federated roadmap is complete (buffered aggregation, downlink int8 deltas, global accuracy,
+gossip metrics and consensus, robust aggregation in constant memory), the routing TTL check
+covers failover detours, and the apps get names inside their spheres plus a round of UX fixes.
+
+- **Asynchronous buffered aggregation (FedBuff)** (docs/DistributedLearning.md#buffered-asynchronous-aggregation).
+  New opt-in `round.mode: "buffered"` for federated collaborations: clients never wait for a
+  round; every `local_steps` batches they send a delta and keep training, and the server
+  aggregates as soon as it holds updates of `buffer_size` distinct clients, weighting each update
+  by its staleness (`polynomial` (default), `constant` or `hinge`) and dropping updates older than
+  `max_staleness` versions. Works with FedAvg / FedProx (FedBuff server learning rate
+  `server_lr`), the server optimizers (FedAvgM, FedAdam, FedYogi, FedAdagrad), every uplink codec,
+  downlink `delta_int8` and local or central DP; robust strategies and the other paradigms are
+  refused with a clear message. Final sync flushes the buffer so finishing clients end on one
+  model. Each aggregation reports `mode`, `buffer_size`, `buffered_updates`, `staleness_mean`,
+  `staleness_max` and `dropped_stale` (new `get_fl_rounds_df()` columns). The round mode is
+  validated with the same messages in the main server, the apiServer, NerlDesigner and NerlWorld
+  (shared golden vectors), and NerlDesigner's collaboration form gains the buffered round fields.
+  `sync` stays the default; existing experiments run exactly as before.
+- **Federated metrics and gossip consensus** (docs/DistributedLearning.md#observability).
+  Federated rounds report `global_accuracy`, the sample-weighted accuracy of the same pre-step
+  forward pass that gives `global_loss`, for classification models: libtorch and ONNX Runtime
+  workers measure it (new `train_accuracy_nif`, asked only on the first batch of each global
+  model), hierarchical aggregators forward it, and it is a new `get_fl_rounds_df()` column charted
+  in NerlWorld. ONNX training artifacts now include the predictions output
+  (`generate_training_artifacts.py --no-predictions-output` writes the old loss-only model).
+  Every gossip mix reports the neighbours mixed and silent and the consensus distance to the
+  apiServer (`/gossipMix`, `Stats.get_gossip_mixes_df()`, `get_gossip_consensus()`) and to the
+  NerlWorld Federated tab, which now also appears for gossip-only runs. New gossip
+  `topology.final_consensus: "average"`: when their data ends the peers run the Metropolis rounds
+  needed to shrink their disagreement by `consensus_tol` (computed from the topology, any
+  connected graph), then adopt the leader's model, so every peer ends the phase with the same
+  model. The default `none` keeps the previous behaviour.
+- **Downlink `delta_int8`** (docs/DistributedLearning.md#privacy-and-compression).
+  `compression.downlink: "delta_int8"` sends the int8 change of the global model (about 4x fewer
+  downlink bytes than float32; 3.9x in the FedAvg example with the same loss curve) and the server
+  applies the same reconstruction itself, so clients hold the server's model bit for bit;
+  server-side error feedback keeps it within one quantization step of the aggregated model. Deltas
+  carry the version they apply to: late joiners, rejoining clients and clients that missed a
+  model (new `fl_resync` message) get the full float32 model, hierarchical aggregators re-encode
+  for their children, and round records report `downlink_full`. NerlDesigner, NerlWorld and the
+  Python validator now offer and check exactly the runtime's codecs (NerlDesigner's uplink list
+  lacked `int8_stochastic`, `topk`, `randk` and `delta_int8`; NerlWorld no longer offers
+  uplink-only codecs for the downlink). A federated client no longer lowers its model version
+  when an older model answers a pending update.
+- **TTL validation covers failover detours** (docs/Routing.md#ttl). A detoured frame keeps its
+  TTL, and the path of the loop-free alternate can be longer than the primary one. With failover
+  on (frame wire), validation now also computes the longest path with one detour; a
+  `nerlnetSettings.routing.ttl` that covers every forwarding path but not that one gives a warning
+  that names the path and the minimum TTL (`... should be at least 5, the longest path with one
+  failover detour (...)`). Before, a detoured frame could expire without notice. The Erlang,
+  Python (`router_policies.py`) and Rust (`nerl_model`) validators agree; the routing golden
+  vectors gain a `longestDetour` field and four detour cases, and NerlDesigner offers its *Raise
+  the frame hop limit* quick fix for the warning too. Configurations without failover validate
+  exactly as before.
+- **Robust aggregation in constant extra memory** (docs/DistributedLearning.md#privacy-and-compression).
+  The median, trimmed mean and Krum / Multi-Krum kernels are column blocked: they read the stored
+  updates in place, a block of coordinates at a time, instead of copying every update to double
+  precision when a round closes (float32 model of 1M weights, 64 updates: 524 MB → 4 MB extra), and
+  Krum distances run about 3x faster. Median and trimmed mean give the same bits as before. Krum
+  distances are now computed without fused multiply-add, identical on every platform and equal to
+  the pure Erlang fallback (which is column blocked as well: about 15x less memory, Krum 2.5-4x
+  faster); a non-finite distance raises a clear `nerltensor_error`. New benchmark target
+  `nerltensor_robust_bench`.
+- **Apps**: NerlDesigner keeps the bundled examples as shipped. An example opens read-only
+  (*Example (read-only)* in the top bar); the first edit or Save offers **Save a copy** into
+  `~/.nerlnet/json` (`<example>_copy`, never replacing an existing folder without consent, and a
+  relative dataset path becomes absolute so the copy keeps its data), and nothing is ever written
+  into the bundled folders. A new plain **New cluster** wizard (Overview, File › New cluster…,
+  ⇧⌘N, the command palette) builds a cluster in four steps (devices, workers and model, data
+  flow, review) that passes validation as created. In NerlWorld, a remote run refused because
+  the main server host is busy now opens *The main server host is busy*, with **Reattach to the
+  running experiment**, **Stop the run on the host…** (asks first), **Retry** and **Details**,
+  also on the failed run's card (`nerlworld --dialog remote-busy` shows it with a sample).
+- **Names inside the spheres** (NerlDesigner cluster canvas, NerlWorld network map, SVG export).
+  Every entity sphere shows its name inside, on a dense coloured core in the heading face with at
+  least 4.5:1 contrast, and grows to fit it, with one radius and one font per role so rows stay
+  even (short names are drawn larger, slightly long ones slightly smaller). A name too long even
+  for the role's largest sphere keeps the role icon inside and goes beside the sphere in a glass
+  side label with a hue dot, placed clear of other spheres, tubes, worker combs, sync arcs and
+  labels, shortened in the middle so the trailing index stays readable. Tubes plug into the glass
+  rim; hit-testing, device frames, layouts and the SVG export use the new sizes. Checkboxes are
+  clearly visible in the light theme (3:1 box edge, accent check mark), and radio buttons,
+  buttons and fields get a visible edge on white. The NerlWorld run page's cluster map no longer
+  overlaps or covers capsule names in narrow windows or with many entities (map and timeline
+  stack below 1100 points; the map grows with its tallest column).
+
+- **Website and docs**: a "Federated learning that keeps up with real devices" capability card,
+  buffered aggregation in the federated server's state machine walk-through, the New cluster
+  wizard, read-only examples and busy-host actions in the app guides, and refreshed NerlDesigner
+  screenshots with names inside the spheres. docs/DistributedLearning.md gains the buffered
+  aggregation and gossip final consensus sections, and its roadmap now lists only split learning,
+  federated distillation, secure aggregation and privacy accounting.
+
 ## 1.7.3 — Serotonin — 2026-12-24
 
 NerlWorld can run with the main server on another computer, plus a round of reliability fixes.

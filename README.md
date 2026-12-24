@@ -107,8 +107,10 @@ See [docs/Install.md](docs/Install.md) for every option.
 
 **Distributed and federated learning**<br>
 FedAvg, FedProx, FedAvgM, FedAdam / FedYogi / FedAdagrad and robust aggregation (median, trimmed
-mean, Krum, Multi-Krum); federated, hierarchical, gossip and fusion paradigms; local or central
-differential privacy; compressed updates; Dirichlet and shard non-IID partitioning.
+mean, Krum, Multi-Krum); synchronous rounds or buffered asynchronous aggregation (FedBuff);
+federated, hierarchical, gossip (with an optional exact final consensus) and fusion paradigms;
+local or central differential privacy; compressed updates in both directions; per-round global
+loss and accuracy; Dirichlet and shard non-IID partitioning.
 
 </td>
 <td width="50%" valign="top">
@@ -148,7 +150,8 @@ bandwidth, loss and outages; live link statistics.
 <td valign="top">
 
 **Desktop apps, Python and Jupyter**<br>
-**NerlDesigner** designs and validates clusters; **NerlWorld** finds Nerlnet hosts on the LAN,
+**NerlDesigner** designs and validates clusters (a plain New cluster wizard, the FL wizard, bundled
+examples kept read-only); **NerlWorld** finds Nerlnet hosts on the LAN,
 brings clusters up locally or over SSH, runs sweeps, monitors them live and compares results. It
 can also keep the main server on another computer over SSH, and a run keeps going if the
 connection drops. The Python `ApiServer` and Jupyter notebooks give full programmatic control.
@@ -178,7 +181,7 @@ An experiment is described by three JSON files:
 
 <table>
 <tr>
-<td width="50%" align="center"><img src="docs/assets/nerldesigner-cluster.png" alt="NerlDesigner cluster canvas with the routing_ring example: one device at 127.0.0.1 with the main server and its API endpoint, four routers on a ring, source_1, and client_1 and client_2 hosting worker_1 to worker_4"><br><b>NerlDesigner</b>: cluster canvas with live validation</td>
+<td width="50%" align="center"><img src="docs/assets/nerldesigner-cluster.png" alt="NerlDesigner cluster canvas with the routing_ring example: one device at 127.0.0.1 with the main server and its API endpoint, four routers on a ring, source_1, and client_1 and client_2 hosting worker_1 to worker_4, each sphere with its name inside"><br><b>NerlDesigner</b>: cluster canvas with live validation</td>
 <td width="50%" align="center"><img src="docs/assets/nerlworld-overview.png" alt="NerlWorld Setup step with the single-machine example: experiment files loaded, dataset settings and a ready-to-run validation"><br><b>NerlWorld</b>: prepare, run, monitor and compare experiments</td>
 </tr>
 </table>
@@ -192,7 +195,7 @@ An experiment is described by three JSON files:
 <td width="50%" align="center"><img src="docs/assets/nerldesigner-experiment.png" alt="NerlDesigner experiment flow: data slices per phase and sources mapped to target workers"><br>Experiment flow: data slices and source-to-worker mapping</td>
 </tr>
 <tr>
-<td colspan="2" align="center"><img src="docs/assets/nerlworld-network.png" alt="NerlWorld network map during a run of the routing_ring example: four routers on a ring, live traffic on the links and per-link message and byte counters" width="70%"><br>NerlWorld network map: live traffic and per-link counters during a run</td>
+<td colspan="2" align="center"><img src="docs/assets/nerlworld-network.png" alt="NerlWorld network map after a real run of the routing_ring example: the main server, four routers on a ring, source_1, client_1 and client_2 with their workers, each sphere with its name inside, and the per-link message and byte counters" width="70%"><br>NerlWorld network map: per-link counters of a run</td>
 </tr>
 </table>
 
@@ -251,9 +254,10 @@ Default versions: libtorch 2.5.1 and ONNX Runtime 1.32.0, both pinned by SHA-256
 
 | Option | Values |
 |---|---|
-| Paradigm | `federated` (server and clients), `hierarchical` (edge aggregators), `gossip` (serverless peers on a topology), `fusion` (prediction fusion) |
+| Paradigm | `federated` (server and clients), `hierarchical` (edge aggregators), `gossip` (serverless peers on a topology, optional `final_consensus: average`), `fusion` (prediction fusion) |
+| Round mode | `sync` rounds, or `buffered` asynchronous aggregation (FedBuff: `buffer_size`, staleness weighting, `max_staleness`) |
 | Privacy | `local` or `central` differential privacy (`clip_norm`, `noise_multiplier`) |
-| Compression | `float16`, `bfloat16`, `int8`, `int8_stochastic`, `delta_int8`, `topk`, `randk` (uplink and downlink) |
+| Compression | uplink `float16`, `bfloat16`, `int8`, `int8_stochastic`, `delta_int8`, `topk`, `randk`; downlink `float16`, `bfloat16`, `delta_int8` (exact on the clients) |
 | Participation | fraction, minimum clients, round deadline, seed |
 
 Full reference: [docs/DistributedLearning.md](docs/DistributedLearning.md).

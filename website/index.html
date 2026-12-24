@@ -809,12 +809,12 @@ train_stats.get_fl_rounds_df()                                   # federated rou
           </article>
           <article class="card feature" data-reveal style="--d:.06s">
             <h3 class="h3">Federated strategies <span class="tag tag--violet">collaborations</span></h3>
-            <p>Declared per collaboration, with participation, privacy and compression options.</p>
-            <ul class="pill-list"><li>fedavg</li><li>fedprox</li><li>fedavgm</li><li>fedadam</li><li>fedyogi</li><li>fedadagrad</li><li>median</li><li>trimmed_mean</li><li>krum</li><li>multi_krum</li></ul>
+            <p>Declared per collaboration, with participation, privacy and compression options, in synchronous rounds or buffered so nobody waits.</p>
+            <ul class="pill-list"><li>fedavg</li><li>fedprox</li><li>fedavgm</li><li>fedadam</li><li>fedyogi</li><li>fedadagrad</li><li>median</li><li>trimmed_mean</li><li>krum</li><li>multi_krum</li><li>buffered (FedBuff)</li></ul>
           </article>
           <article class="card feature" data-reveal>
             <h3 class="h3">Paradigms &amp; privacy</h3>
-            <p>Federated (server + clients), hierarchical (edge aggregators), gossip (serverless peers) and fusion; local or central differential privacy; Dirichlet and shard non-IID partitioning.</p>
+            <p>Federated (server + clients), hierarchical (edge aggregators), gossip (serverless peers, with an optional final consensus) and fusion; local or central differential privacy; Dirichlet and shard non-IID partitioning.</p>
             <ul class="pill-list"><li>federated</li><li>hierarchical</li><li>gossip</li><li>fusion</li></ul>
           </article>
           <article class="card feature" data-reveal style="--d:.06s">
@@ -836,6 +836,18 @@ train_stats.get_fl_rounds_df()                                   # federated rou
             <h3 class="h3">Real sensors &amp; statistics</h3>
             <p>CSV sources or live sensors — cameras, robots, any producer — over TCP, UDP, HTTP, an in-process C plugin API or the Python SDK. Every entity counts messages, bytes and batches sent, received and dropped.</p>
             <ul class="pill-list"><li>TCP</li><li>UDP</li><li>HTTP</li><li>C plugin</li><li>Python SDK</li></ul>
+          </article>
+          <article class="card feature feature--full" data-reveal>
+            <h3 class="h3">Federated learning that keeps up with real devices <span class="tag tag--new">new in 1.7.4</span></h3>
+            <p>Real fleets are uneven: some devices are fast, some are slow, and links are never free. This release closes the federated roadmap with features built for exactly that. Each one is a single setting in the collaboration, and leaving it out keeps the behaviour you know.</p>
+            <ul class="checks">
+              <li><span><b>Nobody waits for the slowest device.</b> With <code class="inline">"round": {"mode": "buffered"}</code> clients keep training and the server blends every few updates as they arrive (FedBuff), counting late updates a little less.</span></li>
+              <li><span><b>Four times lighter downloads.</b> <code class="inline">"downlink": "delta_int8"</code> sends only the int8 change of the global model, and every client rebuilds the server's model bit for bit.</span></li>
+              <li><span><b>Accuracy, round by round.</b> Every round now reports <code class="inline">global_accuracy</code> next to <code class="inline">global_loss</code>, measured on data the model has not seen yet, at no extra cost.</span></li>
+              <li><span><b>Gossip that ends in agreement.</b> Watch every mix and how close the peers are, and add <code class="inline">"final_consensus": "average"</code> so every peer finishes with the same model.</span></li>
+              <li><span><b>Robust aggregation in constant memory.</b> Median, trimmed mean and Krum no longer copy every update: 64 updates of a million weights need 4 MB instead of half a gigabyte.</span></li>
+            </ul>
+            <p><a class="link" href="https://github.com/leondavi/NErlNet/blob/master/docs/DistributedLearning.md" rel="noopener">Every setting in the distributed learning guide →</a></p>
           </article>
           <article class="card feature feature--full feature--remote" data-reveal>
             <div class="feature--remote__copy">
@@ -875,14 +887,15 @@ train_stats.get_fl_rounds_df()                                   # federated rou
                 <li>A cluster canvas with routers, the routes overlay, host discovery and one-click port fixes</li>
                 <li>libtorch layer designer and ONNX models, including FP16 variants</li>
                 <li>Experiment flow: dataset, data split, phases, source → worker mapping</li>
+                <li>A plain New cluster wizard, and bundled examples that stay as shipped: edit freely, save a copy <span class="tag tag--new">1.7.4</span></li>
               </ul>
               <div class="app__links"><a class="btn btn--primary btn--sm" href="nerldesigner.html">NerlDesigner guide</a><code class="inline" style="align-self:center">nerlnet designer</code></div>
             </div>
           </article>
           <article class="app app--flip" data-reveal>
             <figure class="shot">
-              <button class="shot__frame" type="button"><img src="assets/shots/nw-network.webp" width="1440" height="854" loading="lazy" decoding="async" alt="NerlWorld Network map during a real run of the routing_ring example: the main server and API endpoint, router_1 to router_4 on a ring, source_1, client_1 and client_2 with their workers, live traffic dots on the links and per-link message and byte counters."><span class="visually-hidden"> (enlarge)</span></button>
-              <figcaption>NerlWorld — the network map of the routing ring during a run</figcaption>
+              <button class="shot__frame" type="button"><img src="assets/shots/nw-network.webp" width="1440" height="854" loading="lazy" decoding="async" alt="NerlWorld Network map right after a real run of the routing_ring example: the main server and API endpoint, router_1 to router_4 on a ring, source_1, client_1 and client_2 with their workers, each sphere with its name inside, and the per-link message and byte counters of the run."><span class="visually-hidden"> (enlarge)</span></button>
+              <figcaption>NerlWorld — the network map of the routing ring after a run</figcaption>
             </figure>
             <div class="app__body">
               <span class="tag tag--teal" style="justify-self:start">NerlWorld</span>
@@ -892,7 +905,7 @@ train_stats.get_fl_rounds_df()                                   # federated rou
                 <li>Prepare → Execution → Results, with status LEDs and hover cards</li>
                 <li>Precision variants, federated overrides and sweeps</li>
                 <li>Results, comparison charts and exports to CSV, PNG and SVG</li>
-                <li>The main server on another computer over SSH; a run survives a dropped connection <span class="tag tag--new">1.7.3</span></li>
+                <li>The main server on another computer over SSH; a run survives a dropped connection, and a busy host offers Reattach, Stop or Retry <span class="tag tag--new">1.7.4</span></li>
               </ul>
               <div class="app__links"><a class="btn btn--primary btn--sm" href="nerlworld.html">NerlWorld guide</a><code class="inline" style="align-self:center">nerlnet world</code></div>
             </div>

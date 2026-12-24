@@ -104,9 +104,13 @@ nerlworld --controller ssh://pi@gpu-box:2222 --run --quit-when-done my_workspace
 6. **Run host.** `run_spawn` starts the run host of the work directory,
    detached from the SSH login (its own session, stdin closed, output in
    `host.log`). It takes the host lock: a second run on the same host is
-   refused with *busy: run X started at T from H* (stop it, reattach to it, or
-   wait). NerlWorld closes this first session and attaches to the run host
-   (`nerlnet bridge --attach <run id>`).
+   refused with *busy: run X started at T from H*. NerlWorld then shows *The
+   main server host is busy* (a dialog, and the same actions on the failed
+   run's card on the Run page): **Reattach to the running experiment** (when
+   that run was started from this workspace), **Stop the run on the host…**
+   (asks first), **Retry** and **Details** (the refusal as sent, with a link to
+   Runs › Remote runs). Otherwise NerlWorld closes this first session and
+   attaches to the run host (`nerlnet bridge --attach <run id>`).
 7. **Run.** `init` with `base_dir` set to the work directory, then the phases,
    as for a local bridge. Every line the run host sends has a sequence number
    and is kept in `events.ndjson`.
@@ -247,7 +251,7 @@ The run and the Doctor turn ssh's messages into a fix:
 | Remote Python: *missing …* | `nerlnet jupyter --env-only` on the host (creates the Nerlnet venv) |
 | *API endpoint … not an address of the host* | Set the main server device's IPv4 to the host's address (Setup › Devices) |
 | *Connection lost – reconnecting* | The run goes on on the host; NerlWorld reconnects by itself (Reattach to try now) |
-| *busy: run X started at T from H* | Another run holds the host: wait, reattach to it (Runs › Remote runs), or `nerlnet bridge kill X` on the host |
+| *busy: run X started at T from H* (*The main server host is busy*) | Another run holds the host. Use the dialog's buttons: **Reattach to the running experiment** (a run started from this workspace), **Stop the run on the host…**, or **Retry** once it finished; from a shell, `nerlnet bridge kill X` on the host |
 | *the run host … ended before the run finished* | It was stopped or crashed: see `host.log` in the run's work directory on the host |
 | *the connection … closed* during an attached run (`detach: false`) | The network dropped or the bridge stopped; the run was cancelled. End the session on the devices (Cluster step) and run again |
 
