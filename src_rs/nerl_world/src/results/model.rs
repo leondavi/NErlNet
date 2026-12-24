@@ -160,9 +160,12 @@ impl PhaseResults {
             .collect();
         let count = |r: &IndexMap<String, Value>, k: &str| r.get(k).and_then(Value::as_f64);
         if let [row] = rows.as_slice() {
-            if let (Some(tn), Some(fp), Some(fn_), Some(tp)) =
-                (count(row, "TN"), count(row, "FP"), count(row, "FN"), count(row, "TP"))
-            {
+            if let (Some(tn), Some(fp), Some(fn_), Some(tp)) = (
+                count(row, "TN"),
+                count(row, "FP"),
+                count(row, "FN"),
+                count(row, "TP"),
+            ) {
                 let n = tn + fp + fn_ + tp;
                 return (n > 0.0).then(|| (tp + tn) / n);
             }

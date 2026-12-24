@@ -217,8 +217,11 @@ impl ExperimentView {
         let line_y = ui.cursor().top();
         ui.painter().hline(ui.max_rect().x_range(), line_y, Stroke::new(1.0, c.hairline));
 
+        // the body's width comes from the window every frame (one wide widget must not widen the page)
+        let body_w = (ui.available_width() - 2.0 * 26.0 - 12.0).max(200.0);
         egui::ScrollArea::vertical().id_salt("experiment-body").auto_shrink([false, false]).show(ui, |ui| {
             egui::Frame::new().inner_margin(Margin { left: 26, right: 26, top: 14, bottom: 30 }).show(ui, |ui| {
+                ui.set_max_width(body_w);
                 self.body(ui, e, &env);
             });
         });

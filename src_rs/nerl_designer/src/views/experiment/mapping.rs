@@ -249,7 +249,8 @@ fn canvas(v: &mut ExperimentView, ui: &mut Ui, e: &mut Experiment, env: &Env, pi
     let collapsed = |g: &Group| collapsed_set.contains(&g.name);
     // geometry
     let avail = ui.available_width();
-    let gap = (avail - NODE_W - CARD_W).clamp(150.0, 480.0);
+    // the link area shrinks first in narrow windows (the nodes and cards keep their size)
+    let gap = (avail - NODE_W - CARD_W).clamp(48.0, 480.0);
     let total_w = NODE_W + gap + CARD_W;
     let left_h = n as f32 * NODE_H + (n.saturating_sub(1)) as f32 * NODE_GAP;
     let card_h = |g: &Group| if collapsed(g) { HEADER_H } else { HEADER_H + g.workers.len() as f32 * ROW_H + 8.0 };
