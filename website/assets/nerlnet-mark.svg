@@ -1,16 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 104 104" role="img" aria-label="Nerlnet">
-  <!-- Vector re-drawing of the Nerlnet logo mark (src_rs/assets/nerlnet_logo.png) in its
-       original colours: crimson N, black triangles, white gaps; a white disk keeps the
-       outline visible on dark backgrounds. -->
-  <defs>
-    <clipPath id="nm-c"><circle cx="52" cy="52" r="50"/></clipPath>
-  </defs>
-  <circle cx="52" cy="52" r="52" fill="#FFFFFF"/>
-  <g clip-path="url(#nm-c)" transform="translate(2 2)">
-    <rect x="-5" y="-5" width="110" height="110" fill="#FFFFFF"/>
-    <path fill="#A90533" d="M-5-5H6.8L82.1 100H74.3L18.6 21.6Q17.3 20.4 15.8 21.4Q14.4 22.6 14.4 24V105H-5Z"/>
-    <path fill="#A90533" d="M85.5-5H105V105H85.5Z"/>
-    <path fill="#000000" d="M13.7-5H79.7V86.7Z"/>
-    <path fill="#000000" d="M20.2 33.3L71 104.6H20.2Z"/>
-  </g>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-8 -8 216 216" role="img" aria-label="Nerlnet"><title>Nerlnet</title><circle cx="100" cy="100" r="108" fill="#000000"/><circle cx="100" cy="100" r="100" fill="#FFFFFF"/><path fill="#A90533" d="M36.85 22.46L153.57 184.44A100 100 0 0 1 143.45 190.07L39.43 45.01A5.77 5.77 0 0 0 28.96 48.38L28.96 170.38A100 100 0 0 1 36.85 22.46ZM171.24 29.82A100 100 0 0 1 171.24 170.18Z"/><path fill="#000000" d="M46.08 15.78A100 100 0 0 1 159.74 19.8L159.74 173.25ZM40.59 66.66L132.08 194.72A100 100 0 0 1 40.59 180.44Z"/></svg>
