@@ -274,7 +274,8 @@ impl TorchEditor {
     }
 
     fn layer_list(&mut self, ui: &mut Ui, layers: &mut Vec<TorchLayer>, shapes: &[torch_spec::LayerShape]) {
-        tw::caption(ui, "Layers (drag \u{EAE2} to reorder · right-click for more)");
+        tw::caption(ui, "Layers");
+        ui.label(RichText::new("Drag \u{EAE2} to reorder · right-click a layer for more").small().weak());
         let c = nerl_theme::colors(if ui.visuals().dark_mode { nerl_theme::ThemeMode::Dark } else { nerl_theme::ThemeMode::Light });
         let mut drop: Option<(Dnd, usize)> = None;
         let mut remove = None;

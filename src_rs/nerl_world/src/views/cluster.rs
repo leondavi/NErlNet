@@ -534,10 +534,14 @@ fn device_card(app: &mut NerlWorldApp, ui: &mut Ui, name: &str, selected: &mut O
                     }
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Restart").clicked() {
+                    // Stop / Restart only when Nerlnet may be running there
+                    let may_run = pid.is_some()
+                        || matches!(status, DeviceStatus::Starting | DeviceStatus::Ready | DeviceStatus::Busy | DeviceStatus::Failed(_));
+                    let why = "Nothing to stop: press Check to see whether Nerlnet runs on this device";
+                    if ui.add_enabled(may_run, egui::Button::new("Restart")).on_disabled_hover_text(why).clicked() {
                         action = Some("restart");
                     }
-                    if ui.button("Stop").clicked() {
+                    if ui.add_enabled(may_run, egui::Button::new("Stop")).on_disabled_hover_text(why).clicked() {
                         action = Some("stop");
                     }
                     if ui
@@ -564,7 +568,7 @@ fn device_card(app: &mut NerlWorldApp, ui: &mut Ui, name: &str, selected: &mut O
                     pill(ui, "this device's IP is not local", palette::WARNING);
                 }
                 if cfg.mode != LaunchMode::Manual {
-                    ui.label(RichText::new("bind IP").color(col.text_weak));
+                    ui.label(RichText::new("Bind address").color(col.text_weak));
                     let auto = if cfg.mode == LaunchMode::Local && ip == "127.0.0.1" {
                         "127.0.0.1 (auto)"
                     } else {
@@ -574,7 +578,7 @@ fn device_card(app: &mut NerlWorldApp, ui: &mut Ui, name: &str, selected: &mut O
                         .add(
                             egui::TextEdit::singleline(&mut cfg.device_ip)
                                 .hint_text(auto)
-                                .desired_width(110.0),
+                                .desired_width(130.0),
                         )
                         .on_hover_text("Address Nerlnet binds to on this device (passed as --device-ip); empty picks it automatically")
                         .changed();
