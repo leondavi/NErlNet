@@ -175,14 +175,11 @@ float bfloat16_to_float(uint16_t b)
 // ---------------------------------------------------------------------------
 // Encoding
 // ---------------------------------------------------------------------------
+// Data only (no header): `total` values written at `dst` (any alignment).
+// Integer targets round to nearest and saturate, NaN -> 0.
 template <typename T, typename Src>
-static void encode_legacy(const Src *samples, size_t n, size_t sample_size, unsigned char *out)
+static void encode_legacy_data(const Src *samples, size_t total, unsigned char *dst)
 {
-    store_le<T>(out, static_cast<T>(n));
-    store_le<T>(out + sizeof(T), static_cast<T>(sample_size));
-    store_le<T>(out + 2 * sizeof(T), static_cast<T>(1));
-    T *dst = reinterpret_cast<T *>(out + 3 * sizeof(T));
-    const size_t total = n * sample_size;
     if constexpr (std::is_same<T, Src>::value)
     {
         std::memcpy(dst, samples, total * sizeof(T));
@@ -194,36 +191,27 @@ static void encode_legacy(const Src *samples, size_t n, size_t sample_size, unsi
             double v = std::nearbyint(static_cast<double>(samples[i]));
             if (std::isnan(v)) v = 0.0; // a NaN cast to an integer type is undefined behaviour
             v = std::min<double>(std::max<double>(v, std::numeric_limits<T>::min()), std::numeric_limits<T>::max());
-            dst[i] = static_cast<T>(v);
+            store_le<T>(dst + i * sizeof(T), static_cast<T>(v));
         }
     }
     else
     {
-        for (size_t i = 0; i < total; i++) dst[i] = static_cast<T>(samples[i]);
+        for (size_t i = 0; i < total; i++) store_le<T>(dst + i * sizeof(T), static_cast<T>(samples[i]));
     }
 }
 
-static void write_compact_dims(unsigned char *out, size_t n, size_t sample_size)
-{
-    store_le<uint32_t>(out, static_cast<uint32_t>(n));
-    store_le<uint32_t>(out + 4, static_cast<uint32_t>(sample_size));
-    store_le<uint32_t>(out + 8, 1u);
-}
-
+// Encode `total` values into the data section of a type t tensor (no header).
 template <typename Src>
-static void encode_any(const Src *samples, size_t n, size_t sample_size, NerlTensorType t, unsigned char *out)
+static void encode_data(const Src *samples, size_t total, NerlTensorType t, unsigned char *data)
 {
-    const size_t total = n * sample_size;
     switch (t)
     {
-        case NerlTensorType::Float: encode_legacy<float>(samples, n, sample_size, out); return;
-        case NerlTensorType::Double: encode_legacy<double>(samples, n, sample_size, out); return;
-        case NerlTensorType::Int32: encode_legacy<int32_t>(samples, n, sample_size, out); return;
-        case NerlTensorType::Int16: encode_legacy<int16_t>(samples, n, sample_size, out); return;
+        case NerlTensorType::Float: encode_legacy_data<float>(samples, total, data); return;
+        case NerlTensorType::Double: encode_legacy_data<double>(samples, total, data); return;
+        case NerlTensorType::Int32: encode_legacy_data<int32_t>(samples, total, data); return;
+        case NerlTensorType::Int16: encode_legacy_data<int16_t>(samples, total, data); return;
         default: break;
     }
-    write_compact_dims(out, n, sample_size);
-    unsigned char *data = out + 12;
     for (size_t i = 0; i < total; i++)
     {
         double v = static_cast<double>(samples[i]);
@@ -241,6 +229,55 @@ static void encode_any(const Src *samples, size_t n, size_t sample_size, NerlTen
             default: break;
         }
     }
+}
+
+void write_nerltensor_header(unsigned char *out, const uint32_t dims[NERLTENSOR_DIMS], NerlTensorType t)
+{
+    for (int i = 0; i < NERLTENSOR_DIMS; i++)
+    {
+        switch (t)
+        {
+            case NerlTensorType::Float: store_le<float>(out + 4 * i, static_cast<float>(dims[i])); break;
+            case NerlTensorType::Double: store_le<double>(out + 8 * i, static_cast<double>(dims[i])); break;
+            case NerlTensorType::Int32: store_le<int32_t>(out + 4 * i, static_cast<int32_t>(dims[i])); break;
+            case NerlTensorType::Int16: store_le<int16_t>(out + 2 * i, static_cast<int16_t>(dims[i])); break;
+            default: store_le<uint32_t>(out + 4 * i, dims[i]); break;
+        }
+    }
+}
+
+template <typename T>
+static void write_legacy_dims(unsigned char *out, size_t n, size_t sample_size)
+{
+    store_le<T>(out, static_cast<T>(n));
+    store_le<T>(out + sizeof(T), static_cast<T>(sample_size));
+    store_le<T>(out + 2 * sizeof(T), static_cast<T>(1));
+}
+
+static void write_compact_dims(unsigned char *out, size_t n, size_t sample_size)
+{
+    store_le<uint32_t>(out, static_cast<uint32_t>(n));
+    store_le<uint32_t>(out + 4, static_cast<uint32_t>(sample_size));
+    store_le<uint32_t>(out + 8, 1u);
+}
+
+template <typename Src>
+static void encode_any(const Src *samples, size_t n, size_t sample_size, NerlTensorType t, unsigned char *out)
+{
+    switch (t)
+    {
+        case NerlTensorType::Float: write_legacy_dims<float>(out, n, sample_size); break;
+        case NerlTensorType::Double: write_legacy_dims<double>(out, n, sample_size); break;
+        case NerlTensorType::Int32: write_legacy_dims<int32_t>(out, n, sample_size); break;
+        case NerlTensorType::Int16: write_legacy_dims<int16_t>(out, n, sample_size); break;
+        default: write_compact_dims(out, n, sample_size); break;
+    }
+    encode_data(samples, n * sample_size, t, out + nerltensor_header_size(t));
+}
+
+void encode_values(const double *values, size_t count, NerlTensorType t, unsigned char *data)
+{
+    encode_data(values, count, t, data);
 }
 
 void encode_nerltensor(const float *samples, size_t num_samples, size_t sample_size, NerlTensorType t, unsigned char *out)
@@ -283,16 +320,8 @@ std::vector<unsigned char> encode(const std::vector<double> &values, const uint3
     const size_t n = checked_num_elements(dims);
     if (n != values.size()) throw CodecError("dims do not match number of values");
     std::vector<unsigned char> out(nerltensor_binary_size(t, n));
-    // encode as X x (Y*Z) then patch the real dims into the header
-    encode_any(values.data(), dims[0], static_cast<size_t>(dims[1]) * dims[2], t, out.data());
-    switch (t)
-    {
-        case NerlTensorType::Float: store_le<float>(out.data() + 4, static_cast<float>(dims[1])); store_le<float>(out.data() + 8, static_cast<float>(dims[2])); break;
-        case NerlTensorType::Double: store_le<double>(out.data() + 8, dims[1]); store_le<double>(out.data() + 16, dims[2]); break;
-        case NerlTensorType::Int32: store_le<int32_t>(out.data() + 4, static_cast<int32_t>(dims[1])); store_le<int32_t>(out.data() + 8, static_cast<int32_t>(dims[2])); break;
-        case NerlTensorType::Int16: store_le<int16_t>(out.data() + 2, static_cast<int16_t>(dims[1])); store_le<int16_t>(out.data() + 4, static_cast<int16_t>(dims[2])); break;
-        default: store_le<uint32_t>(out.data() + 4, dims[1]); store_le<uint32_t>(out.data() + 8, dims[2]); break;
-    }
+    write_nerltensor_header(out.data(), dims, t);
+    encode_values(values.data(), n, t, out.data() + nerltensor_header_size(t));
     return out;
 }
 
@@ -406,20 +435,6 @@ static void require_same_dims(const Decoded &a, const Decoded &b, const char *op
     if (!same_dims(a.dims, b.dims)) throw CodecError(std::string("nerltensor ") + op + ": dims mismatch");
 }
 
-// Decode a non-empty list of tensors that must all share the same dims.
-static std::vector<Decoded> decode_all(const std::vector<TensorView> &tensors, NerlTensorType t, const char *op)
-{
-    if (tensors.empty()) throw CodecError(std::string("nerltensor ") + op + ": empty tensor list");
-    std::vector<Decoded> out;
-    out.reserve(tensors.size());
-    for (const auto &v : tensors)
-    {
-        out.push_back(decode(v.bin, v.len, t));
-        require_same_dims(out.front(), out.back(), op);
-    }
-    return out;
-}
-
 std::vector<unsigned char> weighted_sum(const std::vector<TensorView> &tensors, NerlTensorType t, const std::vector<double> &weights,
                                         NerlTensorType out_t)
 {
@@ -524,74 +539,7 @@ double l2_norm(const unsigned char *a, size_t alen, NerlTensorType t)
     return std::sqrt(acc);
 }
 
-std::vector<std::vector<double>> pairwise_sq_dist(const std::vector<TensorView> &tensors, NerlTensorType t)
-{
-    std::vector<Decoded> ds = decode_all(tensors, t, "pairwise_sq_dist");
-    const size_t n = ds.size();
-    std::vector<std::vector<double>> out(n, std::vector<double>(n, 0.0));
-    for (size_t i = 0; i < n; i++)
-    {
-        for (size_t j = i + 1; j < n; j++)
-        {
-            double acc = 0.0;
-            for (size_t e = 0; e < ds[i].values.size(); e++)
-            {
-                const double diff = ds[i].values[e] - ds[j].values[e];
-                acc += diff * diff;
-            }
-            out[i][j] = out[j][i] = acc;
-        }
-    }
-    return out;
-}
-
-std::vector<unsigned char> coord_median(const std::vector<TensorView> &tensors, NerlTensorType t)
-{
-    std::vector<Decoded> ds = decode_all(tensors, t, "coord_median");
-    const size_t n = ds.size();
-    const size_t mid = n / 2;
-    std::vector<double> column(n);
-    std::vector<double> result(ds[0].values.size());
-    for (size_t e = 0; e < result.size(); e++)
-    {
-        for (size_t k = 0; k < n; k++) column[k] = ds[k].values[e];
-        std::nth_element(column.begin(), column.begin() + mid, column.end());
-        const double upper = column[mid];
-        if (n % 2 == 1)
-        {
-            result[e] = upper;
-        }
-        else
-        {
-            // after nth_element every value left of mid is <= upper: the lower middle is their max
-            const double lower = *std::max_element(column.begin(), column.begin() + mid);
-            result[e] = 0.5 * (lower + upper);
-        }
-    }
-    return encode(result, ds[0].dims, t);
-}
-
-std::vector<unsigned char> trimmed_mean(const std::vector<TensorView> &tensors, NerlTensorType t, size_t trim_k)
-{
-    if (tensors.empty()) throw CodecError("nerltensor trimmed_mean: empty tensor list");
-    if (trim_k > (tensors.size() - 1) / 2) // 2 * trim_k >= N, written without overflow
-        throw CodecError("nerltensor trimmed_mean: 2 * trim_k (trim_k = " + std::to_string(trim_k) +
-                         ") must be smaller than the number of tensors (" + std::to_string(tensors.size()) + ")");
-    std::vector<Decoded> ds = decode_all(tensors, t, "trimmed_mean");
-    const size_t n = ds.size();
-    const size_t kept = n - 2 * trim_k;
-    std::vector<double> column(n);
-    std::vector<double> result(ds[0].values.size());
-    for (size_t e = 0; e < result.size(); e++)
-    {
-        for (size_t k = 0; k < n; k++) column[k] = ds[k].values[e];
-        std::sort(column.begin(), column.end());
-        double acc = 0.0;
-        for (size_t k = trim_k; k < n - trim_k; k++) acc += column[k];
-        result[e] = acc / static_cast<double>(kept);
-    }
-    return encode(result, ds[0].dims, t);
-}
+// pairwise_sq_dist, coord_median and trimmed_mean are in NerlTensorRobust.cpp
 
 // Uniform double in (0, 1]: 53 random bits, never 0 so log() below is finite.
 static double uniform_open0(std::mt19937_64 &rng)

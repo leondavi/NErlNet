@@ -90,6 +90,11 @@ void encode_nerltensor(const double *samples, size_t num_samples, size_t sample_
 
 // General encoder with explicit dims.
 std::vector<unsigned char> encode(const std::vector<double> &values, const uint32_t dims[NERLTENSOR_DIMS], NerlTensorType t);
+// The two parts of encode(), for writing a tensor piece by piece into a buffer of
+// nerltensor_binary_size(t, n) bytes: the header (nerltensor_header_size(t) bytes)
+// and `count` values of the data section (same rounding / saturation as encode).
+void write_nerltensor_header(unsigned char *out, const uint32_t dims[NERLTENSOR_DIMS], NerlTensorType t);
+void encode_values(const double *values, size_t count, NerlTensorType t, unsigned char *data);
 
 // --- decoding ---------------------------------------------------------------
 struct Decoded
@@ -171,15 +176,29 @@ std::vector<unsigned char> map1(Map1Op op, const unsigned char *a, size_t alen, 
 // sqrt(Σ x²)
 double l2_norm(const unsigned char *a, size_t alen, NerlTensorType t);
 
-// Symmetric N x N matrix of squared L2 distances ||t_i - t_j||² (Krum / Multi-Krum).
-std::vector<std::vector<double>> pairwise_sq_dist(const std::vector<TensorView> &tensors, NerlTensorType t);
+// Robust aggregation kernels (Krum distances, coordinate median, trimmed mean).
+// Column blocked: inputs are read in their own type, block_cols coordinates of
+// every tensor at a time, so the extra memory is O(N * block_cols + N²) plus the
+// result, never a double copy of every update. block_cols = 0 picks
+// robust_block_cols(N) (about 64 KiB of doubles); results do not depend on it.
+size_t robust_block_cols(size_t num_tensors);
+
+// Symmetric N x N matrix of squared L2 distances ||t_i - t_j||² (Krum / Multi-Krum),
+// accumulated in double in coordinate order.
+std::vector<std::vector<double>> pairwise_sq_dist(const std::vector<TensorView> &tensors, NerlTensorType t, size_t block_cols = 0);
 
 // Coordinate-wise median (even count: mean of the two middle values).
-std::vector<unsigned char> coord_median(const std::vector<TensorView> &tensors, NerlTensorType t);
+std::vector<unsigned char> coord_median(const std::vector<TensorView> &tensors, NerlTensorType t, size_t block_cols = 0);
 
 // Coordinate-wise mean after dropping the trim_k smallest and trim_k largest
 // values of each coordinate. Requires 2 * trim_k < tensors.size().
-std::vector<unsigned char> trimmed_mean(const std::vector<TensorView> &tensors, NerlTensorType t, size_t trim_k);
+std::vector<unsigned char> trimmed_mean(const std::vector<TensorView> &tensors, NerlTensorType t, size_t trim_k, size_t block_cols = 0);
+
+// Same results written into a caller buffer (e.g. an Erlang binary): out_len must
+// be the binary size of the inputs (they share type and dims), else CodecError.
+void coord_median_into(const std::vector<TensorView> &tensors, NerlTensorType t, unsigned char *out, size_t out_len, size_t block_cols = 0);
+void trimmed_mean_into(const std::vector<TensorView> &tensors, NerlTensorType t, size_t trim_k, unsigned char *out, size_t out_len,
+                       size_t block_cols = 0);
 
 // x + N(0, sigma²) per element (differential privacy). Deterministic for a given
 // seed on every platform: std::mt19937_64 (fully specified by the standard) with

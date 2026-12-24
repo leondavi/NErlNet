@@ -226,9 +226,7 @@ pairwise_sq_dist(Ts = [{_, Type} | _]) ->
   Same = [convert(T, Type) || T <- Ts],
   case backend() of
     nif -> nerlTensorNIF:pairwise_sq_dist_nif([B || {B, _} <- Same], Type);
-    erlang ->
-      Vals = [to_list(T) || T <- Same],
-      [[sq_dist(A, B) || B <- Vals] || A <- Vals]
+    erlang -> erl_pairwise_sq_dist(Same)
   end.
 
 %% @doc Coordinate-wise median (even count: mean of the two middle values).
@@ -517,18 +515,25 @@ erl_decode_dims({Bin, Type}) ->
   end.
 
 erl_decode(T = {_Bin, Type}) ->
-  {Dims = {X, Y, Z}, Data} = erl_decode_dims(T),
+  {Dims, Data} = erl_decode_data(T),
   Size = elem_size(Type),
-  byte_size(Data) =:= X * Y * Z * Size orelse erlang:error({nerlfed_tensor, {bad_size, Dims, byte_size(Data)}}),
   {Dims, [dec(E, Type) || <<E:Size/binary>> <= Data]}.
+
+%% {Dims, DataBinary} with the data size checked against the dims.
+erl_decode_data(T = {_Bin, Type}) ->
+  {Dims = {X, Y, Z}, Data} = erl_decode_dims(T),
+  byte_size(Data) =:= X * Y * Z * elem_size(Type) orelse erlang:error({nerlfed_tensor, {bad_size, Dims, byte_size(Data)}}),
+  {Dims, Data}.
 
 erl_encode(Dims = {X, Y, Z}, Vals, Type) ->
   length(Vals) =:= X * Y * Z orelse erlang:error({nerlfed_tensor, {bad_length, Dims, length(Vals)}}),
-  Header = case lists:member(Type, ?LEGACY_TYPES) of
-             true -> << <<(enc(float(D), Type))/binary>> || D <- [X, Y, Z] >>;
-             false -> <<X:32/unsigned-little, Y:32/unsigned-little, Z:32/unsigned-little>>
-           end,
-  {<<Header/binary, << <<(enc(V, Type))/binary>> || V <- Vals >>/binary>>, Type}.
+  {<<(erl_header(Dims, Type))/binary, << <<(enc(V, Type))/binary>> || V <- Vals >>/binary>>, Type}.
+
+erl_header({X, Y, Z}, Type) ->
+  case lists:member(Type, ?LEGACY_TYPES) of
+    true -> << <<(enc(float(D), Type))/binary>> || D <- [X, Y, Z] >>;
+    false -> <<X:32/unsigned-little, Y:32/unsigned-little, Z:32/unsigned-little>>
+  end.
 
 elem_size(double) -> 8;
 elem_size(float) -> 4;
@@ -647,11 +652,53 @@ erl_zip(A = {_, Type}, B, F) ->
   DimsA =:= DimsB orelse erlang:error({nerlfed_tensor, {dims_mismatch, DimsA, DimsB}}),
   erl_encode(DimsA, lists:zipwith(F, VA, VB), Type).
 
+%% Robust kernels (slow reference path when the NIF is not loaded), column
+%% blocked like the native ones: ?ERL_BLOCK coordinates of every tensor are
+%% decoded at a time, so the intermediate lists are O(N x block) instead of N
+%% decoded copies of the model plus their transpose. Per coordinate the values
+%% are reduced exactly as with everything decoded.
+-define(ERL_BLOCK, 4096).
+
+%% F(Column) for every coordinate -> tensor of the inputs' type and dims.
 erl_coordinate(Ts = [{_, Type} | _], F) ->
-  Decoded = [erl_decode(T) || T <- Ts],
-  Dims = same_dims(Decoded),
-  Columns = transpose([Vals || {_, Vals} <- Decoded]),
-  erl_encode(Dims, [F(Col) || Col <- Columns], Type).
+  {Dims, Datas} = erl_block_inputs(Ts),
+  Blocks = erl_fold_blocks(Datas, Type,
+                           fun(Rows, Acc) -> [<< <<(enc(F(Col), Type))/binary>> || Col <- transpose(Rows) >> | Acc] end, []),
+  {iolist_to_binary([erl_header(Dims, Type) | lists:reverse(Blocks)]), Type}.
+
+%% Symmetric matrix of Σ (A - B)², each pair summed in coordinate order.
+erl_pairwise_sq_dist(Ts = [{_, Type} | _]) ->
+  {_Dims, Datas} = erl_block_inputs(Ts),
+  N = length(Datas),
+  Pairs = [{I, J} || I <- lists:seq(1, N), J <- lists:seq(I + 1, N)],
+  Sums = erl_fold_blocks(Datas, Type,
+                         fun(Rows, Acc) ->
+                             R = list_to_tuple(Rows),
+                             [sq_dist(element(I, R), element(J, R), S) || {{I, J}, S} <- lists:zip(Pairs, Acc)]
+                         end, [0 || _ <- Pairs]),
+  M = maps:from_list(lists:zip(Pairs, Sums)),
+  [[pair_dist(I, J, M) || J <- lists:seq(1, N)] || I <- lists:seq(1, N)].
+
+pair_dist(I, I, _M) -> 0.0;
+pair_dist(I, J, M) when I < J -> maps:get({I, J}, M);
+pair_dist(I, J, M) -> maps:get({J, I}, M).
+
+%% {Dims, [DataBinary]}: every tensor checked, all with the same dims.
+erl_block_inputs(Ts) ->
+  Decoded = [erl_decode_data(T) || T <- Ts],
+  {same_dims(Decoded), [D || {_, D} <- Decoded]}.
+
+%% Fun(Rows, Acc) over consecutive blocks of ?ERL_BLOCK coordinates, Rows = the
+%% decoded values of the block, one list per tensor.
+erl_fold_blocks(Datas = [D | _], Type, Fun, Acc0) ->
+  Size = elem_size(Type),
+  erl_fold_blocks(Datas, Type, Size, 0, byte_size(D) div Size, Fun, Acc0).
+
+erl_fold_blocks(_Datas, _Type, _Size, Off, N, _Fun, Acc) when Off >= N -> Acc;
+erl_fold_blocks(Datas, Type, Size, Off, N, Fun, Acc) ->
+  Count = min(?ERL_BLOCK, N - Off),
+  Rows = [[dec(E, Type) || <<E:Size/binary>> <= binary:part(D, Off * Size, Count * Size)] || D <- Datas],
+  erl_fold_blocks(Datas, Type, Size, Off + Count, N, Fun, Fun(Rows, Acc)).
 
 transpose([[] | _]) -> [];
 transpose(Rows) -> [[hd(R) || R <- Rows] | transpose([tl(R) || R <- Rows])].
@@ -664,7 +711,9 @@ median(Col) ->
     0 -> (lists:nth(N div 2, S) + lists:nth(N div 2 + 1, S)) / 2
   end.
 
-sq_dist(A, B) -> lists:sum(lists:zipwith(fun(X, Y) -> (X - Y) * (X - Y) end, A, B)).
+%% Acc + Σ (X - Y)² in list order (the same additions as lists:sum over the whole tensors)
+sq_dist([X | Xs], [Y | Ys], Acc) -> D = X - Y, sq_dist(Xs, Ys, Acc + D * D);
+sq_dist([], [], Acc) -> Acc.
 
 chunks([], _N) -> [];
 chunks(L, N) when length(L) =< N -> [L];

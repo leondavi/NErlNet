@@ -26,6 +26,7 @@
  *   pairwise_sq_dist_nif(Bins, Type)                     -> [[float()]]         Krum distances
  *   coord_median_nif(Bins, Type)                         -> {Binary, Type}
  *   trimmed_mean_nif(Bins, Type, TrimK)                  -> {Binary, Type}
+ *       column blocked: extra memory O(N * block + N²), no double copy of the updates
  *   gaussian_noise_nif(Bin, Type, Sigma, Seed)           -> {Binary, Type}      deterministic per seed
  *   quantize_int8_nif(Bin, Type, ChunkSize)              -> {ScalesBin, DataBin, {X, Y, Z}}
  *   dequantize_int8_nif(ScalesBin, DataBin, ChunkSize, {X, Y, Z}, OutType) -> {Binary, OutType}
@@ -394,6 +395,10 @@ ERL_NIF_TERM pairwise_sq_dist_nif(ErlNifEnv *env, int, const ERL_NIF_TERM argv[]
         NerlTensorType t;
         if (!get_binary_list(env, argv[0], bins) || !get_type(env, argv[1], t)) return enif_make_badarg(env);
         const std::vector<std::vector<double>> dist = pairwise_sq_dist(bins, t);
+        // an Erlang float cannot be NaN or Inf (enif_make_double would return a badarg marker)
+        for (const auto &row : dist)
+            for (double v : row)
+                if (!std::isfinite(v)) return raise(env, "nerltensor pairwise_sq_dist: non-finite distance (NaN or Inf in an update)");
         std::vector<ERL_NIF_TERM> rows;
         rows.reserve(dist.size());
         std::vector<ERL_NIF_TERM> cells;
@@ -414,7 +419,11 @@ ERL_NIF_TERM coord_median_nif(ErlNifEnv *env, int, const ERL_NIF_TERM argv[])
         std::vector<TensorView> bins;
         NerlTensorType t;
         if (!get_binary_list(env, argv[0], bins) || !get_type(env, argv[1], t)) return enif_make_badarg(env);
-        return make_tensor(env, coord_median(bins, t), t);
+        // the result has the type and dims of the inputs: written straight into the Erlang binary
+        ERL_NIF_TERM out;
+        unsigned char *dst = enif_make_new_binary(env, bins[0].len, &out);
+        coord_median_into(bins, t, dst, bins[0].len);
+        return enif_make_tuple2(env, out, make_atom(env, tensor_type_name(t)));
     });
 }
 
@@ -427,7 +436,10 @@ ERL_NIF_TERM trimmed_mean_nif(ErlNifEnv *env, int, const ERL_NIF_TERM argv[])
         ErlNifUInt64 trim_k;
         if (!get_binary_list(env, argv[0], bins) || !get_type(env, argv[1], t) || !enif_get_uint64(env, argv[2], &trim_k))
             return enif_make_badarg(env);
-        return make_tensor(env, trimmed_mean(bins, t, static_cast<size_t>(trim_k)), t);
+        ERL_NIF_TERM out;
+        unsigned char *dst = enif_make_new_binary(env, bins[0].len, &out);
+        trimmed_mean_into(bins, t, static_cast<size_t>(trim_k), dst, bins[0].len);
+        return enif_make_tuple2(env, out, make_atom(env, tensor_type_name(t)));
     });
 }
 
