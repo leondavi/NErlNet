@@ -74,10 +74,19 @@ fl(GenWorkerEts, {?FL_GOSSIP, Token, Peer, _Step, Payload}) ->
   case Token =:= MyToken andalso lists:member(Peer, Neighbours) of
     true ->
       {Module, ModelId} = model(GenWorkerEts),
-      Type = model_type(Module, ModelId),
-      try nerlFedPayload:unpack(Payload, undefined, Type) of
-        Model -> put(?PEER_KEY, P#{latest => maps:put(Peer, Model, Latest)})
-      catch Class:Reason -> % remote input: a payload that does not unpack is ignored
+      {Type, Dims} = model_shape(Module, ModelId),
+      %% remote input: a payload that does not unpack to a model of this peer's
+      %% dims is ignored (mixed in, it would raise and end the worker)
+      try
+        sparse_dims(Payload, Dims),
+        Model = nerlFedPayload:unpack(Payload, undefined, Type),
+        case nerlFedTensor:dims(Model) of
+          Dims -> Model;
+          Other -> erlang:error({dims_mismatch, Other, Dims})
+        end
+      of
+        Accepted -> put(?PEER_KEY, P#{latest => maps:put(Peer, Accepted, Latest)})
+      catch Class:Reason ->
         ?LOG_WARNING("gossip peer ~p ignored a malformed model from ~p: ~p:~P", [maps:get(name, P), Peer, Class, Reason, 10])
       end;
     false ->
@@ -108,12 +117,18 @@ model(GenWorkerEts) ->
   {ets:lookup_element(GenWorkerEts, nif_module, ?ETS_KEYVAL_VAL_IDX),
    ets:lookup_element(GenWorkerEts, model_id, ?ETS_KEYVAL_VAL_IDX)}.
 
-%% weights type of the model (cached)
-model_type(Module, ModelId) ->
-  case get(nerl_fed_peer_type) of
+%% {weights type, dims} of the model (cached): a neighbour model must match them
+model_shape(Module, ModelId) ->
+  case get(nerl_fed_peer_shape) of
     undefined ->
-      {_, Type} = nerlFedModel:get_weights(Module, ModelId),
-      put(nerl_fed_peer_type, Type),
-      Type;
-    Type -> Type
+      Weights = {_, Type} = nerlFedModel:get_weights(Module, ModelId),
+      Shape = {Type, nerlFedTensor:dims(Weights)},
+      put(nerl_fed_peer_shape, Shape),
+      Shape;
+    Shape -> Shape
   end.
+
+%% a sparse payload is densified to the dims it declares: they must be the model's
+sparse_dims({quant, sparse, {_Kind, {_Idx, _Vals, Dims}}}, Dims) -> ok;
+sparse_dims({quant, sparse, {_Kind, {_Idx, _Vals, Other}}}, Dims) -> erlang:error({sparse_dims_mismatch, Other, Dims});
+sparse_dims(_Payload, _Dims) -> ok.

@@ -441,14 +441,29 @@ stream_update(U, Payload, D = #srv{global = Global = {_, Type}, collab = Collab}
            undefined -> nerlFedTensor:acc_new(nerlFedTensor:dims(Global), double);
            A -> A
          end,
+  %% the model the round started from (W * RoundBase is added when the round
+  %% closes) and the model the update refers to: the current global model for a
+  %% delta of a newer version (an aggregator adopted a parent model during the
+  %% round and the client joined or got it since), otherwise the round's model
+  RoundBase = round_base(D),
+  NewBase = U#fl_update.base_version =:= D#srv.version andalso D#srv.version =/= D#srv.round_base_version,
+  UpdateBase = case NewBase of
+                 true -> Global;
+                 false -> RoundBase
+               end,
   {Acc, BaseW, Norm} =
     case {Central, nerlFedPayload:kind(Payload)} of
       {true, _} ->
-        %% DP-FedAvg: clip every delta to clip_norm before adding it
-        Delta = nerlFedTensor:sub(nerlFedPayload:unpack(Payload, Global, Type), Global),
+        %% DP-FedAvg: clip every delta (to the round's model) to clip_norm before adding it
+        Delta = nerlFedTensor:sub(nerlFedPayload:unpack(Payload, UpdateBase, Type), RoundBase),
         {Clipped, N} = nerlFedPrivacy:clip(Delta, maps:get(clip_norm, Privacy)),
         {A1, _} = nerlFedTensor:acc_add(Acc0, Clipped, W),
         {A1, W, N};
+      {false, delta} when NewBase ->
+        %% rebuilt on its own base now: W * Global is not added at the round close
+        {A1, delta, N} = nerlFedPayload:accumulate(Payload, Acc0, W),
+        {A2, _} = nerlFedTensor:acc_add(A1, Global, W),
+        {A2, 0.0, N};
       {false, delta} ->
         {A1, delta, N} = nerlFedPayload:accumulate(Payload, Acc0, W),
         {A1, W, N};
@@ -466,10 +481,7 @@ stream_update(U, Payload, D = #srv{global = Global = {_, Type}, collab = Collab}
 %% adopt a newer parent model while its round is open (batch aggregation
 %% rebuilds every delta on arrival, before that).
 stream_mean(D = #srv{acc = Acc, acc_base_w = BaseW0, acc_total_w = TotalW0, collab = Collab}) ->
-  Base = case D#srv.round_base of
-           undefined -> D#srv.global;
-           RoundBase -> RoundBase
-         end,
+  Base = round_base(D),
   K = map_size(D#srv.updates),
   Factor = case maps:get(mode, maps:get(privacy, Collab, #{mode => none}), none) of
              central when K > 0 -> max(K, length(D#srv.cohort)) / K;
@@ -481,6 +493,10 @@ stream_mean(D = #srv{acc = Acc, acc_base_w = BaseW0, acc_total_w = TotalW0, coll
            false -> Acc
          end,
   nerlFedTensor:acc_result(Acc1, 1.0 / (TotalW0 * Factor)).
+
+%% the global model the open round started from
+round_base(#srv{round_base = undefined, global = Global}) -> Global;
+round_base(#srv{round_base = RoundBase}) -> RoundBase.
 
 %% empty accumulator for a new round (the native one keeps its memory)
 reset_stream(D = #srv{acc = undefined}) ->
@@ -774,6 +790,9 @@ report(D = #srv{env = Env, collab = Collab, updates = UpdatesMap}, Info, BytesDo
   Participants = lists:sort([U#fl_update.client || U <- Updates]),
   Record0 = #{collaboration => list_to_binary(maps:get(name, Collab)),
              server => D#srv.name,
+             %% a hierarchical aggregator numbers its own rounds: its records must not
+             %% replace the collaboration's (the root server's) records of the same round
+             role => case D#srv.parent of undefined -> server; _ -> aggregator end,
              round => D#srv.round,
              version => D#srv.version,
              t_start_us => D#srv.t_start,

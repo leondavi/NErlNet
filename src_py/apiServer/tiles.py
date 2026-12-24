@@ -101,7 +101,7 @@ def _non_neg_int(value, name: str, field_name: str) -> int:
         return value
     if isinstance(value, str):
         text = value.strip()
-        if text.isdigit():
+        if text.isascii() and text.isdigit():   # like nerlTiles: no sign, no other digit characters
             return int(text)
     _error(f"collaboration {name}: {field_name} must be a non negative integer, got {value!r}")
 

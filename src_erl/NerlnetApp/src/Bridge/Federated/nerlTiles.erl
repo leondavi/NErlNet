@@ -214,9 +214,11 @@ pos_int(V, Name, Field) ->
 non_neg_int(V, _Name, _Field) when is_integer(V), V >= 0 -> V;
 non_neg_int(V, Name, Field) when is_binary(V) -> non_neg_int(binary_to_list(V), Name, Field);
 non_neg_int(V, Name, Field) when is_list(V) ->
-  case string:to_integer(string:trim(V)) of
-    {N, []} when is_integer(N), N >= 0 -> N;
-    _ -> config_error("collaboration ~s: ~s must be a non negative integer, got ~p", [Name, Field, V])
+  %% plain ASCII digits, like tiles.py (string:to_integer/1 also takes "+1" and "-0")
+  Digits = string:trim(V),
+  case Digits =/= [] andalso lists:all(fun(Ch) -> is_integer(Ch) andalso Ch >= $0 andalso Ch =< $9 end, Digits) of
+    true -> list_to_integer(Digits);
+    false -> config_error("collaboration ~s: ~s must be a non negative integer, got ~p", [Name, Field, V])
   end;
 non_neg_int(V, Name, Field) -> config_error("collaboration ~s: ~s must be a non negative integer, got ~p", [Name, Field, V]).
 
