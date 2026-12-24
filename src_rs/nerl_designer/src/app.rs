@@ -440,7 +440,7 @@ impl DesignerApp {
                         egui::Align2::CENTER_CENTER,
                         (if e > 0 { e } else { w }).min(99).to_string(),
                         egui::FontId::proportional(10.5),
-                        palette::WHITE,
+                        palette::on_accent(col),
                     );
                 }
                 if resp.clicked() {
