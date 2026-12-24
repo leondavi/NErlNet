@@ -61,6 +61,8 @@ pub struct LaunchOptions {
     pub python: Option<PathBuf>,
     /// `--theme dark|light`: theme for this session only (not saved).
     pub theme: Option<ThemeMode>,
+    /// `--controller ssh://[user@]host[:port]`: main server connection for this session (not saved).
+    pub controller: Option<String>,
     /// `--dialog about`: open the About window at start-up (docs / screenshots).
     pub about: bool,
 }
@@ -173,7 +175,11 @@ pub struct NerlWorldApp {
     pub results: ResultsState,
     pub compare: CompareState,
     pub doctor_checks: Vec<Check>,
-    doctor_task: Option<Task<Vec<Check>>>,
+    doctor_task: Option<Task<(Vec<Check>, Option<doctor::RemoteFacts>)>>,
+    /// What the Doctor learned about the main server host (remote controller).
+    pub remote_facts: Option<doctor::RemoteFacts>,
+    /// `--controller`: the main server connection of this session (wins over the workspace's).
+    pub controller_override: Option<String>,
     pub doctor_ran_at: Option<Instant>,
     pub toasts: Toasts,
     pub app_log: LogBuffer,
@@ -271,6 +277,8 @@ impl NerlWorldApp {
             compare: CompareState::default(),
             doctor_checks: Vec::new(),
             doctor_task: None,
+            remote_facts: None,
+            controller_override: launch.controller.clone(),
             doctor_ran_at: None,
             toasts: Toasts::default(),
             app_log: LogBuffer::default(),
@@ -570,11 +578,26 @@ impl NerlWorldApp {
     fn recompute_findings(&mut self) {
         let mut f = self.configs.model_findings();
         let csv_path = self.csv_for.clone();
+        let controller = self.controller();
+        let label = self
+            .remote_target()
+            .map(|(_, t)| t.label())
+            .unwrap_or_default();
+        let facts_ips = self
+            .remote_facts
+            .as_ref()
+            .filter(|r| r.label == label && !r.ips.is_empty())
+            .map(|r| r.ips.clone());
         let env = ExecEnv {
             local_ips: &self.local_ips,
             csv_path: csv_path.as_deref(),
             csv: self.csv_info.as_ref(),
             repo: &self.repo,
+            remote: controller.is_remote().then(|| exec_checks::RemoteEnv {
+                label: &label,
+                ips: facts_ips.as_deref(),
+                dataset_on_host: controller.ssh.csv_location == crate::remote::CsvLocation::Remote,
+            }),
         };
         if self.configs.is_loaded(Kind::Dc) || self.configs.is_loaded(Kind::Exp) {
             f.extend(exec_checks::check(&self.configs, &env));
@@ -615,14 +638,80 @@ impl NerlWorldApp {
         if self.doctor_task.is_some() {
             return;
         }
+        let controller = self.controller();
+        let remote = controller.is_remote().then(|| {
+            let api = self.effective_dc().and_then(|dc| {
+                let dev = dc.api_device().and_then(|i| dc.devices.get(i))?;
+                Some((dev.ipv4.trim().to_string(), dc.api_server.port.trim().to_string()))
+            });
+            doctor::RemoteDoctor {
+                target: self
+                    .remote_target()
+                    .map(|(_, t)| t)
+                    .ok_or_else(|| "no SSH host: set it in the main server connection, or place the main server on a device".to_string()),
+                settings: controller.clone(),
+                api,
+                local_version: self.local_nerlnet_version(),
+            }
+        });
         let input = DoctorInput {
             repo: self.repo.clone(),
             python: self.python.clone(),
             local_ips: self.local_ips.clone(),
+            remote,
         };
         self.doctor_task = Some(Task::spawn(self.waker.clone(), move || {
-            doctor::run_all(&input)
+            doctor::run_with_remote(&input)
         }));
+    }
+
+    /// The main server connection in effect: `--controller` for this session, else the workspace's.
+    pub fn controller(&self) -> crate::remote::ControllerSettings {
+        let mut c = self
+            .workspace
+            .as_ref()
+            .map(|w| w.file.controller.clone())
+            .unwrap_or_default();
+        if let Some(url) = &self.controller_override {
+            let _ = c.apply_url(url); // validated when parsed
+        }
+        c
+    }
+
+    /// The SSH target of the main server connection (defaults from the main
+    /// server's device); `None` in local mode or without any host.
+    pub fn remote_target(
+        &self,
+    ) -> Option<(
+        crate::remote::ControllerSettings,
+        crate::remote::ssh::SshTarget,
+    )> {
+        let c = self.controller();
+        if !c.is_remote() {
+            return None;
+        }
+        let dc = self.effective_dc();
+        let device = dc.as_ref().and_then(|dc| {
+            let d = dc.main_server_device().and_then(|i| dc.devices.get(i))?;
+            let launch = self
+                .workspace
+                .as_ref()
+                .map(|w| w.device_ref(&d.name))
+                .unwrap_or_default();
+            Some((d.ipv4.clone(), launch))
+        });
+        let t = c.target(device.as_ref().map(|(ip, l)| (ip.as_str(), l)));
+        (!t.host.is_empty()).then_some((c, t))
+    }
+
+    /// This checkout's Nerlnet version (VERSION).
+    pub fn local_nerlnet_version(&self) -> String {
+        if !self.build.nerlnet_version.is_empty() {
+            return self.build.nerlnet_version.clone();
+        }
+        std::fs::read_to_string(self.repo.join("VERSION"))
+            .map(|v| v.trim().to_string())
+            .unwrap_or_default()
     }
 
     pub fn doctor_running(&self) -> bool {
@@ -728,6 +817,32 @@ impl NerlWorldApp {
                 foreign.join(", ")
             ));
         }
+        // remote controller: validate the connection before preparing a run folder
+        let remote = if self.controller().is_remote() {
+            let Some((c, target)) = self.remote_target() else {
+                self.toasts.error("Main server connection: set the SSH host (Doctor › Main server connection) or place the main server on a device");
+                return false;
+            };
+            match c.validate(&target) {
+                Ok(warnings) => {
+                    for w in warnings {
+                        self.app_log.warn("remote", w);
+                    }
+                }
+                Err(e) => {
+                    self.toasts.error(format!("Main server connection: {e}"));
+                    return false;
+                }
+            }
+            Some(crate::remote::RemoteSpec {
+                nerlnet: c.remote_nerlnet(),
+                settings: c.ssh.clone(),
+                target,
+                repo: self.repo.clone(),
+            })
+        } else {
+            None
+        };
         let Some(ws) = &self.workspace else {
             return false;
         };
@@ -762,10 +877,11 @@ impl NerlWorldApp {
                     "run",
                     format!("prepared {}", crate::paths::display(&prepared.dir)),
                 );
-                let spec = crate::bridge::BridgeSpec {
-                    python: self.python.clone(),
-                    repo: self.repo.clone(),
-                };
+                let mut spec =
+                    crate::bridge::BridgeSpec::local(self.python.clone(), self.repo.clone());
+                if let Some(remote) = remote {
+                    spec.remote = Some(remote);
+                }
                 self.runs
                     .start(prepared, spec, options, preflight, self.waker.clone());
                 self.page = Page::Run;
@@ -1041,8 +1157,12 @@ impl NerlWorldApp {
                 }
             }
         }
-        if let Some(c) = take_done(&mut self.doctor_task) {
+        if let Some((c, facts)) = take_done(&mut self.doctor_task) {
             self.doctor_checks = c;
+            if facts.is_some() {
+                self.remote_facts = facts;
+            }
+            self.findings_dirty = true;
             self.doctor_ran_at = Some(Instant::now());
         }
         if self.findings_dirty {
@@ -1210,11 +1330,13 @@ impl NerlWorldApp {
             Some(
                 RunState::Preflight
                 | RunState::Starting
+                | RunState::Connecting
+                | RunState::Staging
                 | RunState::Initializing
                 | RunState::SendingJsons,
             ) => RunFact::Starting,
             Some(RunState::PreflightFailed(_)) => RunFact::Failed,
-            Some(RunState::Running | RunState::Finishing) => RunFact::Running,
+            Some(RunState::Running | RunState::Finishing | RunState::Fetching) => RunFact::Running,
             Some(RunState::Paused) => RunFact::Paused,
             Some(RunState::Finished(Outcome::Completed)) => RunFact::Completed,
             Some(RunState::Finished(Outcome::Failed)) => RunFact::Failed,

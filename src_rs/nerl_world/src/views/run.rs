@@ -314,6 +314,33 @@ fn dashboard(app: &mut NerlWorldApp, ui: &mut Ui) {
             }
         });
         ui.add_space(6.0);
+        if let Some(r) = &run.remote {
+            ui.horizontal(|ui| {
+                pill(ui, &format!("main server on {}", r.label), CYAN)
+                    .on_hover_text("The bridge and the ApiServer run on this SSH host; the results come back into this workspace");
+                if run.state == RunState::Staging {
+                    let total = r.progress.total.load(std::sync::atomic::Ordering::Relaxed);
+                    let done = r.progress.done.load(std::sync::atomic::Ordering::Relaxed);
+                    let text = if total == 0 {
+                        "hashing the inputs…".to_string()
+                    } else {
+                        format!("{} / {}", human_bytes(done as f64), human_bytes(total as f64))
+                    };
+                    ui.add(
+                        egui::ProgressBar::new(if total == 0 { 0.0 } else { r.progress.fraction() })
+                            .desired_width(280.0)
+                            .text(text),
+                    );
+                } else if r.is_busy() {
+                    ui.add(egui::Spinner::new());
+                }
+                if !r.workdir.is_empty() {
+                    ui.label(RichText::new(&r.workdir).size(11.5).color(col.text_faint))
+                        .on_hover_text("The run's work directory on the host");
+                }
+            });
+            ui.add_space(6.0);
+        }
 
         if let RunState::PreflightFailed(list) = &run.state {
             error_card(

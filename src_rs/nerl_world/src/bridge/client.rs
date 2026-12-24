@@ -1,12 +1,23 @@
 //! Spawning and talking to the Python bridge process.
+//!
+//! Commands are written by a writer thread (the UI thread never blocks on a
+//! full pipe, e.g. an SSH connection during an upload). Responses go to the UI
+//! channel, except those of requests made through a [`Requester`]: background
+//! tasks (remote preflight, upload, results fetch) wait for their own answers.
+// BridgeError (the protocol's error payload, kept by value in the UI) is the error type here
+#![allow(clippy::result_large_err)]
 
-use super::protocol::{parse_event, BridgeEvent, CommandMsg};
+use super::protocol::{parse_event, BridgeError, BridgeEvent, CommandMsg};
 use crate::proc::{ManagedProcess, ProcEvent, Stream, Waker};
+use crate::remote::RemoteSpec;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -19,21 +30,47 @@ pub enum BridgeMsg {
         line: String,
         error: String,
     },
-    /// A stderr line (tracebacks, Flask/werkzeug output, C extensions).
+    /// A stderr line (tracebacks, Flask/werkzeug output, C extensions; ssh's own messages).
     Stderr(String),
     /// The bridge process exited.
     Exited(Option<i32>),
 }
 
-/// How to start a bridge.
+/// How to start a bridge: the local interpreter and checkout, or (`remote`)
+/// `nerlnet bridge` on the main server's host over SSH.
 #[derive(Clone, Debug)]
 pub struct BridgeSpec {
     pub python: PathBuf,
     pub repo: PathBuf,
+    pub remote: Option<RemoteSpec>,
 }
 
 impl BridgeSpec {
+    pub fn local(python: PathBuf, repo: PathBuf) -> BridgeSpec {
+        BridgeSpec {
+            python,
+            repo,
+            remote: None,
+        }
+    }
+
+    /// The command line for the console.
+    pub fn describe(&self) -> String {
+        match &self.remote {
+            Some(r) => r.describe(&[]),
+            None => format!(
+                "{} -u {}",
+                self.python.display(),
+                crate::paths::bridge_script(&self.repo).display()
+            ),
+        }
+    }
+
     fn command(&self) -> Command {
+        if let Some(remote) = &self.remote {
+            // the token travels in `hello` over stdin, never in the environment of ssh
+            return remote.command(&[]);
+        }
         let mut cmd = Command::new(&self.python);
         cmd.arg("-u")
             .arg(crate::paths::bridge_script(&self.repo))
@@ -59,50 +96,158 @@ impl BridgeSpec {
     }
 }
 
-/// A running bridge. Dropping it terminates the process group.
-pub struct BridgeClient {
-    process: ManagedProcess,
-    next_id: u64,
-    rx: Receiver<BridgeMsg>,
+/// The answer to a [`Requester`] request.
+pub type Reply = Result<Value, BridgeError>;
+
+type Routes = Arc<Mutex<HashMap<u64, Sender<Reply>>>>;
+
+/// A handle for blocking request/response exchanges from background threads
+/// (cloneable, `Send`). Its responses never reach the UI channel.
+#[derive(Clone)]
+pub struct Requester {
+    writer: Sender<Option<String>>,
+    next_id: Arc<AtomicU64>,
+    routes: Routes,
+    alive: Arc<AtomicBool>,
 }
 
-impl BridgeClient {
-    /// Start the bridge and the reader threads.
-    pub fn spawn(spec: &BridgeSpec, waker: Waker) -> Result<BridgeClient, String> {
-        let script = crate::paths::bridge_script(&spec.repo);
-        if !script.is_file() {
-            return Err(format!("bridge script not found at {}", script.display()));
-        }
-        let (proc_tx, proc_rx) = channel::<ProcEvent>();
-        let (process, stdout) =
-            ManagedProcess::spawn_with_stdout("bridge", spec.command(), proc_tx, waker.clone())
-                .map_err(|e| format!("cannot start {}: {e}", spec.python.display()))?;
-        let (tx, rx) = channel::<BridgeMsg>();
-        let stdout_done = spawn_stdout_reader(stdout, tx.clone(), waker.clone());
-        spawn_proc_forwarder(proc_rx, stdout_done, tx);
-        Ok(BridgeClient {
-            process,
-            next_id: 1,
-            rx,
-        })
+fn gone(what: &str) -> BridgeError {
+    BridgeError {
+        kind: "BridgeGone".into(),
+        message: format!("the bridge {what}"),
+        hint: "The connection to the bridge was lost; see the console for its last messages."
+            .into(),
+        ..Default::default()
     }
+}
 
-    /// Send a command; returns its id (responses carry the same id).
-    pub fn send(&mut self, cmd: &str, args: Value) -> Result<u64, String> {
-        let id = self.next_id;
-        self.next_id += 1;
+impl Requester {
+    /// Send a command whose answer comes back on the returned receiver.
+    pub fn submit(&self, cmd: &str, args: Value) -> Result<(u64, Receiver<Reply>), BridgeError> {
+        if !self.alive.load(Ordering::SeqCst) {
+            return Err(gone("has exited"));
+        }
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let (tx, rx) = channel();
+        if let Ok(mut r) = self.routes.lock() {
+            r.insert(id, tx);
+        }
         let line = CommandMsg {
             id,
             cmd: cmd.to_string(),
             args,
         }
         .to_line();
-        let stdin = self.process.stdin().ok_or("bridge stdin is closed")?;
-        stdin
-            .write_all(line.as_bytes())
-            .and_then(|_| stdin.flush())
-            .map_err(|e| format!("bridge is not accepting commands: {e}"))?;
+        if self.writer.send(Some(line)).is_err() {
+            if let Ok(mut r) = self.routes.lock() {
+                r.remove(&id);
+            }
+            return Err(gone("is not accepting commands"));
+        }
+        Ok((id, rx))
+    }
+
+    /// Wait for a submitted command's answer.
+    pub fn wait(rx: &Receiver<Reply>, timeout: Duration) -> Reply {
+        match rx.recv_timeout(timeout) {
+            Ok(reply) => reply,
+            Err(RecvTimeoutError::Timeout) => Err(BridgeError {
+                kind: "BridgeTimeout".into(),
+                message: format!("the bridge did not answer within {}s", timeout.as_secs()),
+                hint: "The connection may be stalled; cancel the run and check the main server connection.".into(),
+                ..Default::default()
+            }),
+            Err(RecvTimeoutError::Disconnected) => Err(gone("exited before answering")),
+        }
+    }
+
+    /// Submit and wait.
+    pub fn request(&self, cmd: &str, args: Value, timeout: Duration) -> Reply {
+        let (_, rx) = self.submit(cmd, args)?;
+        Self::wait(&rx, timeout)
+    }
+
+    pub fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::SeqCst)
+    }
+}
+
+/// A running bridge. Dropping it terminates the process group.
+pub struct BridgeClient {
+    process: ManagedProcess,
+    requester: Requester,
+    rx: Receiver<BridgeMsg>,
+}
+
+impl BridgeClient {
+    /// Start the bridge and the reader / writer threads.
+    pub fn spawn(spec: &BridgeSpec, waker: Waker) -> Result<BridgeClient, String> {
+        if let Some(remote) = &spec.remote {
+            if !crate::remote::ssh::program_exists(&remote.target.program) {
+                return Err(format!(
+                    "{} not found: the remote controller needs an ssh client",
+                    remote.target.program.display()
+                ));
+            }
+        } else {
+            let script = crate::paths::bridge_script(&spec.repo);
+            if !script.is_file() {
+                return Err(format!("bridge script not found at {}", script.display()));
+            }
+        }
+        let program = spec
+            .remote
+            .as_ref()
+            .map(|r| r.target.program.clone())
+            .unwrap_or_else(|| spec.python.clone());
+        let (proc_tx, proc_rx) = channel::<ProcEvent>();
+        let (mut process, stdout) =
+            ManagedProcess::spawn_with_stdout("bridge", spec.command(), proc_tx, waker.clone())
+                .map_err(|e| format!("cannot start {}: {e}", program.display()))?;
+        let stdin = process.take_stdin().ok_or("bridge stdin is not piped")?;
+        let alive = Arc::new(AtomicBool::new(true));
+        let routes: Routes = Arc::new(Mutex::new(HashMap::new()));
+        let writer = spawn_writer(stdin, alive.clone());
+        let (tx, rx) = channel::<BridgeMsg>();
+        let stdout_done = spawn_stdout_reader(
+            stdout,
+            tx.clone(),
+            waker.clone(),
+            routes.clone(),
+            alive.clone(),
+        );
+        spawn_proc_forwarder(proc_rx, stdout_done, tx);
+        Ok(BridgeClient {
+            process,
+            requester: Requester {
+                writer,
+                next_id: Arc::new(AtomicU64::new(1)),
+                routes,
+                alive,
+            },
+            rx,
+        })
+    }
+
+    /// Send a command; returns its id (responses carry the same id and reach [`Self::poll`]).
+    pub fn send(&mut self, cmd: &str, args: Value) -> Result<u64, String> {
+        let id = self.requester.next_id.fetch_add(1, Ordering::SeqCst);
+        let line = CommandMsg {
+            id,
+            cmd: cmd.to_string(),
+            args,
+        }
+        .to_line();
+        self.requester
+            .writer
+            .send(Some(line))
+            .map_err(|_| "bridge is not accepting commands".to_string())?;
         Ok(id)
+    }
+
+    /// A handle for background request/response exchanges.
+    pub fn requester(&self) -> Requester {
+        self.requester.clone()
     }
 
     /// Messages received since the last call.
@@ -123,20 +268,48 @@ impl BridgeClient {
     /// SIGKILL after another `grace`). Returns immediately.
     pub fn shutdown(&mut self, grace: Duration) {
         let _ = self.send("shutdown", Value::Null);
+        let _ = self.requester.writer.send(None); // close stdin after the command
         self.process.stop(grace, grace);
     }
 
     /// Kill immediately (used when a cancel did not unblock the bridge).
     pub fn kill(&mut self) {
+        let _ = self.requester.writer.send(None);
         self.process.kill();
     }
 }
 
+/// Write command lines in order; `None` (or a write error) closes stdin.
+fn spawn_writer(
+    mut stdin: std::process::ChildStdin,
+    alive: Arc<AtomicBool>,
+) -> Sender<Option<String>> {
+    let (tx, rx) = channel::<Option<String>>();
+    thread::spawn(move || {
+        for line in rx {
+            let Some(line) = line else { break };
+            if stdin
+                .write_all(line.as_bytes())
+                .and_then(|_| stdin.flush())
+                .is_err()
+            {
+                alive.store(false, Ordering::SeqCst);
+                break;
+            }
+        }
+        // dropping stdin closes the pipe: the bridge sees end of input
+    });
+    tx
+}
+
 /// Read protocol lines; the returned receiver disconnects at end of stream.
+/// Responses to [`Requester`] requests go to their waiter, the rest to `tx`.
 fn spawn_stdout_reader(
     stdout: std::process::ChildStdout,
     tx: Sender<BridgeMsg>,
     waker: Waker,
+    routes: Routes,
+    alive: Arc<AtomicBool>,
 ) -> Receiver<()> {
     let (done_tx, done_rx) = channel::<()>();
     thread::spawn(move || {
@@ -148,6 +321,30 @@ fn spawn_stdout_reader(
                 continue;
             }
             let msg = match parse_event(&line) {
+                Ok(BridgeEvent::Response {
+                    id,
+                    ok,
+                    data,
+                    error,
+                }) => {
+                    let route = routes.lock().ok().and_then(|mut r| r.remove(&id));
+                    match route {
+                        Some(waiter) => {
+                            let _ = waiter.send(if ok {
+                                Ok(data)
+                            } else {
+                                Err(error.unwrap_or_default())
+                            });
+                            continue;
+                        }
+                        None => BridgeMsg::Event(Box::new(BridgeEvent::Response {
+                            id,
+                            ok,
+                            data,
+                            error,
+                        })),
+                    }
+                }
                 Ok(ev) => BridgeMsg::Event(Box::new(ev)),
                 Err(error) => BridgeMsg::BadLine { line, error },
             };
@@ -155,6 +352,11 @@ fn spawn_stdout_reader(
                 break;
             }
             waker();
+        }
+        // end of stream: waiting requests fail at once instead of timing out
+        alive.store(false, Ordering::SeqCst);
+        if let Ok(mut r) = routes.lock() {
+            r.clear();
         }
     });
     done_rx
@@ -220,10 +422,7 @@ mod tests {
         {
             return;
         }
-        let spec = BridgeSpec {
-            python: PathBuf::from("python3"),
-            repo: PathBuf::from("."),
-        };
+        let spec = BridgeSpec::local(PathBuf::from("python3"), PathBuf::from("."));
         let token_env = |cmd: &Command| {
             cmd.get_envs()
                 .find(|(k, _)| *k == "NERLNET_TOKEN")
@@ -263,7 +462,7 @@ mod tests {
             return;
         };
         let mut client =
-            BridgeClient::spawn(&BridgeSpec { python, repo }, Arc::new(|| {})).unwrap();
+            BridgeClient::spawn(&BridgeSpec::local(python, repo), Arc::new(|| {})).unwrap();
         let ping = client.send("ping", Value::Null).unwrap();
         let init = client
             .send(

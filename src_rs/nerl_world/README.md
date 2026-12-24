@@ -111,6 +111,22 @@ nerlworld --sweep --quit-when-done examples/local_single_machine/fedavg
 nerlworld --sweep --page monitor --screenshot monitor.png --screenshot-after 12 my_workspace
 ```
 
+**Main server on another host.** In Doctor › *Main server connection*,
+*SSH host* moves the bridge and the main server's API endpoint to a host
+reached over SSH (`"controller"` in `nerlworld.json`; `--controller
+ssh://user@host:port` for one session). Each run then connects to the host
+(*Connecting to the main server host*), checks the devices from there,
+uploads the model files and the dataset into a cache on the host keyed by
+sha256 (*Uploading inputs*, with progress; a sweep uploads them once), runs
+in a work directory there and fetches the result files into the local run
+folder (*Fetching results*). What was sent is kept in the run folder's
+`remote/` (rewritten configs and `bundle.json`), and `manifest.json` gains a
+`controller` section. The Doctor adds *Remote controller* checks and *Test
+connection*; in this mode the main server device's IP must be an address of
+the host, not of this computer. Logins use SSH keys only (`BatchMode=yes`).
+A dropped connection cancels the run. Setup, settings, security model and
+troubleshooting: [docs/RemoteController.md](../../docs/RemoteController.md).
+
 ## A run folder
 
 ```
@@ -125,6 +141,7 @@ nerlworld --sweep --page monitor --screenshot monitor.png --screenshot-after 12 
 ├── fl_rounds_tidy.csv       run,collaboration,round,client,metric,value
 ├── figures/*.svg            loss curves, confusion matrices, FL accuracy when reported (+ “Save PNG” screenshots)
 ├── monitor/                 monitoring recordings made during the run
+├── remote/                  remote runs: configs as sent to the host + bundle.json (files, sha256, sources)
 └── nerlworld_console.log
 ```
 

@@ -15,6 +15,16 @@ pub fn write_manifest(dir: &Path, m: &Manifest) -> Result<(), String> {
     write_atomic(&dir.join("manifest.json"), &text)
 }
 
+/// `results.json` from a run record (a remote run whose results could not be
+/// fetched: the record streamed during the run stands in for the bridge's file).
+pub fn write_results_json(
+    dir: &Path,
+    record: &crate::results::model::RunRecord,
+) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(record).map_err(|e| e.to_string())?;
+    write_atomic(&dir.join("results.json"), &text)
+}
+
 fn safe(name: &str) -> String {
     name.chars()
         .map(|c| {

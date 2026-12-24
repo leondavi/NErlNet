@@ -93,9 +93,9 @@ impl ManagedProcess {
         self.pid
     }
 
-    /// Writable stdin of the child, if it was piped.
-    pub fn stdin(&mut self) -> Option<&mut ChildStdin> {
-        self.stdin.as_mut()
+    /// Take the child's stdin (a writer thread owns it; dropping it closes the pipe).
+    pub fn take_stdin(&mut self) -> Option<ChildStdin> {
+        self.stdin.take()
     }
 
     /// True while the child has not exited.

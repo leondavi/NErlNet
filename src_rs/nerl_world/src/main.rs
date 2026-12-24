@@ -16,6 +16,7 @@ mod nav;
 mod network;
 mod paths;
 mod proc;
+mod remote;
 mod results;
 mod run;
 mod settings;
@@ -28,7 +29,7 @@ use std::path::PathBuf;
 fn print_help() {
     println!(
         "NerlWorld {} – prepare, launch and run Nerlnet experiments\n\n\
-         Usage: nerlworld [--page PAGE] [--tab TAB] [--card SECTION] [--run | --sweep] [--quit-when-done] [--python PATH] [--size WxH] [--theme dark|light] [--dialog about] [--screenshot FILE.png [--screenshot-after SECS]] [WORKSPACE_DIR]\n\n\
+         Usage: nerlworld [--page PAGE] [--tab TAB] [--card SECTION] [--run | --sweep] [--quit-when-done] [--python PATH] [--controller ssh://[USER@]HOST[:PORT]] [--size WxH] [--theme dark|light] [--dialog about] [--screenshot FILE.png [--screenshot-after SECS]] [WORKSPACE_DIR]\n\n\
          WORKSPACE_DIR      folder with dc_*.json / conn_*.json / exp_*.json (opened at start-up)\n\
          --page PAGE        start on a step: workspace|setup|variants|doctor|cluster|machines|network|hosts|run|monitor|runs|results|compare|export\n\
          --tab TAB          Results tab: overview|training|prediction|communication|federated|reproducibility\n\
@@ -37,6 +38,8 @@ fn print_help() {
          --sweep            run the workspace's saved sweep (Variants step); launches its managed devices first\n\
          --quit-when-done   close NerlWorld once the --run / --sweep has finished (automation)\n\
          --python PATH      bridge interpreter for this session (wins over the saved pick and detected venvs)\n\
+         --controller URL   run the bridge and the main server's API on another host over SSH for this session\n\
+                            (ssh://[user@]host[:port]; see docs/RemoteController.md)\n\
          --size WxH         initial window size (default 1440x900)\n\
          --theme dark|light theme for this session (not saved)\n\
          --dialog about     open the About window (docs / screenshots)\n\
@@ -92,6 +95,15 @@ fn main() -> eframe::Result<()> {
             "--sweep" => launch.start_sweep = true,
             "--quit-when-done" => launch.quit_when_done = true,
             "--python" => launch.python = args.next().map(PathBuf::from),
+            "--controller" => {
+                let url = args.next().unwrap_or_default();
+                let mut c = remote::ControllerSettings::default();
+                if let Err(e) = c.apply_url(&url) {
+                    eprintln!("nerlworld: {e}");
+                    std::process::exit(2);
+                }
+                launch.controller = Some(url);
+            }
             "--theme" => {
                 launch.theme = match args
                     .next()

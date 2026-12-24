@@ -557,53 +557,12 @@ pub fn ssh_command(ip: &str, cfg: &DeviceLaunch, remote: &str, tty: bool) -> Com
     cmd
 }
 
-/// Arguments of [`ssh_command`] (separate for testing).
+/// Arguments of [`ssh_command`] (the shared builder of `remote::ssh`).
 pub fn ssh_args(ip: &str, cfg: &DeviceLaunch, remote: &str, tty: bool) -> Vec<String> {
-    let mut a: Vec<String> = Vec::new();
-    if tty {
-        a.push("-tt".into());
-    }
-    for opt in [
-        "BatchMode=yes",
-        "ConnectTimeout=8",
-        "StrictHostKeyChecking=accept-new",
-        "ServerAliveInterval=15",
-    ] {
-        a.push("-o".into());
-        a.push(opt.into());
-    }
-    if cfg.ssh_port != 22 {
-        a.push("-p".into());
-        a.push(cfg.ssh_port.to_string());
-    }
-    if !cfg.ssh_key.trim().is_empty() {
-        a.push("-i".into());
-        a.push(cfg.ssh_key.trim().to_string());
-    }
-    let host = if cfg.ssh_host.trim().is_empty() {
-        ip.trim()
-    } else {
-        cfg.ssh_host.trim()
-    };
-    a.push(if cfg.ssh_user.trim().is_empty() {
-        host.to_string()
-    } else {
-        format!("{}@{}", cfg.ssh_user.trim(), host)
-    });
-    a.push(remote.to_string());
-    a
+    crate::remote::ssh::SshTarget::for_device(ip, cfg).device_args(remote, tty)
 }
 
-/// Single-quote a value for a POSIX shell.
-pub fn shell_quote(s: &str) -> String {
-    if !s.is_empty()
-        && s.chars()
-            .all(|c| c.is_ascii_alphanumeric() || "/._-~".contains(c))
-    {
-        return s.to_string();
-    }
-    format!("'{}'", s.replace('\'', "'\\''"))
-}
+pub use crate::remote::ssh::shell_quote;
 
 fn describe(cmd: &Command) -> String {
     let mut parts = vec![cmd.get_program().to_string_lossy().to_string()];

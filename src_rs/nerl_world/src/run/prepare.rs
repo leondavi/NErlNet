@@ -175,6 +175,7 @@ pub fn prepare(input: &PrepareInput) -> Result<PreparedRun, String> {
         notes,
         errors: Vec::new(),
         partial_results: Vec::new(),
+        controller: Value::Null,
     };
     crate::results::export::write_manifest(&dir, &manifest)?;
     Ok(PreparedRun {

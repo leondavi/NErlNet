@@ -76,6 +76,9 @@ pub struct DeviceLaunch {
     pub ssh_port: u16,
     #[serde(default)]
     pub ssh_key: String,
+    /// `ProxyJump` for reaching the device (`[user@]host[:port]`, comma separated).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ssh_jump: String,
     /// NErlNet checkout on the remote device; empty runs the device's
     /// installed `nerlnet` command (`~/.local/bin/nerlnet`).
     #[serde(
@@ -100,6 +103,7 @@ impl Default for DeviceLaunch {
             ssh_host: String::new(),
             ssh_port: default_ssh_port(),
             ssh_key: String::new(),
+            ssh_jump: String::new(),
             remote_path: default_remote_path(),
             run_args: default_run_args(),
             device_ip: String::new(),
@@ -194,6 +198,13 @@ pub struct WorkspaceFile {
     /// Discover & map). Applied to the run's copy of the DC only.
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub host_map: IndexMap<String, String>,
+    /// Where the bridge and the main server's API endpoint run: this computer
+    /// (default) or the main server's host over SSH (docs/RemoteController.md).
+    #[serde(
+        default,
+        skip_serializing_if = "crate::remote::ControllerSettings::is_default"
+    )]
+    pub controller: crate::remote::ControllerSettings,
 }
 
 /// An opened workspace.

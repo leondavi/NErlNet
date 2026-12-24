@@ -6,6 +6,29 @@ All notable changes to Nerlnet. Versions follow `VERSION` in the repository root
 
 Development continues on the 1.7.x line.
 
+- **NerlWorld with the main server on another host** (docs/RemoteController.md). NerlWorld can
+  run on one computer while the main server and its API endpoint run on a host reached over SSH:
+  Doctor › *Main server connection* › *SSH host* (`"controller"` in `nerlworld.json`), or
+  `nerlworld --controller ssh://user@host:port` for one session. For each run NerlWorld starts
+  `nerlnet bridge` on the host, checks the devices from there, uploads the model files (including
+  ONNX external data and training artifacts) and the dataset into a cache on the host keyed by
+  sha256 (resumable, verified, uploaded once for a whole sweep), runs the experiment in a work
+  directory there, and fetches the results into the local run folder, so Results, Compare and
+  Export work unchanged. The manifest records the host, run id and remote versions. The Doctor
+  gains *Remote controller* checks (login, Nerlnet and Python on the host, the main server address,
+  the API port, a bridge round trip) and turns ssh errors into fixes (`ssh-copy-id`, `ssh-keygen
+  -R`, `nerlnet upgrade`). Logins use your SSH keys with `BatchMode=yes`; no password is asked or
+  stored and no secret is put on a command line. This is the attached mode: a dropped connection
+  cancels the run, as closing NerlWorld does during a local run.
+- **Bridge protocol 2** (`src_py/nerlWorldBridge`): `hello`, `preflight`, `stage_query`,
+  `stage_put`, `workdir_create`, `results_list`, `file_read` and `cleanup`; `init` accepts
+  `base_dir`; `ready` lists `capabilities`. Protocol 1 commands and events are unchanged.
+  `nerlnet bridge` (scripts/nerlnet_bridge.sh) starts the bridge with the Nerlnet venv and keeps
+  stdout for the protocol; `nerlnet bridge probe --json` prints the host facts.
+- NerlWorld writes bridge commands from a writer thread, so a slow connection never blocks the
+  window. Device SSH settings gain a jump host (`ssh_jump`, `ProxyJump`), and every SSH command
+  separates its options from the destination with `--`.
+
 ## 1.7.2 — Serotonin — 2026-12-24
 
 The 1.7 line is named **Serotonin**, following the release-name convention (Epinephrine,

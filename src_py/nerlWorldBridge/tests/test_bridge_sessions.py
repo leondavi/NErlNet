@@ -112,7 +112,8 @@ class BridgeSessionsTest(unittest.TestCase):
         for name in ("end_session", "device_sessions", "discover"):
             self.assertIn(name, ALL_COMMANDS)
             parse_command(json.dumps({"id": 1, "cmd": name}))
-        self.assertEqual(set(BACKGROUND_COMMANDS), {"discover", "device_sessions"})
+        # network queries and the protocol 2 preflight / cleanup run on threads of their own
+        self.assertEqual(set(BACKGROUND_COMMANDS), {"discover", "device_sessions", "preflight", "cleanup"})
         self.server.announce()
         ready = [e for e in self.events() if e["event"] == "ready"][-1]
         self.assertIn("end_session", ready["commands"])

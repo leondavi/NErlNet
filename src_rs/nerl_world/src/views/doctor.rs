@@ -57,6 +57,8 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
             ui.add_space(10.0);
             settings_card(app, ui);
             ui.add_space(10.0);
+            controller_card(app, ui);
+            ui.add_space(10.0);
             let checks = app.doctor_checks.clone();
             let mut categories: Vec<&str> = checks.iter().map(|c| c.category).collect();
             categories.dedup();
@@ -215,4 +217,157 @@ fn settings_card(app: &mut NerlWorldApp, ui: &mut Ui) {
                 .color(col.text_faint),
         );
     });
+}
+
+/// Workspace setting: where the bridge and the main server's API endpoint run.
+fn controller_card(app: &mut NerlWorldApp, ui: &mut Ui) {
+    use crate::remote::ssh::HostKeyPolicy;
+    use crate::remote::{ControllerMode, CsvLocation};
+    let col = c(ui);
+    let defaults = app.remote_target().map(|(_, t)| t);
+    let facts = app.remote_facts.clone();
+    let override_url = app.controller_override.clone();
+    let running = app.doctor_running();
+    let mut test = false;
+    let mut changed = false;
+    card(ui, Some("Main server connection"), |ui| {
+        let Some(ws) = app.workspace.as_mut() else {
+            ui.label(
+                RichText::new(
+                    "Open a workspace first: the connection is saved with it (nerlworld.json).",
+                )
+                .color(col.text_faint),
+            );
+            return;
+        };
+        let c = &mut ws.file.controller;
+        ui.horizontal(|ui| {
+            changed |= ui
+                .selectable_value(&mut c.mode, ControllerMode::Local, "This computer")
+                .on_hover_text("The main server's API endpoint (the Python ApiServer) runs here: the main server's device must be this computer")
+                .changed();
+            changed |= ui
+                .selectable_value(&mut c.mode, ControllerMode::Ssh, "SSH host")
+                .on_hover_text("NerlWorld stays here; the bridge and the ApiServer run on the main server's host over SSH (docs/RemoteController.md)")
+                .changed();
+            if c.mode == ControllerMode::Ssh {
+                ui.add_enabled_ui(!running, |ui| {
+                    test = ui.button(format!("{} Test connection", nerl_theme::icons::ARROW_CLOCKWISE)).clicked();
+                });
+                if running {
+                    ui.add(egui::Spinner::new());
+                }
+                match (&facts, &defaults) {
+                    (Some(f), Some(t)) if f.label == t.label() && f.ok => {
+                        let rtt = f.rtt_ms.map(|r| format!(" · {r} ms")).unwrap_or_default();
+                        pill(ui, &format!("{} · connected{rtt}", f.label), palette::SUCCESS);
+                    }
+                    (Some(f), Some(t)) if f.label == t.label() => {
+                        pill(ui, &format!("{} · see the checks below", f.label), palette::WARNING);
+                    }
+                    _ => {
+                        pill(ui, "not checked yet", palette::INFO);
+                    }
+                }
+            }
+        });
+        if let Some(url) = &override_url {
+            ui.label(
+                RichText::new(format!(
+                    "--controller {url} is in effect for this session (not saved)"
+                ))
+                .size(11.5)
+                .color(palette::WARNING),
+            );
+        }
+        if c.mode == ControllerMode::Local {
+            ui.label(
+                RichText::new("The main server and its API endpoint run on this computer.")
+                    .size(11.5)
+                    .color(col.text_faint),
+            );
+            return;
+        }
+        let hint_host = defaults
+            .as_ref()
+            .map(|t| t.host.clone())
+            .unwrap_or_else(|| "host or IP".into());
+        let hint_user = defaults
+            .as_ref()
+            .map(|t| t.user.clone())
+            .filter(|u| !u.is_empty())
+            .unwrap_or_else(|| "ssh default".into());
+        let s = &mut c.ssh;
+        egui::Grid::new("controller_grid").num_columns(2).spacing([14.0, 6.0]).show(ui, |ui| {
+            ui.label("Host");
+            ui.horizontal(|ui| {
+                changed |= ui.add(egui::TextEdit::singleline(&mut s.host).hint_text(&hint_host).desired_width(180.0))
+                    .on_hover_text("Empty: the main server device's SSH host, else its IPv4")
+                    .changed();
+                ui.label("port");
+                changed |= ui.add(egui::DragValue::new(&mut s.port).range(1..=65535)).changed();
+                ui.label("user");
+                changed |= ui.add(egui::TextEdit::singleline(&mut s.user).hint_text(&hint_user).desired_width(100.0)).changed();
+            });
+            ui.end_row();
+            ui.label("Key");
+            ui.horizontal(|ui| {
+                changed |= ui.add(egui::TextEdit::singleline(&mut s.key).hint_text("agent / ssh config").desired_width(220.0)).changed();
+                if ui.small_button("…").clicked() {
+                    if let Some(p) = rfd::FileDialog::new().set_directory(crate::paths::home_dir().join(".ssh")).pick_file() {
+                        s.key = p.display().to_string();
+                        changed = true;
+                    }
+                }
+                ui.label("jump host");
+                changed |= ui.add(egui::TextEdit::singleline(&mut s.jump).hint_text("none").desired_width(140.0))
+                    .on_hover_text("ProxyJump: [user@]host[:port], comma separated")
+                    .changed();
+            });
+            ui.end_row();
+            ui.label("Nerlnet on the host");
+            ui.horizontal(|ui| {
+                changed |= ui.add(egui::TextEdit::singleline(&mut s.remote_path).hint_text("installed nerlnet command").desired_width(220.0))
+                    .on_hover_text("A NErlNet checkout on the host (~/ is the home directory); empty uses the `nerlnet` command (~/.local/bin/nerlnet)")
+                    .changed();
+                ui.label("or command");
+                changed |= ui.add(egui::TextEdit::singleline(&mut s.nerlnet_command).hint_text("nerlnet").desired_width(140.0)).changed();
+            });
+            ui.end_row();
+            ui.label("Host key");
+            ui.horizontal(|ui| {
+                changed |= ui.selectable_value(&mut s.host_key_policy, HostKeyPolicy::AcceptNew, "accept new")
+                    .on_hover_text("Trust a host seen for the first time (a changed key still fails)").changed();
+                changed |= ui.selectable_value(&mut s.host_key_policy, HostKeyPolicy::Strict, "known hosts only").changed();
+            });
+            ui.end_row();
+            ui.label("Dataset");
+            ui.horizontal(|ui| {
+                changed |= ui.selectable_value(&mut s.csv_location, CsvLocation::Local, "upload from this computer")
+                    .on_hover_text("Uploaded once per content (cached on the host)").changed();
+                changed |= ui.selectable_value(&mut s.csv_location, CsvLocation::Remote, "already on the host")
+                    .on_hover_text("The experiment's csvFilePath is used on the host as written").changed();
+            });
+            ui.end_row();
+            ui.label("Keep on the host");
+            ui.horizontal(|ui| {
+                changed |= ui.add(egui::DragValue::new(&mut s.retention.keep_runs).range(1..=1000).suffix(" runs")).changed();
+                changed |= ui.add(egui::DragValue::new(&mut s.retention.keep_days).range(1..=3650).suffix(" days")).changed();
+                changed |= ui.add(egui::DragValue::new(&mut s.retention.cache_max_gib).range(1..=10000).suffix(" GiB cache")).changed();
+            });
+            ui.end_row();
+        });
+        ui.label(
+            RichText::new("NerlWorld logs in with your SSH keys (never a password) and starts `nerlnet bridge` on the host for each run. The inputs are uploaded to the host, the results come back into this workspace. Closing the connection cancels the run.")
+                .size(11.5)
+                .color(col.text_faint),
+        );
+    });
+    if changed {
+        app.save_workspace();
+        app.configs_changed();
+    }
+    if test {
+        app.run_doctor();
+    }
 }

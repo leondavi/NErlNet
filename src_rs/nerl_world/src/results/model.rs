@@ -443,6 +443,10 @@ pub struct Manifest {
     /// Phases whose results are partial (lost results chunks), one line each.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub partial_results: Vec<String>,
+    /// Remote runs: {mode, host, user, run_id, remote_workdir, remote_nerlnet_version,
+    /// remote_python, uploaded_bytes, cached_files} (absent for runs on this computer).
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub controller: Value,
 }
 
 #[cfg(test)]
