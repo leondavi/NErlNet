@@ -639,6 +639,30 @@ fn prediction(app: &mut NerlWorldApp, ui: &mut Ui, record: &RunRecord) {
         );
         return;
     };
+    // fusion collaborations: members (each on its tile) and the fuser (fused prediction) side by side
+    let fusions = fusion_groups(app);
+    let fusers: Vec<String> = fusions.iter().map(|g| g.fuser.clone()).collect();
+    for g in fusions.iter().filter(|g| p.performance_workers().contains(&g.fuser)) {
+        card(ui, Some(&format!("Fusion · {}", g.name)), |ui| {
+            egui::Grid::new(("fusion_rows", &g.name)).striped(true).num_columns(3).spacing([14.0, 5.0]).show(ui, |ui| {
+                for (w, what) in &g.members {
+                    ui.label(RichText::new(w).monospace());
+                    ui.label(RichText::new(what).color(col.text_weak));
+                    ui.label(fmt_opt(p.worker_accuracy(w), 3));
+                    ui.end_row();
+                }
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&g.fuser).monospace().strong());
+                    pill(ui, "fused", palette::VIOLET);
+                });
+                ui.label(RichText::new("whole image (fused prediction)").color(col.text_weak));
+                ui.label(RichText::new(fmt_opt(p.worker_accuracy(&g.fuser), 3)).strong());
+                ui.end_row();
+            });
+            ui.label(RichText::new("Accuracy: share of correctly classified samples.").size(11.0).color(col.text_weak));
+        });
+        ui.add_space(8.0);
+    }
     card(ui, Some("Model performance (per worker and class)"), |ui| {
         if p.performance.is_empty() {
             ui.label(RichText::new("No performance table (non-classification experiment or no predictions received).").color(col.text_faint));
@@ -670,6 +694,7 @@ fn prediction(app: &mut NerlWorldApp, ui: &mut Ui, record: &RunRecord) {
                                     Some(Value::Number(n)) if n.is_f64() => {
                                         format!("{:.4}", n.as_f64().unwrap_or(0.0))
                                     }
+                                    Some(Value::String(s)) if h == "Worker" && fusers.contains(s) => format!("{s} (fused)"),
                                     Some(Value::String(s)) => s.clone(),
                                     Some(v) => v.to_string(),
                                     None => "—".into(),
@@ -718,6 +743,43 @@ fn prediction(app: &mut NerlWorldApp, ui: &mut Ui, record: &RunRecord) {
             confusion_grid(ui, p);
         }
     });
+}
+
+/// A fusion collaboration of the workspace's DC, for the results.
+struct FusionGroup {
+    name: String,
+    fuser: String,
+    /// member, what it sees ("tile 0 · rows 0-7, cols 0-7" or "member")
+    members: Vec<(String, String)>,
+}
+
+fn fusion_groups(app: &NerlWorldApp) -> Vec<FusionGroup> {
+    let Some(dc) = app.configs.dc.as_ref().map(|d| &d.value) else {
+        return Vec::new();
+    };
+    dc.collaborations
+        .iter()
+        .filter(|c| c.paradigm == "fusion")
+        .filter_map(|c| {
+            let fuser = c.roles.fuser.as_ref()?.first()?.clone();
+            let spec = c.tiles_spec().and_then(Result::ok);
+            let members = c
+                .roles
+                .members
+                .clone()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|m| {
+                    let what = match spec.as_ref().and_then(|s| Some((s.assignment.get(&m)?, s.rect_of(&m)?))) {
+                        Some((i, r)) => format!("tile {i} · rows {}-{}, cols {}-{}", r.y0, r.y0 + r.h - 1, r.x0, r.x0 + r.w - 1),
+                        None => "member".to_string(),
+                    };
+                    (m, what)
+                })
+                .collect();
+            Some(FusionGroup { name: c.name.clone(), fuser, members })
+        })
+        .collect()
 }
 
 fn communication(app: &mut NerlWorldApp, ui: &mut Ui, record: &RunRecord) {
