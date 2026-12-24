@@ -34,7 +34,8 @@ limits_test_() ->
            Port = wait_port(50),
            ?assertMatch({413, _}, post(Port, form(<<"x">>, binary:copy(<<"A">>, 70 * 1024)))),
            {413, TooLarge} = post(Port, file(<<"jsons/dc.json">>, binary:copy(<<" ">>, 16 * 1024 * 1024 + 1))),
-           ?assertEqual({ok, []}, file:list_dir(nerl_paths:json_dir())),
+           ?assertNot(filelib:is_regular(filename:join(nerl_paths:json_dir(), "dc.json"))), % nothing left behind
+           ?assertEqual([], filelib:wildcard(filename:join([nerl_paths:runtime_dir(), "upload", "*"]))),
            %% the reply names the file and the limit, never a path of this device
            Root = list_to_binary(nerl_paths:runtime_dir()),
            ?assertEqual(nomatch, binary:match(TooLarge, Root)),

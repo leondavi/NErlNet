@@ -69,6 +69,14 @@
 -define(UPLOAD_MAX_JSON_BYTES, 16 * 1024 * 1024).
 -define(UPLOAD_MAX_FILE_MB_DEFAULT, 8192).
 -define(UPLOAD_MAX_FILE_MB_ENV, "NERLNET_UPLOAD_MAX_FILE_MB").
+%% one /sendJsons request in all: parts (form fields and files) and bytes
+-define(UPLOAD_MAX_PARTS_DEFAULT, 256).
+-define(UPLOAD_MAX_PARTS_ENV, "NERLNET_UPLOAD_MAX_PARTS").
+-define(UPLOAD_MAX_TOTAL_MB_DEFAULT, 16384).
+-define(UPLOAD_MAX_TOTAL_MB_ENV, "NERLNET_UPLOAD_MAX_TOTAL_MB").
+%% /sendJsons uploads are received below <runtime>/upload/<id>/ (jsonHandler)
+-define(UPLOAD_STAGE_DIR, "upload").
+-define(UPLOAD_READY_SUFFIX, ".ready"). % a complete upload, waiting for the initiator
 %% max inflated size of a zlib CSV piece of a source (main server v1 body, source /csv)
 -define(CSV_PIECE_MAX_INFLATED_BYTES, (1 bsl 30)).
 

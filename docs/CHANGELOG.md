@@ -42,6 +42,28 @@ Development continues on the 1.7.x line.
   window. Device SSH settings gain a jump host (`ssh_jump`, `ProxyJump`), and every SSH command
   separates its options from the destination with `--`.
 
+- **Control plane hardening** (main server, initiator, access control, docs/Discovery.md).
+  Remote input no longer crashes the main server (which ended the experiment): a loss batch with a
+  report of wrong types, or entity statistics that are not a plain text. A token file that is
+  empty or has a blank first line now refuses control requests instead of turning the token check
+  off; a secret is compared as bytes (a secret that is not UTF-8 answered 500 and broke the main
+  server's resets) and whole (secrets above 256 bytes were cut and always refused); a token file
+  that other users can read is reported. Log messages are cut at 64 K characters, so a payload is
+  never logged whole (an updateCSV piece that arrived while casting was written to the log in
+  full). Replies to a rejected upload and `GET /status` failure reasons no longer show local
+  paths. A deployment message of a session that already ended (a failed send to another device,
+  a retried `/jsonReceived`) no longer reaches the next session. The DC atom budget counts UTF-8
+  names by characters.
+- **Uploads that cannot disturb a running session.** `/sendJsons` is received into a private
+  staging directory and installed only when complete: a rejected or interrupted upload leaves the
+  running session's JSONs and model files in place. One upload at a time per device (a concurrent
+  one gets `409`); at most 256 parts and 16 GiB per request (`NERLNET_UPLOAD_MAX_PARTS`,
+  `NERLNET_UPLOAD_MAX_TOTAL_MB`, `413`). An entity that stops while the deployment starts now marks
+  the health `degraded`.
+- A source `frequency` of 0, a negative or a non-numeric value is refused when the DC file is
+  checked (`dc.json: sources[0] (s1): "frequency" must be a positive integer`); it crashed the
+  source when it started.
+
 ## 1.7.2 — Serotonin — 2026-12-24
 
 The 1.7 line is named **Serotonin**, following the release-name convention (Epinephrine,

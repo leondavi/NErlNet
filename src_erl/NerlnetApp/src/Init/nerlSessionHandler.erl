@@ -4,11 +4,11 @@
 %%% @doc Session routes of the initiator listener (port 8484).
 %%%
 %%% Dispatch state: [Action, InitiatorPid] with Action one of
-%%%   send_jsons  - POST /sendJsons: passes the session headers
-%%%                 x-nerl-session-id / x-nerl-session-name to the initiator
-%%%                 ({session_meta, Meta}, always sent, so a request without
-%%%                 them never inherits the values of an earlier one), then
-%%%                 jsonHandler stores the JSONs and starts the deployment.
+%%%   send_jsons  - POST /sendJsons: one upload at a time on this node (a
+%%%                 second concurrent one gets 409 {"error":"upload_in_progress"});
+%%%                 jsonHandler stages the files and hands them to the
+%%%                 initiator with the session headers x-nerl-session-id /
+%%%                 x-nerl-session-name of this request.
 %%%   session_end - POST /session/end[?id=<session id>]
 %%%                 200 {"result":"ended","session":{..}}       session ended
 %%%                 200 {"result":"no_session","session":{..}}  nothing to end
@@ -27,6 +27,7 @@
 
 -define(JSON_HEADERS, #{<<"content-type">> => <<"application/json">>}).
 -define(MAX_BODY_BYTES, 65536).
+-define(UPLOAD_LOCK, nerl_send_jsons_upload). % registered by the handler that receives an upload
 
 init(Req0, State = [Action, _InitiatorPid]) when Action =:= send_jsons; Action =:= session_end ->
   case nerlAccess:check(Req0) of % control requests (NERLNET_TOKEN, NERLNET_CONTROL_ALLOW)
@@ -42,9 +43,20 @@ init(Req0, State = [session, _InitiatorPid]) ->
 control(Req0, [send_jsons, InitiatorPid]) ->
   Meta = nerlnetInitiator:session_meta(cowboy_req:header(<<"x-nerl-session-id">>, Req0),
                                        cowboy_req:header(<<"x-nerl-session-name">>, Req0)),
-  InitiatorPid ! {session_meta, Meta},
-  {ok, Req, _} = jsonHandler:init(Req0, [InitiatorPid]),
-  {ok, Req, [send_jsons, InitiatorPid]};
+  %% the registered name is the lock: atomic, and released when this process ends
+  case catch register(?UPLOAD_LOCK, self()) of
+    true ->
+      try jsonHandler:init(Req0, [InitiatorPid, Meta]) of
+        {ok, Req, _} -> {ok, Req, [send_jsons, InitiatorPid]}
+      after
+        catch unregister(?UPLOAD_LOCK)
+      end;
+    _ ->
+      ?LOG_WARNING("/sendJsons refused: another upload is in progress on this device", []),
+      {ok, reply(409, #{<<"error">> => <<"upload_in_progress">>,
+                        <<"message">> => <<"another /sendJsons upload is in progress on this device; retry when it ends">>},
+                 Req0), [send_jsons, InitiatorPid]}
+  end;
 control(Req0, State = [session_end, _InitiatorPid]) ->
   Req1 = discard_body(Req0),
   Req = case cowboy_req:method(Req1) of

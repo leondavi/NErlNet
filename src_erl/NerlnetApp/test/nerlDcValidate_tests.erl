@@ -100,3 +100,19 @@ format_error_test_() ->
    %% an internal error names the function, not the file system
    ?_assertMatch(<<"internal error error:{badkey,x} in jsonParser:json_to_ets/2 line 355", _/binary>>,
                  nerlDcValidate:format_error({error, {badkey, x}, [{jsonParser, json_to_ets, 2, [{file, "/home/u/src/jsonParser.erl"}, {line, 355}]}]}))].
+
+%% the frequency of a source is the divisor of its send interval (1000 /
+%% frequency in sourceStatem): 0 crashed the source when it started; it must
+%% be a positive integer, reported with the JSON location
+source_frequency_test_() ->
+  SetS = fun(V) -> DC = dc(), [S] = maps:get(<<"sources">>, DC), DC#{<<"sources">> => [S#{<<"frequency">> => V}]} end,
+  NoFreq = fun() -> DC = dc(), [S] = maps:get(<<"sources">>, DC), DC#{<<"sources">> => [maps:remove(<<"frequency">>, S)]} end,
+  Msg = fun(Got) -> [<<"dc.json: sources[0] (s1): \"frequency\" must be a positive integer (batches per second), got ", Got/binary>>] end,
+  [?_assertEqual(Msg(<<"0">>), errors(SetS(<<"0">>))),
+   ?_assertEqual(Msg(<<"0">>), errors(SetS(0))),
+   ?_assertEqual(Msg(<<"-5">>), errors(SetS(<<"-5">>))),
+   ?_assertEqual(Msg(<<"fast">>), errors(SetS(<<"fast">>))),
+   ?_assertEqual(Msg(<<"2.5">>), errors(SetS(2.5))),
+   ?_assertEqual([<<"dc.json: sources[0] (s1): missing \"frequency\"">>], errors(NoFreq())),
+   ?_assertEqual([], errors(SetS(<<" 100 ">>))),
+   ?_assertEqual([], errors(SetS(100)))].
