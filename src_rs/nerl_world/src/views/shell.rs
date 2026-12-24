@@ -41,7 +41,7 @@ pub fn show(app: &mut NerlWorldApp, ui: &mut Ui) {
         .show(ui, |ui| status_bar(app, ui));
     egui::Panel::left("nw_nav")
         .resizable(false)
-        .exact_size(220.0)
+        .exact_size(232.0)
         .frame(
             Frame::new()
                 .fill(col.panel)
@@ -645,7 +645,7 @@ fn step_item(ui: &mut Ui, selected: bool, page: Page, led: Led, height: f32) -> 
 }
 
 /// Room kept free for the status light at the right of a sidebar step.
-pub(crate) const STEP_LED_ROOM: f32 = 19.0;
+pub(crate) const STEP_LED_ROOM: f32 = 28.0;
 
 /// Fill of a completed step's circle: solid enough for the check to read in
 /// both themes.
