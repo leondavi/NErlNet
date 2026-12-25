@@ -38,10 +38,17 @@ public:
     BridgeController(const BridgeController &other) = delete;   // Singletons should not be cloneable
     void operator=(const BridgeController &) = delete;          // Singletons should not be assignable
 
+    /**
+     * Never destroyed: the VM halts with exit(), which runs static destructors while dirty schedulers
+     * may still be inside a NIF of a registered worker, and possibly after the statics of libtorch /
+     * ONNX Runtime (device allocators, Env) are gone. Destroying the registry there would free models
+     * under a live lookup or call into a torn down runtime; leaving it to the OS is safe. On a clean
+     * stop the initiator removes every model before the VM exits (release_native_models).
+     */
     static BridgeController &GetInstance()
     {
-        static BridgeController instance;
-        return instance;
+        static BridgeController *instance = new BridgeController();
+        return *instance;
     }
 
     /// Returns the worker of model id mid, or nullptr when no such model exists (no phantom entries).

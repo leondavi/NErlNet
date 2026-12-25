@@ -120,10 +120,16 @@ init({WorkerName , WorkerArgs , DistributedBehaviorFunc , DistributedWorkerData 
             ?LOG_ERROR("Failed to create worker ~p: ~p\n",[WorkerName, Res]),
             exit(nif_failed_to_create)
   end,
-  load_init_checkpoint(WorkerName, ModelID, InitCheckpoint),
-  % the model exists from here on: controllers may read its weights at init
-  DistributedBehaviorFunc(init,{GenWorkerEts, DistributedWorkerData}),
-  DistributedBehaviorFunc(pre_idle,{GenWorkerEts, DistributedWorkerData}),
+  % the model exists from here on: controllers may read its weights at init. A failure before the
+  % worker is up removes it (nobody else knows this ModelID until the deployment's teardown)
+  try
+    load_init_checkpoint(WorkerName, ModelID, InitCheckpoint),
+    DistributedBehaviorFunc(init,{GenWorkerEts, DistributedWorkerData}),
+    DistributedBehaviorFunc(pre_idle,{GenWorkerEts, DistributedWorkerData})
+  catch Class:Reason:Stack ->
+    _ = (catch nif_call(remove_nerlworker_nif, [ModelID])),
+    erlang:raise(Class, Reason, Stack)
+  end,
   %% Starting negotiators processes for train and predict
   WorkerPid = self(),
   nif_call(start_train_negotiator, [ModelID, WorkerPid]),
