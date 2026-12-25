@@ -129,6 +129,13 @@ class ApiServer(metaclass=Singleton):
     def reset(self):
         """Stop the receiver, drop the transmitter and forget every experiment."""
         self._shutdown("ApiServer reset")
+        # ApiServer is a singleton and the receiver and globalVars are modules: without this the last
+        # experiment (its dataset and every phase's results) stays referenced after the reset
+        if globe.experiment_focused_on in self.experiments_dict.values():
+            globe.experiment_focused_on = None
+        globe.components = None
+        self.experiments_dict.clear()
+        self.current_exp = None
         return self.__init__()
 
     def set_timeouts(self, timeouts : dict):
@@ -176,12 +183,35 @@ class ApiServer(metaclass=Singleton):
             if hasattr(transmitter, 'close'):
                 transmitter.close()
             del self.transmitter
+        self._release_receiver_references()
+
+    @staticmethod
+    def _release_receiver_references():
+        """
+        The receiver module keeps the transmitter (which holds the whole experiment flow) and the event
+        sync of the last initialization(), and the federated / gossip records that arrived while no
+        experiment was focused (written, never read): release them once the receiver is stopped.
+        """
+        config = getattr(getattr(receiver, 'receiver', None), 'config', None)
+        if config is not None:
+            for key in ('TRANSMITTER', 'GLOBE_COMPONNETNS', 'API_SERVER_EVENT_SYNC'):
+                config.pop(key, None)
+        for name in ('orphan_fl_rounds_db', 'orphan_gossip_mixes_db'):
+            orphan_db = getattr(receiver, name, None)
+            if orphan_db is not None and hasattr(orphan_db, 'clear'):
+                orphan_db.clear()
 
     def help(self):
         print(API_SERVER_HELP_STR)        
     
     def __new_experiment(self, experiment_name : str, json_path: str, batch_size: int, network_componenets: NetworkComponents, csv_path = ""):
-        assert experiment_name not in self.experiments_dict, "experiment name exists!"
+        previous_flow = self.experiments_dict.pop(experiment_name, None)
+        if previous_flow is not None: # e.g. a notebook cell run again: the new experiment replaces the old one
+            LOG_WARNING(f"Experiment {experiment_name} already exists - it is replaced (its results are released)")
+            if globe.experiment_focused_on is previous_flow:
+                globe.experiment_focused_on = None
+            if self.current_exp is previous_flow:
+                self.current_exp = None
         self.experiments_dict[experiment_name] = ExperimentFlow(experiment_name, batch_size, network_componenets)
         self.experiments_dict[experiment_name].parse_experiment_flow_json(json_path, csv_path)
         if self.event_timeouts:

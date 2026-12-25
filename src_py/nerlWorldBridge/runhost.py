@@ -424,6 +424,8 @@ class RunHost():
             if self.server.worker is not None:
                 self.server.worker.stop(5.0)
             code = 1
+        if self.finished is not None or self.cancel_on_exit:
+            self.server.session.close() # receiver port, transmitter and waits released before the exit
         try:
             self.log.sync()
         except (OSError, ValueError):

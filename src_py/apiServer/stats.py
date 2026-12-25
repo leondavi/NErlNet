@@ -3,6 +3,7 @@ import comm
 from sklearn import metrics
 from IPython.display import display
 import matplotlib.pyplot as plt
+from nerl_plot import show_figure
 from datetime import datetime
 from pathlib import Path
 import os
@@ -421,7 +422,7 @@ class Stats():
             if log_plot:
                 plt.yscale('log')
             
-            plt.show()
+            show_figure()
         return df
 
     @staticmethod
@@ -585,7 +586,7 @@ class Stats():
                         ax[i, j].set_aspect('equal')
             
             fig.subplots_adjust(wspace=0.4, hspace=0.4)
-            plt.show()
+            show_figure()
             
         return confusion_matrix_source_dict, confusion_matrix_worker_dict
         
@@ -705,7 +706,7 @@ class Stats():
             plt.title(f"Received & Dropped Batches in Phase: ({self.experiment_phase.get_name()})")
 
             batches_stats.legend(loc='upper right', bbox_to_anchor=(1.5, 0.2), shadow=True, ncol=1)
-            plt.show()       
+            show_figure()       
     
     def get_communication_stats_workers(self):
         # return dictionary of {worker : {communication_stats}}
@@ -930,7 +931,7 @@ class Stats():
         if plot and not df.empty:
             df.plot(x='Worker', y=['MSE', 'MAE'], kind='bar', figsize=(10, 6))
             plt.title(f'Prediction Errors ({self.experiment_phase.get_name()})')
-            plt.show()
+            show_figure()
         if saveToFile:
             export_df_csv(f'{EXPERIMENT_RESULTS_PATH}/{self.exp_path}/regression_stats.csv', df)
         return df
@@ -983,7 +984,7 @@ class Stats():
             plt.ylabel('Cumulative Bytes')
             plt.title(f'Federated Communication Cost ({self.experiment_phase.get_name()})')
             plt.legend(title="Collaboration")
-            plt.show()
+            show_figure()
         return df
 
     def get_fl_participation(self, collaboration : str = None) -> pd.DataFrame:
@@ -1018,7 +1019,7 @@ class Stats():
             plt.yscale('log')
             plt.title(f'Gossip Consensus Distance ({self.experiment_phase.get_name()})')
             plt.legend()
-            plt.show()
+            show_figure()
         return df
 
     # ------------------------------------------------------------------
@@ -1033,6 +1034,6 @@ class Stats():
             plt.ylabel('Number Of Samples')
             plt.title(f'Label Distribution Per Source ({self.experiment_phase.get_name()})')
             plt.legend(title="Class", loc='center left', bbox_to_anchor=(1, 0.5))
-            plt.show()
+            show_figure()
         return df
 

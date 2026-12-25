@@ -239,6 +239,7 @@ class BridgeServer():
             self.session.cancel()
             if self.worker is not None:
                 self.worker.stop()
+            self.session.close()
             self.emitter.respond_ok(cmd.id, {"bye": True})
             return False
         return True
@@ -432,6 +433,9 @@ def main(argv=None) -> int:
             break
     else:
         server.session.cancel()  # stdin closed: NerlWorld exited
+        if server.worker is not None:
+            server.worker.stop()
+    server.session.close()
     return 0
 
 

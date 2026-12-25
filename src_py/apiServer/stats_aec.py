@@ -2,6 +2,7 @@ from collections import OrderedDict
 from sklearn import metrics
 from IPython.display import display
 import matplotlib.pyplot as plt
+from nerl_plot import show_figure
 from datetime import datetime
 from pathlib import Path
 from experiment_phase import *
@@ -99,7 +100,7 @@ class StatsAEC():
                 plt.ylabel('Boundary Value')
                 plt.title(f'Training Boundaries {worker_name}')
                 plt.legend()
-                plt.show()
+                show_figure()
         return df_upper, df_lower
         
         
@@ -161,7 +162,7 @@ class StatsAEC():
             ax2.legend()
             
             plt.tight_layout()
-            plt.show()
+            show_figure()
         # Check weather the workers got the same batchesIDs
         # for worker in batchesIDs_per_worker.keys():
         #     for other_worker in batchesIDs_per_worker.keys():
@@ -190,7 +191,7 @@ class StatsAEC():
         plt.title("Average Errors Per Worker")
         plt.ylabel("Average Loss")
         plt.tight_layout()
-        plt.show()
+        show_figure()
 
 
     def get_loss_batchid_per_worker_by_source(self) -> dict:
