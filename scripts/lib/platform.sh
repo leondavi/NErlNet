@@ -349,16 +349,18 @@ nerl_python_at_least()
 
 nerl_python_version() { "$1" -c 'import platform; print(platform.python_version())' 2>/dev/null; }
 
+# ERL_CRASH_DUMP_SECONDS=0: a probe whose reader went away (closed pipe at boot) must not leave an
+# erl_crash.dump in the current directory.
 nerl_erlang_otp()
 {
     nerl_have erl || return 1
-    erl -noshell -eval 'io:format("~s", [erlang:system_info(otp_release)]), halt().' 2>/dev/null
+    ERL_CRASH_DUMP_SECONDS=0 erl -noshell -eval 'io:format("~s", [erlang:system_info(otp_release)]), halt().' 2>/dev/null
 }
 
 nerl_erlang_root()
 {
     nerl_have erl || return 1
-    erl -noshell -eval 'io:format("~s", [code:root_dir()]), halt().' 2>/dev/null
+    ERL_CRASH_DUMP_SECONDS=0 erl -noshell -eval 'io:format("~s", [code:root_dir()]), halt().' 2>/dev/null
 }
 
 nerl_cmake_version() { cmake --version 2>/dev/null | awk 'NR == 1 { print $3 }'; }

@@ -610,9 +610,13 @@ pub fn run_all(input: &DoctorInput) -> Vec<Check> {
     out.push(install_check());
 
     // --- Erlang toolchain -------------------------------------------------
+    // env ERL_CRASH_DUMP_SECONDS=0: a probe killed at the timeout (or whose pipe closed) must not
+    // leave an erl_crash.dump in the current directory
     match run_capture(
-        "erl",
+        "env",
         &[
+            "ERL_CRASH_DUMP_SECONDS=0",
+            "erl",
             "-noshell",
             "-eval",
             "io:format(\"~s\", [erlang:system_info(otp_release)]), halt().",
