@@ -3,8 +3,8 @@
 -define(NERLNET_APP_HRL, true).
 
 -define(NERLNET_APP_NAME, nerlnetApp).
--define(NERLNET_APP_VERSION, "1.7.4").
--define(NERLPLANNER_TESTED_VERSION, "1.7.4").
+-define(NERLNET_APP_VERSION, "1.7.5").
+-define(NERLPLANNER_TESTED_VERSION, "1.7.5").
 
 %% Worker infrastructure NIF modules (libtorch: nerlTorchNIF, ONNX Runtime:
 %% nerlOnnxNIF). Every module whose library was built is loaded; a module or

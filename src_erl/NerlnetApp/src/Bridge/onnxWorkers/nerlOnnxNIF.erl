@@ -171,8 +171,18 @@ train_negotiator(ModelID, WorkerPid, _LastBatchID, _LastSourceName) ->
                   train_negotiator(ModelID, WorkerPid, BatchID, SourceName);
             {nerlnif_stop_train} ->
                   ok;
-            {'DOWN', _Ref, process, WorkerPid, _Reason} ->
-                  ok % worker gone without stopping its negotiators (killed): do not leak
+            {'DOWN', _Ref, process, WorkerPid, Reason} ->
+                  % worker gone without stopping its negotiators. A crash leaves the model and its
+                  % optimizer / accelerator memory without an owner: free them now instead of at the
+                  % deployment's teardown (ModelIDs are never reused). A teardown (shutdown, killed)
+                  % frees every model itself (nerlnetInitiator:release_native_models)
+                  case Reason of
+                        normal -> ok;
+                        shutdown -> ok;
+                        {shutdown, _} -> ok;
+                        killed -> ok;
+                        _ -> _ = (catch remove_nerlworker_nif(ModelID)), ok
+                  end
       end.
 
 train_result_to_loss(_ModelID, {?ONNX_NIF_RESULT_TAG, nan, TrainTime}, BatchID, SourceName) ->

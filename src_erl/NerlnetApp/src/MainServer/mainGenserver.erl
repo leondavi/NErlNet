@@ -567,6 +567,12 @@ get_entity_stats_ets_str(EntityName) ->
 
 set_entity_stats_ets_str(EntityName , StatsEncStr) ->
   MainServerEtsStats = get(etsStats),
+  %% the first report of an entity replaces the table made for it at init: delete it (the main
+  %% server's own table is never replaced, see entity_statistics_received/2)
+  case ets:lookup(MainServerEtsStats, EntityName) of
+    [{_, OldTable}] when is_reference(OldTable) -> catch ets:delete(OldTable);
+    _ -> ok
+  end,
   ets:insert(MainServerEtsStats, {EntityName, StatsEncStr}).
 
 

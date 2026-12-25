@@ -852,6 +852,16 @@ train_stats.get_fl_rounds_df()                                   # federated rou
             <ul class="pill-list"><li>TCP</li><li>UDP</li><li>HTTP</li><li>C plugin</li><li>Python SDK</li></ul>
           </article>
           <article class="card feature feature--full" data-reveal>
+            <h3 class="h3">Nodes that run for weeks <span class="tag tag--new">new in 1.7.5</span></h3>
+            <p>Leave Nerlnet running on a device and send it one experiment after another. This release reviewed where memory goes and how a node stops, measured on real runs, and fixed what it found.</p>
+            <ul class="checks">
+              <li><span><b>The same memory after every experiment.</b> Three experiments back to back end at the same figures, and a reset brings the node back to idle: each session’s entities, models, sockets and buffered results are freed when it ends.</span></li>
+              <li><span><b>A clean stop in seconds.</b> <code class="inline">nerlnet run daemon stop</code> in the middle of training now takes about 3 seconds instead of 6, exits with code 0, frees every port and logs no stream of connection errors.</span></li>
+              <li><span><b>Native memory handled with care.</b> A crashed worker frees its model and accelerator memory at once, a live sensor source closes its socket when it stops, and a failed training step can no longer leave a pointer to freed memory behind.</span></li>
+            </ul>
+            <p><a class="link" href="https://github.com/leondavi/NErlNet/blob/master/docs/CHANGELOG.md" rel="noopener">What changed in 1.7.5 →</a></p>
+          </article>
+          <article class="card feature feature--full" data-reveal>
             <h3 class="h3">Federated learning that keeps up with real devices <span class="tag tag--new">new in 1.7.4</span></h3>
             <p>Real fleets are uneven: some devices are fast, some are slow, and links are never free. This release closes the federated roadmap with features built for exactly that. Each one is a single setting in the collaboration, and leaving it out keeps the behaviour you know.</p>
             <ul class="checks">

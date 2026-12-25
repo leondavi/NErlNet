@@ -2,6 +2,74 @@
 
 All notable changes to Nerlnet. Versions follow `VERSION` in the repository root.
 
+## 1.7.5 — Serotonin — 2026-12-25
+
+A memory and shutdown review: a node that runs one experiment after another now stays at the same
+memory, frees what a deployment held as soon as it ends, and stops cleanly and quickly, even in
+the middle of training.
+
+- **Measured.** Three full-flow experiments back to back on one node give the same figures after
+  each run (BEAM about 77 MB, the same process, ETS, port and atom counts, RSS within 10 MB),
+  and a `/reset` brings the node back to its idle process and table counts plus the OTP services
+  started on first use. SIGTERM ends the node with exit code 0, no crash dump, no VM left behind and
+  ports 8484 and the entity ports free: about 1 s idle, about 3 s in the middle of training (6.2 s
+  before, see below).
+- **Faster, quiet stop and reset.** The deployment teardown stopped the cowboy listeners first,
+  while the entities kept running and the link senders of this device were still connected to
+  them. Ranch stops listeners one at a time and each one waited for its connections to linger
+  (cowboy `linger_timeout`, 1 s), so a stop or reset during training took one second per listener
+  and logged about a hundred `link ... failed (econnrefused)` warnings as the sources kept casting
+  to the listeners already closed. The teardown now stops the entities, then their link senders
+  (which closes the connections from the peer side), then the listeners: 6.2 s → 3 s for the
+  full-flow cluster, no warnings.
+- **Native memory.**
+  - libtorch training no longer keeps a view of the NIF input binary when a mini-batch throws
+    (out of memory, a `c10::Error`): the labels kept for `train_accuracy_nif` were cloned only on
+    success, so a failed train left them pointing into a binary the BEAM had freed. Both cached
+    tensors are now dropped on any exception.
+  - A live source (TCP, UDP, HTTP, plugin) stops its native driver as soon as its process ends:
+    `source_stop_nif` had no caller, so the capture and client threads and the bound socket lived
+    until the resource was garbage collected, and its destructor then joined them on whichever
+    scheduler collected it. A redeploy on the same port no longer depends on that.
+  - A worker that fails after its native model was created (an init checkpoint that does not load,
+    a distributed controller that fails at init) removes the model, and a worker that crashes
+    mid-experiment has its model freed by its negotiator at once instead of at the end of the
+    session (CPU and accelerator memory). A teardown still frees every model itself.
+  - The worker registry is never destroyed at VM exit: `exit()` ran its destructor while dirty
+    schedulers could still be inside a NIF of a registered worker, possibly after the libtorch
+    statics were gone. The torch `remove_nerlworker_nif` also checks that the model is a libtorch
+    worker, as the ONNX one does.
+- **Erlang memory.** The initiator collects after a deployment and a reset (it idles for the whole
+  experiment holding the JSONs, their decoded maps and, on the main server device, the multipart
+  body with every torch model); the per-device deploy sender drops that body before watching the
+  device for up to 10 minutes; a source hibernates after parsing a phase's CSV piece (the inflated
+  CSV and the previous phase's batches are freed); the main server deletes the statistics table of
+  an entity when its first report replaces it (7 tables per deployment in the full-flow cluster);
+  frame deliverers are linked to the transport registry, so a registry restart no longer leaves
+  them waiting forever; gossip consensus drops a neighbour's model for a round it already mixed
+  instead of keeping it until the consensus ends.
+- **apiServer memory.**
+  - A new run of a phase drops the results still buffered from a run that was never processed (a
+    timeout, an abort, an interrupted phase) and closes that run's tag. Before, its chunks stayed
+    in memory and a retry mixed them into its own statistics.
+  - `reset()` releases the last experiment: the focused experiment and the components in
+    `globalVars`, the transmitter and event sync kept by the receiver module, and the federated /
+    gossip records that arrived with no experiment focused (written, never read).
+    `terminate()` releases the receiver's references and keeps the experiments for their
+    statistics. `initialization()` with an existing experiment name replaces the old experiment
+    (with a warning) instead of failing on an assertion.
+  - The statistics plots close their figure on a non-interactive backend (Agg in scripts, CI, the
+    NerlWorld bridge), where `plt.show()` displays nothing and every plot kept its figure for the
+    life of the process (`src_py/apiServer/nerl_plot.py`). Jupyter and windowed backends behave as
+    before.
+  - The NerlWorld bridge and the run host terminate the apiServer when they exit, so the receiver
+    port is released at once.
+- **Tooling.** The Erlang/OTP version probes of the installer, `experiment_baseline.py` and the
+  NerlWorld Doctor run with `ERL_CRASH_DUMP_SECONDS=0`: a probe whose reader went away no longer
+  leaves an `erl_crash.dump` in the current directory. The test helper waits as long as
+  `./NerlnetRun.sh daemon stop` (35 s, `NERLNET_STOP_TIMEOUT`) before killing a node and reports a
+  clean stop.
+
 ## 1.7.4 — Serotonin — 2026-12-24
 
 The federated roadmap is complete (buffered aggregation, downlink int8 deltas, global accuracy,

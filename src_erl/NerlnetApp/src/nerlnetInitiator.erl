@@ -354,6 +354,10 @@ deploy(State = #state{device_ip = DeviceIP, deploy_fun = DeployFun}) ->
       nerlnetApp_app:start_log(parsing_done, ok),
       nerlnetApp_app:start_log(deploy_done, Listeners),
       ?LOG_INFO("Deployment is running (listeners: ~p)", [Listeners]),
+      %% the deployment ran here: the JSONs, their decoded maps and (main server device) the
+      %% multipart body with every torch model are garbage, but this process idles for the whole
+      %% experiment, so without a full sweep they would stay referenced until the next session
+      erlang:garbage_collect(),
       State#state{listeners = Listeners, monitors = Monitors};
     Failure ->
       Reason = case Failure of
@@ -398,18 +402,26 @@ do_reset(State, EndReason) ->
   set_phase(?STATE_WAITING_INIT),
   nerlnetApp_app:start_log(reset, done),
   ?LOG_NOTICE("Deployment reset - waiting for init JSONs", []),
+  erlang:garbage_collect(), % what the torn down deployment left on this (now idle) heap
   CleanState.
 
-%% Order matters: stop HTTP entry points, then entities, then their shared data.
+%% Order matters: entities, then their link senders, then the HTTP entry points, then the shared data.
+%% Stopping the entities first ends the traffic (a source keeps casting until it stops). The link
+%% senders hold keep-alive connections to the entity listeners of this device: once they are gone
+%% the peers have closed those connections, so a listener stops at once. A listener stopped while
+%% its peers are connected waits for each connection to linger (cowboy linger_timeout, 1 s) and
+%% ranch stops listeners one at a time: one second per listener, with the entities still sending
+%% to the listeners already closed. Requests that arrive in between fail like requests to a stopped
+%% device. The listener names are read before nerlnet_data is cleaned up.
 teardown(State = #state{listeners = Listeners, monitors = Monitors}) ->
   [erlang:demonitor(Ref, [flush]) || Ref <- maps:keys(Monitors)],
   catch ets:delete(?INITIATOR_STATUS_TAB, entity_failures),
   Recorded = persistent_term:get(?DEPLOYED_LISTENERS_KEY, []),
   AllListeners = lists:usort(Listeners ++ Recorded ++ safe_device_listeners()) -- [?INITIATOR_LISTENER],
-  lists:foreach(fun stop_listener/1, AllListeners),
   nerlnetEntitiesSup:stop_all(),
   release_native_models(application:get_env(?NERLNET_APP_NAME, release_models_modules, ?WORKER_NIF_MODULES)), % env: tests
   reset_transport(),
+  lists:foreach(fun stop_listener/1, AllListeners),
   nerlnetDeploy:cleanup_data(),
   _ = persistent_term:erase(?DEPLOYED_LISTENERS_KEY),
   catch ets:delete(?INITIATOR_STATUS_TAB, deployment),

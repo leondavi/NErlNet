@@ -119,7 +119,9 @@ handle_call({deliverer, Entity}, _From, State = #{monitors := Mons}) ->
   case ets:lookup(?TRANSPORT_ETS, {deliverer, Entity}) of
     [{_, Pid}] -> {reply, {ok, Pid}, State};
     [] ->
-      Pid = proc_lib:spawn(nerlFrameHandler, deliverer_loop, []),
+      %% linked: a registry restart (new, empty transport table) takes its deliverers with it
+      %% instead of leaving them waiting forever next to the new ones (exits are trapped here)
+      Pid = proc_lib:spawn_link(nerlFrameHandler, deliverer_loop, []),
       ets:insert(?TRANSPORT_ETS, {{deliverer, Entity}, Pid}),
       MonRef = erlang:monitor(process, Pid),
       {reply, {ok, Pid}, State#{monitors => Mons#{MonRef => {deliverer, Entity}}}}

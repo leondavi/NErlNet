@@ -12,6 +12,7 @@ calls are only *wrapped* to learn which step is currently running.
 
 import errno
 import json
+import logging
 import os
 import socket
 import sys
@@ -372,6 +373,20 @@ class ExperimentSession():
         self.cancel_event.set()
         self._abort_waits("cancelled by the user")
         return {"cancelled": True}
+
+    def close(self):
+        """
+        The process is exiting (after cancel() and the worker stopped): stop the apiServer's receiver,
+        close its transmitter and abort its waits, so the receiver port is released now and not only
+        when the interpreter exits (a worker still blocked in a device request keeps it bound until then).
+        """
+        api = self.api
+        terminate = getattr(api, "terminate", None)
+        if callable(terminate):
+            try:
+                terminate()
+            except Exception as error: # exiting anyway: never let the cleanup fail the exit
+                logging.getLogger(__name__).warning(f"apiServer cleanup failed: {error}")
 
     # ------------------------------------------------------------------
     # Helpers

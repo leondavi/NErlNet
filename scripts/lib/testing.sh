@@ -160,16 +160,20 @@ PY
 # Stop the daemon this test started (by PID only - never by node name).
 nerl__test_stop_daemon()
 {
-    local pid="$NERL_TEST_DAEMON_PID" i=0
+    # same budget as './NerlnetRun.sh daemon stop': the node may take INITIATOR_SHUTDOWN_MS (30 s) to
+    # tear a deployment down, so a shorter wait would kill a node that is still stopping cleanly
+    local pid="$NERL_TEST_DAEMON_PID" i=0 limit="${NERLNET_STOP_TIMEOUT:-35}"
     [ -n "$pid" ] || return 0
     if kill -0 "$pid" 2>/dev/null; then
         nerl_info "Stopping NerlnetApp (PID $pid)"
         kill -TERM "$pid" 2>/dev/null || true
-        while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 30 ]; do sleep 1; i=$((i + 1)); done
+        while kill -0 "$pid" 2>/dev/null && [ "$i" -lt "$limit" ]; do sleep 1; i=$((i + 1)); done
         if kill -0 "$pid" 2>/dev/null; then
-            nerl_warn "NerlnetApp (PID $pid) did not stop within 30s - killing it"
+            nerl_warn "NerlnetApp (PID $pid) did not stop within ${limit}s - killing it"
             kill -KILL "$pid" 2>/dev/null || true
             sleep 1
+        else
+            nerl_info "NerlnetApp stopped cleanly in ${i}s"
         fi
     fi
     NERL_TEST_DAEMON_PID=""

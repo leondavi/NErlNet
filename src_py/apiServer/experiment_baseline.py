@@ -375,7 +375,9 @@ def collect_environment_metadata(repo_dir: str = None, dc_path: str = None) -> d
             seeds = []
     git_sha = _run(["git", "rev-parse", "HEAD"], cwd=repo_dir) if repo_dir else ""
     dirty = bool(_run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=repo_dir)) if git_sha else None
-    otp = _run(["erl", "-noshell", "-eval", 'io:format("~s", [erlang:system_info(otp_release)]), halt().'])
+    # env ERL_CRASH_DUMP_SECONDS=0: no erl_crash.dump in the current directory if the probe fails at boot
+    otp = _run(["env", "ERL_CRASH_DUMP_SECONDS=0", "erl", "-noshell", "-eval",
+                'io:format("~s", [erlang:system_info(otp_release)]), halt().'])
     return {
         "git_sha": git_sha or None,
         "git_dirty": dirty,

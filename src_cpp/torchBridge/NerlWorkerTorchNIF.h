@@ -134,6 +134,7 @@ static ERL_NIF_TERM test_nerlworker_nif(ErlNifEnv *env, int, const ERL_NIF_TERM 
 static ERL_NIF_TERM remove_nerlworker_nif(ErlNifEnv *env, int, const ERL_NIF_TERM argv[])
 {
     return guard(env, "remove_nerlworker_nif", [&]() -> ERL_NIF_TERM {
+        (void)detail::worker_of(env, argv[0]); // only libtorch workers are removed through this module
         BridgeController::GetInstance().deleteModel(get_model_id(env, argv[0]));
         return make_ok(env);
     });

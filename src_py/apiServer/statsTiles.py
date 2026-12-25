@@ -1,5 +1,6 @@
 from IPython.display import display
 import matplotlib.pyplot as plt
+from nerl_plot import show_figure
 from datetime import datetime
 from pathlib import Path
 from experiment_phase import *
@@ -157,7 +158,7 @@ class StatsTiles(Stats):
                 ax[i, j].set_ylabel("True Label" , fontsize=8)
                 ax[i, j].set_aspect('equal')
         fig.subplots_adjust(wspace=0.4 , hspace=0.4)
-        plt.show()
+        show_figure()
 
     def add_lists_of_lists(self,list1, list2):
         if len(list1) != len(list2):

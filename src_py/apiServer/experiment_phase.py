@@ -69,8 +69,22 @@ class ExperimentPhase():
         return self.results_format
 
     def set_expected_results_tag(self, tag: int):
-        """Results tag of the run of this phase that starts now (NRES chunks carrying another non-zero tag are stale)."""
+        """
+        Results tag of the run of this phase that starts now (NRES chunks carrying another non-zero tag are stale).
+        Whatever is still buffered belongs to an earlier run that was never processed (a timeout, an abort, an
+        interrupted phase): it is dropped and the earlier run's tag is closed, so its late chunks are refused and a
+        retry neither keeps those results in memory nor mixes them into its own statistics.
+        """
         with self.results_lock:
+            previous_tag = getattr(self, 'results_expected_tag', 0) or 0
+            if previous_tag:
+                if not hasattr(self, 'results_closed_tags'):
+                    self.results_closed_tags = set()
+                self.results_closed_tags.add(previous_tag)
+            self.raw_data_buffer = []
+            self.results_chunks = {}
+            self.results_last_received = False
+            self.results_last_chunk_id = None
             self.results_expected_tag = int(tag or 0)
 
     def get_expected_results_tag(self) -> int:

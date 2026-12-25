@@ -405,6 +405,9 @@ send_jsons_to_device({DeviceNameAtom, {IPv4, _Entities}}, ContentType, Body, Ses
   case Result of
     {ok, {{_, Code, _}, _, _}} when Code >= 200, Code < 300 ->
       nerlnetApp_app:start_log({deploy_send_jsons_done, DeviceNameAtom}, Code),
+      %% the multipart body (DC, connection map, every torch model) is dead here but survived the
+      %% request on the old heap: a full sweep frees it before this process idles in watch_device
+      erlang:garbage_collect(),
       watch_device(DeviceNameAtom, IPv4, SessionId);
     Other ->
       nerlnetApp_app:start_log({deploy_send_jsons_failed, DeviceNameAtom}, Other),

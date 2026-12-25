@@ -1845,7 +1845,7 @@ dependencies = [
 
 [[package]]
 name = "nerl_designer"
-version = "1.7.4"
+version = "1.7.5"
 dependencies = [
  "eframe",
  "egui",
@@ -1861,7 +1861,7 @@ dependencies = [
 
 [[package]]
 name = "nerl_model"
-version = "1.7.4"
+version = "1.7.5"
 dependencies = [
  "indexmap",
  "serde",
@@ -1872,7 +1872,7 @@ dependencies = [
 
 [[package]]
 name = "nerl_theme"
-version = "1.7.4"
+version = "1.7.5"
 dependencies = [
  "egui",
  "egui-phosphor",
@@ -1884,7 +1884,7 @@ dependencies = [
 
 [[package]]
 name = "nerl_world"
-version = "1.7.4"
+version = "1.7.5"
 dependencies = [
  "chrono",
  "eframe",

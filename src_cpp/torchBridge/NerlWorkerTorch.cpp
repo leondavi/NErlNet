@@ -443,6 +443,18 @@ NerlWorkerTorch::TrainResult NerlWorkerTorch::train_batch(const TorchTensor &bat
     TorchTensor last_loss;
     _last_output = TorchTensor();
     _last_labels = TorchTensor();
+    // _last_labels may view the caller's batch buffer (zero-copy NIF binary, freed after this call): it
+    // is cloned on success below; when a mini-batch throws (c10::Error, out of memory) the guard drops
+    // both, so last_train_accuracy() never reads the freed buffer
+    struct LastBatchGuard
+    {
+        NerlWorkerTorch &worker;
+        bool committed = false;
+        ~LastBatchGuard()
+        {
+            if (!committed) worker._last_output = worker._last_labels = TorchTensor();
+        }
+    } last_batch_guard{*this};
     for (int64_t epoch = 0; epoch < _config.epochs; epoch++)
     {
         const TorchTensor order = _config.shuffle ? torch::randperm(samples, torch::TensorOptions().dtype(torch::kLong).device(_device))
@@ -525,6 +537,7 @@ NerlWorkerTorch::TrainResult NerlWorkerTorch::train_batch(const TorchTensor &bat
     }
     // the labels may view the caller's batch buffer (zero-copy NIF binary, valid for this call only)
     if (_last_labels.defined()) _last_labels = _last_labels.clone();
+    last_batch_guard.committed = true;
     return TrainResult{last_loss.item<float>(), true};
 }
 

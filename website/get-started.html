@@ -309,12 +309,12 @@ bash install.sh</code></pre></div>
           <div class="code"><div class="code__head"><span class="file">Terminal</span>
             <button class="copy-btn" type="button" data-copy="nerlnet run daemon start --device-ip 127.0.0.1"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="2"/><path d="M11 5V3.5A1.5 1.5 0 009.5 2h-6A1.5 1.5 0 002 3.5v6A1.5 1.5 0 003.5 11H5"/></svg><span>Copy</span></button></div>
 <pre class="hl" data-lang="bash" tabindex="0"><code>nerlnet run daemon start --device-ip 127.0.0.1</code></pre></div>
-          <p><code>--device-ip</code> tells Nerlnet that this machine is the device the example describes, so no configuration file needs editing. It waits until Nerlnet listens, then returns; a running Nerlnet takes experiment after experiment without a restart.</p>
+          <p><code>--device-ip</code> tells Nerlnet that this machine is the device the example describes, so no configuration file needs editing. It waits until Nerlnet listens, then returns; a running Nerlnet takes experiment after experiment without a restart and stays at the same memory, because each session’s entities, models and connections are freed when it ends.</p>
           <div class="code"><div class="code__head"><span class="file">Later</span>
             <button class="copy-btn" type="button"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="2"/><path d="M11 5V3.5A1.5 1.5 0 009.5 2h-6A1.5 1.5 0 002 3.5v6A1.5 1.5 0 003.5 11H5"/></svg><span>Copy</span></button></div>
 <pre class="hl" data-lang="bash" tabindex="0"><code>nerlnet run daemon status     # running? PID, ports, log file
 nerlnet run daemon logs -f    # follow the log
-nerlnet run daemon stop       # when you are done</code></pre></div>
+nerlnet run daemon stop       # when you are done: a clean stop in a few seconds, even mid-training</code></pre></div>
           <p class="see"><b>What you’ll see:</b> the command returns once Nerlnet listens. <code class="inline">nerlnet run daemon status</code> then says it is running, with its process id, ports and log file.</p>
         </div>
       </section>
