@@ -97,7 +97,7 @@ init({MyName, WorkersMap, NerlnetGraph, Policy, BatchSize, Frequency , Epochs, T
   SourceNifRef = case sourceStream:is_stream_source_type(Type) of
     true ->
       case sourceStream:create_source(MyName, Type, BatchSize, SourceArgs) of
-        {ok, Ref} -> Ref;
+        {ok, Ref} -> stop_stream_on_exit(MyName, Ref), Ref;
         {error, Reason} ->
           ?LOG_ERROR("Source ~p failed to open its stream (args: ~p): ~p", [MyName, SourceArgs, Reason]),
           none
@@ -159,7 +159,9 @@ idle(cast, Msg = {batchList, WorkersList, Phase, NumOfBatches, NerlTensorType, C
   nerl_tools:http_router_request(RouterHost, RouterPort, [?MAIN_SERVER_ATOM], atom_to_list(dataReady), MyName),
   ?LOG_INFO("~p Ready for casting",[MyName]),
   stats:count_sent(StatsEtsRef, MyName),
-  {next_state, idle, State#source_statem_state{batchesList = NerlTensorBatchesList, nerlTensorType = NerlTensorType}};
+  %% hibernate: a full sweep once this message is gone frees the inflated CSV piece and the batches
+  %% of the previous phase (both promoted to the old heap while the batches were parsed)
+  {next_state, idle, State#source_statem_state{batchesList = NerlTensorBatchesList, nerlTensorType = NerlTensorType}, [hibernate]};
 
 
 %% This cast spawns a transmitter of data stream towards NerlClient by casting batches of data from parsed csv file given by cowboy source_server
@@ -327,6 +329,26 @@ code_change(_OldVsn, StateName, State = #source_statem_state{}, _Extra) ->
 %%%===================================================================
 %%% Internal functions
 %%%===================================================================
+
+%% The native stream source (capture / accept / client threads, a bound socket) lives until its
+%% resource is garbage collected - copies of the reference also sit in the transmitter and in cowboy
+%% handlers - and its destructor then joins the threads on whatever scheduler collects it. This
+%% process does not trap exits (a teardown kills it with the supervisor's shutdown), so terminate/3
+%% cannot stop it: a watcher stops the source as soon as this process ends, for any reason, which
+%% closes its socket before the next deployment binds the same port.
+stop_stream_on_exit(MyName, SourceNifRef) ->
+  Owner = self(),
+  _ = spawn(fun() ->
+                MRef = erlang:monitor(process, Owner),
+                receive
+                  {'DOWN', MRef, process, Owner, _Reason} ->
+                    case catch sourceNIF:source_stop_nif(SourceNifRef) of
+                      ok -> ok;
+                      Other -> ?LOG_WARNING("Source ~p: stopping its native stream failed: ~p", [MyName, Other])
+                    end
+                end
+            end),
+  ok.
 
 %%% spawnTransmitter - creates a transmitter process to send batches
 %%% Flow: transmitter -> transmit_func -> send_policy_<policy> -> prepare_send -> sendBatch

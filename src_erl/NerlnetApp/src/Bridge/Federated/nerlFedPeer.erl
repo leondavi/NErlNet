@@ -163,8 +163,10 @@ fl(GenWorkerEts, {?FL_GOSSIP, Token, Peer, _Step, Payload}) ->
 %% a consensus round model of a neighbour (stored by round: a neighbour may be one round ahead)
 fl(GenWorkerEts, {?FL_GOSSIP_CONSENSUS, Token, Peer, Round, Payload}) when is_integer(Round), Round >= 1 ->
   P = get(?PEER_KEY),
+  %% a model of a round this peer already mixed (it arrived after a timeout advanced the round) is
+  %% never read again: dropped before decoding instead of kept in the inbox until the consensus ends
   case from_neighbour(P, Token, Peer) andalso maps:get(final_consensus, P) =:= average andalso
-         maps:get(cstate, P) =/= done andalso accept_model(GenWorkerEts, P, Peer, Payload) of
+         maps:get(cstate, P) =/= done andalso not past_round(P, Round) andalso accept_model(GenWorkerEts, P, Peer, Payload) of
     {ok, Model} ->
       Inbox = maps:get(inbox, P),
       P1 = P#{inbox => Inbox#{Round => maps:put(Peer, Model, maps:get(Round, Inbox, #{}))}},
@@ -277,6 +279,11 @@ begin_round(GenWorkerEts, P, K) ->
   Payload = nerlFedPayload:pack(Own, undefined, Codec, false),
   multicast(GenWorkerEts, P, Neighbours, {?FL_GOSSIP_CONSENSUS, Token, Name, K, Payload}),
   advance(GenWorkerEts, arm_timer(P#{cstate => {round, K}, force => false})).
+
+%% true for a consensus round this peer has already mixed (all of them once it waits for the leader)
+past_round(#{cstate := {round, K}}, Round) -> Round < K;
+past_round(#{cstate := agree}, _Round) -> true;
+past_round(_P, _Round) -> false.
 
 %% makes every step whose messages are there: mixes complete rounds, adopts the
 %% leader's model; returns the worker directive (fl_sync while a blocking peer waits)
