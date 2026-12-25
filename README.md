@@ -76,7 +76,9 @@ nerlnet run daemon start --device-ip 127.0.0.1    # start Nerlnet in the backgro
 nerlnet world examples/local_single_machine       # open NerlWorld and press "Run experiment"
 ```
 
-A running Nerlnet accepts one experiment after another; `nerlnet run daemon stop` stops it.
+A running Nerlnet accepts one experiment after another and stays at the same memory from one to
+the next (each session's entities, models and connections are freed when it ends);
+`nerlnet run daemon stop` stops it cleanly in a few seconds, also in the middle of training.
 Prefer notebooks? Run `nerlnet jupyter -d examples/local_single_machine` and open
 `local_single_machine.ipynb`. The [Get started](https://leondavi.github.io/NErlNet/get-started.html)
 page walks through the same steps with screenshots.
@@ -339,7 +341,7 @@ Academic researchers can use Nerlnet for free, provided they cite this repositor
 @software{Leon_NErlNet,
   author  = {Leon, David and Ben-Shimol, Yehuda},
   title   = {{NErlNet}},
-  version = {1.7.4},
+  version = {1.7.5},
   year    = {2026},
   url     = {https://github.com/leondavi/NErlNet}
 }

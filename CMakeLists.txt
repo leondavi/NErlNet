@@ -23,7 +23,7 @@
 
 cmake_minimum_required(VERSION 3.16.3 FATAL_ERROR)
 project(nerlnet
-        VERSION 1.7.4
+        VERSION 1.7.5
         DESCRIPTION "Nerlnet Distributed Machine Learning Research Platform"
         LANGUAGES C CXX)
 
